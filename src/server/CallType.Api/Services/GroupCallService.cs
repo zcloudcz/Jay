@@ -32,9 +32,13 @@ public sealed record GroupCallSnapshot(Guid GroupId, Guid CallId, bool Video, Gu
 
 public enum GroupCallJoinStatus { Joined, NotFound, Full }
 
-/// <summary>Outcome of a start or join; <see cref="Left"/> = calls the device left on the way.</summary>
+/// <summary>
+/// Outcome of a start or join; <see cref="Left"/> = calls the device left on
+/// the way. <see cref="Rejoined"/>: the device was still in the roster (a
+/// reconnect inside the grace), so the others kept their connections to it.
+/// </summary>
 public sealed record GroupCallJoinResult(GroupCallJoinStatus Status, GroupCallSnapshot? Snapshot, bool Created,
-    IReadOnlyList<GroupCallSnapshot> Left);
+    IReadOnlyList<GroupCallSnapshot> Left, bool Rejoined = false);
 
 public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScopeFactory scopes,
     IOptions<GroupCallOptions> options, TimeProvider time, ILogger<GroupCallService> logger)
@@ -114,7 +118,7 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
         {
             // Rejoin (reconnect, app restart): keep the place, stop the grace.
             CancelGrace(existing);
-            return new GroupCallJoinResult(GroupCallJoinStatus.Joined, call.Snapshot(), false, []);
+            return new GroupCallJoinResult(GroupCallJoinStatus.Joined, call.Snapshot(), false, [], Rejoined: true);
         }
         if (call.Participants.Count >= call.Max)
             return new GroupCallJoinResult(GroupCallJoinStatus.Full, call.Snapshot(), false, []);
@@ -272,7 +276,8 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
     }
 
     /// <summary>Shape of "joined" and "state" (contract section 2).</summary>
-    public static object StateEvent(string type, GroupCallSnapshot s, IEnumerable<Guid> participants) => new
+    public static object StateEvent(string type, GroupCallSnapshot s, IEnumerable<Guid> participants,
+        bool rejoined = false) => new
     {
         type,
         groupId = s.GroupId,
@@ -282,6 +287,7 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
         startedAt = s.StartedAt,
         participants = participants.ToList(),
         maxParticipants = s.MaxParticipants,
+        rejoined,
     };
 
     /// <summary>To the device's live connection; offline devices learn on their next RequestGroupCalls.</summary>

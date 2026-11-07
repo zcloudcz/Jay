@@ -208,6 +208,7 @@ public class GroupCallHubTests : IntegrationTestBase
         joined.GetProperty("callId").GetGuid().Should().Be(callId);
         joined.GetProperty("video").GetBoolean().Should().BeFalse("the running call's kind wins");
         Roster(joined).Should().Equal(a.Id);
+        joined.GetProperty("rejoined").GetBoolean().Should().BeFalse();
         await pa.WaitCallAsync(StateWith(a.Id, b.Id));
         await pc.WaitCallAsync(StateWith(a.Id, b.Id));
 
@@ -422,7 +423,9 @@ public class GroupCallHubTests : IntegrationTestBase
         await pb.DisposeAsync();
         await using var pb2 = await ConnectAsync(factory, b);
         await pb2.Hub.InvokeAsync("JoinGroupCall", group, callId);
-        Roster(await pb2.WaitCallAsync(e => Is(e, "joined"))).Should().BeEquivalentTo([a.Id, c.Id]);
+        var rejoined = await pb2.WaitCallAsync(e => Is(e, "joined"));
+        Roster(rejoined).Should().BeEquivalentTo([a.Id, c.Id]);
+        rejoined.GetProperty("rejoined").GetBoolean().Should().BeTrue("the others kept their connections to B");
         // C goes away for good.
         await pc.DisposeAsync();
 

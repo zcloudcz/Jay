@@ -120,7 +120,8 @@ public partial class MessengerHub
         }
         var snapshot = result.Snapshot!;
         await Clients.Caller.SendAsync(GroupCallService.EventName,
-            GroupCallService.StateEvent("joined", snapshot, snapshot.Participants.Where(id => id != caller)),
+            GroupCallService.StateEvent("joined", snapshot, snapshot.Participants.Where(id => id != caller),
+                result.Rejoined),
             Context.ConnectionAborted);
         await groupCalls.BroadcastAsync(snapshot);
         foreach (var left in result.Left)

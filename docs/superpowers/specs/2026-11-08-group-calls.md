@@ -49,13 +49,16 @@ tell the caller nothing useful in a group.
 
 ```json
 {"type":"ring",   "groupId":"g", "callId":"c", "callerId":"d", "video":false, "startedAt":"2026-11-08T10:00:00+00:00"}
-{"type":"joined", "groupId":"g", "callId":"c", "video":false, "startedBy":"d", "startedAt":"...", "participants":["other ids, without the caller"], "maxParticipants":6}
-{"type":"state",  "groupId":"g", "callId":"c", "video":false, "startedBy":"d", "startedAt":"...", "participants":["all ids"], "maxParticipants":6}
+{"type":"joined", "groupId":"g", "callId":"c", "video":false, "startedBy":"d", "startedAt":"...", "participants":["other ids, without the caller"], "maxParticipants":6, "rejoined":false}
+{"type":"state",  "groupId":"g", "callId":"c", "video":false, "startedBy":"d", "startedAt":"...", "participants":["all ids"], "maxParticipants":6, "rejoined":false}
 {"type":"ended",  "groupId":"g", "callId":"c", "reason":"empty"|"removed"}
 ```
 
 - `ring`: to online human members not in the call, not muted `all` (G10). Not repeated.
 - `joined`: only to the device that started/joined, before the `state` broadcast. `participants` = who to offer to (G9).
+  `rejoined: true` = the device was still in the roster (reconnect inside the grace): the others kept their peer
+  connections, so it offers only to participants it has no live connection with. `false` = a fresh join: the others
+  dropped any old connection to it, so it closes its old ones and offers to everybody. (`state` always says `false`.)
 - `state`: to every online human member of the group (participants included) on every roster change.
 - `ended`: `empty` to every online human member when the last participant left (or was dropped after the grace);
   `removed` only to a device removed from the group while in (or rung for) the call.
