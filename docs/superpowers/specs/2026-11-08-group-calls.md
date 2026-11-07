@@ -1,6 +1,6 @@
 # Group calls (voice + video, regular groups) - design + contract
 
-Status: contract, branch `feat/group-calls` (from `origin/master` 3628fcc), not merged, not deployed. Prepared by Hermes
+Status: implemented on branch `feat/group-calls` (from `origin/master` 3628fcc), not merged, not deployed, never run on real devices. Prepared by Hermes
 Dev 2026-11-08. Server and app code against this file. Manual acceptance: `docs/acceptance/group-calls.md` (NOT_RUN).
 
 ## Why
@@ -143,9 +143,11 @@ muted `all`), offline human gets one `incoming_call` push with the group id, joi
 relay only between participants (non-participant and non-member rejected), leave ends on last, removed member gets
 `ended removed` and drops from the roster, business group rejected, bot caller rejected, companion rejected,
 `RequestGroupCalls` replays state, disconnect grace removes after the timeout and a rejoin within it keeps the
-participant, old 3-argument `CallSignal` unaffected.
+participant (`rejoined: true`). The unchanged 3-argument `CallSignal` stays covered by the existing
+`MessengerHubTests` (`Anonymous_call_signal_still_works_with_exactly_three_arguments`).
 
 App: manager unit tests with fake SignalR/peers (newcomer offers to every listed participant, existing participant
 answers an offer, ICE buffering, roster change closes a peer, `ended removed` tears down with an error, ring timeout,
-1:1 busy while in a group call), widget tests for the call screen (incoming, grid, leave) and the chat banner, l10n
-guards.
+1:1 busy while in a group call), widget tests for the call screen (incoming, grid, leave, removed), the chat banner,
+the button visibility rule and the overlay opening a ring once, l10n guards. Real WebRTC cannot run in tests: media,
+TURN relay and iOS are covered only by `docs/acceptance/group-calls.md` (all NOT_RUN).
