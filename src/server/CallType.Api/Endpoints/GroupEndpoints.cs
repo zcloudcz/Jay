@@ -296,7 +296,8 @@ public static class GroupEndpoints
     }
 
     private static async Task<IResult> RemoveMember(Guid groupId, Guid deviceId, ClaimsPrincipal user,
-        AppDbContext db, DeviceListService deviceLists, IHubContext<MessengerHub> hub, CancellationToken ct)
+        AppDbContext db, DeviceListService deviceLists, IHubContext<MessengerHub> hub, GroupCallService groupCalls,
+        CancellationToken ct)
     {
         var denial = await Authorize(groupId, Caller(user), db, true, ct);
         if (denial != null) return denial;
@@ -315,6 +316,9 @@ public static class GroupEndpoints
         await GroupBotTalkPruning.PruneAsync(db, deviceId, [groupId], ct);
         await db.SaveChangesAsync(ct);
         await NotifyGroupChangedAsync(groupId, [deviceId], db, deviceLists, hub);
+        // Group calls G4: a removed member leaves a running call at once, the
+        // others drop their peer connection to it on the resulting state.
+        await groupCalls.RemoveMemberAsync(groupId, deviceId);
         return Results.Ok(new { message = "Member removed." });
     }
 }

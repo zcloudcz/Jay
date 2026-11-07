@@ -168,6 +168,27 @@ All byte limits are encrypted bytes.
 | `Media:MaxConcurrentChunkUploadsPerDevice` | 8 | Chunk PUTs one device may have in flight (429 `media_rate_limited` above) |
 | `RateLimiting:MediaPermitLimit` | 600 | Requests/min per device on chunk PUT + download GET (policy `media`) |
 
+### Group calls (hub, mesh WebRTC)
+
+Contract: `docs/superpowers/specs/2026-11-08-group-calls.md`. Voice and video
+calls in regular (anonymous) groups, full mesh (one peer connection per pair,
+no media server, DTLS-SRTP end to end). The server keeps only an in-memory
+roster per group (`GroupCallService`, singleton) and relays offer/answer/ICE
+between participants. Hub methods `StartGroupCall(groupId, video)`,
+`JoinGroupCall(groupId, callId)`, `LeaveGroupCall(groupId, callId)`,
+`GroupCallSignal(groupId, callId, targetDeviceId, signalType, payload)`,
+`RequestGroupCalls()`; events `GroupCall` (`ring`/`joined`/`state`/`ended`)
+and `GroupCallSignal`. Members only (removal drops a participant at once),
+primaries only, never bots, never business groups (they keep
+`BusinessCallSignal`). Offline members get the generic `incoming_call` push
+with the group id.
+
+| Setting (env: `__` for `:`) | Default | Meaning |
+|---|---|---|
+| `GroupCalls:MaxAudioParticipants` | 6 | Participants in a voice group call |
+| `GroupCalls:MaxVideoParticipants` | 4 | Participants in a video group call |
+| `GroupCalls:ReconnectGraceSeconds` | 20 | A participant whose SignalR connection dropped stays in the roster this long |
+
 ### EF Core migrations
 ```bash
 # Add migration
@@ -232,6 +253,7 @@ All timestamps are `DateTimeOffset` (UTC). Server never stores plaintext content
 | `PUT /channels/{id}/admins/{deviceId}` | Owner appoints `admin` or `publisher` (body `{"role"}` optional); bot posts labelled `byBot`, limited by `Channels:MaxBotPostsPerDay` (429 `bot_post_limit`); suspended channel -> 403 `channel_suspended` | ✅ Done |
 | `POST /admin/session`, `/admin/*` | Operator moderation API (allowlist `Moderation:OperatorAccountIds` or `Moderation:OperatorHandles` + TOTP, token `scope=moderation` valid only on `/admin/*`): summary, report queue, case detail, decisions (+ CSV log), channel search, attachments | ✅ Done |
 | `SignalR /hub` | Message relay, typing, call signaling | ✅ Done |
+| `SignalR /hub` group calls | `StartGroupCall`, `JoinGroupCall`, `LeaveGroupCall`, `GroupCallSignal`, `RequestGroupCalls`; events `GroupCall`, `GroupCallSignal` (spec 2026-11-08); errors `not_a_group_member`, `group_call_business_unsupported`, `group_call_bot`, `group_call_full`, `group_call_not_found`, `not_in_group_call`, `invalid_group_call_signal` | ✅ Done |
 
 ## Conventions
 
