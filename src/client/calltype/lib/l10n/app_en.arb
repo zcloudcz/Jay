@@ -1549,5 +1549,83 @@
   "mediaOpenBlocked": "Jay does not open programs or scripts. Save the file and check it first.",
   "@mediaOpenBlocked": {
     "description": "Snackbar on desktop when the user taps Open on a received program, script or shortcut (exe, bat, sh, app, ...): Jay refuses to run it."
+  },
+  "groupCallTitle": "Group call",
+  "@groupCallTitle": {
+    "description": "Title of the group call screen when the group name is unknown."
+  },
+  "groupCallIncomingVoice": "Group voice call",
+  "@groupCallIncomingVoice": {
+    "description": "Incoming group call screen and chat call kind: a voice call in a group."
+  },
+  "groupCallIncomingVideo": "Group video call",
+  "@groupCallIncomingVideo": {
+    "description": "Incoming group call screen: a video call in a group."
+  },
+  "groupCallCalling": "{name} is calling",
+  "@groupCallCalling": {
+    "description": "Incoming group call screen: who started the call. {name} is the member's name.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "groupCallJoin": "Join",
+  "@groupCallJoin": {
+    "description": "Button that joins a running group call (incoming screen and chat banner)."
+  },
+  "groupCallLeave": "Leave",
+  "@groupCallLeave": {
+    "description": "Button that leaves a group call; the call goes on for the others."
+  },
+  "groupCallInProgress": "Group call in progress",
+  "@groupCallInProgress": {
+    "description": "Banner in a group chat while a group call runs in that group."
+  },
+  "groupCallReturn": "Back to call",
+  "@groupCallReturn": {
+    "description": "Banner button in a group chat that opens the group call this device is already in."
+  },
+  "groupCallWaiting": "Waiting for others to join…",
+  "@groupCallWaiting": {
+    "description": "Group call status while the user is the only participant."
+  },
+  "groupCallYou": "You",
+  "@groupCallYou": {
+    "description": "Label of the user's own tile in the group call grid."
+  },
+  "groupCallPeerFailed": "Connection failed",
+  "@groupCallPeerFailed": {
+    "description": "Status on a participant's tile when the connection to that participant failed."
+  },
+  "groupCallErrorFull": "This call is full",
+  "@groupCallErrorFull": {
+    "description": "Error when the group call already has the maximum number of participants."
+  },
+  "groupCallErrorEnded": "The call has already ended",
+  "@groupCallErrorEnded": {
+    "description": "Error when joining a group call that has already ended."
+  },
+  "groupCallErrorRemoved": "You were removed from the group",
+  "@groupCallErrorRemoved": {
+    "description": "Shown when the user was removed from the group during a group call."
+  },
+  "groupCallErrorNobodyJoined": "Nobody joined the call",
+  "@groupCallErrorNobodyJoined": {
+    "description": "Shown when the user started a group call and nobody joined within a minute."
+  },
+  "callBusyElsewhere": "Finish the current call first",
+  "@callBusyElsewhere": {
+    "description": "Snackbar when the user starts or joins a call while another call (1:1 or group) is active."
+  },
+  "groupCallParticipants": "In the call: {count}",
+  "@groupCallParticipants": {
+    "description": "Chat banner: how many people are in the running group call.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   }
 }

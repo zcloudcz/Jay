@@ -696,5 +696,22 @@
   "voiceRecordFailed": "Não foi possível gravar.",
   "chatJumpToLatest": "Ir para as mensagens mais recentes",
   "chatNewMessagesBadge": "{count, plural, one{1 nova mensagem} other{{count} novas mensagens}}",
-  "mediaOpenBlocked": "O Jay não abre programas nem scripts. Guarde o ficheiro e verifique-o primeiro."
+  "mediaOpenBlocked": "O Jay não abre programas nem scripts. Guarde o ficheiro e verifique-o primeiro.",
+  "groupCallTitle": "Chamada em grupo",
+  "groupCallIncomingVoice": "Chamada de voz em grupo",
+  "groupCallIncomingVideo": "Videochamada em grupo",
+  "groupCallCalling": "{name} está ligando",
+  "groupCallJoin": "Entrar",
+  "groupCallLeave": "Sair",
+  "groupCallInProgress": "Chamada em grupo em andamento",
+  "groupCallReturn": "Voltar à chamada",
+  "groupCallWaiting": "Aguardando outras pessoas entrarem…",
+  "groupCallYou": "Você",
+  "groupCallPeerFailed": "Falha na conexão",
+  "groupCallErrorFull": "Esta chamada está cheia",
+  "groupCallErrorEnded": "A chamada já terminou",
+  "groupCallErrorRemoved": "Você foi removido do grupo",
+  "groupCallErrorNobodyJoined": "Ninguém entrou na chamada",
+  "callBusyElsewhere": "Termine primeiro a chamada atual",
+  "groupCallParticipants": "Na chamada: {count}"
 }

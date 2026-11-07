@@ -696,5 +696,22 @@
   "voiceRecordFailed": "Nie udało się nagrać.",
   "chatJumpToLatest": "Przejdź do najnowszych wiadomości",
   "chatNewMessagesBadge": "{count, plural, one{1 nowa wiadomość} few{{count} nowe wiadomości} many{{count} nowych wiadomości} other{{count} nowej wiadomości}}",
-  "mediaOpenBlocked": "Jay nie otwiera programów ani skryptów. Najpierw zapisz plik i go sprawdź."
+  "mediaOpenBlocked": "Jay nie otwiera programów ani skryptów. Najpierw zapisz plik i go sprawdź.",
+  "groupCallTitle": "Połączenie grupowe",
+  "groupCallIncomingVoice": "Grupowe połączenie głosowe",
+  "groupCallIncomingVideo": "Grupowe połączenie wideo",
+  "groupCallCalling": "{name} dzwoni",
+  "groupCallJoin": "Dołącz",
+  "groupCallLeave": "Opuść",
+  "groupCallInProgress": "Trwa połączenie grupowe",
+  "groupCallReturn": "Wróć do połączenia",
+  "groupCallWaiting": "Czekanie na dołączenie innych…",
+  "groupCallYou": "Ty",
+  "groupCallPeerFailed": "Połączenie nie powiodło się",
+  "groupCallErrorFull": "To połączenie jest pełne",
+  "groupCallErrorEnded": "Połączenie już się zakończyło",
+  "groupCallErrorRemoved": "Usunięto Cię z grupy",
+  "groupCallErrorNobodyJoined": "Nikt nie dołączył do połączenia",
+  "callBusyElsewhere": "Najpierw zakończ bieżące połączenie",
+  "groupCallParticipants": "W połączeniu: {count}"
 }

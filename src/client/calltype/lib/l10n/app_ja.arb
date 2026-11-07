@@ -696,5 +696,22 @@
   "voiceRecordFailed": "録音できませんでした。",
   "chatJumpToLatest": "最新のメッセージへ移動",
   "chatNewMessagesBadge": "{count, plural, other{新着メッセージ {count} 件}}",
-  "mediaOpenBlocked": "Jay はプログラムやスクリプトを開きません。先にファイルを保存して確認してください。"
+  "mediaOpenBlocked": "Jay はプログラムやスクリプトを開きません。先にファイルを保存して確認してください。",
+  "groupCallTitle": "グループ通話",
+  "groupCallIncomingVoice": "グループ音声通話",
+  "groupCallIncomingVideo": "グループビデオ通話",
+  "groupCallCalling": "{name}さんから着信",
+  "groupCallJoin": "参加",
+  "groupCallLeave": "退出",
+  "groupCallInProgress": "グループ通話中",
+  "groupCallReturn": "通話に戻る",
+  "groupCallWaiting": "他の参加者を待っています…",
+  "groupCallYou": "あなた",
+  "groupCallPeerFailed": "接続に失敗しました",
+  "groupCallErrorFull": "この通話は満員です",
+  "groupCallErrorEnded": "通話はすでに終了しています",
+  "groupCallErrorRemoved": "グループから削除されました",
+  "groupCallErrorNobodyJoined": "誰も通話に参加しませんでした",
+  "callBusyElsewhere": "先に現在の通話を終了してください",
+  "groupCallParticipants": "通話中: {count}"
 }

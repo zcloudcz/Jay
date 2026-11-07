@@ -696,5 +696,22 @@
   "voiceRecordFailed": "Înregistrarea nu a reușit.",
   "chatJumpToLatest": "Mergi la cele mai noi mesaje",
   "chatNewMessagesBadge": "{count, plural, one{1 mesaj nou} few{{count} mesaje noi} other{{count} de mesaje noi}}",
-  "mediaOpenBlocked": "Jay nu deschide programe sau scripturi. Salvați mai întâi fișierul și verificați-l."
+  "mediaOpenBlocked": "Jay nu deschide programe sau scripturi. Salvați mai întâi fișierul și verificați-l.",
+  "groupCallTitle": "Apel de grup",
+  "groupCallIncomingVoice": "Apel vocal de grup",
+  "groupCallIncomingVideo": "Apel video de grup",
+  "groupCallCalling": "{name} sună",
+  "groupCallJoin": "Alătură-te",
+  "groupCallLeave": "Părăsește",
+  "groupCallInProgress": "Apel de grup în desfășurare",
+  "groupCallReturn": "Înapoi la apel",
+  "groupCallWaiting": "Se așteaptă alăturarea altora…",
+  "groupCallYou": "Tu",
+  "groupCallPeerFailed": "Conexiune eșuată",
+  "groupCallErrorFull": "Acest apel este plin",
+  "groupCallErrorEnded": "Apelul s-a încheiat deja",
+  "groupCallErrorRemoved": "Ai fost eliminat din grup",
+  "groupCallErrorNobodyJoined": "Nimeni nu s-a alăturat apelului",
+  "callBusyElsewhere": "Încheie mai întâi apelul curent",
+  "groupCallParticipants": "În apel: {count}"
 }

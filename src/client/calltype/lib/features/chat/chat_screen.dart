@@ -5,8 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../../core/network/group_call_manager.dart';
 import '../../core/network/webrtc_manager.dart';
 import '../../core/network/signalr_client.dart';
+import '../calls/group_call_banner.dart';
+import '../calls/group_call_screen.dart' show groupCallErrorText;
 import '../contacts/contacts_controller.dart';
 import '../chat_list/chat_list_controller.dart';
 import 'chat_controller.dart';
@@ -165,6 +168,42 @@ class _DeviceChangeLine extends StatelessWidget {
 class ChatScreen extends StatelessWidget {
   const ChatScreen({super.key, required this.contactId});
   final String contactId;
+
+  /// Starts (or joins the running) call of this group and opens its screen.
+  Future<void> _groupCall(BuildContext context, bool video) async {
+    final manager = context.read<GroupCallManager>();
+    final ok = await manager.start(contactId, video: video);
+    if (!context.mounted) return;
+    if (ok) {
+      await context.push('/group-call/$contactId');
+      return;
+    }
+    final error = manager.error;
+    if (error != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(groupCallErrorText(context.l10n, error))),
+      );
+    }
+  }
+
+  Future<void> _joinGroupCall(BuildContext context, GroupCallInfo info) async {
+    final manager = context.read<GroupCallManager>();
+    final ok =
+        manager.groupId == info.groupId && manager.inCall ||
+        await manager.join(info.groupId, info.callId);
+    if (!context.mounted) return;
+    if (ok) {
+      await context.push('/group-call/$contactId');
+      return;
+    }
+    final error = manager.error;
+    if (error != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(groupCallErrorText(context.l10n, error))),
+      );
+    }
+  }
+
   Future<void> _call(
     BuildContext context,
     bool video, {
@@ -172,6 +211,13 @@ class ChatScreen extends StatelessWidget {
     String? businessGroupId,
   }) async {
     final manager = context.read<WebRTCManager>();
+    // One call at a time (group calls G14).
+    if (context.read<GroupCallManager?>()?.inCall ?? false) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(context.l10n.callBusyElsewhere)),
+      );
+      return;
+    }
     try {
       await manager.startCall(
         targetDeviceId ?? contactId,
@@ -951,6 +997,29 @@ class ChatScreen extends StatelessWidget {
     ];
     final organizationName = conversation?.organizationName;
     final l10n = context.l10n;
+    // Group calls (spec 2026-11-08): regular groups only (business groups
+    // keep their per-member calls), primary only (G7), and only when at
+    // least one other member is a person (bots never take part, G6).
+    final groupCalls = context.watch<GroupCallManager?>();
+    final groupCallsHere =
+        groupCalls != null &&
+        groupCallsAllowed(
+          group: group,
+          business: organizationName != null,
+          companion: controller.isCompanion,
+        );
+    final otherHuman = controller.groupMembers.any(
+      (m) =>
+          m.deviceId != controller.myIdentityId &&
+          !isBotSender(
+            m.deviceId,
+            members: controller.groupMembers,
+            contacts: allContacts,
+          ),
+    );
+    final runningCall = groupCallsHere
+        ? groupCalls.ongoingIn(contactId)
+        : null;
     // The sender's language for media fallback texts and quotes.
     controller.localizations = l10n;
     if (controller.consumeAuditRecipientMissing()) {
@@ -1016,9 +1085,22 @@ class ChatScreen extends StatelessWidget {
               onPressed: () => _call(context, true),
             ),
           ],
+          if (groupCallsHere && otherHuman) ...[
+            IconButton(
+              icon: const Icon(Icons.call_rounded),
+              tooltip: l10n.groupCallIncomingVoice,
+              onPressed: () => _groupCall(context, false),
+            ),
+            IconButton(
+              icon: const Icon(Icons.videocam_rounded),
+              tooltip: l10n.groupCallIncomingVideo,
+              onPressed: () => _groupCall(context, true),
+            ),
+          ],
           // A business "1:1" is a GROUP (the two members plus the visible
           // auditor) — offer call buttons only when there is exactly one
-          // other non-auditor member; a larger group has no group calls.
+          // other non-auditor member; a larger business group has no group
+          // calls (group calls G5: regular groups only).
           if (group && organizationName != null && !controller.isCompanion)
             FutureBuilder<String?>(
               future: controller.businessCallTarget(),
@@ -1080,6 +1162,14 @@ class ChatScreen extends StatelessWidget {
               child: Text(l10n.chatOffline),
             ),
           if (isBot) _BotNotice(contactId: contactId),
+          if (runningCall != null)
+            GroupCallBanner(
+              info: runningCall,
+              joined:
+                  groupCalls!.inCall &&
+                  groupCalls.groupId == runningCall.groupId,
+              onJoin: () => _joinGroupCall(context, runningCall),
+            ),
           // Business mode (Jay, KB1): permanent, non-dismissable — see
           // BusinessBanner's doc for why there is no close action.
           if (organizationName != null) ...[

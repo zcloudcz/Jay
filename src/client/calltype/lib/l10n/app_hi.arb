@@ -696,5 +696,22 @@
   "voiceRecordFailed": "रिकॉर्ड नहीं हो सका।",
   "chatJumpToLatest": "नवीनतम संदेशों पर जाएं",
   "chatNewMessagesBadge": "{count, plural, one{1 नया संदेश} other{{count} नए संदेश}}",
-  "mediaOpenBlocked": "Jay प्रोग्राम या स्क्रिप्ट नहीं खोलता। पहले फ़ाइल सेव करें और जाँचें।"
+  "mediaOpenBlocked": "Jay प्रोग्राम या स्क्रिप्ट नहीं खोलता। पहले फ़ाइल सेव करें और जाँचें।",
+  "groupCallTitle": "समूह कॉल",
+  "groupCallIncomingVoice": "समूह वॉइस कॉल",
+  "groupCallIncomingVideo": "समूह वीडियो कॉल",
+  "groupCallCalling": "{name} कॉल कर रहे हैं",
+  "groupCallJoin": "शामिल हों",
+  "groupCallLeave": "छोड़ें",
+  "groupCallInProgress": "समूह कॉल जारी है",
+  "groupCallReturn": "कॉल पर वापस जाएँ",
+  "groupCallWaiting": "दूसरों के शामिल होने की प्रतीक्षा…",
+  "groupCallYou": "आप",
+  "groupCallPeerFailed": "कनेक्शन विफल",
+  "groupCallErrorFull": "यह कॉल भरी हुई है",
+  "groupCallErrorEnded": "कॉल पहले ही समाप्त हो चुकी है",
+  "groupCallErrorRemoved": "आपको समूह से हटा दिया गया",
+  "groupCallErrorNobodyJoined": "कोई भी कॉल में शामिल नहीं हुआ",
+  "callBusyElsewhere": "पहले मौजूदा कॉल समाप्त करें",
+  "groupCallParticipants": "कॉल में: {count}"
 }

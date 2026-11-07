@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../core/auth/app_lock.dart';
+import '../core/network/group_call_manager.dart';
 import '../core/network/webrtc_manager.dart';
 import '../l10n/l10n.dart';
 import 'router.dart';
@@ -12,13 +13,22 @@ enum _LockError { storageUnavailable, rejected, unavailable }
 
 /// Keeps call invitations and the local privacy lock active across routes.
 class SessionOverlay extends StatefulWidget {
-  const SessionOverlay({super.key, required this.child, this.openCall});
+  const SessionOverlay({
+    super.key,
+    required this.child,
+    this.openCall,
+    this.openGroupCall,
+  });
   final Widget child;
 
   /// Opens the call screen for a remote device id. Defaults to pushing
   /// `/call/<id>` on the app router; a test seam, because the global router
   /// cannot be built in a widget test.
   final void Function(String remoteDeviceId)? openCall;
+
+  /// Opens the group call screen for a ringing group (`/group-call/<id>`);
+  /// same test seam as [openCall].
+  final void Function(String groupId)? openGroupCall;
   @override
   State<SessionOverlay> createState() => _SessionOverlayState();
 }
@@ -35,11 +45,20 @@ class _SessionOverlayState extends State<SessionOverlay>
   bool _appBuilt = false;
   _LockError? _error;
   late WebRTCManager _calls;
+
+  /// Optional so widget tests that only care about 1:1 calls or the lock
+  /// need not provide it.
+  GroupCallManager? _groupCalls;
+
+  /// The ring already shown, so a rebuild does not push the screen twice.
+  String? _groupRingShown;
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _calls = context.read<WebRTCManager>()..addListener(_callChanged);
+    _groupCalls = context.read<GroupCallManager?>()
+      ?..addListener(_groupCallChanged);
     _checkLock();
   }
 
@@ -52,7 +71,10 @@ class _SessionOverlayState extends State<SessionOverlay>
           _locked = enabled;
         });
       }
-      if (!enabled) _callChanged();
+      if (!enabled) {
+        _callChanged();
+        _groupCallChanged();
+      }
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -105,6 +127,30 @@ class _SessionOverlayState extends State<SessionOverlay>
     });
   }
 
+  /// A group call ring opens its screen (incoming view with Join/Decline),
+  /// under the same rules as a 1:1 ring: never over the lock screen.
+  void _groupCallChanged() {
+    final ring = _groupCalls?.incoming;
+    if (ring == null) {
+      _groupRingShown = null;
+      return;
+    }
+    if (!mounted || _locked || _checking || ring.callId == _groupRingShown) {
+      return;
+    }
+    _groupRingShown = ring.callId;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _locked) return;
+      if (widget.openGroupCall == null &&
+          router.routerDelegate.currentConfiguration.uri.path ==
+              '/group-call/${ring.groupId}') {
+        return;
+      }
+      (widget.openGroupCall ??
+          (id) => unawaited(router.push('/group-call/$id')))(ring.groupId);
+    });
+  }
+
   Future<void> _unlock({bool biometric = false}) async {
     try {
       final lock = context.read<AppLock>();
@@ -122,6 +168,7 @@ class _SessionOverlayState extends State<SessionOverlay>
           _pin.clear();
         });
         _callChanged();
+        _groupCallChanged();
       } else {
         setState(() => _error = _LockError.rejected);
       }
@@ -221,6 +268,7 @@ class _SessionOverlayState extends State<SessionOverlay>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _calls.removeListener(_callChanged);
+    _groupCalls?.removeListener(_groupCallChanged);
     _pin.dispose();
     super.dispose();
   }

@@ -696,5 +696,22 @@
   "voiceRecordFailed": "Nahrávání se nezdařilo.",
   "chatJumpToLatest": "Přejít na nejnovější zprávy",
   "chatNewMessagesBadge": "{count, plural, one{1 nová zpráva} few{{count} nové zprávy} many{{count} nové zprávy} other{{count} nových zpráv}}",
-  "mediaOpenBlocked": "Jay neotevírá programy ani skripty. Soubor nejdřív uložte a zkontrolujte."
+  "mediaOpenBlocked": "Jay neotevírá programy ani skripty. Soubor nejdřív uložte a zkontrolujte.",
+  "groupCallTitle": "Skupinový hovor",
+  "groupCallIncomingVoice": "Skupinový hlasový hovor",
+  "groupCallIncomingVideo": "Skupinový videohovor",
+  "groupCallCalling": "Volá {name}",
+  "groupCallJoin": "Připojit se",
+  "groupCallLeave": "Odejít",
+  "groupCallInProgress": "Probíhá skupinový hovor",
+  "groupCallReturn": "Zpět do hovoru",
+  "groupCallWaiting": "Čeká se, až se připojí ostatní…",
+  "groupCallYou": "Vy",
+  "groupCallPeerFailed": "Spojení selhalo",
+  "groupCallErrorFull": "Hovor je plný",
+  "groupCallErrorEnded": "Hovor už skončil",
+  "groupCallErrorRemoved": "Byli jste odebráni ze skupiny",
+  "groupCallErrorNobodyJoined": "Nikdo se k hovoru nepřipojil",
+  "callBusyElsewhere": "Nejdřív ukončete probíhající hovor",
+  "groupCallParticipants": "V hovoru: {count}"
 }

@@ -696,5 +696,22 @@
   "voiceRecordFailed": "Не удалось записать.",
   "chatJumpToLatest": "К последним сообщениям",
   "chatNewMessagesBadge": "{count, plural, one{{count} новое сообщение} few{{count} новых сообщения} many{{count} новых сообщений} other{{count} нового сообщения}}",
-  "mediaOpenBlocked": "Jay не открывает программы и скрипты. Сначала сохраните файл и проверьте его."
+  "mediaOpenBlocked": "Jay не открывает программы и скрипты. Сначала сохраните файл и проверьте его.",
+  "groupCallTitle": "Групповой звонок",
+  "groupCallIncomingVoice": "Групповой голосовой звонок",
+  "groupCallIncomingVideo": "Групповой видеозвонок",
+  "groupCallCalling": "{name} звонит",
+  "groupCallJoin": "Присоединиться",
+  "groupCallLeave": "Выйти",
+  "groupCallInProgress": "Идёт групповой звонок",
+  "groupCallReturn": "Вернуться к звонку",
+  "groupCallWaiting": "Ожидание других участников…",
+  "groupCallYou": "Вы",
+  "groupCallPeerFailed": "Ошибка соединения",
+  "groupCallErrorFull": "Звонок заполнен",
+  "groupCallErrorEnded": "Звонок уже завершён",
+  "groupCallErrorRemoved": "Вас удалили из группы",
+  "groupCallErrorNobodyJoined": "Никто не присоединился к звонку",
+  "callBusyElsewhere": "Сначала завершите текущий звонок",
+  "groupCallParticipants": "В звонке: {count}"
 }

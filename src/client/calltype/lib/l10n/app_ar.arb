@@ -696,5 +696,22 @@
   "voiceRecordFailed": "تعذّر التسجيل.",
   "chatJumpToLatest": "الانتقال إلى أحدث الرسائل",
   "chatNewMessagesBadge": "{count, plural, zero{لا توجد رسائل جديدة} one{رسالة جديدة واحدة} two{رسالتان جديدتان} few{{count} رسائل جديدة} many{{count} رسالة جديدة} other{{count} رسالة جديدة}}",
-  "mediaOpenBlocked": "لا يفتح Jay البرامج أو النصوص البرمجية. احفظ الملف وتحقق منه أولاً."
+  "mediaOpenBlocked": "لا يفتح Jay البرامج أو النصوص البرمجية. احفظ الملف وتحقق منه أولاً.",
+  "groupCallTitle": "مكالمة جماعية",
+  "groupCallIncomingVoice": "مكالمة صوتية جماعية",
+  "groupCallIncomingVideo": "مكالمة فيديو جماعية",
+  "groupCallCalling": "{name} يتصل",
+  "groupCallJoin": "انضمام",
+  "groupCallLeave": "مغادرة",
+  "groupCallInProgress": "مكالمة جماعية جارية",
+  "groupCallReturn": "العودة إلى المكالمة",
+  "groupCallWaiting": "في انتظار انضمام الآخرين…",
+  "groupCallYou": "أنت",
+  "groupCallPeerFailed": "فشل الاتصال",
+  "groupCallErrorFull": "هذه المكالمة ممتلئة",
+  "groupCallErrorEnded": "انتهت المكالمة بالفعل",
+  "groupCallErrorRemoved": "تمت إزالتك من المجموعة",
+  "groupCallErrorNobodyJoined": "لم ينضم أحد إلى المكالمة",
+  "callBusyElsewhere": "أنهِ المكالمة الحالية أولاً",
+  "groupCallParticipants": "في المكالمة: {count}"
 }

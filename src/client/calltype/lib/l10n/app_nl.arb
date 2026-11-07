@@ -696,5 +696,22 @@
   "voiceRecordFailed": "Opnemen mislukt.",
   "chatJumpToLatest": "Naar de nieuwste berichten",
   "chatNewMessagesBadge": "{count, plural, one{1 nieuw bericht} other{{count} nieuwe berichten}}",
-  "mediaOpenBlocked": "Jay opent geen programma's of scripts. Sla het bestand eerst op en controleer het."
+  "mediaOpenBlocked": "Jay opent geen programma's of scripts. Sla het bestand eerst op en controleer het.",
+  "groupCallTitle": "Groepsgesprek",
+  "groupCallIncomingVoice": "Groepsspraakgesprek",
+  "groupCallIncomingVideo": "Groepsvideogesprek",
+  "groupCallCalling": "{name} belt",
+  "groupCallJoin": "Deelnemen",
+  "groupCallLeave": "Verlaten",
+  "groupCallInProgress": "Groepsgesprek bezig",
+  "groupCallReturn": "Terug naar gesprek",
+  "groupCallWaiting": "Wachten tot anderen deelnemen…",
+  "groupCallYou": "Jij",
+  "groupCallPeerFailed": "Verbinding mislukt",
+  "groupCallErrorFull": "Dit gesprek is vol",
+  "groupCallErrorEnded": "Het gesprek is al beëindigd",
+  "groupCallErrorRemoved": "Je bent uit de groep verwijderd",
+  "groupCallErrorNobodyJoined": "Niemand heeft deelgenomen aan het gesprek",
+  "callBusyElsewhere": "Beëindig eerst het huidige gesprek",
+  "groupCallParticipants": "In het gesprek: {count}"
 }

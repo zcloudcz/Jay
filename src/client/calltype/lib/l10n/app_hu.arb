@@ -696,5 +696,22 @@
   "voiceRecordFailed": "A felvétel nem sikerült.",
   "chatJumpToLatest": "Ugrás a legújabb üzenetekhez",
   "chatNewMessagesBadge": "{count, plural, one{1 új üzenet} other{{count} új üzenet}}",
-  "mediaOpenBlocked": "A Jay nem nyit meg programokat és szkripteket. Előbb mentse el és ellenőrizze a fájlt."
+  "mediaOpenBlocked": "A Jay nem nyit meg programokat és szkripteket. Előbb mentse el és ellenőrizze a fájlt.",
+  "groupCallTitle": "Csoportos hívás",
+  "groupCallIncomingVoice": "Csoportos hanghívás",
+  "groupCallIncomingVideo": "Csoportos videohívás",
+  "groupCallCalling": "{name} hív",
+  "groupCallJoin": "Csatlakozás",
+  "groupCallLeave": "Kilépés",
+  "groupCallInProgress": "Csoportos hívás folyamatban",
+  "groupCallReturn": "Vissza a híváshoz",
+  "groupCallWaiting": "Várakozás a többiek csatlakozására…",
+  "groupCallYou": "Te",
+  "groupCallPeerFailed": "A kapcsolat sikertelen",
+  "groupCallErrorFull": "Ez a hívás megtelt",
+  "groupCallErrorEnded": "A hívás már véget ért",
+  "groupCallErrorRemoved": "Eltávolítottak a csoportból",
+  "groupCallErrorNobodyJoined": "Senki sem csatlakozott a híváshoz",
+  "callBusyElsewhere": "Előbb fejezd be a folyamatban lévő hívást",
+  "groupCallParticipants": "A hívásban: {count}"
 }
