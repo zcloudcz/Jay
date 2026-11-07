@@ -89,6 +89,18 @@ class SignalRClient {
   final _onGroupChanged = StreamController<Map<String, dynamic>>.broadcast();
   final _onLinkOffer = StreamController<Map<String, dynamic>>.broadcast();
   final _onLinkConsent = StreamController<Map<String, dynamic>>.broadcast();
+  final _onGroupCall = StreamController<Map<String, dynamic>>.broadcast();
+  final _onGroupCallSignal =
+      StreamController<Map<String, dynamic>>.broadcast();
+
+  /// Group calls (spec 2026-11-08): `ring`, `joined`, `state` and `ended`
+  /// events, discriminated by `type`; unknown types must be ignored.
+  Stream<Map<String, dynamic>> get onGroupCall => _onGroupCall.stream;
+
+  /// Group calls: offer/answer/ICE relayed from another participant.
+  /// Payload: {groupId, callId, senderId, signalType, payload}
+  Stream<Map<String, dynamic>> get onGroupCallSignal =>
+      _onGroupCallSignal.stream;
 
   /// Multi-device: an identity this device belongs to changed its device
   /// list. Payload: `primaryDeviceId`, `version`. A hint to refetch and
@@ -209,6 +221,14 @@ class SignalRClient {
     _hubConnection!.on(
       'LinkConsent',
       (arguments) => _forward(arguments, _onLinkConsent),
+    );
+    _hubConnection!.on(
+      'GroupCall',
+      (arguments) => _forward(arguments, _onGroupCall),
+    );
+    _hubConnection!.on(
+      'GroupCallSignal',
+      (arguments) => _forward(arguments, _onGroupCallSignal),
     );
 
     // Notify UI when connection state changes (e.g. for offline banner).
@@ -436,6 +456,41 @@ class SignalRClient {
     }
   }
 
+  // -- Group calls (spec 2026-11-08) ----------------------------------------
+  // Separate hub methods from CallSignal on purpose: the 1:1 wire shape (and
+  // every deployed client) stays exactly as it was. Results arrive as
+  // [onGroupCall] events, because [HubTransport.invoke] returns nothing.
+
+  /// Starts a call in [groupId], or joins the running one.
+  Future<void> startGroupCall(String groupId, {required bool video}) =>
+      _requireConnection().invoke('StartGroupCall', <Object>[groupId, video]);
+
+  /// Joins (or, after a reconnect, rejoins) a running call.
+  Future<void> joinGroupCall(String groupId, String callId) =>
+      _requireConnection().invoke('JoinGroupCall', <Object>[groupId, callId]);
+
+  Future<void> leaveGroupCall(String groupId, String callId) =>
+      _requireConnection().invoke('LeaveGroupCall', <Object>[groupId, callId]);
+
+  /// Offer/answer/ICE to one other participant of the same call.
+  Future<void> sendGroupCallSignal(
+    String groupId,
+    String callId,
+    String targetDeviceId,
+    String signalType,
+    String payload,
+  ) => _requireConnection().invoke('GroupCallSignal', <Object>[
+    groupId,
+    callId,
+    targetDeviceId,
+    signalType,
+    payload,
+  ]);
+
+  /// Asks for a `state` event per call running in one of this device's groups.
+  Future<void> requestGroupCalls() =>
+      _requireConnection().invoke('RequestGroupCalls');
+
   // -- Server-to-client handlers --------------------------------------------
 
   /// Handles incoming messages from the server.
@@ -511,6 +566,8 @@ class SignalRClient {
     _onGroupChanged.close();
     _onLinkOffer.close();
     _onLinkConsent.close();
+    _onGroupCall.close();
+    _onGroupCallSignal.close();
   }
 
   void dispose() => close();

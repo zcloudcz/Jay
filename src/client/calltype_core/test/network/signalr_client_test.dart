@@ -59,6 +59,8 @@ void main() {
       'GroupChanged',
       'LinkOffer',
       'LinkConsent',
+      'GroupCall',
+      'GroupCallSignal',
     });
 
     await client.sendMessage('bob', 'cipher', messageId: 'm1');
@@ -200,6 +202,32 @@ void _multiDeviceTests() {
     expect((await changed)['version'], 2);
     expect((await offer)['primaryDeviceId'], 'p');
     expect((await consent)['consentSig'], 's');
+  });
+
+  test('group calls use their own hub methods and events', () async {
+    final (client, transport) = await _connected();
+    await client.startGroupCall('g', video: true);
+    await client.joinGroupCall('g', 'c');
+    await client.sendGroupCallSignal('g', 'c', 't', 'offer', 'sdp');
+    await client.leaveGroupCall('g', 'c');
+    await client.requestGroupCalls();
+    expect(transport.invocations, [
+      ['StartGroupCall', 'g', true],
+      ['JoinGroupCall', 'g', 'c'],
+      ['GroupCallSignal', 'g', 'c', 't', 'offer', 'sdp'],
+      ['LeaveGroupCall', 'g', 'c'],
+      ['RequestGroupCalls'],
+    ]);
+    final event = client.onGroupCall.first;
+    final signal = client.onGroupCallSignal.first;
+    transport.handlers['GroupCall']!([
+      {'type': 'ring', 'groupId': 'g'},
+    ]);
+    transport.handlers['GroupCallSignal']!([
+      {'senderId': 's', 'signalType': 'answer'},
+    ]);
+    expect((await event)['type'], 'ring');
+    expect((await signal)['signalType'], 'answer');
   });
 }
 
