@@ -10,7 +10,7 @@ The Jay (CallType) end-to-end protocol as a small, pure Dart package:
   (`ProtocolStore` = sessions + identity pins + one-time pre-key markers,
   `SecretStore` for key material) plus `MemoryProtocolStore`.
 - `lib/messaging/`: payload codecs carried inside encrypted messages
-  (agent payload, reactions, pins, polls, contact sync, history transfer).
+  (agent payload, reactions, pins, polls, bot forms, contact sync, history transfer).
 - `lib/testing/`: test support only (the deterministic vector scenario),
   so `calltype_core` can replay the same vectors over its drift store.
 
