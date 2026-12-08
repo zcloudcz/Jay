@@ -11,8 +11,14 @@ import 'public_dm.dart';
 /// [ChatSink] over one incoming Jay message: replies go back into the
 /// conversation it came from (the runtime quotes it in groups).
 class _MessageSink implements ChatSink {
-  _MessageSink(this._message);
+  _MessageSink(this._message, this._language);
   final BotMessage _message;
+  final String _language;
+
+  @override
+  Future<void> sendForm(FormRequest form) async {
+    await _message.sendForm(form, language: _language);
+  }
 
   @override
   Future<ProgressHandle> progress(String text) async =>
@@ -26,6 +32,32 @@ class _MessageSink implements ChatSink {
   @override
   Future<void> replyFile(String path) async {
     await _message.replyFile(path);
+  }
+}
+
+/// [ChatSink] over an accepted form answer: the model's reply to it goes
+/// into the conversation the form was posted in.
+class _FormSink implements ChatSink {
+  _FormSink(this._response, this._language);
+  final BotFormResponse _response;
+  final String _language;
+
+  @override
+  Future<ProgressHandle> progress(String text) async =>
+      _SentProgress(await _response.reply(text));
+
+  @override
+  Future<void> reply(String text) async {
+    await _response.reply(text);
+  }
+
+  @override
+  Future<void> replyFile(String path) =>
+      Future.error(UnsupportedError('no files in an answer to a form'));
+
+  @override
+  Future<void> sendForm(FormRequest form) async {
+    await _response.sendForm(form, language: _language);
   }
 }
 
@@ -104,6 +136,8 @@ Future<void> runJayGlue(
   int imageMaxBytes = defaultImageMaxBytes,
   DateTime Function()? now,
   bool ackReactions = true,
+  bool forms = true,
+  String formLanguage = 'en',
   PublicDmLimiter? publicDm,
   required void Function(String) log,
 }) async {
@@ -238,6 +272,7 @@ Future<void> runJayGlue(
         // peer bots never run them.
         final actionsAllowed =
             groupId == null && access.ownerHandle(message.senderId) != null;
+        final actionsAllowedForForms = actionsAllowed;
         // Accepted: 👀 before the turn (spec 2026-11-11-bot-ack-reactions).
         // Ignored messages and the bot-limit notice above get nothing.
         await message.accept();
@@ -250,11 +285,17 @@ Future<void> runJayGlue(
             await bridge.handle(
               conversationId: message.conversationId,
               text: message.text,
-              sink: _MessageSink(message),
+              sink: _MessageSink(message, formLanguage),
               senderLabel: label,
               actionsAllowed: actionsAllowed,
               imageGenerationAllowed: !stranger,
               groupTopic: message.groupTopic,
+              // Spec 2026-12-08-bot-forms: questionnaires wherever the bot
+              // answers (not to strangers of a public bot); a form that
+              // asks for secrets only in an owner's own 1:1 chat, like the
+              // actions that use them.
+              formsAllowed: forms && !stranger,
+              sensitiveFormsAllowed: forms && actionsAllowedForForms,
             ),
           );
           return;
@@ -274,16 +315,55 @@ Future<void> runJayGlue(
                 // The caption, never the media fallback body ("Image (12
                 // KB). Update Jay..."), which is for old clients.
                 text: attachment.caption ?? '',
-                sink: _MessageSink(message),
+                sink: _MessageSink(message, formLanguage),
                 senderLabel: label,
                 images: [image],
                 actionsAllowed: actionsAllowed,
                 imageGenerationAllowed: !stranger,
                 groupTopic: message.groupTopic,
+                formsAllowed: forms && !stranger,
+                sensitiveFormsAllowed: forms && actionsAllowedForForms,
               ),
             );
         }
     }
+  }
+
+  /// An accepted answer to a form this bot sent (spec 2026-12-08-bot-forms):
+  /// the same access rules as a message, then one model turn. Secret values
+  /// never reach the model (see [LlmBridge.handleFormResponse]).
+  Future<void> handleForm(BotFormResponse response) async {
+    // Nobody is answered because of a form: the form itself came from a
+    // turn the bot accepted, but the rules may have changed since.
+    GroupInfo? group;
+    final groupId = response.groupId;
+    if (groupId != null) {
+      try {
+        group = await bot.group(groupId);
+      } catch (e) {
+        log('Group $groupId unreadable, form answer dropped: $e');
+        return;
+      }
+    }
+    final decision = access.decide(response.senderId, group);
+    if (decision is! Answer) {
+      log('Form answer ${response.formId} from ${response.senderId} ignored.');
+      return;
+    }
+    final owner =
+        groupId == null && access.ownerHandle(response.senderId) != null;
+    await bridge.handleFormResponse(
+      conversationId: response.conversationId,
+      response: response,
+      sink: _FormSink(response, formLanguage),
+      senderLabel: decision.label,
+      actionsAllowed: owner,
+      formsAllowed: forms,
+      sensitiveFormsAllowed: forms && owner,
+      groupTopic: groupId == null
+          ? null
+          : (await bot.groupTopic(groupId))?.topic,
+    );
   }
 
   // Reactions: no handler is set, so the runtime acknowledges and ignores
@@ -291,6 +371,7 @@ Future<void> runJayGlue(
   // acknowledgements: they never start a turn, so two bots cannot loop.
   // Before onMessage, which connects (queued messages arrive at once).
   bot.onContext(context);
+  if (forms) bot.onFormResponse(handleForm);
   await bot.onMessage(
     handle,
     // The group rule of A4/A5: a group with an owner in it is one this bot

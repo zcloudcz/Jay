@@ -2,6 +2,9 @@ import 'dart:async';
 
 import 'package:calltype_core/messaging/form.dart';
 
+// A cycle with the runtime library is fine in Dart; BotSentMessage lives there.
+import '../calltype_bot.dart' show BotSentMessage;
+
 /// A form this bot sent (spec 2026-12-08-bot-forms section 5).
 class BotSentForm {
   BotSentForm.internal({
@@ -42,8 +45,10 @@ class BotFormResponse {
     required this.form,
     this.answeredAt,
     this.isUpdate = false,
-    Future<void> Function(String text)? reply,
-  }) : _reply = reply;
+    Future<BotSentMessage> Function(String text)? reply,
+    Future<BotSentForm> Function(FormRequest form, String language)? sendForm,
+  }) : _reply = reply,
+       _sendForm = sendForm;
 
   final String formId;
   final String messageId;
@@ -66,14 +71,30 @@ class BotFormResponse {
 
   /// A questionnaire answer that replaces an earlier one of this responder.
   final bool isUpdate;
-  final Future<void> Function(String text)? _reply;
+  final Future<BotSentMessage> Function(String text)? _reply;
+  final Future<BotSentForm> Function(FormRequest form, String language)?
+  _sendForm;
+
+  /// Asks the same conversation for another form (see
+  /// `CallTypeBot.sendForm`). Throws [StateError] on a local `expired`
+  /// object.
+  Future<BotSentForm> sendForm(FormRequest form, {String language = 'en'}) {
+    final send = _sendForm;
+    if (send == null) throw StateError('No conversation to send a form to.');
+    return send(form, language);
+  }
 
   /// The label of field [id] as the person saw it.
   String labelOf(String id) => form.field(id)?.label ?? id;
 
-  /// Replies in the conversation the form was posted in (null when this
-  /// object is a local `expired` without a conversation to answer in).
-  Future<void> reply(String text) async => _reply?.call(text);
+  /// Replies in the conversation the form was posted in (1:1 with the
+  /// responder, or the group); the sent message can be edited like any
+  /// other. Throws [StateError] on a local `expired` object.
+  Future<BotSentMessage> reply(String text) {
+    final send = _reply;
+    if (send == null) throw StateError('No conversation to reply in.');
+    return send(text);
+  }
 
   /// Never prints values: a response ends up in logs by accident.
   @override

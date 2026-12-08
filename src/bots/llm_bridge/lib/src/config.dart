@@ -131,6 +131,8 @@ class LlmConfig {
     this.actionTimeout = const Duration(seconds: 60),
     this.greeting = true,
     this.ackReactions = true,
+    this.forms = true,
+    this.formLanguage = 'en',
     this.groupReplies = GroupReplies.members,
     this.inbound,
     this.peerTurnsCap = 50,
@@ -216,6 +218,14 @@ class LlmConfig {
   /// `ACK_REACTIONS`: 👀 on accepted messages, then the turn's final emoji
   /// (spec 2026-11-11-bot-ack-reactions).
   final bool ackReactions;
+
+  /// `LLM_FORMS`: the model may ask for forms (`[form: {...}]`, spec
+  /// 2026-12-08-bot-forms); on by default.
+  final bool forms;
+
+  /// `LLM_FORM_LANGUAGE`: language (`en` or `cs`) of the readable fallback
+  /// text an old app shows instead of a form.
+  final String formLanguage;
 
   /// `GROUP_REPLIES`: who besides the owners is answered in groups.
   final GroupReplies groupReplies;
@@ -443,6 +453,16 @@ class LlmConfig {
       );
     }
 
+    final formsRaw = (opt('LLM_FORMS') ?? 'on').toLowerCase();
+    if (!const {'on', 'off', 'true', 'false', '1', '0'}.contains(formsRaw)) {
+      throw ConfigException('LLM_FORMS must be on or off, got "$formsRaw".');
+    }
+    final formLanguage = (opt('LLM_FORM_LANGUAGE') ?? 'en').toLowerCase();
+    if (!const {'en', 'cs'}.contains(formLanguage)) {
+      throw ConfigException(
+        'LLM_FORM_LANGUAGE must be en or cs, got "$formLanguage".',
+      );
+    }
     final ackRaw = (opt('ACK_REACTIONS') ?? 'on').toLowerCase();
     if (!const {'on', 'off', 'true', 'false', '1', '0'}.contains(ackRaw)) {
       throw ConfigException('ACK_REACTIONS must be on or off, got "$ackRaw".');
@@ -547,6 +567,8 @@ class LlmConfig {
       actionTimeout: Duration(seconds: positive('LLM_ACTION_SECONDS', 60)),
       greeting: const {'on', 'true', '1'}.contains(greetingRaw),
       ackReactions: const {'on', 'true', '1'}.contains(ackRaw),
+      forms: const {'on', 'true', '1'}.contains(formsRaw),
+      formLanguage: formLanguage,
       groupReplies: groupReplies,
       inbound: inbound,
       peerTurnsCap: positive('PEER_MAX_TURNS_CAP', 50, min: 0),

@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:calltype_bot/calltype_bot.dart' show FormRequest;
 import 'package:llm_bridge/llm_bridge.dart';
 import 'package:test/test.dart';
 
@@ -558,4 +559,6 @@ class RecordingSink implements ChatSink {
   Future<void> reply(String text) async => replies.add(text);
   @override
   Future<void> replyFile(String path) async => throw UnimplementedError();
+  @override
+  Future<void> sendForm(FormRequest form) async => throw UnimplementedError();
 }

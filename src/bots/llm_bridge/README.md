@@ -140,6 +140,8 @@ want a bot for more people or for heavy use, use an API key (`anthropic` or
 | `LLM_HISTORY_SUMMARY` | no | `on` | `on`: fold the overflowing history into a summary (max 4000 characters) written by the same provider, one extra model call each time; `off` (`0`, `false`): forget the oldest messages, as before |
 | `LLM_MAX_TOKENS` | no | `8192` | output cap per answer (thinking counts on current Claude models) |
 | `LLM_TIMEOUT_SECONDS` | no | `300` | longest wait for one answer (the whole fallback chain); with actions each model call of a round gets its own |
+| `LLM_FORMS` | no | `on` | the model may ask for forms, see "Forms and secrets" |
+| `LLM_FORM_LANGUAGE` | no | `en` | `en` or `cs`: language of the text an old app shows instead of a form |
 | `LLM_ACTIONS` | no | unset (no actions) | named commands the model may ask the bridge to run, `name=command line` pairs separated by `;`, e.g. `status=systemctl --user status hermes-gateway --no-pager; restart=systemctl --user restart hermes-gateway`. See "Rescue bot" |
 | `LLM_ACTION_STEPS` | no | `3` | action rounds per user message; after the last one the answer is posted as it is |
 | `LLM_ACTION_SECONDS` | no | `60` | time limit of one action run; the process is killed after it |
@@ -271,6 +273,54 @@ Security notes:
 - Higher Codex permissions (`danger-full-access`, no approvals) do not help
   here: they remove Codex's sandbox but give no allowlist. With actions Codex
   needs no permissions at all (spec A9).
+
+## Forms and secrets (spec `2026-12-08-bot-forms`)
+
+The model can ask a person to fill in a form in the app: ordinary questions
+("choose an option", a rating, a short answer) or private data (API key,
+password, one-time code). It writes a line of its own:
+
+```
+[form: {"id":"openai","title":"OpenAI key","fields":[{"id":"key","label":"API key","type":"secret","required":true}]}]
+```
+
+The JSON is the form without `v`, `sensitive` and `expiresAt`; optional
+`ttlMinutes` (1 to 10080, default 10). Field types: `text`, `multiline`,
+`number`, `choice`, `multichoice` (both with `options`), `yesno`, `date`,
+`secret`, `otp`. The bridge validates it (`[form: ...]` that is invalid is
+removed and the user sees "Form not sent: ...") and sends it as a bot form;
+old apps show a readable text instead (`LLM_FORM_LANGUAGE`, `en` or `cs`).
+`LLM_FORMS=off` turns the feature off.
+
+- Questionnaires work in 1:1 and in groups, wherever the bot answers (not for
+  strangers of a public bot). Every accepted answer is one model turn
+  (`Form "..." answered:` plus `label: value` lines).
+- A form with a `secret` or `otp` field is **sensitive**: only in an owner's
+  own 1:1 chat. The answer goes only to this bot, never to the person's other
+  devices, and the app keeps no value.
+- **The model never sees a secret.** The value is saved in
+  `<BOT_STORE_PATH>.secrets` (AES-256-GCM, key derived from `BOT_STORE_KEY`,
+  mode 0600 where the OS has modes; on Windows protect the bot folder with
+  its ACL) under `<form id>_<field id>`, lower-cased. The model is told only
+  `API key: saved as secret:openai_key`. Values are not logged, not in the
+  history and not in any prompt.
+- **Using a secret** in a named action (`LLM_ACTIONS`): `${secret:openai_key}`
+  inside the command line is replaced by the value when the action runs, and
+  every referenced secret is also passed to the command as the environment
+  variable `JAY_SECRET_OPENAI_KEY`. An argument that is exactly
+  `${secret-env:openai_key}` is dropped and only sets that variable, which
+  keeps the value out of the process list:
+
+  | OS | example |
+  |---|---|
+  | Linux (systemd) | `LLM_ACTIONS="deploy=/opt/deploy.sh --token=${secret:ghtoken}"` |
+  | macOS (launchd) | `deploy=/usr/local/bin/deploy ${secret-env:ghtoken}` (the tool reads `JAY_SECRET_GHTOKEN`) |
+  | Windows (Scheduled Task / service) | `deploy=C:\Tools\deploy.exe --token=${secret:ghtoken}` |
+
+  An unknown name makes the action fail with `secret:<name> is not saved`
+  (never a value); the output of an action has every saved value replaced by
+  `[secret:<name>]` before the model reads it. Only owners in 1:1 chats run
+  actions, as before.
 
 ## What it does
 

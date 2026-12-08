@@ -2,7 +2,16 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:calltype_bot/calltype_bot.dart'
-    show ackDirectiveHint, hideReplyDirective, parseReplyDirective;
+    show
+        BotFormResponse,
+        BotFormState,
+        BotSecrets,
+        FormDirectives,
+        FormRequest,
+        ackDirectiveHint,
+        extractFormDirectives,
+        hideReplyDirective,
+        parseReplyDirective;
 
 import 'actions.dart';
 import 'history_store.dart';
@@ -24,6 +33,10 @@ abstract class ChatSink {
 
   /// Sends the file at [path] (a generated image) as a reply.
   Future<void> replyFile(String path);
+
+  /// Sends [form] into this conversation (spec 2026-12-08-bot-forms).
+  /// Throws when it cannot be sent; the bridge then tells the user.
+  Future<void> sendForm(FormRequest form);
 }
 
 /// A sent progress message.
@@ -127,6 +140,35 @@ abstract final class BridgeTexts {
       '(Stopped after $steps action rounds; nothing more was run.)';
 }
 
+/// Prompts and notes of bot forms (spec 2026-12-08-bot-forms section 5).
+abstract final class FormTexts {
+  /// The system prompt block that teaches the `[form: {...}]` directive.
+  /// [sensitive]: the turn may ask for secrets (an owner's own 1:1 chat);
+  /// in groups the model is told only about questionnaires.
+  static String promptBlock({required bool sensitive}) =>
+      'Forms: to collect structured answers from the person, write a line of '
+      'its own in your answer: [form: {JSON}]. The JSON object has: "id" '
+      '(letters, digits, _ . : -), "title", optional "description" and '
+      '"submit" (button label), optional "ttlMinutes" (default 10), and '
+      '"fields", a list of {"id" (letters, digits, _), "label", "type", '
+      '"required" (true/false), optional "hint", "options" (for choice and '
+      'multichoice, 2 to 20 texts), optional "min" and "max"}. Types: text, '
+      'multiline, number, choice, multichoice, yesno, date'
+      '${sensitive ? ', secret, otp' : ''}. The person fills the form in the '
+      'app and you receive the answers as the next message. '
+      '${sensitive ? 'For passwords, API keys and one-time codes ALWAYS use type secret or otp: those values never reach you, you only learn "<label> saved as secret:<name>", and the owner\'s actions use them. Never ask for a secret in plain chat. ' : 'Never ask for passwords or keys. '}'
+      'Do not repeat or guess answers that were saved as secrets.';
+
+  /// Appended to the answer when a directive could not be used.
+  static String refused(String why) => '(Form not sent: $why)';
+
+  static const sensitiveNotAllowed =
+      'a form that asks for secrets only works in a private chat with an '
+      'owner';
+  static const notAllowed = 'forms are not available here';
+  static const sendFailed = 'the form could not be delivered';
+}
+
 /// How a turn ended, for the acknowledgement reaction (spec
 /// 2026-11-11-bot-ack-reactions): [reaction] is the model's
 /// `[react:EMOJI]` choice ('' = remove, null = none), [failed] means an
@@ -200,6 +242,7 @@ class LlmBridge {
     this.actions,
     this.actionSteps = 3,
     this.summaryKeep,
+    this.secrets,
     Future<void> Function(Duration)? sleep,
     this.log = _noLog,
   }) : assert(imageGenerator == null || mediaDir != null),
@@ -250,6 +293,10 @@ class LlmBridge {
   /// is folded into one summary by [provider]. Null = off (plain
   /// truncation, `LLM_HISTORY_SUMMARY=0`).
   final int? summaryKeep;
+
+  /// Where the secrets of answered forms are kept (spec 2026-12-08-bot-forms
+  /// section 5); null = a form that asks for secrets is refused.
+  final BotSecrets? secrets;
   final Future<void> Function(Duration) _sleep;
 
   /// The system prompt of one call: the configured one, the reaction
@@ -266,6 +313,8 @@ class LlmBridge {
     String? topic,
     bool hasContext = false,
     String? summary,
+    bool formsAllowed = false,
+    bool sensitiveFormsAllowed = false,
   }) {
     final runner = actions;
     return [
@@ -275,6 +324,10 @@ class LlmBridge {
       // Only on turns that may run actions (A7): in groups the model does
       // not learn about them, so it cannot promise one there.
       if (actionsAllowed && runner != null) actionsPromptBlock(runner.all),
+      if (formsAllowed)
+        FormTexts.promptBlock(
+          sensitive: sensitiveFormsAllowed && secrets != null,
+        ),
       if (topic != null && topic.trim().isNotEmpty) TopicTexts.topic(topic),
       if (hasContext) TopicTexts.context,
       if (summary != null) TopicTexts.summary(summary),
@@ -385,6 +438,8 @@ class LlmBridge {
     bool actionsAllowed = false,
     bool imageGenerationAllowed = true,
     String? groupTopic,
+    bool formsAllowed = false,
+    bool sensitiveFormsAllowed = false,
   }) async {
     final generator = imageGenerationAllowed ? imageGenerator : null;
     var message = text.trim();
@@ -426,6 +481,8 @@ class LlmBridge {
       summary: summaryKeep == null
           ? null
           : await history.summary(conversationId),
+      formsAllowed: formsAllowed,
+      sensitiveFormsAllowed: sensitiveFormsAllowed,
     );
     // History writes of this turn: with summaries the overflow stays until
     // [_compact] folds it, after the answer went out (still in this
@@ -445,6 +502,16 @@ class LlmBridge {
           conversationId: conversationId,
         );
       }
+      // Forms: removed from the visible text here, sent after the answer.
+      final forms = formsAllowed
+          ? extractFormDirectives(raw)
+          : FormDirectives(text: raw, forms: const [], errors: const []);
+      if (forms.errors.isNotEmpty) {
+        log(
+          'LLM: form directive problem in $conversationId: ${forms.errors.join('; ')}',
+        );
+      }
+      raw = forms.text;
       final directive = parseReplyDirective(raw);
       if (directive.invalid) {
         log('LLM: invalid reaction directive in $conversationId stripped.');
@@ -457,7 +524,10 @@ class LlmBridge {
       final answer = tags.text.trim().isEmpty && prompts.isNotEmpty
           ? prompts.map(generatedPlaceholder).join('\n')
           : tags.text;
-      if (answer.trim().isEmpty && reaction != null) {
+      if (answer.trim().isEmpty &&
+          reaction != null &&
+          forms.forms.isEmpty &&
+          forms.errors.isEmpty) {
         // Only a reaction ("díky" -> 👍): no text message. The history
         // keeps the directive so the model sees how it answered.
         await run.finishWithoutText();
@@ -468,10 +538,48 @@ class LlmBridge {
         await _compact(conversationId);
         return (reaction: reaction, failed: false);
       }
-      final shown = answer.trim().isEmpty ? BridgeTexts.empty : answer;
-      await run.finish(shown);
+      final formNotes = <String>[
+        for (final e in forms.errors)
+          FormTexts.refused(e.replaceFirst('form directive ignored: ', '')),
+      ];
+      final sentForms = <FormRequest>[];
+      for (final directive in forms.forms) {
+        final form = directive.form;
+        if (form.sensitive && (!sensitiveFormsAllowed || secrets == null)) {
+          formNotes.add(FormTexts.refused(FormTexts.sensitiveNotAllowed));
+          log('LLM: sensitive form ${form.id} refused in $conversationId.');
+          continue;
+        }
+        sentForms.add(form);
+      }
+      final hasForms = sentForms.isNotEmpty || formNotes.isNotEmpty;
+      final shown = answer.trim().isEmpty && !hasForms
+          ? BridgeTexts.empty
+          : [
+              answer,
+              ...formNotes,
+            ].where((p) => p.trim().isNotEmpty).join('\n\n');
+      if (shown.trim().isNotEmpty) {
+        await run.finish(shown);
+      } else {
+        await run.finishWithoutText();
+      }
+      for (final form in List.of(sentForms)) {
+        try {
+          await sink.sendForm(form);
+          log('LLM: form ${form.id} sent in $conversationId.');
+        } catch (e) {
+          sentForms.remove(form);
+          log('LLM: form ${form.id} not sent: ${e.runtimeType}');
+          final note = FormTexts.refused(FormTexts.sendFailed);
+          formNotes.add(note);
+          try {
+            await sink.reply(note);
+          } catch (_) {}
+        }
+      }
       final notes = await _sendImages(generator, prompts, sink);
-      if (answer.trim().isNotEmpty) {
+      if (answer.trim().isNotEmpty || sentForms.isNotEmpty) {
         await history.append(conversationId, [
           userTurn,
           ChatTurn.assistant(
@@ -480,6 +588,9 @@ class LlmBridge {
               if (tags.text.trim().isNotEmpty)
                 for (final p in prompts) generatedPlaceholder(p),
               ...notes,
+              // The model later knows which forms it asked for (ids and
+              // titles only; answers arrive as their own turn).
+              for (final f in sentForms) '[form asked: ${f.id} "${f.title}"]',
               // The model later knows what it did in this turn.
               if (ran.isNotEmpty)
                 '[actions run: ${ran.map((r) => '${r.name} (${r.summary})').join(', ')}]',
@@ -505,6 +616,71 @@ class LlmBridge {
       run.stop();
     }
   }
+
+  /// An accepted answer to a form this bot sent (spec 2026-12-08-bot-forms
+  /// section 5) becomes one model turn.
+  ///
+  /// SECURITY: a `secret` or `otp` value is saved in [secrets] under
+  /// `<form id>_<field id>` and the model is told only
+  /// `<label> saved as secret:<name>`. Nothing of the value goes into the
+  /// prompt, the history or the log. Other answers are plain text of the
+  /// turn, like anything the person typed.
+  Future<TurnOutcome> handleFormResponse({
+    required String conversationId,
+    required BotFormResponse response,
+    required ChatSink sink,
+    String? senderLabel,
+    bool actionsAllowed = false,
+    bool formsAllowed = false,
+    bool sensitiveFormsAllowed = false,
+    String? groupTopic,
+  }) async {
+    final form = response.form;
+    final lines = <String>[];
+    switch (response.state) {
+      case BotFormState.declined:
+        lines.add('The user declined the form "${form.title}" (${form.id}).');
+      case BotFormState.expired:
+        lines.add('The form "${form.title}" (${form.id}) expired unanswered.');
+      case BotFormState.submitted:
+        lines.add('Form "${form.title}" (${form.id}) answered:');
+        for (final field in form.fields) {
+          final value = response.answers[field.id];
+          if (value == null) continue;
+          if (field.type.isSecret) {
+            final name = BotSecrets.nameFor(form.id, field.id);
+            try {
+              await secrets!.put(name, value as String);
+              lines.add('${field.label}: saved as secret:$name');
+              log('LLM: secret $name saved for $conversationId.');
+            } catch (e) {
+              // Type only: the message of an error might quote the value.
+              log('LLM: secret $name NOT saved (${e.runtimeType}).');
+              lines.add('${field.label}: could not be saved');
+            }
+          } else {
+            lines.add('${field.label}: ${_answerText(value)}');
+          }
+        }
+    }
+    return handle(
+      conversationId: conversationId,
+      text: lines.join('\n'),
+      sink: sink,
+      senderLabel: senderLabel,
+      actionsAllowed: actionsAllowed,
+      formsAllowed: formsAllowed,
+      sensitiveFormsAllowed: sensitiveFormsAllowed,
+      groupTopic: groupTopic,
+    );
+  }
+
+  static String _answerText(Object? value) => switch (value) {
+    bool b => b ? 'yes' : 'no',
+    List l => l.join(', '),
+    num n when n == n.truncate() => '${n.truncate()}',
+    _ => '$value',
+  };
 
   /// Generates and sends one image per prompt (spec M8). A failure costs
   /// that image only: the user gets a short note, the turn goes on.

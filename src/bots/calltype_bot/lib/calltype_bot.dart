@@ -373,6 +373,18 @@ class BotMessage {
     return sent;
   }
 
+  /// Asks the person (or the group) of this conversation to fill in [form];
+  /// see [CallTypeBot.sendForm] for the rules. Not a reply: it neither
+  /// quotes nor counts as this turn's answer.
+  Future<BotSentForm> sendForm(FormRequest form, {String language = 'en'}) =>
+      _bot._sendFormTo(
+        conversationId,
+        isGroup ? conversationId : null,
+        _groupName,
+        form,
+        language,
+      );
+
   /// A [reply] or [replyFile] of this turn went out (see [AckReactions]).
   bool get replied => _replied;
   var _replied = false;
@@ -951,11 +963,34 @@ class CallTypeBot {
     final problem = form.senderProblem(DateTime.now());
     if (problem != null) throw ArgumentError('Invalid form: $problem');
     final target = await _resolveTarget(to);
-    if (form.sensitive && target.groupId != null) {
+    return _sendFormTo(
+      target.conversationId,
+      target.groupId,
+      target.groupName,
+      form,
+      language,
+    );
+  }
+
+  Future<BotSentForm> _sendFormTo(
+    String conversationId,
+    String? groupId,
+    String? groupName,
+    FormRequest form,
+    String language,
+  ) async {
+    final problem = form.senderProblem(DateTime.now());
+    if (problem != null) throw ArgumentError('Invalid form: $problem');
+    if (form.sensitive && groupId != null) {
       throw ArgumentError(
         'A form that asks for secrets can only go to a 1:1 chat.',
       );
     }
+    final target = (
+      conversationId: conversationId,
+      groupId: groupId,
+      groupName: groupName,
+    );
     final messageId = _uuidV4();
     final entry = _FormEntry(
       form,
@@ -1813,7 +1848,14 @@ class CallTypeBot {
         text,
         groupId: entry.groupId,
         groupName: entry.groupName,
-      ).then((_) {}),
+      ),
+      sendForm: (form, language) => _sendFormTo(
+        entry.conversationId,
+        entry.groupId,
+        entry.groupName,
+        form,
+        language,
+      ),
     );
     // At-most-once: acknowledged before the handler acts on a secret.
     await _ack(ackSenderId, messageId);

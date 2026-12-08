@@ -33,9 +33,22 @@ Future<void> main() async {
   final provider = buildProvider(config, log: log);
   log('Provider: ${provider.label}.');
   // Names and commands only: commands carry no secrets by contract (A1).
+  // Secrets typed into forms (spec 2026-12-08-bot-forms): their own
+  // encrypted file next to the bot store; the model never sees a value.
+  final BotSecrets secrets;
+  try {
+    secrets = await BotSecrets.open('${config.storePath}.secrets', storeKey);
+  } on StateError catch (e) {
+    stderr.writeln('llm_bridge: ${e.message}');
+    exit(78); // EX_CONFIG
+  }
   final actions = config.actions.isEmpty
       ? null
-      : ActionRunner(config.actions, timeout: config.actionTimeout);
+      : ActionRunner(
+          config.actions,
+          timeout: config.actionTimeout,
+          secrets: secrets,
+        );
   if (actions != null) {
     log(
       'Actions (owners in 1:1 chats only, max ${config.actionSteps} rounds '
@@ -107,6 +120,7 @@ Future<void> main() async {
     actions: actions,
     actionSteps: config.actionSteps,
     summaryKeep: config.historySummary ? config.historyKeep : null,
+    secrets: secrets,
     log: log,
   );
   await runJayGlue(
@@ -118,6 +132,8 @@ Future<void> main() async {
     inbound: config.inbound,
     imageMaxBytes: config.imageMaxBytes,
     ackReactions: config.ackReactions,
+    forms: config.forms,
+    formLanguage: config.formLanguage,
     publicDm: config.publicDm
         ? PublicDmLimiter(
             rate: config.publicRate,

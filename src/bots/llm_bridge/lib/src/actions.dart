@@ -8,6 +8,8 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:calltype_bot/calltype_bot.dart' show BotSecrets;
+
 import 'config.dart' show ConfigException;
 import 'os_process.dart';
 
@@ -20,6 +22,21 @@ const maxActions = 20;
 /// Output kept per action run (the end of it: errors come last).
 const actionOutputChars = 8 * 1024;
 
+/// `${secret:name}` in a command line: replaced by the value of a secret a
+/// person typed into a form (spec 2026-12-08-bot-forms section 5). The name
+/// alphabet is [BotSecrets.namePattern]'s.
+final secretRefPattern = RegExp(r'\$\{secret:([a-z0-9_-]{1,64})\}');
+
+/// `${secret-env:name}` as a WHOLE argument: the argument is dropped and the
+/// secret is passed only as the environment variable
+/// [secretEnvName] (`JAY_SECRET_<NAME>`), which keeps the value out of the
+/// process list of the machine.
+final secretEnvRefPattern = RegExp(r'^\$\{secret-env:([a-z0-9_-]{1,64})\}$');
+
+/// The environment variable a secret is passed in: upper case, `-` -> `_`.
+String secretEnvName(String name) =>
+    'JAY_SECRET_${name.toUpperCase().replaceAll('-', '_')}';
+
 /// One configured action.
 class BridgeAction {
   const BridgeAction(this.name, this.command, this.argv);
@@ -31,6 +48,14 @@ class BridgeAction {
 
   /// [command] split by [splitCommandLine]; never empty.
   final List<String> argv;
+
+  /// Names of the secrets the command line references (either form).
+  Set<String> get secretRefs => {
+    for (final a in argv) ...[
+      for (final m in secretRefPattern.allMatches(a)) m.group(1)!,
+      if (secretEnvRefPattern.firstMatch(a) case final m?) m.group(1)!,
+    ],
+  };
 
   @override
   String toString() => '$name=$command';
@@ -266,6 +291,7 @@ class ActionRunner {
     List<BridgeAction> actions, {
     this.timeout = const Duration(seconds: 60),
     HostOs? os,
+    this.secrets,
   }) : actions = {for (final a in actions) a.name: a},
        os = os ?? HostOs.current;
 
@@ -273,11 +299,52 @@ class ActionRunner {
   final Duration timeout;
   final HostOs os;
 
+  /// Where `${secret:name}` values come from; null = references fail.
+  final BotSecrets? secrets;
+
   Iterable<BridgeAction> get all => actions.values;
 
-  /// How [action] starts on [os] (public for tests).
-  LaunchPlan launchPlan(BridgeAction action) =>
-      planLaunch(action.argv.first, action.argv.sublist(1), os: os);
+  /// How [action] starts on [os] (public for tests). Secret references are
+  /// resolved here: `${secret:name}` inside an argument is replaced by the
+  /// value, and every referenced secret is also in the child's environment
+  /// as [secretEnvName]. Throws [ArgumentError] naming a secret that is not
+  /// saved (never a value).
+  LaunchPlan launchPlan(BridgeAction action) {
+    final env = <String, String>{};
+    final argv = <String>[];
+    for (final a in action.argv) {
+      final envOnly = secretEnvRefPattern.firstMatch(a);
+      if (envOnly != null) {
+        env[secretEnvName(envOnly.group(1)!)] = _secret(envOnly.group(1)!);
+        continue;
+      }
+      argv.add(
+        a.replaceAllMapped(secretRefPattern, (m) {
+          final value = _secret(m.group(1)!);
+          env[secretEnvName(m.group(1)!)] = value;
+          return value;
+        }),
+      );
+    }
+    final plan = planLaunch(argv.first, argv.sublist(1), os: os);
+    if (env.isEmpty) return plan;
+    return LaunchPlan(
+      plan.executable,
+      plan.arguments,
+      environment: {...plan.environment, ...env},
+    );
+  }
+
+  String _secret(String name) {
+    final value = secrets?.get(name);
+    if (value == null) {
+      throw ArgumentError(
+        'secret:$name is not saved. Ask the user to enter it through a '
+        'form first.',
+      );
+    }
+    return value;
+  }
 
   /// Runs the action called [name]; an unknown name runs nothing.
   Future<ActionResult> run(String name) async {
@@ -340,11 +407,14 @@ class ActionRunner {
     return ActionResult(
       name: name,
       exitCode: code,
-      output: _combine(out.text, err.text),
+      // A command that echoes its argument must not hand the model a secret.
+      output: _scrub(_combine(out.text, err.text)),
       timedOut: timedOut,
       timeout: timeout,
     );
   }
+
+  String _scrub(String text) => secrets?.scrub(text) ?? text;
 
   static String _combine(String stdout, String stderr) {
     final o = stripAnsi(normalizeNewlines(stdout)).trimRight();

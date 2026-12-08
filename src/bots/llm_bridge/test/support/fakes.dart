@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:calltype_bot/calltype_bot.dart' show FormRequest;
 import 'package:llm_bridge/llm_bridge.dart';
 
 /// Scripted provider: each call takes the next script entry.
@@ -53,6 +54,17 @@ class FakeSink implements ChatSink {
   @override
   Future<void> replyFile(String path) async =>
       files.add((path: path, bytes: await File(path).readAsBytes()));
+
+  /// Forms sent (spec 2026-12-08-bot-forms); [formFailure] makes sending
+  /// throw, like a lost connection.
+  final forms = <FormRequest>[];
+  Object? formFailure;
+
+  @override
+  Future<void> sendForm(FormRequest form) async {
+    if (formFailure != null) throw formFailure!;
+    forms.add(form);
+  }
 }
 
 class _Handle implements ProgressHandle {
