@@ -10,7 +10,7 @@
 # Console > Test and release > App integrity.
 #
 # One-time setup (names only, never commit values):
-#   Play Console app "Jay Messenger" (cz.zcloud.jay) on the Zahy developer
+#   Play Console app "Jay Chat" (formerly "Jay Messenger") (cz.zcloud.jay) on the Zahy developer
 #     account; the first AAB (versionCode 1) was uploaded by hand.
 #   Service account jay-play-publisher@jay-30ce8.iam.gserviceaccount.com
 #     (GCP project jay-30ce8, Google Play Android Developer API enabled),

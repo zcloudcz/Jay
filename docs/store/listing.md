@@ -9,7 +9,7 @@ itself: the export compliance answer and the console forms are the owner's.
 
 ### English
 
-- Name: Jay Messenger
+- Name: Jay Chat (renamed 2026-12-08 from "Jay Messenger": "Messenger" is a Meta trademark and reads as a person's name)
 - Subtitle (App Store, 30 chars): Private chat, no phone number
 - Short description (Play, 80 chars): End-to-end encrypted messages and calls. No phone number, no e-mail needed.
 - Keywords (App Store, 100 chars): messenger,encrypted,private,chat,secure,calls,anonymous,e2ee,group,signal protocol
@@ -31,7 +31,7 @@ itself: the export compliance answer and the console forms are the owner's.
 
 ### Česky
 
-- Název: Jay Messenger
+- Název: Jay Chat
 - Podtitul (30 znaků): Soukromý chat bez čísla
 - Krátký popis (80 znaků): Koncově šifrované zprávy a hovory. Bez telefonního čísla a bez e-mailu.
 - Klíčová slova (100 znaků): komunikátor,šifrovaný,soukromí,chat,zprávy,hovory,anonymní,skupiny,bezpečný,e2ee
