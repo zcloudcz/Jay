@@ -6,7 +6,7 @@ Timestamps ISO-8601 UTC. Ids are lower-case GUID strings.
 
 ## 1. Constants
 
-- Rule ids: `K1`..`K10` (exactly these 10 strings). Rules URL: `https://jay.zcloud.cz/legal/channels-{cs|en}.html#K<n>`.
+- Rule ids: `K1`..`K10` (exactly these 10 strings). Rules URL: `https://app.jaychat.app/legal/channels-{cs|en}.html#K<n>`.
 - Report categories: `illegal`, `terms`, `spam`.
 - Decision actions: `dismiss`, `remove_post`, `suspend_channel`, `terminate_channel`, `restore_channel`.
 - Decision grounds: `terms` (requires `rule`), `illegal` (requires `legalGround` 1..300 chars). `dismiss` and

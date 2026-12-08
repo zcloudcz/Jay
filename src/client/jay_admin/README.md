@@ -1,6 +1,6 @@
 # jay_admin
 
-Operator web for channel moderation, served at `https://jay.zcloud.cz/admin/`
+Operator web for channel moderation, served at `https://app.jaychat.app/admin/`
 (same Static Web App as the app, built with `--base-href /admin/`). Contract:
 `docs/superpowers/specs/2026-11-05-channel-moderation-contract.md` section 4
 (API) and section 8 (this package).

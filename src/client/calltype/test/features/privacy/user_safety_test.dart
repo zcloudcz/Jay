@@ -39,11 +39,11 @@ void main() {
     test('Czech UI gets the Czech page, every other language English', () {
       expect(
         legalUrl(LegalPage.privacy, 'cs'),
-        'https://jay.zcloud.cz/legal/privacy-cs.html',
+        'https://app.jaychat.app/legal/privacy-cs.html',
       );
       expect(
         legalUrl(LegalPage.deleteAccount, 'de'),
-        'https://jay.zcloud.cz/legal/delete-account-en.html',
+        'https://app.jaychat.app/legal/delete-account-en.html',
       );
     });
 
@@ -77,7 +77,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('legal-support')));
       await tester.pump();
       expect(
-        find.textContaining('https://jay.zcloud.cz/legal/support-en.html'),
+        find.textContaining('https://app.jaychat.app/legal/support-en.html'),
         findsOneWidget,
       );
     });

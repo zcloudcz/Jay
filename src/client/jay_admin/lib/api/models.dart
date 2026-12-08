@@ -26,7 +26,7 @@ class Rules {
 
   /// Public rules page anchor; cs operators get the binding Czech text.
   static Uri url(String rule, String languageCode) => Uri.parse(
-    'https://jay.zcloud.cz/legal/channels-${languageCode == 'cs' ? 'cs' : 'en'}.html#$rule',
+    'https://app.jaychat.app/legal/channels-${languageCode == 'cs' ? 'cs' : 'en'}.html#$rule',
   );
 }
 

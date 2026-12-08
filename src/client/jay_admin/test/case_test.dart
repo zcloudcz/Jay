@@ -127,7 +127,7 @@ void main() {
       find.descendant(of: find.byKey(const Key('statement-preview')), matching: find.byType(SelectableText)),
     ).data!;
     expect(preview, contains('We removed a post from your channel Cheap Deals (CH-AAAA-1111).'));
-    expect(preview, contains('Reason: rule K4 Fraud and deception of the channel rules (https://jay.zcloud.cz/legal/channels-en.html#K4).'));
+    expect(preview, contains('Reason: rule K4 Fraud and deception of the channel rules (https://app.jaychat.app/legal/channels-en.html#K4).'));
     expect(preview, contains('Explanation: The post asks followers for bank passwords.'));
     expect(preview, contains('The decision followed a report from users.'));
     expect(preview, contains('Disagree? Write to martin@zcloud.cz within 6 months.'));
@@ -230,7 +230,7 @@ void main() {
       )!;
       expect(s.split('\n'), [
         'We suspended your channel X (CH-1) for 30 days, until 12/5/2026. Followers cannot see it and nobody can post in it.',
-        'Reason: rule K5 Spam and manipulation of the channel rules (https://jay.zcloud.cz/legal/channels-en.html#K5).',
+        'Reason: rule K5 Spam and manipulation of the channel rules (https://app.jaychat.app/legal/channels-en.html#K5).',
         'Explanation: Same ad every minute.',
         'The decision followed a report from users.',
         'It was made by a person, not automatically.',
@@ -259,8 +259,8 @@ void main() {
 
     test('dismiss produces no statement; rule URLs use the cs page for cs', () {
       expect(statementPreview(AppLocalizationsEn(), 'en', const StatementDraft(action: 'dismiss', channelLabel: 'x')), isNull);
-      expect(Rules.url('K10', 'cs').toString(), 'https://jay.zcloud.cz/legal/channels-cs.html#K10');
-      expect(Rules.url('K1', 'de').toString(), 'https://jay.zcloud.cz/legal/channels-en.html#K1');
+      expect(Rules.url('K10', 'cs').toString(), 'https://app.jaychat.app/legal/channels-cs.html#K10');
+      expect(Rules.url('K1', 'de').toString(), 'https://app.jaychat.app/legal/channels-en.html#K1');
       expect(Rules.ids, hasLength(10));
     });
   });

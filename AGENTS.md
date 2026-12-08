@@ -32,6 +32,18 @@ A WhatsApp-like messaging app with strong privacy:
 | **Hosting** | Azure Container Apps |
 | **Push** | FCM HTTP v1 (Android) + APNs direct, HTTP/2 token auth (iOS) + Web Push with VAPID (browsers); generic localized texts only |
 
+## Public hosts (jaychat.app)
+
+| Host | What | Source / deploy |
+|------|------|-----------------|
+| `https://jaychat.app` (+ `www`) | Presentation site, cs at `/`, en at `/en/` (SWA `jay-landing`) | `site/` (static, no build; `python3 site/check.py`), `landing-deploy.yml`, secret `AZURE_STATIC_WEB_APPS_API_TOKEN_LANDING` |
+| `https://app.jaychat.app` | Flutter web app + `/legal`, `/help`, `/bots`, `/admin` (SWA `calltype-beta-web`) | `deploy.yml` |
+| `https://api.jaychat.app` | API + SignalR (App Service `calltype-beta-zahy`, the `azurewebsites.net` host keeps working) | `deploy.yml`, variable `CALLTYPE_API_BASE_URL` |
+
+`jay.zcloud.cz` is a temporary alias of the web app. Server CORS
+(`Cors:AllowedOrigins`) must list every web origin in use. Spec:
+`docs/superpowers/specs/2026-12-08-jaychat-domain.md`.
+
 ## Project structure
 
 ```

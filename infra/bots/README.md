@@ -6,8 +6,8 @@ under Settings > Bots > New bot with your handle and API already filled in.
 
 | File | Served as | For |
 | --- | --- | --- |
-| `jay-new-bot.sh` | `https://jay.zcloud.cz/bots/new-bot.sh` | Linux (systemd --user), macOS (launchd), any Docker host (`--docker`) |
-| `jay-new-bot.ps1` | `https://jay.zcloud.cz/bots/new-bot.ps1` | Windows (Scheduled Task at logon) |
+| `jay-new-bot.sh` | `https://app.jaychat.app/bots/new-bot.sh` | Linux (systemd --user), macOS (launchd), any Docker host (`--docker`) |
+| `jay-new-bot.ps1` | `https://app.jaychat.app/bots/new-bot.ps1` | Windows (Scheduled Task at logon) |
 | `test-scripts.sh` | | shellcheck, the `--dry-run` matrix, PowerShell parse + `-DryRun` matrix (CI job `bot-scripts`) |
 
 The web app serves them through symlinks in `src/client/calltype/web/bots/`
@@ -18,14 +18,14 @@ PowerShell 5.1 reads BOM-less files as ANSI.
 
 ```bash
 # Linux / macOS
-curl -fsSL https://jay.zcloud.cz/bots/new-bot.sh | bash -s -- --name 'My bot' --owner CT-XXXX-XXXX --provider anthropic
+curl -fsSL https://app.jaychat.app/bots/new-bot.sh | bash -s -- --name 'My bot' --owner CT-XXXX-XXXX --provider anthropic
 # any Docker host (API providers only)
-curl -fsSL https://jay.zcloud.cz/bots/new-bot.sh | bash -s -- --name 'My bot' --owner CT-XXXX-XXXX --provider openai --docker
+curl -fsSL https://app.jaychat.app/bots/new-bot.sh | bash -s -- --name 'My bot' --owner CT-XXXX-XXXX --provider openai --docker
 ```
 
 ```powershell
 # Windows PowerShell
-& ([scriptblock]::Create((irm https://jay.zcloud.cz/bots/new-bot.ps1))) -Name 'My bot' -Owner CT-XXXX-XXXX -Provider anthropic
+& ([scriptblock]::Create((irm https://app.jaychat.app/bots/new-bot.ps1))) -Name 'My bot' -Owner CT-XXXX-XXXX -Provider anthropic
 ```
 
 What it sets up (per bot, `~/.jay-bots/<name>/`, Windows
@@ -85,7 +85,7 @@ turns it off; refused for `--provider hermes` and rescue bots. The scripts
 warn that strangers are paid from the owner's key or plan (and, with a CLI
 provider, that a subscription is for personal use). Demo bot for reviewers:
 
-    curl -fsSL https://jay.zcloud.cz/bots/new-bot.sh | bash -s -- \
+    curl -fsSL https://app.jaychat.app/bots/new-bot.sh | bash -s -- \
       --name 'Jay Demo' --owner CT-XXXX-XXXX --provider anthropic --public-dm
 
 Options: `--model`, `--prompt`, `--base-url` (any OpenAI-compatible endpoint),
@@ -102,7 +102,7 @@ start check like `--provider`, a rerun keeps them, `none` removes them; a CLI
 fallback cannot run with `--docker`. Recommended rescue bot for Hermes on
 Linux (Codex answers when Claude is down or out of quota):
 
-    curl -fsSL https://jay.zcloud.cz/bots/new-bot.sh | bash -s -- \
+    curl -fsSL https://app.jaychat.app/bots/new-bot.sh | bash -s -- \
       --name 'Hermes rescue' --owner CT-XXXX-XXXX --provider claude-cli \
       --fallback codex-cli --rescue-hermes hermes-gateway
 

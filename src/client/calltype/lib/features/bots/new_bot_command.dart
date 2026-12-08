@@ -8,7 +8,7 @@ const appApiBaseUrl = String.fromEnvironment(
 );
 
 /// Where the setup scripts are served (web/bots -> infra/bots).
-const botScriptsBaseUrl = 'https://jay.zcloud.cz/bots';
+const botScriptsBaseUrl = 'https://app.jaychat.app/bots';
 
 /// What answers the bot's messages (spec 2026-11-09-bot-factory, B6/B7).
 enum BotProvider {

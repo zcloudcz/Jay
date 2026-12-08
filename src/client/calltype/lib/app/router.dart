@@ -449,7 +449,7 @@ final router = GoRouter(
           },
           routes: [
             // Spec 2026-11-14-go-live A1; also the target the web deletion
-            // page links to (jay.zcloud.cz/settings/account/delete).
+            // page links to (app.jaychat.app/settings/account/delete).
             GoRoute(
               path: 'delete',
               builder: (context, state) => const DeleteAccountScreen(),

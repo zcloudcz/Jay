@@ -133,7 +133,7 @@ codex login status</code></pre>
 <h2 id="spusteni">5. Spuštění na počítači</h2>
 <h3 id="linux">Linux a macOS</h3>
 <p>Otevřete terminál, vložte zkopírovaný příkaz a stiskněte Enter. Vypadá takto (s vaším identifikátorem místo <code>CT-XXXX-XXXX</code>):</p>
-<pre><code>curl -fsSL https://jay.zcloud.cz/bots/new-bot.sh | bash -s -- --name 'Můj asistent' --owner 'CT-XXXX-XXXX' --provider anthropic --api 'https://calltype-beta-zahy.azurewebsites.net'</code></pre>
+<pre><code>curl -fsSL https://app.jaychat.app/bots/new-bot.sh | bash -s -- --name 'Můj asistent' --owner 'CT-XXXX-XXXX' --provider anthropic --api 'https://api.jaychat.app'</code></pre>
 <p>Na konec řádku můžete připsat další volby, třeba <code>--model claude-haiku-5-5</code> (viz <a href="#volby">přehled voleb</a>). Za <code>bash -s --</code> nic nepřesměrovávejte: <code>bash -s</code> čte samotný skript ze vstupu.</p>
 <p><strong>Co skript udělá a na co se zeptá:</strong></p>
 <ol>
@@ -168,7 +168,7 @@ Update: run the same command again. Remove: add --remove.</code></pre>
 
 <h3 id="windows">Windows (PowerShell)</h3>
 <p>Otevřete PowerShell (Start, napište „PowerShell“), vložte příkaz a stiskněte Enter. Administrátorská práva nejsou potřeba.</p>
-<pre><code>&amp; ([scriptblock]::Create((irm https://jay.zcloud.cz/bots/new-bot.ps1))) -Name 'Můj asistent' -Owner 'CT-XXXX-XXXX' -Provider anthropic -Api 'https://calltype-beta-zahy.azurewebsites.net'</code></pre>
+<pre><code>&amp; ([scriptblock]::Create((irm https://app.jaychat.app/bots/new-bot.ps1))) -Name 'Můj asistent' -Owner 'CT-XXXX-XXXX' -Provider anthropic -Api 'https://api.jaychat.app'</code></pre>
 <p>Průběh je stejný jako na Linuxu: skrytý dotaz na API klíč, stažení a kontrola balíčku, spuštění a výpis identifikátoru bota. Rozdíly:</p>
 <ul>
 <li>Složka bota je <code>%USERPROFILE%\.jay-bots\&lt;jméno&gt;\</code>, nastavení je v <code>bot.env.json</code> (přístup má jen váš uživatel), spouštěč <code>run.ps1</code>, logy <code>bot.log</code> a <code>bot.err.log</code> (přepisují se při každém startu).</li>
@@ -291,7 +291,7 @@ systemctl --user status hermes-gateway</code></pre>
 <p>Aby Hermes i bot běžely i bez přihlášení, spusťte jednou <code>sudo loginctl enable-linger $(id -un)</code>.</p>
 <h3>Krok 4: Vytvořte bota v Jay</h3>
 <p>V aplikaci <strong>Nastavení &gt; Boti &gt; Nový bot</strong>, „Kdo odpovídá“: <strong>Agent Hermes</strong>, „Kde poběží“: <strong>Linux</strong>. Příkaz spusťte na počítači s Hermes:</p>
-<pre><code>curl -fsSL https://jay.zcloud.cz/bots/new-bot.sh | bash -s -- --name 'Hermes' --owner 'CT-XXXX-XXXX' --provider hermes --api 'https://calltype-beta-zahy.azurewebsites.net'</code></pre>
+<pre><code>curl -fsSL https://app.jaychat.app/bots/new-bot.sh | bash -s -- --name 'Hermes' --owner 'CT-XXXX-XXXX' --provider hermes --api 'https://api.jaychat.app'</code></pre>
 <p>Skript se skrytým vstupem zeptá na <code>HERMES_API_KEY (Hermes' API_SERVER_KEY)</code>: vložte klíč z kroku 2. Když Hermes neběží na výchozí adrese, přidejte <code>--hermes-url http://127.0.0.1:&lt;port&gt;</code>. Most poběží jako služba <code>jay-bot-hermes</code> ve složce <code>~/.jay-bots/hermes/</code>.</p>
 <h3>Krok 5: Přidejte bota do kontaktů</h3>
 <p>Hermes bot neposílá úvodní pozdrav. Skript vypíše „Open Jay and add the bot by its handle (or paste the invite).“: v Jay klepněte na <strong>Přidat kontakt</strong> a vložte vypsaný identifikátor nebo pozvánku <code>ct://...</code>.</p>
@@ -317,7 +317,7 @@ systemctl --user status hermes-gateway</code></pre>
 <p>Přijaté soubory most ukládá do <code>~/.jay-bots/hermes/data/media/</code> (smaže je po 7 dnech) a Hermes dostane jejich cestu. Obrázky do 5 MB posílá Hermesu přímo. Pozor: v sandboxu bubblewrap most nevidí <code>~/.hermes</code>, takže soubory, které Hermes vytvoří tam, odeslat nemusí (odmítnutý soubor ohlásí zprávou „Soubor se nepodařilo poslat“). Tuto kombinaci jsme zatím ručně nezkoušeli.</p>
 <h3 id="hermes-zachrana">Záchranný bot pro Hermes</h3>
 <p>Když Hermes visí, nikdo v Jay ho nerestartuje. Druhý kontakt, záchranný bot, běží nezávisle na Hermes na vašem předplatném Claude Code, se záložním Codexem:</p>
-<pre><code>curl -fsSL https://jay.zcloud.cz/bots/new-bot.sh | bash -s -- \
+<pre><code>curl -fsSL https://app.jaychat.app/bots/new-bot.sh | bash -s -- \
   --name 'Hermes rescue' --owner 'CT-XXXX-XXXX' --provider claude-cli \
   --fallback codex-cli --rescue-hermes hermes-gateway \
   --prompt 'Jsi záchranný agent Hermes na tomto počítači. Nejdřív zkontroluj stav a logy, restartuj jen když Hermes neodpovídá, a česky napiš, co jsi zjistil a udělal.'</code></pre>

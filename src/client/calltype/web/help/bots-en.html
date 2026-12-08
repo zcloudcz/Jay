@@ -133,7 +133,7 @@ codex login status</code></pre>
 <h2 id="run">5. Running it on your computer</h2>
 <h3 id="linux">Linux and macOS</h3>
 <p>Open a terminal, paste the copied command and press Enter. It looks like this (with your handle instead of <code>CT-XXXX-XXXX</code>):</p>
-<pre><code>curl -fsSL https://jay.zcloud.cz/bots/new-bot.sh | bash -s -- --name 'My assistant' --owner 'CT-XXXX-XXXX' --provider anthropic --api 'https://calltype-beta-zahy.azurewebsites.net'</code></pre>
+<pre><code>curl -fsSL https://app.jaychat.app/bots/new-bot.sh | bash -s -- --name 'My assistant' --owner 'CT-XXXX-XXXX' --provider anthropic --api 'https://api.jaychat.app'</code></pre>
 <p>You can append more options at the end, for example <code>--model claude-haiku-5-5</code> (see <a href="#options">all options</a>). Do not redirect anything into <code>bash -s --</code>: <code>bash -s</code> reads the script itself from its input.</p>
 <p><strong>What the script does and asks:</strong></p>
 <ol>
@@ -168,7 +168,7 @@ Update: run the same command again. Remove: add --remove.</code></pre>
 
 <h3 id="windows">Windows (PowerShell)</h3>
 <p>Open PowerShell (Start, type "PowerShell"), paste the command and press Enter. No admin rights are needed.</p>
-<pre><code>&amp; ([scriptblock]::Create((irm https://jay.zcloud.cz/bots/new-bot.ps1))) -Name 'My assistant' -Owner 'CT-XXXX-XXXX' -Provider anthropic -Api 'https://calltype-beta-zahy.azurewebsites.net'</code></pre>
+<pre><code>&amp; ([scriptblock]::Create((irm https://app.jaychat.app/bots/new-bot.ps1))) -Name 'My assistant' -Owner 'CT-XXXX-XXXX' -Provider anthropic -Api 'https://api.jaychat.app'</code></pre>
 <p>It works like on Linux: a hidden prompt for the API key, download and check of the bundle, start and the bot's handle. Differences:</p>
 <ul>
 <li>The bot folder is <code>%USERPROFILE%\.jay-bots\&lt;name&gt;\</code>, the settings are in <code>bot.env.json</code> (only your user has access), the launcher is <code>run.ps1</code>, the logs are <code>bot.log</code> and <code>bot.err.log</code> (overwritten on every start).</li>
@@ -291,7 +291,7 @@ systemctl --user status hermes-gateway</code></pre>
 <p>To keep Hermes and the bot running without a login, run <code>sudo loginctl enable-linger $(id -un)</code> once.</p>
 <h3>Step 4: Create the bot in Jay</h3>
 <p>In the app go to <strong>Settings &gt; Bots &gt; New bot</strong>, "What answers": <strong>Hermes agent</strong>, "Where it runs": <strong>Linux</strong>. Run the command on the Hermes computer:</p>
-<pre><code>curl -fsSL https://jay.zcloud.cz/bots/new-bot.sh | bash -s -- --name 'Hermes' --owner 'CT-XXXX-XXXX' --provider hermes --api 'https://calltype-beta-zahy.azurewebsites.net'</code></pre>
+<pre><code>curl -fsSL https://app.jaychat.app/bots/new-bot.sh | bash -s -- --name 'Hermes' --owner 'CT-XXXX-XXXX' --provider hermes --api 'https://api.jaychat.app'</code></pre>
 <p>The script asks with a hidden prompt for <code>HERMES_API_KEY (Hermes' API_SERVER_KEY)</code>: paste the key from step 2. When Hermes is not at the default address, add <code>--hermes-url http://127.0.0.1:&lt;port&gt;</code>. The bridge runs as the service <code>jay-bot-hermes</code> in <code>~/.jay-bots/hermes/</code>.</p>
 <h3>Step 5: Add the bot to your contacts</h3>
 <p>A Hermes bot sends no greeting. The script prints "Open Jay and add the bot by its handle (or paste the invite).": in Jay tap <strong>Add contact</strong> and paste the printed handle or <code>ct://...</code> invite.</p>
@@ -317,7 +317,7 @@ systemctl --user status hermes-gateway</code></pre>
 <p>Received files are saved in <code>~/.jay-bots/hermes/data/media/</code> (deleted after 7 days) and Hermes gets their path. Images up to 5 MB go to Hermes directly. Note: inside the bubblewrap sandbox the bridge does not see <code>~/.hermes</code>, so it may not be able to send files Hermes created there (a refused file is reported with "Soubor se nepodařilo poslat"). This combination has not been tested by hand yet.</p>
 <h3 id="hermes-rescue">A rescue bot for Hermes</h3>
 <p>When Hermes hangs, nothing in Jay can restart it. A second contact, the rescue bot, runs independently of Hermes on your Claude Code subscription with Codex as fallback:</p>
-<pre><code>curl -fsSL https://jay.zcloud.cz/bots/new-bot.sh | bash -s -- \
+<pre><code>curl -fsSL https://app.jaychat.app/bots/new-bot.sh | bash -s -- \
   --name 'Hermes rescue' --owner 'CT-XXXX-XXXX' --provider claude-cli \
   --fallback codex-cli --rescue-hermes hermes-gateway \
   --prompt 'You are the rescue agent of Hermes on this machine. Check status and logs first, restart only when Hermes does not answer, report what you found and did.'</code></pre>

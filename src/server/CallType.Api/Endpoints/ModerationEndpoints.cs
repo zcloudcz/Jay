@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 // Contract: docs/superpowers/specs/2026-11-05-channel-moderation-contract.md
 // section 4; design D3/D4/D5. Consumed by the operator web (src/client/jay_admin)
-// served under jay.zcloud.cz/admin/.
+// served under app.jaychat.app/admin/.
 //
 // WHO: an account in Moderation:OperatorAccountIds, or with a linked device
 // whose handle is in Moderation:OperatorHandles, with TOTP MFA enabled.

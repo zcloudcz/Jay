@@ -27,7 +27,7 @@ void main() {
     });
 
     test('offsets match the text', () {
-      const text = 'Ahoj, mrkni na https://jay.zcloud.cz prosím';
+      const text = 'Ahoj, mrkni na https://app.jaychat.app prosím';
       final link = detectLinks(text).single;
       expect(text.substring(link.start, link.end), link.text);
       expect(link.start, 15);

@@ -1,6 +1,6 @@
 # Jay: Channel and bot rules
 
-Version 1, effective 2026-11-06. Czech version (binding in case of doubt): `pravidla-kanalu.md`. Web: `https://jay.zcloud.cz/legal/channels-en.html`.
+Version 1, effective 2026-11-06. Czech version (binding in case of doubt): `pravidla-kanalu.md`. Web: `https://app.jaychat.app/legal/channels-en.html`.
 
 ## 1. Scope
 

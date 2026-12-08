@@ -78,7 +78,7 @@ const channelReportCategories = ['illegal', 'terms', 'spam'];
 String channelRulesUrl(String languageCode, {String? rule}) {
   final lang = languageCode == 'cs' ? 'cs' : 'en';
   final anchor = rule != null && channelRuleIds.contains(rule) ? '#$rule' : '';
-  return 'https://jay.zcloud.cz/legal/channels-$lang.html$anchor';
+  return 'https://app.jaychat.app/legal/channels-$lang.html$anchor';
 }
 
 /// Machine codes of the moderation feature in `{error, code}` bodies.

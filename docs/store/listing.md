@@ -26,7 +26,7 @@ itself: the export compliance answer and the console forms are the owner's.
   - Block and report anyone, export your data and delete your account right in the app.
   - No ads, no trackers.
 
-  Privacy policy: https://jay.zcloud.cz/legal/privacy-en.html
+  Privacy policy: https://app.jaychat.app/legal/privacy-en.html
 - What's new (1.0): First public release: account deletion, data export, blocking and reporting people, legal pages.
 
 ### Česky
@@ -48,17 +48,17 @@ itself: the export compliance answer and the console forms are the owner's.
   - Blokování a nahlašování lidí, export dat a smazání účtu přímo v aplikaci.
   - Žádné reklamy ani sledování.
 
-  Zásady ochrany osobních údajů: https://jay.zcloud.cz/legal/privacy-cs.html
+  Zásady ochrany osobních údajů: https://app.jaychat.app/legal/privacy-cs.html
 - Co je nového (1.0): První veřejná verze: smazání účtu, export dat, blokování a nahlašování lidí, právní stránky.
 
 ### URLs
 
 | Field | URL |
 |-------|-----|
-| Privacy policy (both stores) | https://jay.zcloud.cz/legal/privacy-en.html (cs: privacy-cs.html) |
-| Account deletion (Play Data safety) | https://jay.zcloud.cz/legal/delete-account-en.html |
-| Support URL (App Store) | https://jay.zcloud.cz/legal/support-en.html |
-| Terms (EULA field, optional) | https://jay.zcloud.cz/legal/terms-en.html |
+| Privacy policy (both stores) | https://app.jaychat.app/legal/privacy-en.html (cs: privacy-cs.html) |
+| Account deletion (Play Data safety) | https://app.jaychat.app/legal/delete-account-en.html |
+| Support URL (App Store) | https://app.jaychat.app/legal/support-en.html |
+| Terms (EULA field, optional) | https://app.jaychat.app/legal/terms-en.html |
 
 ## 2. Google Play Data safety
 

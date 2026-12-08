@@ -1,6 +1,6 @@
 # Jay: Pravidla kanálů a botů
 
-Verze 1, platná od 2026-11-06. Anglická verze: `channel-rules.md`. Na webu: `https://jay.zcloud.cz/legal/channels-cs.html`.
+Verze 1, platná od 2026-11-06. Anglická verze: `channel-rules.md`. Na webu: `https://app.jaychat.app/legal/channels-cs.html`.
 
 ## 1. O čem tato pravidla jsou
 

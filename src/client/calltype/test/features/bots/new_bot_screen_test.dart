@@ -41,7 +41,7 @@ void main() {
           provider: BotProvider.anthropic,
           target: BotTarget.linux,
         ),
-        "curl -fsSL https://jay.zcloud.cz/bots/new-bot.sh | bash -s -- "
+        "curl -fsSL https://app.jaychat.app/bots/new-bot.sh | bash -s -- "
         "--name 'Pepa' --owner 'CT-AAAA-0001' --provider anthropic "
         "--api 'https://api.example.invalid'",
       );
@@ -68,7 +68,7 @@ void main() {
           provider: BotProvider.claudeCli,
           target: BotTarget.windows,
         ),
-        "& ([scriptblock]::Create((irm https://jay.zcloud.cz/bots/new-bot.ps1))) "
+        "& ([scriptblock]::Create((irm https://app.jaychat.app/bots/new-bot.ps1))) "
         "-Name 'Pepa''s bot' -Owner 'CT-AAAA-0001' -Provider claude-cli "
         "-Api 'https://api.example.invalid'",
       );

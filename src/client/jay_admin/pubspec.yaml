@@ -1,5 +1,5 @@
 name: jay_admin
-description: "Jay operator web: channel moderation (served at jay.zcloud.cz/admin/)."
+description: "Jay operator web: channel moderation (served at app.jaychat.app/admin/)."
 publish_to: 'none'
 version: 1.0.0+1
 

@@ -350,7 +350,7 @@ Security notes:
 # once, from the repo root: generate the core's drift code
 cd src/client/calltype_core && dart pub get && dart run build_runner build --delete-conflicting-outputs
 cd ../../bots/llm_bridge && dart pub get
-export CALLTYPE_API_URL=https://calltype-beta-zahy.azurewebsites.net
+export CALLTYPE_API_URL=https://api.jaychat.app
 export BOT_STORE_KEY=$(openssl rand -base64 32)   # keep it; losing it = new identity
 export BOT_STORE_PATH=$HOME/.jay-bots/test/bot.store
 export ALLOWED_HANDLES=CT-XXXX-XXXX

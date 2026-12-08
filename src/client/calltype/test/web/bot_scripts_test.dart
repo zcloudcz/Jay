@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
-/// The "New bot" commands download https://jay.zcloud.cz/bots/new-bot.sh and
+/// The "New bot" commands download https://app.jaychat.app/bots/new-bot.sh and
 /// .ps1 (spec 2026-11-09-bot-factory, B6). They are served by the app's
 /// Static Web App from web/bots/, which links to infra/bots/ (one source).
 /// Without the navigationFallback exclusion the host would answer with the

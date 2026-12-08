@@ -1,6 +1,6 @@
 # Jay: create, update or remove a bot on this Windows computer with ONE command.
 #
-#   & ([scriptblock]::Create((irm https://jay.zcloud.cz/bots/new-bot.ps1))) -Name 'My bot' -Owner CT-XXXX-XXXX -Provider anthropic
+#   & ([scriptblock]::Create((irm https://app.jaychat.app/bots/new-bot.ps1))) -Name 'My bot' -Owner CT-XXXX-XXXX -Provider anthropic
 #
 # Spec: docs/superpowers/specs/2026-11-09-bot-factory.md (B6). The Jay app
 # (Settings > Bots > New bot) prints this command with your handle filled in.
@@ -23,7 +23,7 @@ param(
   [string]$Owner,
   [ValidateSet('anthropic', 'openai', 'claude-cli', 'codex-cli', 'hermes')]
   [string]$Provider = 'anthropic',
-  [string]$Api = 'https://calltype-beta-zahy.azurewebsites.net',
+  [string]$Api = 'https://api.jaychat.app',
   [string]$Model,
   [string]$Prompt,
   [string]$BaseUrl,

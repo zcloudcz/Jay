@@ -16,7 +16,7 @@ enum LegalPage {
   final String slug;
 }
 
-const legalBaseUrl = 'https://jay.zcloud.cz/legal';
+const legalBaseUrl = 'https://app.jaychat.app/legal';
 
 /// Czech page for a Czech UI, English for every other language (the pages
 /// exist in these two languages only).

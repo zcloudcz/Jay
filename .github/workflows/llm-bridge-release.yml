@@ -2,7 +2,7 @@
 # Bot bundles: native llm_bridge + hermes_bridge builds as a rolling release
 # ---------------------------------------------------------------------------
 # Why (spec 2026-11-09-bot-factory, B5): the one-command setup scripts
-# (infra/bots/jay-new-bot.sh / .ps1, served at https://jay.zcloud.cz/bots/)
+# (infra/bots/jay-new-bot.sh / .ps1, served at https://app.jaychat.app/bots/)
 # download a ready binary, so a bot owner needs neither Dart nor Docker.
 #
 # Stable URLs (the scripts use them):

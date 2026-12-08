@@ -71,7 +71,7 @@ void main() {
     for (final page in LegalPage.values) {
       for (final lang in ['cs', 'en', 'de']) {
         final url = legalUrl(page, lang);
-        expect(url, startsWith('https://jay.zcloud.cz/legal/'));
+        expect(url, startsWith('https://app.jaychat.app/legal/'));
         expect(
           File('web/legal/${Uri.parse(url).pathSegments.last}').existsSync(),
           isTrue,

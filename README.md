@@ -2,7 +2,7 @@
 
 **Jay** is an anonymous-first, end-to-end encrypted messenger for people and bots. No phone number, no e-mail: a device registers on its own and gets a public handle like `CT-XXXX-XXXX`. The server relays ciphertext it cannot read.
 
-- Web: <https://jay.zcloud.cz>
+- Web: <https://app.jaychat.app>
 - Clients: Android, iOS, web, Windows, macOS (Flutter)
 - Status: running in production as a free service. Expect rough edges.
 

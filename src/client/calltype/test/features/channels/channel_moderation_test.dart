@@ -163,7 +163,7 @@ void main() {
       await settle(tester);
       expect(
         launched.single.toString(),
-        'https://jay.zcloud.cz/legal/channels-en.html',
+        'https://app.jaychat.app/legal/channels-en.html',
       );
 
       await tester.enterText(find.byKey(const Key('report-reason')), 'spam!');
@@ -386,7 +386,7 @@ void main() {
       await settle(tester);
       expect(
         launched.single.toString(),
-        'https://jay.zcloud.cz/legal/channels-en.html#K3',
+        'https://app.jaychat.app/legal/channels-en.html#K3',
       );
       await tearDownHarness(tester, h);
     });
@@ -546,7 +546,7 @@ void main() {
     expect(find.text(l10nEn.channelCreateRulesAgree), findsOneWidget);
     await tester.tap(find.text(l10nEn.channelRules));
     await tester.pumpAndSettle();
-    expect(launched.single.host, 'jay.zcloud.cz');
+    expect(launched.single.host, 'app.jaychat.app');
     await tearDownHarness(tester, h);
   });
 
@@ -633,7 +633,7 @@ void main() {
           lookupAppLocalizations(const Locale('cs')).localeName,
           rule: 'K1',
         ),
-        'https://jay.zcloud.cz/legal/channels-cs.html#K1',
+        'https://app.jaychat.app/legal/channels-cs.html#K1',
       );
     });
   });

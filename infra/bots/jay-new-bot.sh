@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Jay: create, update or remove a bot on this computer with ONE command.
 #
-#   curl -fsSL https://jay.zcloud.cz/bots/new-bot.sh | bash -s -- \
+#   curl -fsSL https://app.jaychat.app/bots/new-bot.sh | bash -s -- \
 #     --name 'My bot' --owner CT-XXXX-XXXX --provider anthropic
 #
 # Spec: docs/superpowers/specs/2026-11-09-bot-factory.md (B6). The Jay app
@@ -21,7 +21,7 @@
 set -euo pipefail
 umask 077
 
-DEFAULT_API=https://calltype-beta-zahy.azurewebsites.net
+DEFAULT_API=https://api.jaychat.app
 BUNDLE_BASE=${JAY_BOT_BUNDLE_BASE:-https://github.com/zcloudcz/Jay/releases/download/llm-bridge-latest}
 IMAGE_LLM=ghcr.io/zcloudcz/jay-llm-bridge:latest
 IMAGE_HERMES=ghcr.io/zcloudcz/jay-hermes-bridge:latest
@@ -34,7 +34,7 @@ Usage: new-bot.sh --name NAME --owner CT-XXXX-XXXX[,CT-...] [options]
   --name NAME          bot name shown in Jay (also the folder/service name)
   --owner HANDLES      your Jay handle(s); only they can talk to the bot
   --provider P         anthropic (default) | openai | claude-cli | codex-cli | hermes
-  --api URL            Jay API (default https://calltype-beta-zahy.azurewebsites.net)
+  --api URL            Jay API (default https://api.jaychat.app)
   --model ID           model id or CLI alias (default: provider's default)
   --prompt TEXT        system prompt (default: friendly assistant)
   --base-url URL       openai: any OpenAI-compatible endpoint (Ollama, OpenRouter, Azure)

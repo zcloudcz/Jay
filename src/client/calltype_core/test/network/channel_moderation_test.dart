@@ -163,15 +163,15 @@ void main() {
   test('rules URL: cs or en, anchor only for known rule ids', () {
     expect(
       channelRulesUrl('cs', rule: 'K3'),
-      'https://jay.zcloud.cz/legal/channels-cs.html#K3',
+      'https://app.jaychat.app/legal/channels-cs.html#K3',
     );
     expect(
       channelRulesUrl('de'),
-      'https://jay.zcloud.cz/legal/channels-en.html',
+      'https://app.jaychat.app/legal/channels-en.html',
     );
     expect(
       channelRulesUrl('en', rule: 'X1'),
-      'https://jay.zcloud.cz/legal/channels-en.html',
+      'https://app.jaychat.app/legal/channels-en.html',
     );
     expect(channelRuleIds, hasLength(10));
     expect(channelReportCategories, ['illegal', 'terms', 'spam']);
