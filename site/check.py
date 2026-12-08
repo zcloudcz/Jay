@@ -78,9 +78,9 @@ for f in ROOT.rglob('*'):
         if EM_DASH in f.read_text(encoding='utf-8'):
             errors.append(f'em dash in {f.relative_to(ROOT)}')
 
-cfg = json.loads((ROOT / 'staticwebapp.config.json').read_text())
-if '404' not in cfg.get('responseOverrides', {}):
-    errors.append('no 404 override')
+# GitHub Pages: the custom domain comes from site/CNAME, 404.html is used automatically.
+if (ROOT / 'CNAME').read_text().strip() != 'jaychat.app':
+    errors.append('site/CNAME must be jaychat.app')
 sm = (ROOT / 'sitemap.xml').read_text()
 for loc in re.findall(r'<loc>https://jaychat\.app(/[^<]*)</loc>', sm):
     if not local(loc, None).exists():

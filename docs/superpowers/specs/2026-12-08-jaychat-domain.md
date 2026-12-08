@@ -7,7 +7,7 @@ Status: implemented on `feat/jaychat-domain`, not deployed. Owner decisions 2026
 | Topic | Decision |
 |---|---|
 | Store name | "Jay Chat" (the home screen icon label stays "Jay") |
-| Presentation site | `https://jaychat.app` and `www.` (Azure Static Web App `jay-landing`, source `site/`) |
+| Presentation site | `https://jaychat.app` and `www.` (GitHub Pages of zcloudcz/Jay, source `site/`, custom domain from `site/CNAME`) |
 | Web app | `https://app.jaychat.app` = existing SWA `calltype-beta-web` incl. `/legal`, `/help`, `/bots`, `/admin` |
 | API | `https://api.jaychat.app` = same App Service as `https://calltype-beta-zahy.azurewebsites.net`; BOTH keep working |
 | Old host | `jay.zcloud.cz` stays as an alias for now, will be switched off soon, so no reference to it may remain in user-facing or functional code |

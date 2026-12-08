@@ -1,11 +1,13 @@
 name: Landing deploy
 
-# Deploys the static presentation site (site/) to the Azure Static Web App
-# "jay-landing" behind https://jaychat.app. The web app (app.jaychat.app) and
-# the API are NOT touched: they ship through deploy.yml.
+# Publishes the static presentation site (site/) with GitHub Pages behind
+# https://jaychat.app (owner 2026-12-08: Pages instead of an Azure Static Web
+# App, nothing to pay or rotate). The web app (app.jaychat.app) and the API
+# are NOT touched: they ship through deploy.yml.
 #
-# Needs the repository secret AZURE_STATIC_WEB_APPS_API_TOKEN_LANDING (the
-# deployment token of the jay-landing SWA).
+# One-time setup: Settings > Pages > Source = GitHub Actions, custom domain
+# jaychat.app (site/CNAME), DNS apex A/AAAA to GitHub Pages, www CNAME
+# zcloudcz.github.io.
 #
 # Triggers: push to master touching site/**, or a manual run with an exact
 # commit SHA that is already on master.
@@ -26,14 +28,12 @@ on:
 permissions:
   contents: read
 
-# One deploy at a time; a newer push supersedes nothing half-way because the
-# SWA upload is atomic, but queueing keeps the order of commits.
 concurrency:
   group: landing-deploy
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -49,12 +49,21 @@ jobs:
           git merge-base --is-ancestor "$SHA" origin/master
       - name: Check the site
         run: python3 site/check.py
-      - name: Deploy to Static Web Apps (jay-landing)
-        uses: Azure/static-web-apps-deploy@1a947af9992250f3bc2e68ad0754c0b0c11566c9 # v1.0.0
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN_LANDING }}
-          repo_token: ${{ github.token }}
-          action: upload
-          app_location: site
-          skip_app_build: true
-          skip_api_build: true
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

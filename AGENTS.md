@@ -36,7 +36,7 @@ A WhatsApp-like messaging app with strong privacy:
 
 | Host | What | Source / deploy |
 |------|------|-----------------|
-| `https://jaychat.app` (+ `www`) | Presentation site, cs at `/`, en at `/en/` (SWA `jay-landing`) | `site/` (static, no build; `python3 site/check.py`), `landing-deploy.yml`, secret `AZURE_STATIC_WEB_APPS_API_TOKEN_LANDING` |
+| `https://jaychat.app` (+ `www`) | Presentation site, cs at `/`, en at `/en/` (GitHub Pages) | `site/` (static, no build; `python3 site/check.py`), `landing-deploy.yml` (Pages source = GitHub Actions) |
 | `https://app.jaychat.app` | Flutter web app + `/legal`, `/help`, `/bots`, `/admin` (SWA `calltype-beta-web`) | `deploy.yml` |
 | `https://api.jaychat.app` | API + SignalR (App Service `calltype-beta-zahy`, the `azurewebsites.net` host keeps working) | `deploy.yml`, variable `CALLTYPE_API_BASE_URL` |
 
