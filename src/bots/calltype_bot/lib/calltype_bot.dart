@@ -71,7 +71,9 @@ export 'package:calltype_core/messaging/form.dart'
         maxFormLifetime,
         validateFormAnswers;
 export 'src/ack_reactions.dart';
+export 'src/form_directive.dart';
 export 'src/forms.dart';
+export 'src/secrets.dart';
 export 'src/bot_talk.dart';
 export 'src/attachment.dart';
 export 'src/encrypted_file_store.dart';
