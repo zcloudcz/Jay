@@ -13,6 +13,7 @@ import 'package:calltype_core/devices/fanout_sender.dart';
 import 'package:calltype_core/media/media_info.dart';
 import 'package:calltype_core/network/media_api.dart';
 import 'package:calltype_core/messaging/agent_payload.dart';
+import 'package:calltype_core/messaging/form.dart';
 import 'package:calltype_core/messaging/group_topic.dart';
 import 'package:calltype_core/messaging/poll.dart';
 import 'package:calltype_core/messaging/reaction.dart';
@@ -30,6 +31,7 @@ import 'package:drift/native.dart';
 import 'src/ack_reactions.dart';
 import 'src/attachment.dart';
 import 'src/encrypted_file_store.dart';
+import 'src/forms.dart';
 import 'src/group_info.dart';
 import 'src/media_tools.dart';
 import 'src/media_upload.dart';
@@ -56,7 +58,20 @@ export 'package:calltype_core/messaging/poll.dart'
 export 'package:calltype_core/network/bot_dtos.dart' show BotCommand;
 export 'package:calltype_core/network/group_dtos.dart'
     show BotTalkMode, BotTalkSettings, GroupTopicRecord, MuteMode, MuteSetting;
+export 'package:calltype_core/messaging/form.dart'
+    show
+        BotFormField,
+        BotFormState,
+        FormFieldType,
+        FormRequest,
+        FormResponse,
+        defaultFormLifetime,
+        formKey,
+        formResponseType,
+        maxFormLifetime,
+        validateFormAnswers;
 export 'src/ack_reactions.dart';
+export 'src/forms.dart';
 export 'src/bot_talk.dart';
 export 'src/attachment.dart';
 export 'src/encrypted_file_store.dart';
@@ -582,6 +597,12 @@ class CallTypeBot {
   // bot ever sends buttons at volume.
   final _sentWithActions = <String>{};
 
+  /// Forms this bot sent, by request message id (lower-case), loaded lazily
+  /// from the `form:<id>` rows of `backupState` (the request and who
+  /// answered when; never an answer, spec 2026-12-08-bot-forms section 5).
+  final _forms = <String, _FormEntry>{};
+  BotFormResponseHandler? _formHandler;
+
   /// Button presses being handled outside the conversation queues, so
   /// [close] can wait for them.
   final _pendingActions = <Future<void>>{};
@@ -898,6 +919,127 @@ class CallTypeBot {
   /// this press (an approval), so queueing the press behind it would
   /// deadlock. Without this handler presses go to the normal handler.
   void onAction(BotMessageHandler handler) => _actionHandler = handler;
+
+  /// Handles every accepted answer to a form this bot sent
+  /// ([sendForm]), also after a restart and also a changed answer of a
+  /// questionnaire ([BotFormResponse.isUpdate]). Set it BEFORE [onMessage],
+  /// which connects. Runs in the conversation's queue, so an answer never
+  /// overtakes a turn in progress; the answer is acknowledged BEFORE the
+  /// handler runs (at-most-once, like a message: a handler that acts on a
+  /// secret must not run twice). A failing handler is logged WITHOUT values.
+  ///
+  /// Answers that are not accepted (unknown or expired form, wrong
+  /// responder, invalid values, a second answer to a sensitive form) never
+  /// get here and are only logged by field id.
+  void onFormResponse(BotFormResponseHandler handler) => _formHandler = handler;
+
+  /// Asks [to] (a handle or a group id, like [send]) to fill in [form]
+  /// (spec 2026-12-08-bot-forms). The request travels as `type: text` with a
+  /// readable fallback in [language] (`cs`, anything else English) plus the
+  /// `form` object. Throws [ArgumentError] for a form a receiver would
+  /// refuse and for a sensitive form (a `secret` / `otp` field) addressed to
+  /// a group: everybody in the group would see who is asked for a secret.
+  /// WHO may be asked is the caller's policy (the bridges allow only their
+  /// owners for a sensitive form).
+  Future<BotSentForm> sendForm({
+    required String to,
+    required FormRequest form,
+    String language = 'en',
+  }) async {
+    final problem = form.senderProblem(DateTime.now());
+    if (problem != null) throw ArgumentError('Invalid form: $problem');
+    final target = await _resolveTarget(to);
+    if (form.sensitive && target.groupId != null) {
+      throw ArgumentError(
+        'A form that asks for secrets can only go to a 1:1 chat.',
+      );
+    }
+    final messageId = _uuidV4();
+    final entry = _FormEntry(
+      form,
+      target.conversationId,
+      target.groupId,
+      target.groupName,
+    );
+    // Stored BEFORE sending: a fast answer must find its request.
+    _forms[messageId] = entry;
+    await _storeForm(messageId, entry);
+    try {
+      await _send(
+        target.conversationId,
+        messageId,
+        {
+          'body': form.fallbackText(language: language),
+          'type': 'text',
+          formKey: form.toJson(),
+        },
+        groupId: target.groupId,
+        groupName: target.groupName,
+      );
+    } catch (_) {
+      _forms.remove(messageId);
+      await _db.delete(_db.backupState).delete(
+            BackupStateCompanion(key: Value('form:$messageId')),
+          );
+      rethrow;
+    }
+    entry.timer = Timer(
+      form.expiresAt.difference(DateTime.now().toUtc()),
+      () => entry.expire(
+        BotFormResponse.internal(
+          formId: form.id,
+          messageId: messageId,
+          state: BotFormState.expired,
+          answers: const {},
+          senderId: target.conversationId,
+          conversationId: target.conversationId,
+          groupId: target.groupId,
+          sensitive: form.sensitive,
+          form: form,
+        ),
+      ),
+    );
+    return BotSentForm.internal(
+      messageId: messageId,
+      form: form,
+      conversationId: target.conversationId,
+      groupId: target.groupId,
+      response: entry.completer.future,
+    );
+  }
+
+  Future<void> _storeForm(String messageId, _FormEntry entry) => _db
+      .into(_db.backupState)
+      .insertOnConflictUpdate(
+        BackupStateCompanion.insert(
+          key: 'form:$messageId',
+          value: entry.toStored(),
+        ),
+      );
+
+  Future<_FormEntry?> _loadForm(String messageId) async {
+    final id = messageId.toLowerCase();
+    final cached = _forms[id];
+    if (cached != null) return cached;
+    final row = await (_db.select(
+      _db.backupState,
+    )..where((r) => r.key.equals('form:$id'))).getSingleOrNull();
+    if (row == null) return null;
+    final entry = _FormEntry.fromStored(row.value);
+    if (entry != null) _forms[id] = entry;
+    return entry;
+  }
+
+  /// A group form is open: senders the 1:1 allowlist refuses may still
+  /// answer it, so their direct messages are decrypted (and dropped unless
+  /// they are an answer). Memory only: after a restart nobody refused can
+  /// answer an old group questionnaire.
+  bool get _groupFormOpen {
+    final now = DateTime.now().toUtc();
+    return _forms.values.any(
+      (f) => f.groupId != null && !f.form.isExpired(now),
+    );
+  }
 
   /// Handles emoji reactions (`type: reaction`). Set it BEFORE [onMessage],
   /// which connects. Without it reactions are acknowledged and ignored, as
@@ -1263,6 +1405,9 @@ class CallTypeBot {
 
   Future<void> close() async {
     _preKeyTimer?.cancel();
+    for (final f in _forms.values) {
+      f.timer?.cancel();
+    }
     await _subscription?.cancel();
     for (final s in _hintSubscriptions) {
       await s.cancel();
@@ -1359,7 +1504,13 @@ class CallTypeBot {
         contextOnly = false; // fail closed, like allowGroupSender
       }
     }
-    if (!allowed && !contextOnly) {
+    // Spec 2026-12-08-bot-forms: a group member answering a questionnaire
+    // writes to the bot 1:1 (the answer must not reach the other members),
+    // so a sender the 1:1 allowlist refuses is decrypted anyway while a
+    // group form is open. Anything but a form answer is dropped below.
+    final formOnly =
+        !allowed && !contextOnly && groupId == null && _groupFormOpen;
+    if (!allowed && !contextOnly && !formOnly) {
       await _ack(senderId, messageId);
       return;
     }
@@ -1459,6 +1610,21 @@ class CallTypeBot {
         ackSenderId: senderId,
         groupId: groupId,
       );
+      return;
+    }
+    if (payload['type'] == formResponseType) {
+      await _receiveFormResponse(
+        payload,
+        route: route,
+        messageId: messageId,
+        ackSenderId: senderId,
+        groupId: groupId,
+        allowed: allowed,
+      );
+      return;
+    }
+    if (formOnly) {
+      await _ack(senderId, messageId);
       return;
     }
     // A refused sender's reaction or inline file is never context.
@@ -1567,6 +1733,98 @@ class CallTypeBot {
     }
 
     _queue(message.conversationId, () => _handle(message, _handler!));
+  }
+
+  /// An answer to a form (`type: form_response`). Acknowledged on every
+  /// path; only an accepted one reaches the handler. NEVER logs a value.
+  Future<void> _receiveFormResponse(
+    Map<String, dynamic> payload, {
+    required InboundRoute route,
+    required String messageId,
+    required String ackSenderId,
+    required String? groupId,
+    required bool allowed,
+  }) async {
+    Future<void> drop(String why) async {
+      _log('Ignored form answer $messageId: $why');
+      await _ack(ackSenderId, messageId);
+    }
+
+    // The wire message is always direct: the group id lives in the body.
+    final response = FormResponse.tryDecode(payload['body'] as String?);
+    if (groupId != null || response == null || response.redacted) {
+      return drop('malformed');
+    }
+    final entry = await _loadForm(response.messageId);
+    if (entry == null || entry.form.id != response.formId) {
+      return drop('unknown form');
+    }
+    final now = DateTime.now().toUtc();
+    if (entry.form.isExpired(now)) return drop('expired form');
+    final sender = route.senderIdentityId;
+    if (entry.groupId == null) {
+      // 1:1: only the person the form was sent to, and only when the
+      // bridge's own access policy admits them.
+      if (!allowed || sender != entry.conversationId.toLowerCase()) {
+        return drop('wrong responder');
+      }
+      if (response.groupId != null) return drop('wrong context');
+    } else {
+      if (response.groupId?.toLowerCase() != entry.groupId!.toLowerCase()) {
+        return drop('wrong context');
+      }
+      final info = await _groupWith(entry.groupId!, sender);
+      if (info == null || !info.isMember(sender)) {
+        return drop('not a group member');
+      }
+    }
+    if (entry.form.sensitive && entry.done) return drop('already answered');
+    if (response.state == BotFormState.submitted) {
+      final errors = validateFormAnswers(entry.form, response.answers);
+      if (errors.isNotEmpty) {
+        // Field ids and codes only: the values stay out of the log.
+        return drop('invalid answers ${errors.entries.map((e) => '${e.key}:${e.value}').join(',')}');
+      }
+    }
+    final previous = entry.answered[sender];
+    if (previous != null &&
+        (entry.form.sensitive || response.answeredAt <= previous)) {
+      return drop('stale');
+    }
+    entry.answered[sender] = response.answeredAt;
+    if (entry.form.sensitive) entry.done = true;
+    await _storeForm(response.messageId.toLowerCase(), entry);
+    final accepted = BotFormResponse.internal(
+      formId: entry.form.id,
+      messageId: response.messageId,
+      state: response.state,
+      answers: Map.unmodifiable(response.answers),
+      senderId: sender,
+      conversationId: entry.conversationId,
+      groupId: entry.groupId,
+      sensitive: entry.form.sensitive,
+      form: entry.form,
+      answeredAt: response.answeredAt,
+      isUpdate: previous != null,
+      reply: (text) => _sendText(
+        entry.conversationId,
+        text,
+        groupId: entry.groupId,
+        groupName: entry.groupName,
+      ).then((_) {}),
+    );
+    // At-most-once: acknowledged before the handler acts on a secret.
+    await _ack(ackSenderId, messageId);
+    entry.deliver(accepted);
+    final handler = _formHandler;
+    if (handler == null) return;
+    _queue(entry.conversationId, () async {
+      try {
+        await handler(accepted);
+      } catch (e) {
+        _log('Form answer handler failed for ${entry.form.id}: ${e.runtimeType}');
+      }
+    });
   }
 
   /// Appends [task] to the handler queue of [conversationId].
@@ -2444,5 +2702,72 @@ class CallTypeBot {
     final h = b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
     return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-'
         '${h.substring(16, 20)}-${h.substring(20)}';
+  }
+}
+
+/// One form this bot sent: the request and, per responder, the time of the
+/// answer that was accepted (never a value).
+class _FormEntry {
+  _FormEntry(this.form, this.conversationId, this.groupId, this.groupName);
+
+  final FormRequest form;
+  final String conversationId;
+  final String? groupId;
+  final String? groupName;
+
+  /// Responder identity -> `answeredAt` of the accepted answer.
+  final answered = <String, int>{};
+
+  /// A sensitive form took its one answer.
+  bool done = false;
+  final completer = Completer<BotFormResponse>();
+  Timer? timer;
+
+  /// The first accepted answer settles [BotSentForm.response].
+  void deliver(BotFormResponse response) {
+    if (completer.isCompleted) return;
+    timer?.cancel();
+    completer.complete(response);
+  }
+
+  /// The form ran out without an answer.
+  void expire(BotFormResponse response) {
+    if (!completer.isCompleted) completer.complete(response);
+  }
+
+  String toStored() => jsonEncode({
+    'form': form.toJson(),
+    'conversationId': conversationId,
+    'groupId': groupId,
+    'groupName': groupName,
+    'answered': answered,
+    'done': done,
+  });
+
+  static _FormEntry? fromStored(String value) {
+    try {
+      final json = jsonDecode(value) as Map<String, dynamic>;
+      final form = FormRequest.tryParse(json['form']);
+      final conversationId = json['conversationId'];
+      if (form == null || conversationId is! String) return null;
+      final entry = _FormEntry(
+        form,
+        conversationId,
+        json['groupId'] as String?,
+        json['groupName'] as String?,
+      );
+      final answered = json['answered'];
+      if (answered is Map) {
+        for (final e in answered.entries) {
+          if (e.key is String && e.value is int) {
+            entry.answered[e.key as String] = e.value as int;
+          }
+        }
+      }
+      entry.done = json['done'] == true;
+      return entry;
+    } catch (_) {
+      return null;
+    }
   }
 }
