@@ -1038,10 +1038,7 @@ class HermesBridge {
   /// Sends the forms Hermes asked for. A sensitive form only in an owner's
   /// 1:1 chat; a refusal or a failed send is one short line to the person,
   /// never an error for the turn.
-  Future<void> _sendForms(
-    BotMessage message,
-    List<FormDirective> asked,
-  ) async {
+  Future<void> _sendForms(BotMessage message, List<FormDirective> asked) async {
     final f = forms;
     if (f == null) return;
     for (final directive in asked) {
