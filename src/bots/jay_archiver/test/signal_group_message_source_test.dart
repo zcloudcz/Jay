@@ -325,6 +325,41 @@ void main() {
       });
     }
 
+    test('a form_response is archived without its values (metadata hash)', () async {
+      const secret = 'sk-TOP-SECRET-VALUE';
+      final body = jsonEncode({
+        'v': 1,
+        'formId': 'f1',
+        'messageId': 'm1',
+        'state': 'submitted',
+        'answers': {'key': secret},
+        'groupId': 'g1',
+        'answeredAt': 1765200000000,
+      });
+      final data = await deliverControl('form_response', body);
+      final first = source.messages.first;
+      hub.deliver(data);
+      final event = await first;
+      const summary = '{"formId":"f1","messageId":"m1","state":"submitted"}';
+      expect(event.kind, 'text');
+      expect(event.detailsJson, isNull);
+      expect(event.sizeBytes, utf8.encode(summary).length);
+      expect(
+        event.contentHashHex,
+        crypto.sha256.convert(utf8.encode(summary)).toString(),
+      );
+    });
+
+    test('a malformed form_response is rejected, not emitted', () async {
+      final data = await deliverControl('form_response', '{"formId":"f1"}');
+      var sawEvent = false;
+      final sub = source.messages.listen((_) => sawEvent = true);
+      hub.deliver(data);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await sub.cancel();
+      expect(sawEvent, isFalse);
+    });
+
     for (final (type, body) in [
       ('pin', '{"targetId":"m1"}'),
       ('poll-vote', '{"pollId":"p1","options":[42]}'),

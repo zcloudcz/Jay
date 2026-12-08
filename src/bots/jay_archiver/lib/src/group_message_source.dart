@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:calltype_core/messaging/form.dart';
 import 'package:calltype_core/messaging/group_topic.dart';
 import 'package:calltype_core/messaging/pin.dart';
 import 'package:calltype_core/messaging/poll.dart';
@@ -149,7 +150,7 @@ class SignalGroupMessageSource implements GroupMessageSource {
         throw const FormatException('Message context mismatch');
       }
 
-      final body = payload['body'] as String;
+      var body = payload['body'] as String;
       final type = payload['type'] as String? ?? 'text';
       // "text"/"file" are the app's own wire types (message_inbox_service.dart);
       // "call-event" (H1) is a client-generated report of a finished/missed
@@ -165,7 +166,8 @@ class SignalGroupMessageSource implements GroupMessageSource {
           type != 'reaction' &&
           type != pinType &&
           type != pollVoteType &&
-          type != groupTopicType) {
+          type != groupTopicType &&
+          type != formResponseType) {
         throw FormatException('Unsupported message type "$type"');
       }
 
@@ -217,6 +219,24 @@ class SignalGroupMessageSource implements GroupMessageSource {
       // is still archived, metadata only, like a pin.
       if (type == groupTopicType && GroupTopicPayload.decode(body) == null) {
         throw const FormatException('group-topic body is invalid');
+      }
+
+      // Bot forms (spec 2026-12-08-bot-forms): metadata only, never values.
+      // The body is replaced by a value-free summary BEFORE it is sized and
+      // hashed: a hash of the real body would let anybody with the audit log
+      // brute-force a short secret or code. Sensitive forms never reach a
+      // business group anyway (the app and the bot runtime refuse them);
+      // this is the defensive path for a modified client.
+      if (type == formResponseType) {
+        final response = FormResponse.tryDecode(body);
+        if (response == null) {
+          throw const FormatException('form_response body is invalid');
+        }
+        body = jsonEncode({
+          'formId': response.formId,
+          'messageId': response.messageId,
+          'state': response.state.name,
+        });
       }
 
       final int sizeBytes;

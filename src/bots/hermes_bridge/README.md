@@ -225,6 +225,27 @@ here.
 - "Reply without mention": a message from an `ALLOWED_HANDLES` member needs no
   `@` mention in that group. Bots still need one (and the bot-talk rules).
 
+## Forms and secrets (spec `2026-12-08-bot-forms`)
+
+Hermes can ask the owner to fill in a form (a questionnaire, or private data) by writing a line of its own in a
+reply: `[form: {"id":"openai","title":"OpenAI key","fields":[{"id":"key","label":"API key","type":"secret","required":true}]}]`
+(field types: text, multiline, number, choice, multichoice, yesno, date, secret, otp). The bridge validates it,
+removes the line from the visible text and sends the form; the hint explaining the line is added to the first turn of
+each conversation. A form that is invalid is not sent and the owner sees one `(Form not sent: ...)` line.
+
+- Non-secret answers reach Hermes as text: `[Form "<title>" (<id>) answered]` + `label: value` lines, as one turn of
+  the same session. The answer to that turn is posted in the chat of the form.
+- `secret` and `otp` values NEVER reach Hermes, its session history or the logs. Hermes has no documented safe way to
+  receive a secret from a bridge (its vault is filled by the operator on the Hermes host), so the bridge keeps them in
+  its own encrypted file `<BOT_STORE_PATH>.secrets` (AES-256-GCM, key derived from `BOT_STORE_KEY`, mode 0600) and Hermes
+  is told only `<label> saved as secret:<name>` (`<form id>_<field id>`, lower case). Hermes cannot read the file:
+  a Hermes skill that needs a stored secret has to be wired by the operator (for example a script that reads the file
+  with the same key). This is a known limit, not a feature.
+- Sensitive forms (with `secret` / `otp`) only in a private chat with an owner; in a group the bridge refuses them.
+  Only owners are answered; an answer of another group member is ignored.
+- A form never comes from a bot-to-bot turn.
+- `FORMS=off` turns it off; `FORM_LANGUAGE=cs` makes the fallback text an old app shows Czech (default `en`).
+
 ## Replies, progress, approvals
 
 - **Addressing in groups:** `@<handle>`, a structured mention from the app, or a

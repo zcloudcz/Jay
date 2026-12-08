@@ -364,8 +364,27 @@ Future<void> main() async {
     log('MEDIA_SEND=off: replies are text only.');
   }
 
+  // Forms (spec 2026-12-08-bot-forms): secrets typed into a form live in
+  // their own encrypted file next to the bot store; Hermes sees names only.
+  HermesForms? forms;
+  if (flag('FORMS', fallback: true)) {
+    final language = (env['FORM_LANGUAGE'] ?? 'en').trim().toLowerCase();
+    try {
+      forms = HermesForms(
+        secrets: await BotSecrets.open(
+          '${required('BOT_STORE_PATH')}.secrets',
+          EncryptedFileStore.parseKey(env['BOT_STORE_KEY']),
+        ),
+        language: language == 'cs' ? 'cs' : 'en',
+      );
+    } on StateError catch (e) {
+      stderr.writeln(e.message);
+      exit(78); // EX_CONFIG
+    }
+  }
   final bridge = await runBridge(
     bot,
+    forms: forms,
     allowedHandles: parseAllowedHandles(env['ALLOWED_HANDLES']),
     peerHandles: parseAllowedHandles(env['PEER_BOT_HANDLES']),
     inbound: env[botInboundEnv],

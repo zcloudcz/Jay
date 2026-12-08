@@ -143,6 +143,12 @@ meanwhile). Set on the Hermes side:
   reason and can send `/reset`.
 - `A2A_REPLY_TIMEOUT` should not exceed this bridge's `A2A_TIMEOUT_SECONDS`.
 
+## Forms (spec `2026-12-08-bot-forms`)
+
+Not supported in v1. An A2A server is a remote third party (an answer, above all a secret, would leave the E2E
+boundary) and A2A has no standard form schema. `input-required` works as before: a text answer continues the task, and
+a data part such as `{"form": ...}` is shown as JSON text, no form is sent.
+
 ## Tests
 
 ```bash

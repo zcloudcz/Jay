@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:calltype_bot/calltype_bot.dart';
 
+import 'src/forms.dart';
 import 'src/hermes_events.dart';
 import 'src/media.dart';
 import 'src/outgoing.dart';
@@ -15,6 +16,7 @@ import 'src/send_endpoint.dart';
 // rules; re-exported so existing imports keep working.
 export 'package:calltype_bot/calltype_bot.dart'
     show BotTalkPolicy, BotTalkRefusal, PeerVerdict;
+export 'src/forms.dart';
 export 'src/hermes_events.dart';
 export 'src/media.dart';
 export 'src/outgoing.dart';
@@ -533,6 +535,10 @@ class HermesBridge {
   /// 2026-11-11-bot-ack-reactions); null = off.
   final AckReactions? _ack;
 
+  /// Forms (spec 2026-12-08-bot-forms); null = `[form: ...]` stays plain
+  /// text and answers to forms are ignored.
+  HermesForms? forms;
+
   /// [ReactionMode.batch]: notes per conversation, oldest first, until the
   /// owner's next message takes them along.
   final _pendingReactions = <String, List<String>>{};
@@ -621,6 +627,10 @@ class HermesBridge {
         label = _outgoing == null
             ? '$reactDirectiveHint\n$label'
             : '$reactDirectiveHint\n$filesDirectiveHint\n$label';
+        // Secrets only in the owner's own 1:1 chat (spec F5).
+        if (forms != null) {
+          label = '${HermesForms.hint(sensitive: groupId == null)}\n$label';
+        }
       }
     } else {
       // WHY groups only: a 1:1 bot-to-bot chat has no human watching it.
@@ -834,9 +844,37 @@ class HermesBridge {
       }
       // The final event is authoritative; the deltas are only a fallback
       // for a stream that ended without one.
-      final text = completed != null && completed.trim().isNotEmpty
+      final rawText = completed != null && completed.trim().isNotEmpty
           ? completed
           : answer.toString();
+      // Forms are cut out first (a bot's reply never carries them: a
+      // bot-to-bot form would ask a machine for secrets).
+      final formDirectives = forms != null && !fromBot
+          ? extractFormDirectives(rawText)
+          : null;
+      final text = formDirectives?.text ?? rawText;
+      final askedForms = formDirectives?.forms ?? const <FormDirective>[];
+      final formNotes = <String>[
+        for (final e in formDirectives?.errors ?? const <String>[])
+          '(Form not sent: ${e.replaceFirst('form directive ignored: ', '')})',
+      ];
+      if (formDirectives != null && formDirectives.errors.isNotEmpty) {
+        _log(
+          'Form directive problem for message ${message.id}: '
+          '${formDirectives.errors.join('; ')}',
+        );
+      }
+      if (askedForms.isNotEmpty || formNotes.isNotEmpty) {
+        // Only forms: close a progress message, post notes and the forms.
+        if (text.trim().isEmpty) {
+          await progress.finish('-');
+          for (final note in formNotes) {
+            await message.reply(note);
+          }
+          await _sendForms(message, askedForms);
+          return;
+        }
+      }
       if (isSilentReply(text) || (fromBot && text.trim().isEmpty)) {
         // A progress message already on screen cannot be taken back; it is
         // closed with a neutral mark instead of an answer.
@@ -951,6 +989,10 @@ class HermesBridge {
           'Soubor se nepodařilo poslat: ${failures.join('; ')}',
         );
       }
+      for (final note in formNotes) {
+        await message.reply(note);
+      }
+      await _sendForms(message, askedForms);
       if (speak && hasText) {
         File? audio;
         try {
@@ -990,6 +1032,77 @@ class HermesBridge {
     } finally {
       progress.cancel();
       await _expire(issued);
+    }
+  }
+
+  /// Sends the forms Hermes asked for. A sensitive form only in an owner's
+  /// 1:1 chat; a refusal or a failed send is one short line to the person,
+  /// never an error for the turn.
+  Future<void> _sendForms(
+    BotMessage message,
+    List<FormDirective> asked,
+  ) async {
+    final f = forms;
+    if (f == null) return;
+    for (final directive in asked) {
+      final form = directive.form;
+      if (form.sensitive && message.groupId != null) {
+        _log('Sensitive form ${form.id} refused in a group.');
+        await message.reply(
+          '(Form not sent: a form that asks for secrets only works in a '
+          'private chat)',
+        );
+        continue;
+      }
+      try {
+        await message.sendForm(form, language: f.language);
+        _log('Form ${form.id} sent for message ${message.id}.');
+      } catch (e) {
+        _log('Form ${form.id} not sent: ${e.runtimeType}');
+        await message.reply('(Form not sent: it could not be delivered)');
+      }
+    }
+  }
+
+  /// An accepted answer to a form this bridge sent: one Hermes turn in the
+  /// conversation, its answer posted into the form's chat. Secret values
+  /// never leave [HermesForms.describe]'s store.
+  Future<void> _onFormResponse(BotFormResponse response) async {
+    final f = forms;
+    final human = _owner(response.senderId);
+    if (f == null || human == null) {
+      // Hermes serves its owners only; a group member's answer is dropped.
+      _log('Form answer ${response.formId} from a non-owner ignored.');
+      return;
+    }
+    final prompt = '[from $human]: ${await f.describe(response, _log)}';
+    final answer = StringBuffer();
+    String? completed;
+    await for (final event in _backend(
+      prompt,
+      conversationId: response.conversationId,
+    )) {
+      switch (event) {
+        case HermesDelta(:final text):
+          answer.write(text);
+        case HermesApprovalRequest():
+          // No buttons to show in this turn: refuse, so Hermes never waits.
+          await _approve?.call(event.runId, event.requestId, 'deny');
+        case HermesCompleted(:final content):
+          completed = content;
+        case HermesError(message: final error):
+          throw HermesTurnException(error);
+        case HermesToolEvent():
+          break;
+      }
+    }
+    var text = completed != null && completed.trim().isNotEmpty
+        ? completed
+        : answer.toString();
+    text = parseReplyDirective(extractFormDirectives(text).text).text;
+    if (isSilentReply(text) || text.trim().isEmpty) return;
+    for (final chunk in splitMessage(text)) {
+      await response.reply(chunk);
     }
   }
 
@@ -1397,6 +1510,7 @@ Future<HermesBridge> runBridge(
   MultimodalBackend? multimodal,
   OutgoingMedia? outgoing,
   bool ackReactions = true,
+  HermesForms? forms,
   required void Function(String) log,
 }) async {
   if (stream == null && backend == null) {
@@ -1469,6 +1583,8 @@ Future<HermesBridge> runBridge(
     ackReactions ? const AckReactions(manual: true) : null,
   );
   // Before onMessage: that call connects, and queued presses arrive at once.
+  bridge.forms = forms;
+  if (forms != null) bot.onFormResponse(bridge._onFormResponse);
   bot.onAction(bridge._onAction);
   if (reactions != ReactionMode.off) bot.onReaction(bridge._onReaction);
   bridge._topics = GroupTopicAnnouncer.inBotStore(bot);

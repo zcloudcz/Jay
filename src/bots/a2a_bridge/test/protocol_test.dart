@@ -61,6 +61,32 @@ void main() {
   });
 
   group('wire parsing', () {
+    test(
+      'a form in an input-required data part is plain text (not supported)',
+      () {
+        // Spec 2026-12-08-bot-forms, a2a_bridge: no form is sent, the person
+        // just reads the JSON and may answer in text, as before.
+        final task = parseTask({
+          'id': 't1',
+          'status': {
+            'state': 'input-required',
+            'message': {
+              'parts': [
+                {'text': 'Need your key'},
+                {
+                  'data': {
+                    'form': {'id': 'k', 'title': 'Key', 'fields': []},
+                  },
+                },
+              ],
+            },
+          },
+        });
+        expect(task.state, TaskState.inputRequired);
+        expect(task.text, startsWith('Need your key\n{"form":'));
+      },
+    );
+
     test('task states of both versions', () {
       expect(
         parseTaskState('TASK_STATE_INPUT_REQUIRED'),
