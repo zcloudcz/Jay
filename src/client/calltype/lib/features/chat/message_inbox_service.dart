@@ -15,6 +15,7 @@ import 'package:calltype_core/crypto/session_manager.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/storage/database.dart';
 import '../contacts/contact_sync.dart';
+import '../forms/form_summary.dart';
 import '../groups/group_topic_inbox.dart';
 import '../media/media_cleanup.dart';
 import '../media/media_message.dart';
@@ -49,6 +50,9 @@ const ownSyncTypes = {
   historyTransferDoneType,
   readStateType,
   chatDeletedType,
+  // Spec 2026-12-08-bot-forms F8: a bot never sends this to the app; it is
+  // the answer of OUR other device, so it rides the own-sync gate.
+  formResponseType,
 };
 
 /// Longest quote kept in a `replyTo` preview.
@@ -64,6 +68,7 @@ Future<void> tombstoneMessage(AppDatabase db, String messageId) async {
   await deleteReactionsOf(db, messageId);
   await deletePinsOf(db, messageId);
   await deleteVotesOf(db, messageId);
+  await deleteFormSummaryOf(db, messageId);
   await (db.update(db.messages)..where((m) => m.id.equals(messageId))).write(
     const MessagesCompanion(
       body: Value(null),
@@ -312,6 +317,20 @@ class MessageInboxService {
             body = poll.encode();
           }
         }
+        // Spec 2026-12-08-bot-forms F1: a form request is `text` + fallback
+        // body + `form`; an invalid object keeps the text. Media and polls
+        // win when a message carries several objects.
+        FormRequest? form;
+        if (type == 'text' &&
+            payload['media'] == null &&
+            payload[pollKey] == null &&
+            payload[formKey] != null) {
+          form = FormRequest.tryParse(payload[formKey]);
+          if (form != null) {
+            type = formMessageType;
+            body = form.encode();
+          }
+        }
         // Who sent it and where it belongs. `to` is honoured only for copies
         // from our own devices (DeviceDirectory.routeInbound): a peer cannot
         // steer a message into another conversation with it.
@@ -374,6 +393,17 @@ class MessageInboxService {
                 if (chatDeletion!.changed) {
                   readConversation = deleted.conversationId;
                 }
+              }
+            } else if (type == formResponseType) {
+              // Spec 2026-12-08-bot-forms F8: settles the card here too. An
+              // answer that does not fit its request is ignored (acked).
+              final answer = FormResponse.tryDecode(body);
+              if (answer != null) {
+                await applyFormResponse(
+                  _db,
+                  answer,
+                  selfIdentityId: directory.selfIdentityId,
+                );
               }
             } else {
               ownControl = OwnControlMessage(
@@ -487,6 +517,16 @@ class MessageInboxService {
         // No polls in business conversations (v1, like reactions): the
         // archive only has the text, so this device shows the text too.
         if (type == pollMessageType && conversation?.organizationId != null) {
+          type = 'text';
+          body = fallbackBody;
+        }
+        // Spec 2026-12-08-bot-forms F5: no forms in business conversations
+        // (archived for audit), none from our own devices, and a sensitive
+        // one only in a 1:1 chat; the rest keeps the sender's fallback text.
+        if (type == formMessageType &&
+            (conversation?.organizationId != null ||
+                route.own ||
+                (form!.sensitive && groupId != null))) {
           type = 'text';
           body = fallbackBody;
         }

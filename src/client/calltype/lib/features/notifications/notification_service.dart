@@ -10,6 +10,7 @@ import 'package:calltype_core/storage/database.dart';
 import '../../l10n/l10n.dart';
 import '../chat/attachment.dart';
 import '../chat/polls.dart' show PollPayload, pollMessageType;
+import '../forms/form_summary.dart' show formMessageType, formSummaryMessageType;
 import '../chat/reactions.dart' show AppliedReaction;
 import '../media/media_message.dart';
 import 'local_notifier.dart';
@@ -549,6 +550,12 @@ class NotificationService extends ChangeNotifier {
     if (message.type == pollMessageType) {
       final poll = PollPayload.tryDecode(body);
       if (poll != null) return MessagePreview.text('📊 ${poll.question}');
+    }
+    // Spec 2026-12-08-bot-forms: a form is announced as "Form", never with
+    // its title or fields (the body is JSON and may name private data).
+    if (message.type == formMessageType ||
+        message.type == formSummaryMessageType) {
+      return const MessagePreview.label(PreviewKind.form);
     }
     return MessagePreview.text(body);
   }

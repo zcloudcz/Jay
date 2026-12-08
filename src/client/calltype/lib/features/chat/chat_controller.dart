@@ -27,6 +27,8 @@ import 'read_sync.dart';
 import 'resend_service.dart';
 import 'attachment.dart';
 import 'bot_commands.dart';
+import '../forms/form_response_service.dart';
+import '../forms/form_summary.dart';
 import '../groups/group_topic_store.dart';
 import 'chat_message_list.dart' show JumpRequest;
 import 'pins.dart';
@@ -102,6 +104,13 @@ class ChatController extends ChangeNotifier {
          onStale: onStale,
          onMissingOwnDevice: onMissingOwnDevice,
          media: media ?? MediaService.instance,
+       ),
+       _forms = FormResponseService(
+         database: database,
+         signalRClient: signalRClient,
+         sessionManager: sessionManager,
+         apiClient: apiClient,
+         directory: directory,
        ) {
     _subscription =
         (_db.select(_db.messages)
@@ -271,6 +280,9 @@ class ChatController extends ChangeNotifier {
 
   final MessageSender _sender;
 
+  /// Sends the answer to a bot form (spec 2026-12-08-bot-forms).
+  final FormResponseService _forms;
+
   /// The app-wide automatic resend (null in tests that do not need it):
   /// told about every manual attempt, which resets its backoff (R3).
   final ResendService? _resend;
@@ -332,6 +344,57 @@ class ChatController extends ChangeNotifier {
       myId: myIdentityId,
     );
   }
+
+  /// A message of this conversation by id (null when not loaded here).
+  Message? messageById(String id) => _byId[id];
+
+  /// The own answer to the form request [message], or null while open.
+  FormSummary? formSummaryOf(Message message) {
+    final row = _byId[formSummaryId(message.id)];
+    return row == null ? null : FormSummary.tryDecode(row.body);
+  }
+
+  /// Whether [message] is the newest request of its form id from its sender:
+  /// an older one is superseded and cannot be answered any more (spec
+  /// 2026-12-08-bot-forms section 4).
+  bool isCurrentForm(Message message) {
+    final form = FormRequest.tryDecode(message.body);
+    if (form == null) return false;
+    for (final m in _messages) {
+      // `_messages` is newest first: the first match is the newest.
+      if (m.type == formMessageType &&
+          !m.deleted &&
+          m.senderId == message.senderId &&
+          FormRequest.tryDecode(m.body)?.id == form.id) {
+        return m.id == message.id;
+      }
+    }
+    return true;
+  }
+
+  /// Answers the form request [message]. [botIsSender] is the chat's
+  /// verdict that its sender is a bot. The values live only in [answers] of
+  /// the caller; nothing here keeps them (decision F12).
+  Future<FormSendResult> submitForm(
+    Message message,
+    Map<String, Object?> answers, {
+    required bool botIsSender,
+  }) => _forms.send(
+    requestMessageId: message.id,
+    state: BotFormState.submitted,
+    answers: answers,
+    botIsSender: botIsSender,
+  );
+
+  /// "Decline" on the form card.
+  Future<FormSendResult> declineForm(
+    Message message, {
+    required bool botIsSender,
+  }) => _forms.send(
+    requestMessageId: message.id,
+    state: BotFormState.declined,
+    botIsSender: botIsSender,
+  );
 
   JumpRequest? _jumpRequest;
 
@@ -513,6 +576,11 @@ class ChatController extends ChangeNotifier {
     } else if (message.type == pollMessageType) {
       final poll = PollPayload.tryDecode(text);
       text = poll == null ? '' : '📊 ${poll.question}';
+    } else if (message.type == formMessageType) {
+      // Never the body: it is JSON, and a summary must not leak answers.
+      text = '📝 ${FormRequest.tryDecode(text)?.title ?? ''}';
+    } else if (message.type == formSummaryMessageType) {
+      text = FormSummary.tryDecode(text)?.title ?? '';
     }
     return text.length > maxReplyPreview
         ? text.substring(0, maxReplyPreview)
@@ -1123,6 +1191,7 @@ class ChatController extends ChangeNotifier {
       await deleteReactionsOf(_db, messageId);
       await deletePinsOf(_db, messageId);
       await deleteVotesOf(_db, messageId);
+      await deleteFormSummaryOf(_db, messageId);
       await (_db.delete(
         _db.messages,
       )..where((m) => m.id.equals(messageId))).go();

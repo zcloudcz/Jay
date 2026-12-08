@@ -17,6 +17,9 @@ import 'message_bubble.dart';
 import 'pin_widgets.dart';
 import 'pins.dart' show maxPinsPerConversation;
 import 'poll_widgets.dart';
+import '../forms/form_response_service.dart' show FormSendProblem;
+import '../forms/form_summary.dart';
+import '../forms/form_widgets.dart';
 import 'polls.dart';
 import 'reaction_widgets.dart';
 import 'message_input.dart';
@@ -805,9 +808,15 @@ class ChatScreen extends StatelessWidget {
     final l10n = context.l10n;
     final isMedia = message.type == 'media';
     final isPoll = message.type == pollMessageType;
+    // Forms (spec 2026-12-08-bot-forms): neither the request nor the answer
+    // row is copied or forwarded; the answer row may hold a questionnaire's
+    // answers, and both bodies are JSON.
+    final isForm =
+        message.type == formMessageType ||
+        message.type == formSummaryMessageType;
     // A media body is JSON with the key: never copied to the clipboard; a
     // poll body is JSON too.
-    final isFile = message.type == 'file' || isMedia || isPoll;
+    final isFile = message.type == 'file' || isMedia || isPoll || isForm;
     final pending = message.status == 'sending' || message.status == 'failed';
     final mediaInfo = isMedia ? MediaInfo.tryDecode(message.body) : null;
     final delete = MessageAction(
@@ -869,6 +878,7 @@ class ChatScreen extends StatelessWidget {
       // section 3, the app branch's choice).
       // A poll is not forwarded: its votes belong to this conversation.
       if (!isPoll &&
+          !isForm &&
           (!isMedia ||
               (mediaInfo != null &&
                   !mediaInfo.isDraft &&
@@ -929,6 +939,116 @@ class ChatScreen extends StatelessWidget {
     return attachment;
   }
 
+  /// Card of a bot form request, or the own answer row; null for any other
+  /// message. A request is a card only when its sender is a bot (spec
+  /// 2026-12-08-bot-forms F3); otherwise just a plain line.
+  Widget? _formContent(
+    BuildContext context,
+    ChatController controller,
+    Message message, {
+    required bool group,
+    required bool mine,
+    required bool business,
+    required List<Contact> allContacts,
+    required Color textColor,
+  }) {
+    if (message.deleted) return null;
+    if (message.type == formSummaryMessageType) {
+      final summary = FormSummary.tryDecode(message.body);
+      if (summary == null) return const SizedBox.shrink();
+      return FormSummaryContent(
+        summary: summary,
+        form: FormRequest.tryDecode(
+          controller.messageById(summary.requestId)?.body,
+        ),
+        textColor: textColor,
+      );
+    }
+    if (message.type != formMessageType) return null;
+    final form = FormRequest.tryDecode(message.body);
+    final bot =
+        form != null &&
+        !mine &&
+        !business &&
+        (isBotSender(
+              message.senderId,
+              members: controller.groupMembers,
+              contacts: allContacts,
+            ) ||
+            (!group &&
+                (context
+                        .read<ContactsController>()
+                        .peerProfile(message.senderId)
+                        ?.isBot ??
+                    false)));
+    if (!bot) return FormFallbackLine(body: message.body, color: textColor);
+    final summary = controller.formSummaryOf(message);
+    final expired = form.isExpired(DateTime.now());
+    final state = summary != null
+        ? (summary.state == BotFormState.declined
+              ? FormCardState.declined
+              : FormCardState.answered)
+        : !controller.isCurrentForm(message)
+        ? FormCardState.superseded
+        : expired
+        ? FormCardState.expired
+        : FormCardState.open;
+    // A sensitive form is one-shot; a questionnaire stays editable until it
+    // expires (decision F11). A sensitive form in a group is never offered.
+    final settledForGood = summary != null && summary.sensitive;
+    final canAnswer =
+        !expired &&
+        !settledForGood &&
+        controller.isCurrentForm(message) &&
+        !(form.sensitive && group);
+    return FormCard(
+      form: form,
+      state: state,
+      textColor: textColor,
+      onFill: canAnswer ? () => _fillForm(context, controller, message, form) : null,
+      onDecline: canAnswer && summary == null
+          ? () => _declineForm(context, controller, message)
+          : null,
+    );
+  }
+
+  Future<void> _fillForm(
+    BuildContext context,
+    ChatController controller,
+    Message message,
+    FormRequest form,
+  ) async {
+    final previous = controller.formSummaryOf(message);
+    await showFormScreen(
+      context,
+      form: form,
+      initial: previous?.answers ?? const {},
+      onSubmit: (answers) =>
+          controller.submitForm(message, answers, botIsSender: true),
+    );
+  }
+
+  Future<void> _declineForm(
+    BuildContext context,
+    ChatController controller,
+    Message message,
+  ) async {
+    final result = await controller.declineForm(message, botIsSender: true);
+    if (!result.ok && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result.problem == FormSendProblem.network
+                ? context.l10n.formSendFailed
+                : result.problem == FormSendProblem.expired
+                ? context.l10n.formExpiredNow
+                : context.l10n.formNotAvailable,
+          ),
+        ),
+      );
+    }
+  }
+
   /// One row of the message list: a call log line, a device notice, or a
   /// bubble with the sender label (groups) and the delivery status (own).
   Widget _messageRow(
@@ -960,6 +1080,16 @@ class ChatScreen extends StatelessWidget {
         : null;
     final pollResults = controller.pollResultsOf(message);
     final colors = Theme.of(context).colorScheme;
+    final formContent = _formContent(
+      context,
+      controller,
+      message,
+      group: group,
+      mine: mine,
+      business: business,
+      allContacts: allContacts,
+      textColor: mine ? colors.onPrimaryContainer : colors.onSurface,
+    );
     // Spec 2026-11-09-participant-colors: other members of a group get
     // their color on the label, the outline and in quotes; 1:1 chats and my
     // own bubbles stay as they were (D1, D2, D8).
@@ -1052,7 +1182,8 @@ class ChatScreen extends StatelessWidget {
                   allContacts,
                 ),
           quoteText: message.replyPreview,
-          content: pollResults != null
+          content: formContent ??
+              (pollResults != null
               ? PollCard(
                   results: pollResults,
                   textColor: mine
@@ -1080,7 +1211,7 @@ class ChatScreen extends StatelessWidget {
                 )
               : file == null
               ? null
-              : _attachmentContent(context, file),
+              : _attachmentContent(context, file)),
           caption: file?.caption,
           reactions: controller.reactionsOf(message.id),
           myReaction: controller.myReactionOf(message.id),

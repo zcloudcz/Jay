@@ -4,6 +4,7 @@ import 'dart:ui' show Locale;
 import 'package:calltype_core/messaging/group_topic.dart' show groupTopicType;
 import 'package:calltype_core/messaging/pin.dart' show pinType;
 import 'package:calltype_core/messaging/poll.dart';
+import '../forms/form_summary.dart';
 import 'package:calltype_core/messaging/reaction.dart' show reactionType;
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' show StringExpressionOperators;
@@ -517,13 +518,30 @@ Uint8List _deriveBackupKey((String, Uint8List) input) =>
 /// fallback body plus the `poll` object (spec 2026-11-08-chat-extras).
 Map<String, Object?> _messageJson(Message m, String pollFallbackHint) {
   final poll = m.type == pollMessageType ? PollPayload.tryDecode(m.body) : null;
+  // Spec 2026-12-08-bot-forms: a form request goes out like on the wire
+  // (text + fallback + `form`, it holds no answers); the answer row as text
+  // + a fallback line + `formSummary`, which is value-free for a sensitive
+  // form by construction (FormSummary.toJson). A row that does not parse
+  // is exported as a plain text line, never as its JSON body.
+  final form = m.type == formMessageType ? FormRequest.tryDecode(m.body) : null;
+  final summary = m.type == formSummaryMessageType
+      ? FormSummary.tryDecode(m.body)
+      : null;
+  final isFormRow =
+      m.type == formMessageType || m.type == formSummaryMessageType;
   return {
     'id': m.id,
     'conversationId': m.conversationId,
     'senderId': m.senderId,
-    'body': poll == null ? m.body : poll.fallbackText(pollFallbackHint),
-    'type': poll == null ? m.type : 'text',
+    'body': poll != null
+        ? poll.fallbackText(pollFallbackHint)
+        : isFormRow
+        ? (form?.fallbackText() ?? summary?.backupFallback ?? '')
+        : m.body,
+    'type': poll == null && !isFormRow ? m.type : 'text',
     'poll': ?poll?.toJson(),
+    'form': ?form?.toJson(),
+    'formSummary': ?summary?.toJson(),
     'status': m.status,
     'createdAt': m.createdAt.toIso8601String(),
     'receivedAt': m.receivedAt?.toIso8601String(),

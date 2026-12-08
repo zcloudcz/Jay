@@ -94,8 +94,8 @@ enum FormFieldType {
 int _len(String s) => s.runes.length;
 
 /// One input of a form.
-class FormField {
-  const FormField({
+class BotFormField {
+  const BotFormField({
     required this.id,
     required this.label,
     required this.type,
@@ -177,7 +177,7 @@ class FormField {
     'max': ?max,
   };
 
-  static FormField? tryParse(Object? json) {
+  static BotFormField? tryParse(Object? json) {
     if (json is! Map) return null;
     final type = FormFieldType.parse(json['type']);
     final id = json['id'];
@@ -195,7 +195,7 @@ class FormField {
       return null;
     }
     if (min != null && min is! num || max != null && max is! num) return null;
-    final field = FormField(
+    final field = BotFormField(
       id: id,
       label: label,
       type: type,
@@ -209,7 +209,7 @@ class FormField {
   }
 
   @override
-  String toString() => 'FormField($id, ${type.name})';
+  String toString() => 'BotFormField($id, ${type.name})';
 }
 
 /// Untrimmed text is rejected so every client shows exactly what was sent.
@@ -230,7 +230,7 @@ class FormRequest {
   final String id;
   final String title;
   final String? description;
-  final List<FormField> fields;
+  final List<BotFormField> fields;
   final String? submit;
 
   /// UTC instant after which nobody may answer.
@@ -241,7 +241,7 @@ class FormRequest {
 
   bool isExpired(DateTime now) => !now.toUtc().isBefore(expiresAt.toUtc());
 
-  FormField? field(String fieldId) {
+  BotFormField? field(String fieldId) {
     for (final f in fields) {
       if (f.id == fieldId) return f;
     }
@@ -285,7 +285,7 @@ class FormRequest {
   factory FormRequest.create({
     required String id,
     required String title,
-    required List<FormField> fields,
+    required List<BotFormField> fields,
     String? description,
     String? submit,
     DateTime? expiresAt,
@@ -339,9 +339,9 @@ class FormRequest {
     final expiresAt = DateTime.tryParse(expires);
     if (expiresAt == null) return null;
     if (fields.length > maxFormFields) return null;
-    final parsed = <FormField>[];
+    final parsed = <BotFormField>[];
     for (final f in fields) {
-      final field = FormField.tryParse(f);
+      final field = BotFormField.tryParse(f);
       if (field == null) return null;
       parsed.add(field);
     }
@@ -380,14 +380,14 @@ class FormRequest {
 }
 
 /// What became of a request for one responder.
-enum FormState {
+enum BotFormState {
   submitted,
   declined,
 
   /// Never on the wire (decision F10): derived by the card and by the bot.
   expired;
 
-  static FormState? parseWire(Object? raw) => switch (raw) {
+  static BotFormState? parseWire(Object? raw) => switch (raw) {
     'submitted' => submitted,
     'declined' => declined,
     _ => null,
@@ -418,7 +418,7 @@ Map<String, String> validateFormAnswers(
   return errors;
 }
 
-String? _checkValue(FormField f, Object? value) {
+String? _checkValue(BotFormField f, Object? value) {
   switch (f.type) {
     case FormFieldType.text:
     case FormFieldType.multiline:
@@ -477,7 +477,7 @@ class FormResponse {
 
   /// Id of the message that carried the request.
   final String messageId;
-  final FormState state;
+  final BotFormState state;
   final Map<String, Object?> answers;
   final String? groupId;
 
@@ -492,11 +492,11 @@ class FormResponse {
   String? get problem {
     if (!formIdPattern.hasMatch(formId)) return 'formId';
     if (messageId.isEmpty || messageId.length > 64) return 'messageId';
-    if (state == FormState.expired) return 'state';
-    if (state == FormState.declined || redacted) {
+    if (state == BotFormState.expired) return 'state';
+    if (state == BotFormState.declined || redacted) {
       if (answers.isNotEmpty) return 'answers';
     }
-    if (redacted && state != FormState.submitted) return 'redacted';
+    if (redacted && state != BotFormState.submitted) return 'redacted';
     if (groupId != null && (groupId!.isEmpty || groupId!.length > 64)) {
       return 'groupId';
     }
@@ -518,7 +518,7 @@ class FormResponse {
     'formId': formId,
     'messageId': messageId,
     'state': state.name,
-    if (state == FormState.submitted && !redacted) 'answers': answers,
+    if (state == BotFormState.submitted && !redacted) 'answers': answers,
     'groupId': groupId,
     'answeredAt': answeredAt,
     'redacted': redacted,
@@ -546,7 +546,7 @@ class FormResponse {
       return null;
     }
     if (json is! Map || json['v'] != 1) return null;
-    final state = FormState.parseWire(json['state']);
+    final state = BotFormState.parseWire(json['state']);
     final formId = json['formId'];
     final messageId = json['messageId'];
     final answers = json['answers'];

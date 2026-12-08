@@ -2564,5 +2564,204 @@
   "deleteAccountFailed": "Deletion failed. Check your connection and try again. Nothing was deleted on this device.",
   "@deleteAccountFailed": {
     "description": "Error: deletion failed (network or server)."
+  },
+  "formCardSensitive": "Private information. It goes only to the bot.",
+  "@formCardSensitive": {
+    "description": "Label on a bot form card that asks for private data (secrets)."
+  },
+  "formCardFill": "Fill in",
+  "@formCardFill": {
+    "description": "Button on a bot form card: open the form."
+  },
+  "formCardChange": "Change answers",
+  "@formCardChange": {
+    "description": "Button on a bot form card that was already answered: change the answers."
+  },
+  "formCardDecline": "Decline",
+  "@formCardDecline": {
+    "description": "Button on a bot form card: refuse to fill in the form."
+  },
+  "formCardOpenUntil": "Open until {time}",
+  "@formCardOpenUntil": {
+    "description": "Status line of an open bot form card; time is the date and time the form expires.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "formCardExpired": "This form has expired",
+  "@formCardExpired": {
+    "description": "Status line of a bot form card whose time is over."
+  },
+  "formCardDeclined": "You declined",
+  "@formCardDeclined": {
+    "description": "Status line of a bot form card the user declined."
+  },
+  "formCardAnswered": "Answered",
+  "@formCardAnswered": {
+    "description": "Status line of a questionnaire card the user answered."
+  },
+  "formCardSent": "Sent",
+  "@formCardSent": {
+    "description": "Status line of a private-data form card after sending."
+  },
+  "formCardSuperseded": "Replaced by a newer form",
+  "@formCardSuperseded": {
+    "description": "Status line of a form card when the bot sent a newer form with the same id."
+  },
+  "formNotFromBot": "Form: {title}. Only bots can ask you to fill in forms.",
+  "@formNotFromBot": {
+    "description": "Plain line shown instead of a form card when the sender is not a bot; title is the form title.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "formSummarySent": "Sent: {title}",
+  "@formSummarySent": {
+    "description": "Own answer row in the chat after sending a questionnaire; title is the form title.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "formSummarySentPrivate": "🔒 Sent: {title}",
+  "@formSummarySentPrivate": {
+    "description": "Own answer row after sending a private-data form. Never shows the values.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "formSummaryDeclined": "Declined: {title}",
+  "@formSummaryDeclined": {
+    "description": "Own answer row after declining a form.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "formSubmitDefault": "Send",
+  "@formSubmitDefault": {
+    "description": "Default label of the submit button of a bot form."
+  },
+  "formSensitiveNotice": "This form asks for private data. It goes only to the bot. It is not saved in this chat, in backups or on your other devices.",
+  "@formSensitiveNotice": {
+    "description": "Notice at the top of a form that asks for private data."
+  },
+  "formErrorRequired": "Required",
+  "@formErrorRequired": {
+    "description": "Validation: a required form field is empty."
+  },
+  "formErrorTooLong": "At most {max} characters",
+  "@formErrorTooLong": {
+    "description": "Validation: text longer than the limit.",
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "formErrorTooShort": "At least {min} characters",
+  "@formErrorTooShort": {
+    "description": "Validation: text shorter than the minimum.",
+    "placeholders": {
+      "min": {
+        "type": "int"
+      }
+    }
+  },
+  "formErrorNumber": "Enter a number",
+  "@formErrorNumber": {
+    "description": "Validation: the value is not a number."
+  },
+  "formErrorNumberMin": "At least {min}",
+  "@formErrorNumberMin": {
+    "description": "Validation: number below the minimum.",
+    "placeholders": {
+      "min": {
+        "type": "String"
+      }
+    }
+  },
+  "formErrorNumberMax": "At most {max}",
+  "@formErrorNumberMax": {
+    "description": "Validation: number above the maximum.",
+    "placeholders": {
+      "max": {
+        "type": "String"
+      }
+    }
+  },
+  "formErrorPickOne": "Choose an option",
+  "@formErrorPickOne": {
+    "description": "Validation: no option chosen."
+  },
+  "formErrorTooFewOptions": "Choose at least {min}",
+  "@formErrorTooFewOptions": {
+    "description": "Validation: fewer options chosen than the minimum.",
+    "placeholders": {
+      "min": {
+        "type": "int"
+      }
+    }
+  },
+  "formErrorTooManyOptions": "Choose at most {max}",
+  "@formErrorTooManyOptions": {
+    "description": "Validation: more options chosen than the maximum.",
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "formErrorDate": "Pick a date",
+  "@formErrorDate": {
+    "description": "Validation: no valid date."
+  },
+  "formYes": "Yes",
+  "@formYes": {
+    "description": "Yes answer of a yes/no form field."
+  },
+  "formNo": "No",
+  "@formNo": {
+    "description": "No answer of a yes/no form field."
+  },
+  "formPickDate": "Pick a date",
+  "@formPickDate": {
+    "description": "Placeholder of a date form field."
+  },
+  "formClear": "Clear",
+  "@formClear": {
+    "description": "Tooltip: clear the chosen date."
+  },
+  "formShowSecret": "Show",
+  "@formShowSecret": {
+    "description": "Tooltip: show the hidden secret text."
+  },
+  "formHideSecret": "Hide",
+  "@formHideSecret": {
+    "description": "Tooltip: hide the secret text."
+  },
+  "formSendFailed": "Could not send. Check your connection and try again.",
+  "@formSendFailed": {
+    "description": "Error under a form when sending failed (offline)."
+  },
+  "formExpiredNow": "This form has expired.",
+  "@formExpiredNow": {
+    "description": "Error when the form expired while it was open."
+  },
+  "formNotAvailable": "This form can no longer be answered.",
+  "@formNotAvailable": {
+    "description": "Error when a form can no longer be answered."
+  },
+  "notificationForm": "Form",
+  "@notificationForm": {
+    "description": "Notification preview label for a bot form message."
   }
 }

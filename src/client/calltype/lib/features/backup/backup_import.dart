@@ -8,6 +8,7 @@ import 'package:calltype_core/storage/database.dart';
 import '../contacts/contact_sync.dart';
 import '../chat/participant_colors.dart';
 import '../chat/polls.dart';
+import '../forms/form_summary.dart';
 import '../chat/reactions.dart';
 import '../groups/group_topic_store.dart';
 
@@ -112,12 +113,27 @@ Future<void> importBackup(
       type = pollMessageType;
       body = poll.encode();
     }
+    // Spec 2026-12-08-bot-forms: the same rule for a form request and for
+    // the own answer row (an invalid object keeps the fallback text).
+    final form = type == 'text' && poll == null
+        ? FormRequest.tryParse(m['form'])
+        : null;
+    final formSummary = type == 'text' && poll == null && form == null
+        ? FormSummary.tryParse(m['formSummary'])
+        : null;
+    if (form != null) {
+      type = formMessageType;
+      body = form.encode();
+    } else if (formSummary != null) {
+      type = formSummaryMessageType;
+      body = formSummary.encode();
+    }
     // Every type the app itself writes into `messages` must restore:
     // 'call-event' (business call log) and 'device-change' (multi-device
     // notice) are rows like any other. 'media' rows carry the `media` object
     // (id + key) but not the file: it downloads again while the server copy
     // lives (encrypted media contract M11).
-    if (!['text', 'image', 'file', 'audio', 'video', 'media', pollMessageType, 'call-event', 'device-change']
+    if (!['text', 'image', 'file', 'audio', 'video', 'media', pollMessageType, formMessageType, formSummaryMessageType, 'call-event', 'device-change']
             .contains(type) ||
         !['sending', 'sent', 'delivered', 'read', 'failed'].contains(status)) {
       throw const FormatException('Invalid message type or status');

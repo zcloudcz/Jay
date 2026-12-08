@@ -6,7 +6,7 @@ import 'package:test/test.dart';
 final _now = DateTime.utc(2026, 12, 8, 12);
 
 FormRequest _form({
-  List<FormField>? fields,
+  List<BotFormField>? fields,
   DateTime? expiresAt,
   String title = 'OpenAI key',
 }) => FormRequest.create(
@@ -14,7 +14,7 @@ FormRequest _form({
   title: title,
   fields:
       fields ??
-      const [FormField(id: 'key', label: 'Key', type: FormFieldType.secret)],
+      const [BotFormField(id: 'key', label: 'Key', type: FormFieldType.secret)],
   expiresAt: expiresAt,
   now: _now,
 );
@@ -32,15 +32,15 @@ void main() {
         submit: 'Go',
         now: _now,
         fields: const [
-          FormField(id: 'a', label: 'Name', type: FormFieldType.text),
-          FormField(
+          BotFormField(id: 'a', label: 'Name', type: FormFieldType.text),
+          BotFormField(
             id: 'b',
             label: 'Pick',
             type: FormFieldType.choice,
             options: ['x', 'y'],
             required: true,
           ),
-          FormField(
+          BotFormField(
             id: 'c',
             label: 'Many',
             type: FormFieldType.multichoice,
@@ -48,10 +48,15 @@ void main() {
             min: 1,
             max: 2,
           ),
-          FormField(id: 'd', label: 'N', type: FormFieldType.number, max: 10),
-          FormField(id: 'e', label: 'Ok?', type: FormFieldType.yesno),
-          FormField(id: 'f', label: 'When', type: FormFieldType.date),
-          FormField(id: 'g', label: 'Notes', type: FormFieldType.multiline),
+          BotFormField(
+            id: 'd',
+            label: 'N',
+            type: FormFieldType.number,
+            max: 10,
+          ),
+          BotFormField(id: 'e', label: 'Ok?', type: FormFieldType.yesno),
+          BotFormField(id: 'f', label: 'When', type: FormFieldType.date),
+          BotFormField(id: 'g', label: 'Notes', type: FormFieldType.multiline),
         ],
       );
       expect(form.title, 'Setup');
@@ -66,7 +71,7 @@ void main() {
       expect(
         _form(
           fields: const [
-            FormField(id: 'o', label: 'Code', type: FormFieldType.otp),
+            BotFormField(id: 'o', label: 'Code', type: FormFieldType.otp),
           ],
         ).sensitive,
         isTrue,
@@ -81,7 +86,7 @@ void main() {
       final plain = _json(
         _form(
           fields: const [
-            FormField(id: 'a', label: 'A', type: FormFieldType.text),
+            BotFormField(id: 'a', label: 'A', type: FormFieldType.text),
           ],
         ),
       )..['sensitive'] = true;
@@ -103,7 +108,7 @@ void main() {
         () => _form(
           fields: [
             for (var i = 0; i < 21; i++)
-              FormField(id: 'f$i', label: 'L', type: FormFieldType.text),
+              BotFormField(id: 'f$i', label: 'L', type: FormFieldType.text),
           ],
         ),
         throwsArgumentError,
@@ -121,7 +126,7 @@ void main() {
     });
 
     test('field limits', () {
-      FormField f(
+      BotFormField f(
         FormFieldType t, {
         String id = 'a',
         String label = 'L',
@@ -129,7 +134,7 @@ void main() {
         num? min,
         num? max,
         String? hint,
-      }) => FormField(
+      }) => BotFormField(
         id: id,
         label: label,
         type: t,
@@ -214,41 +219,41 @@ void main() {
       title: 'T',
       now: _now,
       fields: const [
-        FormField(
+        BotFormField(
           id: 'name',
           label: 'Name',
           type: FormFieldType.text,
           required: true,
           max: 5,
         ),
-        FormField(
+        BotFormField(
           id: 'pick',
           label: 'Pick',
           type: FormFieldType.choice,
           options: ['a', 'b'],
         ),
-        FormField(
+        BotFormField(
           id: 'many',
           label: 'Many',
           type: FormFieldType.multichoice,
           options: ['a', 'b', 'c'],
           max: 2,
         ),
-        FormField(
+        BotFormField(
           id: 'n',
           label: 'N',
           type: FormFieldType.number,
           min: 1,
           max: 5,
         ),
-        FormField(
+        BotFormField(
           id: 'yn',
           label: 'YN',
           type: FormFieldType.yesno,
           required: true,
         ),
-        FormField(id: 'd', label: 'D', type: FormFieldType.date),
-        FormField(id: 'pw', label: 'PW', type: FormFieldType.secret),
+        BotFormField(id: 'd', label: 'D', type: FormFieldType.date),
+        BotFormField(id: 'pw', label: 'PW', type: FormFieldType.secret),
       ],
     );
 
@@ -326,7 +331,7 @@ void main() {
     FormResponse submitted([Map<String, Object?>? answers]) => FormResponse(
       formId: 'f1',
       messageId: 'm1',
-      state: FormState.submitted,
+      state: BotFormState.submitted,
       answers:
           answers ??
           {
@@ -351,17 +356,17 @@ void main() {
       const declined = FormResponse(
         formId: 'f1',
         messageId: 'm1',
-        state: FormState.declined,
+        state: BotFormState.declined,
         answeredAt: 1,
       );
       expect(
         FormResponse.tryDecode(declined.encode())!.state,
-        FormState.declined,
+        BotFormState.declined,
       );
       const marker = FormResponse(
         formId: 'f1',
         messageId: 'm1',
-        state: FormState.submitted,
+        state: BotFormState.submitted,
         answeredAt: 1,
         redacted: true,
       );
@@ -373,7 +378,7 @@ void main() {
         () => FormResponse(
           formId: 'f1',
           messageId: 'm1',
-          state: FormState.declined,
+          state: BotFormState.declined,
           answers: const {'a': 'x'},
           answeredAt: 1,
         ).encode(),
@@ -397,7 +402,7 @@ void main() {
         () => const FormResponse(
           formId: 'f1',
           messageId: 'm1',
-          state: FormState.expired,
+          state: BotFormState.expired,
           answeredAt: 1,
         ).encode(),
         throwsArgumentError,

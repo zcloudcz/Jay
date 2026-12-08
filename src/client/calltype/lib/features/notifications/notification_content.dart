@@ -145,7 +145,7 @@ NotificationSkip? notificationSkip({
 /// content; the others become a localized label (a photo with a caption:
 /// the label plus the caption; a media file shows its name, encrypted media
 /// contract section 3).
-enum PreviewKind { text, photo, file, poll, voice, video, audio }
+enum PreviewKind { text, photo, file, poll, voice, video, audio, form }
 
 class MessagePreview {
   const MessagePreview.text(this.text) : kind = PreviewKind.text;
@@ -207,6 +207,7 @@ NotificationText notificationText({
     PreviewKind.voice => l10n.notificationVoice,
     PreviewKind.video => l10n.notificationVideo,
     PreviewKind.audio => l10n.notificationAudio,
+    PreviewKind.form => l10n.notificationForm,
   };
   if (content.isEmpty) return NotificationText(heading, generic);
   final body =

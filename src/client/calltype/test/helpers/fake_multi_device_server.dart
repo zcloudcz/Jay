@@ -324,6 +324,31 @@ class FakeHubClient extends SignalRClient {
     );
   }
 
+  /// Message ids of single-device sends (`SendReliableMessage`), by
+  /// recipient device: what a form answer to a bot goes through.
+  final directSends = <(String recipient, String messageId)>[];
+
+  /// Makes every single-device send fail like a lost connection.
+  bool failDirectSends = false;
+
+  @override
+  Future<void> sendMessage(
+    String recipientDeviceId,
+    String encryptedBodyBase64, {
+    String? messageId,
+    bool silent = false,
+  }) async {
+    if (failDirectSends) throw Exception('offline');
+    final id = messageId ?? 'direct-${directSends.length}';
+    directSends.add((recipientDeviceId, id));
+    server.inboxes[recipientDeviceId]?.add({
+      'senderId': deviceId,
+      'messageId': id,
+      'encryptedBody': encryptedBodyBase64,
+      'groupId': null,
+    });
+  }
+
   @override
   Future<void> sendGroupFanout(
     String groupId,

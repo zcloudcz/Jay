@@ -58,6 +58,24 @@ class FanoutSender {
     return result;
   }
 
+  /// One base64 envelope per device in [deviceIds] and NOTHING else: unlike
+  /// [encrypt] our own devices are not added. For a message that must not
+  /// reach the user's other devices (the answer of a sensitive bot form,
+  /// spec 2026-12-08-bot-forms F7/F8), sent with the single-device hub call
+  /// that has no completeness check. A device whose bundle is gone (404) is
+  /// skipped and reported through [onMissingDevice], like in [encrypt].
+  Future<Map<String, String>> encryptTo(
+    Iterable<String> deviceIds,
+    String payload,
+  ) async {
+    final result = <String, String>{};
+    for (final target in deviceIds) {
+      final envelope = await _encryptFor(target.toLowerCase(), payload);
+      if (envelope != null) result[target.toLowerCase()] = envelope;
+    }
+    return result;
+  }
+
   /// After `device_list_stale`: [required] is the device set the hub wants.
   /// Existing envelopes are kept byte for byte (re-encrypting would advance
   /// the ratchet for a message the peer may already hold).
