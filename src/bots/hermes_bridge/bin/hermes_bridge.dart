@@ -25,6 +25,11 @@ import 'package:hermes_bridge/hermes_bridge.dart';
 /// - `PROGRESS_EDIT_SECONDS`  min seconds between progress edits (default 5).
 /// - `PROGRESS_MAX_EDITS`     progress edits per turn (default 30).
 /// - `BOT_COMMANDS`           `cmd:description;cmd2:description` for the "/" menu.
+/// - `HERMES_STEER`           `queue` (default), `native` (inject into the
+///                            running Hermes run) or `interrupt` (the
+///                            initiator's follow-up restarts the turn).
+/// - `HERMES_MODELS`          `id:Label;id:Label` offered for one message.
+/// - `HERMES_EFFORTS`         `low,medium,high` offered for one message.
 /// - `REACTION_MODE`          what an owner's emoji reaction does: `silent`
 ///                            (default: one Hermes turn, answer not posted),
 ///                            `batch` (sent along with the next message),
@@ -202,6 +207,18 @@ Future<void> main(List<String> args) async {
   final List<BotCommand> commands;
   try {
     commands = parseBotCommands(env['BOT_COMMANDS']);
+  } on FormatException catch (error) {
+    stderr.writeln(error.message);
+    exit(78); // EX_CONFIG
+  }
+  // Steering and per-message model (arch-steering-model.md 3.3, 3.5).
+  final HermesSteer steer;
+  final List<BotRunModel> runModels;
+  final List<String> runEfforts;
+  try {
+    steer = parseHermesSteer(env['HERMES_STEER']);
+    runModels = parseHermesModels(env['HERMES_MODELS']);
+    runEfforts = parseHermesEfforts(env['HERMES_EFFORTS']);
   } on FormatException catch (error) {
     stderr.writeln(error.message);
     exit(78); // EX_CONFIG
@@ -527,6 +544,10 @@ Future<void> main(List<String> args) async {
           hermes.chat(text, conversationId: conversationId, images: images),
       outgoing: outgoing,
       ackReactions: ackReactions,
+      runs: hermes,
+      steer: steer,
+      // An operator `stop` in BOT_COMMANDS goes to Hermes as before.
+      busy: BusyPolicy(stopCommand: !definesStop(commands)),
       log: log,
     );
   } on DelegationConfigException catch (e) {
@@ -535,21 +556,31 @@ Future<void> main(List<String> args) async {
     exit(e.exitCode);
   }
   running = bridge;
-  if (dataNote != null &&
-      await bot.setRunOptions(BotRunOptions(data: dataNote))) {
+  // Models, efforts, the steering level, /stop and the data note for the
+  // app (2.2); an old server answers 404: logged, ignored.
+  if (await bot.setRunOptions(
+    hermesRunOptions(
+      steer: steer,
+      models: runModels,
+      efforts: runEfforts,
+      data: dataNote,
+    ),
+  )) {
     log(
-      'Published the data note (processing ${dataNote.processing.name}, '
-      'retention ${dataNote.retention.name}).',
+      'Published run options (steer ${steer.name}, ${runModels.length} '
+      'model(s), ${runEfforts.length} effort(s)'
+      '${dataNote == null ? '' : ', data note ${dataNote.processing.name}/${dataNote.retention.name}'}).',
     );
   }
   log(
     'Connected. Waiting for messages (reactions: ${reactionMode.name}, '
     'acknowledgement reactions: ${ackReactions ? 'on' : 'off'}).',
   );
-  if (commands.isNotEmpty) {
+  final menu = withStopCommand(commands);
+  if (menu.isNotEmpty) {
     try {
-      await bot.setCommands(commands);
-      log('Published ${commands.length} bot command(s).');
+      await bot.setCommands(menu);
+      log('Published ${menu.length} bot command(s).');
     } catch (error) {
       // An older server has no bot-commands endpoint: the "/" menu is a
       // convenience, the bot works without it.

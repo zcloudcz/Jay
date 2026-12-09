@@ -43,7 +43,12 @@ import 'space_models.dart';
 /// device that lost one (downgrade, web rollback) withdraws it, so senders
 /// stop sending it control messages it cannot read. Later packages add
 /// theirs here.
-const appCapabilities = [capabilitySpaces, capabilityDelegation];
+// `runs1`: the inbox handles `bot-run-state` (arch-steering-model.md 2.3).
+const appCapabilities = [
+  capabilitySpaces,
+  capabilityDelegation,
+  capabilityRuns,
+];
 
 /// The objects one opened device needs for spaces.
 class SpaceRuntime {

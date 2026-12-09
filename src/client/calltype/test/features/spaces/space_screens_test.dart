@@ -8,6 +8,7 @@ import 'package:calltype/features/spaces/space_models.dart';
 import 'package:calltype/l10n/l10n.dart';
 import 'package:calltype_core/messaging/space_invite.dart';
 import 'package:calltype_core/messaging/space_state.dart';
+import 'package:calltype_core/spaces/canvas_service.dart';
 import 'package:calltype_core/spaces/space_api.dart';
 import 'package:calltype_core/spaces/space_service.dart';
 import 'package:calltype_core/storage/migration_failure.dart';
@@ -37,6 +38,10 @@ class ScreenSpaces extends ChangeNotifier implements SpaceController {
 
   @override
   bool get supported => true;
+
+  // No canvas runtime in these layout tests: the canvas action stays hidden.
+  @override
+  CanvasService? get canvas => null;
 
   @override
   SpaceFailure? get lastSyncError => null;

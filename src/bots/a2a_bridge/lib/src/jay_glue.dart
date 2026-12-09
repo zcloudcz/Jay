@@ -10,12 +10,16 @@ import 'package:calltype_bot/calltype_bot.dart';
 /// [ChatSink] over one incoming Jay message: replies go back into the
 /// conversation it came from (the runtime quotes it in groups).
 class _MessageSink implements ChatSink {
-  _MessageSink(this._message);
+  _MessageSink(this._message, [this._stop = const []]);
   final BotMessage _message;
 
+  /// The run's Stop button (arch-steering-model.md 3.4).
+  final List<MessageButton> _stop;
+
+  /// A status message, no side effect of the run (3.6).
   @override
   Future<ProgressHandle> progress(String text) async =>
-      _SentProgress(await _message.reply(text));
+      _SentProgress(await _message.reply(text, actions: _stop, progress: true));
 
   @override
   Future<void> reply(String text) async {
@@ -23,13 +27,23 @@ class _MessageSink implements ChatSink {
   }
 }
 
-class _SentProgress implements ProgressHandle {
+class _SentProgress implements ClosableProgress {
   _SentProgress(this._sent);
   final BotSentMessage _sent;
 
   @override
   Future<void> update(String text) => _sent.edit(text);
+
+  /// The last edit removes the Stop button.
+  @override
+  Future<void> close(String text) => _sent.edit(text, actions: const []);
 }
+
+/// The `stop` entry of the "/" menu (3.4).
+const _stopCommand = BotCommand(
+  command: 'stop',
+  description: 'Stop the current task (/stop all: also the queue)',
+);
 
 /// Publishes the agent's skills as the bot's "/" menu and starts answering
 /// messages of the allowed owners through [bridge].
@@ -47,17 +61,28 @@ Future<void> runJayGlue(
   required A2aBridge bridge,
   required Map<String, String> allowedIds,
   bool ackReactions = true,
+  BusyPolicy busy = const BusyPolicy(),
+  RunTimings runTimings = const RunTimings(),
   required void Function(String) log,
 }) async {
+  // An agent skill named `stop` keeps its name; the runtime then leaves
+  // `/stop` to the agent (BusyPolicy.stopCommand off).
+  final agentStop = bridge.commands.any((c) => c.command == 'stop');
   try {
     await bot.setCommands([
       for (final c in bridge.commands)
         BotCommand(command: c.command, description: c.description),
+      if (!agentStop) _stopCommand,
     ]);
   } catch (e) {
     // The menu is a convenience; the bot works without it (old server).
     log('Publishing bot commands failed: $e');
   }
+  // arch-steering-model.md 2.2, 3.3, 3.5: an A2A agent takes no message
+  // while it works (queue), can be stopped (CancelTask), has no models.
+  await bot.setRunOptions(
+    const BotRunOptions(steer: SteerSupport.queue, stop: true),
+  );
 
   // Group context (spec 2026-11-13-group-topics T3): what the group said
   // between two owner turns, in memory.
@@ -109,13 +134,29 @@ Future<void> runJayGlue(
     if (owner == null) return; // belt and braces; allowSender already said no
     // Accepted: 👀 now (manual mode, so a refused sender gets none).
     await message.accept();
+    // Queue mode and stop (3.3): a further message waits for this turn,
+    // `/stop` or the Stop button cancels the agent's task.
+    final cancel = A2aTurnCancel(bridge.client, log: log);
+    final run = message.beginRun(
+      RunControl(
+        support: SteerSupport.queue,
+        cancel: cancel.cancel,
+        detachWhen: () => cancel.detached,
+      ),
+    );
+    final note = message.modelChoiceIgnored;
     final failed = await bridge.handle(
       // A thread has its own agent context and task (arch-threads.md 5).
       conversationId: message.conversationKey,
       // An `ask:` body goes as it is (question, separator, excerpt): the
       // agent keeps its context (arch-canvas-search-ask.md 3.3).
       text: message.text,
-      sink: _MessageSink(message),
+      sink: _MessageSink(message, [
+        MessageButton(id: '$runStopButtonPrefix${run.id}', label: 'Stop'),
+      ]),
+      cancel: cancel,
+      // An A2A agent has no models: a chosen one is ignored with the note.
+      note: note == null ? null : RunTexts.modelIgnored(note),
       // In a group several owners may talk to the same agent context.
       senderLabel: message.isGroup ? owner : null,
       groupTopic: message.groupTopic,
@@ -125,7 +166,7 @@ Future<void> runJayGlue(
           ? context.take(message.conversationKey)
           : null,
     );
-    if (failed) message.markFailed();
+    if (failed && run.acceptsOutput) message.markFailed();
   }
 
   // Before onMessage, which connects.
@@ -160,6 +201,10 @@ Future<void> runJayGlue(
     // get no handler, so they are acked and ignored (also other bots'
     // reactions: they never start a turn).
     ackReactions: ackReactions ? const AckReactions(manual: true) : null,
+    busy: busy.enabled && agentStop
+        ? BusyPolicy(maxQueued: busy.maxQueued, stopCommand: false)
+        : busy,
+    runTimings: runTimings,
   );
   // Mode `signed`: the relay projection of the list (this bridge publishes
   // no operator inbound policy, so only a signed list publishes one).

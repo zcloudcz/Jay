@@ -139,6 +139,7 @@ class RunControl {
     this.inject,
     required this.cancel,
     this.detachOnCancel = false,
+    this.detachWhen,
   }) : assert(support != SteerSupport.native || inject != null);
 
   /// What a steer does for this provider.
@@ -155,6 +156,15 @@ class RunControl {
   /// The backend cannot really be stopped; cancel only stops listening, so
   /// a stop is reported `detached` (Hermes without a stop endpoint).
   final bool detachOnCancel;
+
+  /// Decided at cancel time instead of up front: a bridge that only learns
+  /// during the run whether its backend has a stop endpoint (Hermes: the
+  /// run id arrives with the first stream event) answers true when the
+  /// cancel could only stop listening.
+  final bool Function()? detachWhen;
+
+  /// The run ends `detached` instead of `stopped` when cancelled.
+  bool get detaches => detachOnCancel || (detachWhen?.call() ?? false);
 }
 
 /// Why a run is being cancelled.
@@ -742,7 +752,7 @@ class RunCoordinator {
       _end(
         run,
         stopping
-            ? (run.control.detachOnCancel
+            ? (run.control.detaches
                   ? BotRunOutcome.detached
                   // Ended after the kill timeout: stays reported stop_failed.
                   : run._outcome == BotRunOutcome.stopFailed

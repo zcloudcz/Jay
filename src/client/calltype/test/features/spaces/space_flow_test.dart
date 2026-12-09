@@ -8,7 +8,6 @@
 
 import 'package:calltype/features/spaces/space_controller.dart';
 import 'package:calltype/features/spaces/space_error.dart';
-import 'package:calltype_core/spaces/capabilities.dart';
 import 'package:calltype_core/spaces/space_api.dart';
 import 'package:calltype_core/spaces/space_service.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
@@ -422,9 +421,12 @@ void main() {
     expect(await owner.spaces.service!.keys.current(spaceId), isNotNull);
     // Capabilities are published in full at every sync.
     await owner.spaces.sync();
-    expect(server.spaceServer.devices[ownerId]!.capabilities, [
-      capabilitySpaces,
-    ]);
+    // Every capability the app supports (spaces1, delegation1, runs1),
+    // whatever order the server keeps.
+    expect(
+      server.spaceServer.devices[ownerId]!.capabilities,
+      unorderedEquals(appCapabilities),
+    );
     await bob.settle();
     expect(await bob.db.select(bob.db.backupState).get(), isEmpty);
   });

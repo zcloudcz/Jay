@@ -6,6 +6,8 @@ import 'dart:ui' show Locale;
 
 import 'package:calltype_core/messaging/group_topic.dart' show groupTopicType;
 import 'package:calltype_core/messaging/ask.dart' show askKey;
+import 'package:calltype_core/messaging/run_options.dart'
+    show RunRequest, runKey;
 import 'package:calltype_core/search/ask_builder.dart' show AskOutgoing;
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
@@ -21,6 +23,7 @@ import 'package:calltype_core/network/organization_api.dart';
 import 'package:calltype_core/network/organization_dtos.dart';
 import 'package:calltype_core/crypto/session_manager.dart';
 import 'package:calltype_core/network/api_client.dart';
+import 'package:calltype_core/network/bot_dtos.dart' show BotMenu;
 import '../../core/network/signalr_client.dart';
 import 'package:calltype_core/messaging/thread.dart' show threadEventMessageType;
 import 'package:calltype_core/storage/database.dart';
@@ -32,6 +35,7 @@ import 'read_sync.dart';
 import 'resend_service.dart';
 import 'attachment.dart';
 import 'bot_commands.dart';
+import 'bot_runs.dart';
 import '../forms/form_response_service.dart';
 import '../forms/form_summary.dart';
 import '../groups/group_topic_store.dart';
@@ -93,7 +97,12 @@ class ChatController extends ChangeNotifier {
     this.threadRootId,
     ThreadService? threads,
     bool autoMarkRead = true,
+    BotRunStore? botRuns,
+    BotRunQueries? runQueries,
   }) : _db = database,
+       _botRuns = botRuns ?? runQueries?.store ?? BotRunStore.shared,
+       _runQueries = runQueries,
+       _signalR = signalRClient,
        _threads = threads,
        _readSync = readSync,
        media = media ?? MediaService.instance,
@@ -121,6 +130,13 @@ class ChatController extends ChangeNotifier {
          apiClient: apiClient,
          directory: directory,
        ) {
+    // Run state of bots (arch-steering-model.md 4): a new state repaints
+    // the busy state; a reconnect re-queries the bots of this chat.
+    _botRuns.addListener(_onBotRunsChanged);
+    if (runQueries != null) {
+      _wasConnected = signalRClient.connected;
+      signalRClient.addListener(_onHubChanged);
+    }
     _subscription =
         (_db.select(_db.messages)
               ..where((m) => m.conversationId.equals(conversationId))
@@ -160,6 +176,7 @@ class ChatController extends ChangeNotifier {
               for (final row in rows) {
                 (byMessage[row.messageId] ??= []).add(row);
               }
+              _reactionRows = byMessage;
               _reactions = {
                 for (final MapEntry(:key, :value) in byMessage.entries)
                   key: summarizeReactions(value, myId: myIdentityId),
@@ -269,6 +286,105 @@ class ChatController extends ChangeNotifier {
   final DeviceDirectory _directory;
   final BotCommandsCache _commandsCache;
 
+  // -- Bot runs (arch-steering-model.md section 4; state only) -------------
+
+  final BotRunStore _botRuns;
+  final BotRunQueries? _runQueries;
+  final SignalRClient _signalR;
+
+  /// The bots of this chat the UI asked about ([refreshBotRuns]); a
+  /// reconnect queries them again.
+  Set<String> _runBots = const {};
+  bool _wasConnected = true;
+
+  /// The bot's menu: commands and run options ([BotMenu.run]: models,
+  /// efforts, defaults, `steer`, `stop`, `data`) through the 10-minute
+  /// cache. No options = no picker and no `run` key.
+  Future<BotMenu> botMenu(String botId) =>
+      _commandsCache.menu(botId, _api.getBotMenu);
+
+  /// The busy state of [botId] in this conversation key: from the bot's
+  /// newest run state (bots with `runs1`, also runs other members started,
+  /// also with reactions off), else derived from reactions (older bots).
+  BotBusyState botBusyState(String botId) => _botRuns.busyState(
+    botId: botId,
+    conversation: runStateConversation(
+      conversationId: conversationId,
+      botId: botId,
+      myIdentityId: myIdentityId,
+    ),
+    threadRoot: threadRootId,
+    myIdentityId: myIdentityId,
+    fallback: _reactionBusyState(botId),
+  );
+
+  /// Asks [botIds] for their run state here (on open; [force] false only
+  /// asks for unknown or stale keys). Remembered for the next reconnect.
+  Future<void> refreshBotRuns(Iterable<String> botIds, {bool force = true}) {
+    _runBots = {for (final b in botIds) b.toLowerCase()};
+    return _queryBotRuns(force: force);
+  }
+
+  Future<void> _queryBotRuns({required bool force}) async {
+    final queries = _runQueries;
+    if (queries == null || _runBots.isEmpty) return;
+    for (final bot in _runBots) {
+      await queries.query(
+        [bot],
+        conversation: conversationId,
+        stateConversation: runStateConversation(
+          conversationId: conversationId,
+          botId: bot,
+          myIdentityId: myIdentityId,
+        ),
+        threadRoot: threadRootId,
+        force: force,
+      );
+    }
+  }
+
+  void _onHubChanged() {
+    final connected = _signalR.connected;
+    // A reconnect may have missed state messages (2.3): ask again.
+    if (connected && !_wasConnected) unawaited(_queryBotRuns(force: true));
+    _wasConnected = connected;
+  }
+
+  void _onBotRunsChanged() {
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Section 4 fallback for an older bot: the bot's reactions on the
+  /// newest own message it reacted to, and a visible Stop button of it.
+  BotBusyState _reactionBusyState(String botId) {
+    final bot = botId.toLowerCase();
+    Set<String>? onNewest;
+    for (final m in _messages) {
+      if (m.senderId != myIdentityId) continue;
+      final rows = _reactionRows[m.id];
+      final mine = {
+        for (final r in rows ?? const <MessageReaction>[])
+          if (r.reactorId.toLowerCase() == bot) r.emoji,
+      };
+      if (mine.isEmpty) continue;
+      onNewest = mine;
+      break;
+    }
+    // A progress message keeps its Stop button until the run ends (3.4).
+    String? stopRun;
+    for (final m in _messages.take(20)) {
+      if (m.senderId.toLowerCase() != bot || m.actionsJson == null) continue;
+      for (final b in decodeActionsJson(m.actionsJson)) {
+        stopRun ??= runIdOfStopButton(b.id);
+      }
+      if (stopRun != null) break;
+    }
+    return busyFromReactions(
+      botReactionsOnNewest: onNewest ?? const {},
+      stopButtonRunId: stopRun,
+    );
+  }
+
   /// The "/" menu for [bots] of this chat (the 1:1 bot, or the group's bot
   /// members). Lists come from `GET /devices/{id}/bot-commands` through the
   /// 10-minute cache, fetched in parallel; a bot whose list fails just
@@ -321,6 +437,9 @@ class ChatController extends ChangeNotifier {
 
   late StreamSubscription<List<Message>> _subscription;
   late StreamSubscription<List<MessageReaction>> _reactionSubscription;
+
+  /// The raw reactions per message (who reacted), for the busy fallback.
+  Map<String, List<MessageReaction>> _reactionRows = const {};
   Map<String, List<ReactionSummary>> _reactions = const {};
 
   /// Reaction chips of [messageId] (empty for none).
@@ -651,15 +770,39 @@ class ChatController extends ChangeNotifier {
   /// the user picked from the @ suggestions whose `@token` is still in
   /// [text] (MessageInput decides that); they travel as `mentions` so a bot
   /// is addressed even when its handle or name is ambiguous in the text.
-  Future<void> sendMessage(String text, {List<String> mentions = const []}) =>
-      _send(
-        text,
-        'text',
-        extra: {
-          if (mentions.isNotEmpty)
-            'mentions': parseMentions(mentions),
-        },
-      );
+  ///
+  /// [run] (arch-steering-model.md 2.1, 4): the model, effort or send mode
+  /// chosen for THIS message for a bot; attached only when that bot is
+  /// addressed (1:1 with it, a mention of or a reply to it in a group) and
+  /// something was chosen. A steer, interrupt or `/stop` carries the id of
+  /// the bot's known run. The caller resets its choice after the send.
+  Future<void> sendMessage(
+    String text, {
+    List<String> mentions = const [],
+    RunRequest? run,
+  }) {
+    final runJson = run == null
+        ? null
+        : runKeyFor(
+            run: run,
+            conversationId: conversationId,
+            // Only the bot's own 1:1 chat is direct; anywhere else the bot
+            // must be mentioned or replied to.
+            isGroup: conversationId.toLowerCase() != run.bot.toLowerCase(),
+            mentions: mentions,
+            replyToSenderId: _replyingTo?.senderId,
+            busy: botBusyState(run.bot),
+            isStopCommand: RegExp(r'^/stop(@\S+)?(\s|$)').hasMatch(text.trim()),
+          );
+    return _send(
+      text,
+      'text',
+      extra: {
+        if (mentions.isNotEmpty) 'mentions': parseMentions(mentions),
+        runKey: ?runJson,
+      },
+    );
+  }
 
   /// Sends an `ask:` (arch-canvas-search-ask.md 3.1 step 6) built and
   /// re-checked by `AskBuilder.finalize`: a normal `type: text` message to
@@ -1460,6 +1603,8 @@ class ChatController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _botRuns.removeListener(_onBotRunsChanged);
+    if (_runQueries != null) _signalR.removeListener(_onHubChanged);
     _subscription.cancel();
     _reactionSubscription.cancel();
     _pinSubscription.cancel();

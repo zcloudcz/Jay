@@ -26,6 +26,7 @@ import '../features/channels/channel_create_screen.dart';
 import '../features/channels/channel_profile_screen.dart';
 import '../features/channels/channel_screen.dart';
 import '../features/channels/updates_screen.dart';
+import '../features/chat/bot_runs.dart';
 import '../features/chat/chat_controller.dart';
 import '../features/chat/chat_screen.dart';
 import '../features/chat/message_inbox_service.dart';
@@ -772,6 +773,7 @@ ChatController _chatController(BuildContext ctx, String id, {String? root}) {
     // Absent in widget tests that build the router alone.
     resend: ctx.read<ResendService?>(),
     readSync: ctx.read<ReadStateService?>(),
+    runQueries: ctx.read<BotRunQueries?>(),
   );
 }
 

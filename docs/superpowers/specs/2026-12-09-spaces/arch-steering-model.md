@@ -229,6 +229,27 @@ capability can only lose the convenience, never a message.
 | `hermes_bridge` | `HERMES_STEER` = `queue` (default), `native` or `interrupt`. `native` and a real cancel only if the Hermes API of the installed version documents an endpoint for it; the developer must read that API and must not guess endpoint names. Without a cancel endpoint, `cancel` stops listening to the stream and reports `detached` (Hermes may finish in the background; late output is dropped by run id). | per Hermes API | per Hermes API |
 | `a2a_bridge` | `queue`. | none | `CancelTask` (`tasks/cancel` on v0.3 servers); an agent that answers "not cancelable" keeps running: `stop_failed`. |
 
+Results of package S23 (2026-12-09):
+
+- `claude-cli`: `verifiedNativeSteer` is EMPTY. Spike on Claude Code 2.1.328, transcript fixture
+  `src/bots/llm_bridge/test/fixtures/steer/claude-2.1.328-not-native.json`: a second user line written
+  while the first turn was streaming was not consumed by that turn; the CLI finished the first turn and
+  then ran the second line as a separate turn (own `system init` and `result`). That is queueing inside
+  the CLI, so the provider ships as `restart`. Add a version only with a new fixture that shows the
+  line consumed by the running turn.
+- `hermes_bridge`: checked against the installed Hermes source (Hermes Agent v0.21.6,
+  `gateway/platforms/api_server.py` and `api_server_runs.py`): every SSE frame of
+  `POST /api/sessions/{id}/chat/stream` carries the turn's `run_id`; `POST /v1/runs/{run_id}/steer`
+  `{"input": text}` injects guidance (200 `{"accepted": true}`, 409 `run_not_accepting_steer` /
+  `steer_not_accepted`, then the message is queued); `POST /v1/runs/{run_id}/stop` interrupts the run
+  (200 `{"status": "stopping"}` or the terminal status). The one-off model and effort are the chat body
+  fields `model` and `model_options.reasoning.effort`, not persisted on the session without
+  `require_model_lock`. An older Hermes that answers 404/405 falls back to the queue, and a stop then
+  only stops listening (`detached`).
+- `a2a_bridge`: `CancelTask` answered with JSON-RPC error -32002 (`TaskNotCancelableError`, "task not
+  cancelable") maps to `stop_failed` (the task keeps running); other errors or an unreachable agent map
+  to `detached`.
+
 ### 3.4 Stop
 
 - Command `stop` published in the bot menu by `llm_bridge` and `a2a_bridge` (and by `hermes_bridge` when

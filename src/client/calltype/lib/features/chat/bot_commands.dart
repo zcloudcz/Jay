@@ -123,6 +123,11 @@ class BotCommandsCache {
     if (cached != null && now.difference(cached.at) < ttl) {
       return cached.commands;
     }
+    // A fresh menu (commands + run options, one request) covers this too.
+    final menu = _menus[key];
+    if (menu != null && now.difference(menu.at) < ttl) {
+      return menu.menu.commands;
+    }
     try {
       final commands = await fetch(botId);
       _entries[key] = (at: now, commands: commands);
@@ -132,5 +137,32 @@ class BotCommandsCache {
     }
   }
 
-  void clear() => _entries.clear();
+  final _menus = <String, ({DateTime at, BotMenu menu})>{};
+
+  /// The cached [BotMenu] of [botId] (commands and the run options of
+  /// arch-steering-model.md 2.2 from ONE `GET bot-commands`), or [fetch]
+  /// it. A failed fetch is not cached and yields an empty menu: no
+  /// options means no picker and no `run` key (section 4).
+  Future<BotMenu> menu(
+    String botId,
+    Future<BotMenu> Function(String botId) fetch,
+  ) async {
+    final key = botId.toLowerCase();
+    final cached = _menus[key];
+    final now = _now();
+    if (cached != null && now.difference(cached.at) < ttl) return cached.menu;
+    try {
+      final menu = await fetch(botId);
+      _menus[key] = (at: now, menu: menu);
+      _entries[key] = (at: now, commands: menu.commands);
+      return menu;
+    } catch (_) {
+      return const BotMenu();
+    }
+  }
+
+  void clear() {
+    _entries.clear();
+    _menus.clear();
+  }
 }

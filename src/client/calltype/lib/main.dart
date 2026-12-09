@@ -28,6 +28,7 @@ import 'features/calls/call_ring.dart';
 import 'features/calls/call_ring_coordinator.dart';
 import 'features/calls/callkit_ring_platform.dart';
 import 'features/channels/channels_controller.dart';
+import 'features/chat/bot_runs.dart';
 import 'features/chat/chat_deletion.dart';
 import 'features/chat/message_inbox_service.dart';
 import 'features/chat/message_sender.dart';
@@ -49,6 +50,8 @@ import 'features/settings/account_deletion.dart';
 import 'features/bots/bot_delegation_service.dart';
 import 'features/spaces/space_control_queue.dart';
 import 'package:calltype_core/devices/fanout_sender.dart';
+import 'package:calltype_core/spaces/capabilities.dart'
+    show CapabilityDirectory;
 import 'package:calltype_core/spaces/space_control_sender.dart'
     show HubSpaceControlSender;
 import 'features/spaces/space_controller.dart';
@@ -208,6 +211,41 @@ Future<void> _start() async {
     spaceChanged: signalRClient.onSpaceChanged,
   );
   await spaces.start();
+
+  // Run state of bots (arch-steering-model.md 2.3, 4): a chat with a bot
+  // that published `runs1` asks it for its state on open and after a
+  // reconnect; the answers land in BotRunStore.shared through the inbox.
+  final runCapabilities = CapabilityDirectory(api: apiClient.spaces);
+  final botRunQueries = BotRunQueries(
+    capabilitiesOf: (id) async =>
+        (await runCapabilities.of([id]))[id.toLowerCase()] ?? const {},
+    send:
+        ({
+          required String deviceId,
+          required String toIdentity,
+          required String type,
+          required String body,
+        }) {
+          // A fresh install has no directory until onboarding opened it.
+          if (!devices.isOpen) return Future.value();
+          return QueuedSpaceControlSender(
+            db,
+            HubSpaceControlSender(
+              fanout: FanoutSender(
+                directory: devices.directory,
+                sessions: sessionManager,
+                apiClient: apiClient,
+              ),
+              hub: signalRClient,
+            ),
+          ).send(
+            deviceId: deviceId,
+            toIdentity: toIdentity,
+            type: type,
+            body: body,
+          );
+        },
+  );
 
   // Owner-signed bot delegation (package S21): app-wide like the inbox so a
   // state answer is handled whatever screen is open. Single-device sends go
@@ -573,6 +611,7 @@ Future<void> _start() async {
         Provider.value(value: secureStorage),
         Provider.value(value: keyManager),
         Provider.value(value: botDelegation),
+        Provider.value(value: botRunQueries),
         Provider.value(value: sessionManager),
         Provider.value(value: inbox),
         Provider.value(value: contactSync),

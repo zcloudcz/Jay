@@ -11,6 +11,7 @@ import 'src/media.dart';
 import 'src/outgoing.dart';
 import 'src/progress.dart';
 import 'src/send_endpoint.dart';
+import 'src/steering.dart';
 
 // Moved to calltype_bot (bot-access A5) so llm_bridge applies the same
 // rules; re-exported so existing imports keep working.
@@ -24,6 +25,7 @@ export 'src/outgoing.dart';
 export 'src/progress.dart';
 export 'src/reply_directive.dart';
 export 'src/send_endpoint.dart';
+export 'src/steering.dart';
 
 /// Answers one user message within a conversation in one go. Kept for
 /// backends without streaming (and simple fakes): the bridge wraps it into a
@@ -80,7 +82,7 @@ const maxReplyChars = 4000;
 /// ```
 /// Auth is `Authorization: Bearer <API_SERVER_KEY>`. See README for what was
 /// read in their source versus assumed.
-class HermesClient {
+class HermesClient implements HermesRunApi {
   HermesClient({
     required String baseUrl,
     required this.apiKey,
@@ -147,6 +149,62 @@ class HermesClient {
 
   final void Function(String) _log;
 
+  /// The Hermes run id of the turn streaming per conversation key (every
+  /// SSE frame carries `run_id`), for steer and stop (steering.dart).
+  final _runIds = <String, String>{};
+
+  /// One-off model and effort for the next turn per conversation key.
+  final _choices = <String, ({String? model, String? effort})>{};
+
+  @override
+  String? runIdOf(String conversationKey) => _runIds[conversationKey];
+
+  @override
+  void chooseNext(String conversationKey, {String? model, String? effort}) {
+    if (model == null && effort == null) {
+      _choices.remove(conversationKey);
+    } else {
+      _choices[conversationKey] = (model: model, effort: effort);
+    }
+  }
+
+  /// The body fields of a one-off choice: Hermes takes `model` and
+  /// `model_options.reasoning.effort` per request and does not persist them
+  /// on the session (no `require_model_lock`), so the choice applies to this
+  /// turn only (arch-steering-model.md 3.5).
+  Map<String, Object> _choiceFields(String conversationKey) {
+    final choice = _choices.remove(conversationKey);
+    if (choice == null) return const {};
+    return {
+      'model': ?choice.model,
+      if (choice.effort != null)
+        'model_options': {
+          'reasoning': {'effort': choice.effort},
+        },
+    };
+  }
+
+  @override
+  Future<bool> steer(String runId, String text) async {
+    final result = await _postOnce('v1/runs/$runId/steer', {
+      'input': text,
+    }).timeout(const Duration(seconds: 30));
+    if (result.status == 200 && result.json?['accepted'] == true) return true;
+    _log('Hermes steer of run $runId: HTTP ${result.status}, queued instead.');
+    return false;
+  }
+
+  @override
+  Future<bool> stop(String runId) async {
+    final result = await _postOnce(
+      'v1/runs/$runId/stop',
+      const {},
+    ).timeout(const Duration(seconds: 30));
+    if (result.status == 200) return true;
+    _log('Hermes stop of run $runId: HTTP ${result.status}.');
+    return false;
+  }
+
   /// Set once the server proved it has no streaming route (an older Hermes):
   /// from then on every turn goes to `/chat` directly.
   bool _streamUnsupported = false;
@@ -173,7 +231,8 @@ class HermesClient {
     final session = hermesSessionName(conversationId);
     final chat = 'api/sessions/$session/chat';
     final message = _message(text, images);
-    var response = await _post(chat, {'message': message});
+    final choice = _choiceFields(conversationId);
+    var response = await _post(chat, {'message': message, ...choice});
     if (response.status == 404) {
       // First message of this conversation: create the session, then chat.
       final preamble = await _create(conversationId);
@@ -181,6 +240,7 @@ class HermesClient {
         'message': preamble == null
             ? message
             : _message('$preamble\n$text', images),
+        ...choice,
       });
     }
     if (response.status != 200) {
@@ -214,14 +274,15 @@ class HermesClient {
     }
     final session = hermesSessionName(conversationId);
     final path = 'api/sessions/$session/chat/stream';
-    var body = {'message': _message(text, images)};
+    final choice = _choiceFields(conversationId);
+    var body = <String, Object>{'message': _message(text, images), ...choice};
     var response = await _openStream(path, body);
     if (response.statusCode == 404) {
       await response.drain<void>();
       final preamble = await _create(conversationId);
       if (preamble != null) {
         text = '$preamble\n$text';
-        body = {'message': _message(text, images)};
+        body = {'message': _message(text, images), ...choice};
       }
       response = await _openStream(path, body);
     }
@@ -229,6 +290,16 @@ class HermesClient {
       await response.drain<void>();
       _streamUnsupported = true;
       _log('Hermes has no streaming chat route: using /chat from now on.');
+      if (choice.isNotEmpty) {
+        chooseNext(
+          conversationId,
+          model: choice['model'] as String?,
+          effort:
+              ((choice['model_options'] as Map?)?['reasoning']
+                      as Map?)?['effort']
+                  as String?,
+        );
+      }
       yield HermesCompleted(
         await ask(text, conversationId: conversationId, images: images),
       );
@@ -238,7 +309,11 @@ class HermesClient {
       await response.drain<void>();
       throw HttpException('Hermes chat stream: HTTP ${response.statusCode}');
     }
-    yield* _readSse(response);
+    try {
+      yield* _readSse(response, conversationId);
+    } finally {
+      _runIds.remove(conversationId);
+    }
   }
 
   /// The `message` field: plain text, or text + image parts.
@@ -252,7 +327,10 @@ class HermesClient {
 
   /// Parses SSE frames (`event:` + `data:` lines, blank line = end of frame,
   /// `:` lines = keepalive comments) until `done`.
-  Stream<HermesEvent> _readSse(HttpClientResponse response) async* {
+  Stream<HermesEvent> _readSse(
+    HttpClientResponse response,
+    String conversationKey,
+  ) async* {
     String? name;
     final data = StringBuffer();
     final lines = response
@@ -273,6 +351,10 @@ class HermesClient {
           decoded = jsonDecode(raw);
         } on FormatException {
           continue; // one unreadable frame must not end the turn
+        }
+        final runId = decoded is Map ? decoded['run_id'] : null;
+        if (runId is String && runId.isNotEmpty) {
+          _runIds[conversationKey] = runId;
         }
         final parsed = hermesEventFromSse(event, decoded);
         if (parsed != null) yield parsed;
@@ -611,6 +693,11 @@ class HermesBridge {
   /// 2026-11-11-bot-ack-reactions); null = off.
   final AckReactions? _ack;
 
+  /// Run control of the Hermes API (steer, stop, one-off model) and the
+  /// operator's `HERMES_STEER`; set by [runBridge].
+  HermesRunApi? _runs;
+  HermesSteer _steer = HermesSteer.queue;
+
   /// Forms (spec 2026-12-08-bot-forms); null = `[form: ...]` stays plain
   /// text and answers to forms are ignored.
   HermesForms? forms;
@@ -880,7 +967,12 @@ class HermesBridge {
     // A file: the agent reads a description (a transcript for a voice
     // message) instead of the fallback text. Only owners' files are
     // downloaded; a bot's file stays metadata.
-    var text = message.text;
+    // A restart (HERMES_STEER=interrupt): the stopped turn's messages and
+    // this follow-up go as ONE turn, so one answer covers both (3.2).
+    var text = [
+      for (final m in message.mergedMessages) m.text,
+      message.text,
+    ].join('\n');
     var images = const <HermesImage>[];
     final attachment = message.attachment;
     final media = _media;
@@ -1055,9 +1147,42 @@ class HermesBridge {
     bool speak = false,
     bool readOnly = false,
   }) async {
+    final key = message.conversationKey;
+    // Steering and stop (arch-steering-model.md 3.3, 3.4): the turn is a
+    // run of the runtime, so a further message for this key is steered,
+    // queued or refused, and `/stop` or the Stop button reaches it. A
+    // button press runs outside the conversation queue and is no run.
+    final cancel = HermesTurnCancel(_runs, key, log: _log);
+    RunHandle? run;
+    if (message.action == null) {
+      run = message.beginRun(
+        RunControl(
+          support: steerSupportOfHermes(_steer),
+          inject: _steer == HermesSteer.native
+              ? (s) => cancel.inject('${_steerLabel(s)}: ${s.text}')
+              : null,
+          cancel: cancel.cancel,
+          detachWhen: () => cancel.detached,
+        ),
+      );
+      // The model and effort the sender chose for this one message (the
+      // runtime already checked them against the advertised options).
+      _runs?.chooseNext(
+        key,
+        model: message.runModel,
+        effort: message.runEffort,
+      );
+    }
+    final stopButton = [
+      if (run != null && !fromBot)
+        MessageButton(id: '$runStopButtonPrefix${run.id}', label: 'Stop'),
+    ];
     final progress = ProgressReporter(
       settings: fromBot ? ProgressSettings.never : _progress,
-      post: message.reply,
+      // A status message, no side effect of the run (3.6); it carries the
+      // Stop button, removed by the final edit.
+      post: (text) => message.reply(text, actions: stopButton, progress: true),
+      clearActionsOnFinish: stopButton.isNotEmpty,
       log: _log,
     )..start();
     final issued = <String>[];
@@ -1065,10 +1190,12 @@ class HermesBridge {
       final answer = StringBuffer();
       String? completed;
       final multimodal = _multimodal;
-      final key = message.conversationKey;
-      final events = images.isNotEmpty && multimodal != null
-          ? multimodal(prompt, images, conversationId: key)
-          : _backend(prompt, conversationId: key);
+      final events = untilStopped(
+        images.isNotEmpty && multimodal != null
+            ? multimodal(prompt, images, conversationId: key)
+            : _backend(prompt, conversationId: key),
+        cancel.stopListening,
+      );
       await for (final event in events) {
         switch (event) {
           case HermesDelta(:final text):
@@ -1090,6 +1217,13 @@ class HermesBridge {
           case HermesError(message: final error):
             throw HermesTurnException(error);
         }
+      }
+      // A stopped run posts nothing more: Hermes' late or partial output is
+      // dropped by run id (3.6).
+      if (run != null && !run.acceptsOutput) {
+        _log('Turn for message ${message.id} stopped; output dropped.');
+        await _markStopped(progress, run);
+        return;
       }
       // The final event is authoritative; the deltas are only a fallback
       // for a stream that ended without one.
@@ -1154,6 +1288,11 @@ class HermesBridge {
       // replies"); without outgoing media the text stays as it is.
       final outgoing = _outgoing;
       var body = directive.text;
+      // "(Model choice ignored: ...)" in front of the answer (3.5).
+      final ignored = message.modelChoiceIgnored;
+      if (ignored != null && body.trim().isNotEmpty) {
+        body = '${RunTexts.modelIgnored(ignored)}\n$body';
+      }
       var files = const <FileRef>[];
       if (outgoing != null) {
         final parsed = parseOutgoingDirectives(body);
@@ -1279,6 +1418,12 @@ class HermesBridge {
         }
       }
     } catch (e) {
+      // A stopped run ends quietly: the runtime reports the stop.
+      if (run != null && !run.acceptsOutput) {
+        _log('Turn for message ${message.id} stopped (${e.runtimeType}).');
+        await _markStopped(progress, run);
+        return;
+      }
       // With a progress message on screen the apology replaces it; without
       // one the runtime sends its usual apology.
       if (await progress.finish(_apology)) {
@@ -1291,6 +1436,33 @@ class HermesBridge {
       progress.cancel();
       await _expire(issued);
     }
+  }
+
+  /// A stopped turn's progress message keeps its text marked "(stopped)"
+  /// and loses the Stop button (3.4); a restart says the answer follows.
+  Future<void> _markStopped(ProgressReporter progress, RunHandle run) async {
+    final text = run.cancelReason == CancelReason.restart
+        ? 'Restarting with your follow-up...'
+        : [
+            RunTexts.stoppedMark,
+            if (run.sideEffects != BotRunSideEffects.none) RunTexts.sideEffects,
+          ].join('\n');
+    try {
+      await progress.finish(text);
+    } catch (e) {
+      _log('Progress edit after a stop failed: $e');
+    }
+  }
+
+  /// Who a steered line is from, like a turn's `[from ...]` label.
+  String _steerLabel(RunSubject s) {
+    final from = s.ref is BotMessage ? s.ref as BotMessage : null;
+    final who =
+        _owner(s.senderId) ??
+        from?.senderHandle ??
+        from?.senderDisplayName ??
+        s.senderId;
+    return '[from $who]';
   }
 
   /// Sends the forms Hermes asked for. A sensitive form only in an owner's
@@ -1796,6 +1968,10 @@ Future<HermesBridge> runBridge(
   HermesForms? forms,
   Future<void> Function(String conversationKey)? deleteSession,
   Map<String, String>? delegationSettings,
+  HermesRunApi? runs,
+  HermesSteer steer = HermesSteer.queue,
+  BusyPolicy busy = const BusyPolicy(),
+  RunTimings runTimings = const RunTimings(),
   required void Function(String) log,
 }) async {
   if (stream == null && backend == null) {
@@ -1879,6 +2055,8 @@ Future<HermesBridge> runBridge(
     outgoing,
     ackReactions ? const AckReactions(manual: true) : null,
   );
+  bridge._runs = runs;
+  bridge._steer = steer;
   // Mode `signed`: only the root owner makes a group one with an owner.
   bindBotTalkOwners(bot.delegation, bridge.policy);
   // Before onMessage: that call connects, and queued presses arrive at once.
@@ -1905,6 +2083,9 @@ Future<HermesBridge> runBridge(
     // Manual: the bot-talk rules in [_handle] decide, and only an accepted
     // message gets 👀 (spec 2026-11-11-bot-ack-reactions R1, R6).
     ackReactions: bridge._ack,
+    // Steering, queue, /stop and the run state (arch-steering-model.md).
+    busy: busy,
+    runTimings: runTimings,
   );
   return bridge;
 }

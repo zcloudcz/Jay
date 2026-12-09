@@ -39,6 +39,7 @@ class ProgressReporter {
   ProgressReporter({
     required ProgressSettings settings,
     required Future<BotSentMessage> Function(String text) post,
+    this.clearActionsOnFinish = false,
     void Function(String line)? log,
   }) : _settings = settings,
        _post = post,
@@ -46,6 +47,10 @@ class ProgressReporter {
 
   final ProgressSettings _settings;
   final Future<BotSentMessage> Function(String text) _post;
+
+  /// The final edit removes the message's buttons (the run's Stop button,
+  /// arch-steering-model.md 3.4).
+  final bool clearActionsOnFinish;
   final void Function(String) _log;
 
   Timer? _showTimer;
@@ -134,7 +139,7 @@ class ProgressReporter {
     await _ops;
     final message = _message;
     if (message == null) return false;
-    await message.edit(text);
+    await message.edit(text, actions: clearActionsOnFinish ? const [] : null);
     return true;
   }
 

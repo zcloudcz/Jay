@@ -2,7 +2,13 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:calltype_bot/calltype_bot.dart'
-    show BotContextItem, ContextAnnouncer, ContextKind, ContextTrust;
+    show
+        BotContextItem,
+        ContextAnnouncer,
+        ContextKind,
+        ContextTrust,
+        RunNotCancelable,
+        RunTexts;
 
 import 'a2a_client.dart';
 import 'a2a_protocol.dart';
@@ -27,6 +33,66 @@ abstract class ChatSink {
 abstract class ProgressHandle {
   /// Replaces its text (a Jay `edit`).
   Future<void> update(String text);
+}
+
+/// A progress message that can be closed: the last edit also removes its
+/// buttons (the run's Stop button, arch-steering-model.md 3.4). Optional, so
+/// test sinks keep implementing [ProgressHandle] only.
+abstract class ClosableProgress implements ProgressHandle {
+  /// Replaces the text and removes the buttons.
+  Future<void> close(String text);
+}
+
+/// A stop of the turn (arch-steering-model.md 3.3, 3.4): `CancelTask` for
+/// the agent's task; without a task yet (the blocking send is still in
+/// flight) the bridge can only stop listening, which the runtime reports as
+/// `detached`. An agent that refuses ([rpcTaskNotCancelable]) keeps
+/// running: [cancel] throws [RunNotCancelable] (`stop_failed`) and the turn
+/// keeps polling until the task settles.
+class A2aTurnCancel {
+  A2aTurnCancel(this._client, {void Function(String)? log})
+    : _log = log ?? ((_) {});
+
+  final A2aClient _client;
+  final void Function(String) _log;
+  final _stop = Completer<void>();
+
+  /// The agent's task of this turn, once the send returned one.
+  String? taskId;
+
+  /// True when the cancel could only stop listening.
+  bool get detached => _detached;
+  bool _detached = false;
+
+  /// Completes when the turn must stop waiting for the agent.
+  Future<void> get stopped => _stop.future;
+  bool get isStopped => _stop.isCompleted;
+
+  /// [RunControl.cancel] of the turn.
+  Future<void> cancel() async {
+    final id = taskId;
+    if (id == null) {
+      _detached = true;
+    } else {
+      try {
+        await _client.cancelTask(id, timeout: const Duration(seconds: 30));
+      } on A2aException catch (e) {
+        if (e.rpcCode == rpcTaskNotCancelable) {
+          _log('A2A: task $id is not cancelable; it keeps running.');
+          throw RunNotCancelable('task $id');
+        }
+        // Gone or unreachable: nothing more to wait for.
+        _log('A2A: CancelTask $id: $e');
+        _detached = true;
+      }
+    }
+    if (!_stop.isCompleted) _stop.complete();
+  }
+}
+
+/// The turn was stopped; its output is not delivered.
+class _TurnStopped implements Exception {
+  const _TurnStopped();
 }
 
 /// Replies are cut into chunks of this many characters (same as the Hermes
@@ -156,6 +222,8 @@ class A2aBridge {
     int? groupTopicVersion,
     String? groupContext,
     List<BotContextItem> context = const [],
+    A2aTurnCancel? cancel,
+    String? note,
   }) async {
     var outgoing = text.trim();
     if (outgoing.isEmpty) return false;
@@ -196,7 +264,7 @@ class A2aBridge {
         : <String, Object?>{'jayGroupTopic': groupTopic};
 
     final deadline = DateTime.now().add(timeout);
-    final run = _Run(this, sink);
+    final run = _Run(this, sink, cancel: cancel, note: note);
     try {
       return await _exchange(
         conversationId,
@@ -206,7 +274,15 @@ class A2aBridge {
         leading: leading,
         metadata: metadata,
       );
+    } on _TurnStopped {
+      // The runtime reports the stop; the progress note says so.
+      await run.stopped();
+      return false;
     } on TimeoutException {
+      if (cancel?.isStopped ?? false) {
+        await run.stopped();
+        return false;
+      }
       log('A2A: timeout in conversation $conversationId');
       await run.deliver(BridgeTexts.timeout(timeout));
     } on A2aException catch (e) {
@@ -247,13 +323,16 @@ class A2aBridge {
     final before = state.get(conversationId);
     A2aResult result;
     try {
-      result = await client.sendMessage(
-        text,
-        contextId: before.contextId,
-        taskId: before.taskId,
-        leadingTexts: leading,
-        metadata: metadata,
-        timeout: _remaining(deadline),
+      result = await _orStopped(
+        run.cancel,
+        client.sendMessage(
+          text,
+          contextId: before.contextId,
+          taskId: before.taskId,
+          leadingTexts: leading,
+          metadata: metadata,
+          timeout: _remaining(deadline),
+        ),
       );
     } on A2aException catch (e) {
       // WHY retry without the task: the remembered input-required task may
@@ -267,16 +346,26 @@ class A2aBridge {
         conversationId,
         ConversationState(contextId: before.contextId),
       );
-      result = await client.sendMessage(
-        text,
-        contextId: before.contextId,
-        leadingTexts: leading,
-        metadata: metadata,
-        timeout: _remaining(deadline),
+      result = await _orStopped(
+        run.cancel,
+        client.sendMessage(
+          text,
+          contextId: before.contextId,
+          leadingTexts: leading,
+          metadata: metadata,
+          timeout: _remaining(deadline),
+        ),
       );
     }
 
     final contextId = result.contextId ?? before.contextId;
+    final cancel = run.cancel;
+    if (cancel != null && cancel.isStopped) {
+      // Stopped while the send was in flight (detached): the answer that
+      // came anyway is dropped; the context is kept.
+      await state.set(conversationId, ConversationState(contextId: contextId));
+      throw const _TurnStopped();
+    }
     switch (result) {
       case A2aMessage():
         // A direct message closes nothing and opens nothing: no task to keep.
@@ -290,9 +379,21 @@ class A2aBridge {
         return false;
       case A2aTask():
         var task = result;
+        cancel?.taskId = task.id;
         while (!task.state.isSettled) {
           await run.showProgress(task.statusText);
-          await Future<void>.delayed(_min(pollInterval, _remaining(deadline)));
+          await Future.any([
+            Future<void>.delayed(_min(pollInterval, _remaining(deadline))),
+            ?cancel?.stopped,
+          ]);
+          if (cancel != null && cancel.isStopped) {
+            // Canceled (or detached): the task is not continued.
+            await state.set(
+              conversationId,
+              ConversationState(contextId: task.contextId ?? contextId),
+            );
+            throw const _TurnStopped();
+          }
           task = await _poll(task.id, deadline);
         }
         return _settle(conversationId, task, task.contextId ?? contextId, run);
@@ -300,6 +401,22 @@ class A2aBridge {
   }
 
   static Duration _min(Duration a, Duration b) => a < b ? a : b;
+
+  /// [send], unless the turn is stopped first: the blocking send cannot be
+  /// cancelled on the agent (no task id yet), so the bridge stops waiting
+  /// and the runtime reports `detached`; a late answer is dropped.
+  static Future<A2aResult> _orStopped(
+    A2aTurnCancel? cancel,
+    Future<A2aResult> send,
+  ) {
+    if (cancel == null) return send;
+    // A send that fails after the stop must not surface as unhandled.
+    send.ignore();
+    return Future.any([
+      send,
+      cancel.stopped.then<A2aResult>((_) => throw const _TurnStopped()),
+    ]);
+  }
 
   /// One GetTask, retried on transient errors until [deadline].
   ///
@@ -373,10 +490,14 @@ class A2aBridge {
 
 /// Per-message progress bookkeeping.
 class _Run {
-  _Run(this.bridge, this.sink);
+  _Run(this.bridge, this.sink, {this.cancel, this.note});
 
   final A2aBridge bridge;
   final ChatSink sink;
+  final A2aTurnCancel? cancel;
+
+  /// A line in front of the answer ("(Model choice ignored: ...)").
+  final String? note;
   ProgressHandle? _progress;
   String? _shown;
   var _edits = 0;
@@ -409,13 +530,15 @@ class _Run {
   /// chat does not keep a stale "Working on it..."), further chunks follow
   /// as replies.
   Future<void> deliver(String text) async {
-    final chunks = splitMessage(text);
+    final chunks = splitMessage(note == null ? text : '$note\n$text');
     if (chunks.isEmpty) return;
     var rest = chunks;
     final progress = _progress;
     if (progress != null) {
       try {
-        await progress.update(chunks.first);
+        await (progress is ClosableProgress
+            ? progress.close(chunks.first)
+            : progress.update(chunks.first));
         rest = chunks.sublist(1);
       } catch (e) {
         // An edit can fail (message gone); the answer must still arrive.
@@ -424,6 +547,20 @@ class _Run {
     }
     for (final chunk in rest) {
       await sink.reply(chunk);
+    }
+  }
+
+  /// The turn was stopped (3.4): the progress note says so and loses its
+  /// Stop button; nothing new is posted.
+  Future<void> stopped() async {
+    final progress = _progress;
+    if (progress == null) return;
+    try {
+      await (progress is ClosableProgress
+          ? progress.close(RunTexts.stoppedMark)
+          : progress.update(RunTexts.stoppedMark));
+    } catch (e) {
+      bridge.log('A2A: progress edit failed ($e).');
     }
   }
 }

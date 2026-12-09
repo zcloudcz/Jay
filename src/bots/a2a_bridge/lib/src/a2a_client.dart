@@ -35,6 +35,9 @@ class A2aConfigException implements Exception {
 /// JSON-RPC "method not found": the trigger for the version fallback.
 const rpcMethodNotFound = -32601;
 
+/// A2A `TaskNotCancelableError` (v0.3 and v1.0): the task keeps running.
+const rpcTaskNotCancelable = -32002;
+
 /// Minimal A2A JSON-RPC client: card discovery, send, get task.
 ///
 /// Deliberately no streaming (`SendStreamingMessage`): blocking send plus
@@ -206,6 +209,24 @@ class A2aClient {
     );
     if (result is! Map) {
       throw const A2aException('GetTask returned no task.');
+    }
+    return parseTask(result);
+  }
+
+  /// Asks the agent to cancel task [id] (`CancelTask` / `tasks/cancel`,
+  /// arch-steering-model.md 3.3). Returns the task as the agent reports it
+  /// (canceled, or already settled); an agent that cannot cancel answers
+  /// [rpcTaskNotCancelable], which surfaces as an [A2aException] with that
+  /// code.
+  Future<A2aTask> cancelTask(String id, {required Duration timeout}) async {
+    final result = await _withFallback(
+      (v) => _rpc(v, v == A2aVersion.v1 ? 'CancelTask' : 'tasks/cancel', {
+        'id': id,
+        if (v == A2aVersion.v1 && _tenant != null) 'tenant': _tenant,
+      }, timeout: timeout),
+    );
+    if (result is! Map) {
+      throw const A2aException('CancelTask returned no task.');
     }
     return parseTask(result);
   }

@@ -11,6 +11,7 @@ import 'package:calltype_core/messaging/contact_sync.dart';
 import 'package:calltype_core/messaging/group_topic.dart';
 import 'package:calltype_core/messaging/history_transfer.dart';
 import 'package:calltype_core/messaging/read_state.dart';
+import 'package:calltype_core/messaging/run_state.dart';
 import 'package:drift/drift.dart';
 
 import 'package:calltype_core/crypto/session_manager.dart';
@@ -29,6 +30,7 @@ import '../threads/thread_notifications.dart';
 import '../threads/thread_roster.dart';
 import '../threads/thread_store.dart';
 import 'attachment.dart';
+import 'bot_runs.dart';
 import 'chat_deletion.dart';
 import 'pins.dart';
 import 'polls.dart';
@@ -117,8 +119,10 @@ class MessageInboxService {
     SpaceControlQueue? spaceControls,
     ThreadRoster? threadRoster,
     BotDelegationStateQueue? botDelegations,
+    BotRunStore? botRuns,
   }) : _db = database,
        _botDelegations = botDelegations,
+       _botRuns = botRuns ?? BotRunStore.shared,
        _threads = ThreadInbox(database: database, roster: threadRoster),
        _media = media,
        _spaceControls = spaceControls,
@@ -153,6 +157,10 @@ class MessageInboxService {
   /// Where `bot-delegation-state` goes (arch-delegation.md 3.2); null =
   /// this build handles no delegation and drops it (acked).
   final BotDelegationStateQueue? _botDelegations;
+
+  /// Where `bot-run-state` goes (arch-steering-model.md 2.3): the newest
+  /// run state per bot and conversation key, in memory.
+  final BotRunStore _botRuns;
 
   /// Receiver rules of threads (arch-threads.md section 2).
   final ThreadInbox _threads;
@@ -284,6 +292,8 @@ class MessageInboxService {
       var contactsChanged = false;
       var spaceControlQueued = false;
       var delegationQueued = false;
+      BotRunState? runState;
+      String? runStateSender;
       await _db.transaction(() async {
         final envelope = utf8.decode(
           base64Decode(data['encryptedBody'] as String),
@@ -329,6 +339,8 @@ class MessageInboxService {
             type != groupTopicType &&
             !spaceControlTypes.contains(type) &&
             !botDelegationControlTypes.contains(type) &&
+            type != botRunStateType &&
+            type != botRunQueryType &&
             !ownSyncTypes.contains(type)) {
           throw const FormatException('Unsupported message type');
         }
@@ -478,6 +490,26 @@ class MessageInboxService {
         // arch-delegation.md 3.2: a bot's delegation state is a single-device
         // control message, queued here and checked by BotDelegationService
         // after the commit. No row, no unread, no notification.
+        // arch-steering-model.md 2.3: a bot's run state is a single-device
+        // control message (never a group fan-out): no row, no unread, no
+        // notification. It is applied after the commit, attributed to the
+        // AUTHENTICATED sender (the store drops a state naming another
+        // bot). A query is for bots; one reaching the app is only acked.
+        if (type == botRunStateType || type == botRunQueryType) {
+          if (type == botRunStateType && groupId == null && !route.own) {
+            runState = BotRunState.decode(body);
+            runStateSender = route.senderIdentityId;
+          }
+          await _db
+              .into(_db.backupState)
+              .insert(
+                BackupStateCompanion.insert(
+                  key: 'control:$messageId',
+                  value: '1',
+                ),
+              );
+          return;
+        }
         if (botDelegationControlTypes.contains(type)) {
           final queue = _botDelegations;
           if (queue != null &&
@@ -753,6 +785,10 @@ class MessageInboxService {
       await _acknowledge?.call(senderId, messageId);
       if (spaceControlQueued) unawaited(_spaceControls!.drain());
       if (delegationQueued) unawaited(_botDelegations!.drain());
+      final state = runState;
+      if (state != null) {
+        _botRuns.apply(state, senderIdentityId: runStateSender!);
+      }
     } catch (error) {
       // Leave failures queued on the server; never report corrupt ciphertext as delivered.
       _errors.add(error);
