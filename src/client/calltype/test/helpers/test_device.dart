@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:drift/native.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/devices/device_directory.dart';
@@ -34,21 +36,31 @@ class TestDevice {
     selfIdentityKey: keys.getPublicIdentityKey,
   );
 
-  static Future<TestDevice> create(String id) =>
-      createWithSecureStorage(id, InMemorySecureStorage());
+  /// [recordPlaintext] makes [sessions] a [RecordingSessionManager]: a test
+  /// that plays a bot reads every decrypted payload of this device while
+  /// its normal inbox still processes them (one decrypt, ratchet intact).
+  static Future<TestDevice> create(String id, {bool recordPlaintext = false}) =>
+      createWithSecureStorage(
+        id,
+        InMemorySecureStorage(),
+        recordPlaintext: recordPlaintext,
+      );
 
   /// Variant reusing existing secure storage — simulates an app reinstall
   /// where the keychain survives but the database does not.
   static Future<TestDevice> createWithSecureStorage(
     String id,
-    SecureStorage secureStorage,
-  ) async {
+    SecureStorage secureStorage, {
+    bool recordPlaintext = false,
+  }) async {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     final keys = KeyManager(secureStorage: secureStorage);
-    final sessions = SessionManager(
-      store: DriftProtocolStore(db),
-      keyManager: keys,
-    );
+    final sessions = recordPlaintext
+        ? RecordingSessionManager(
+            store: DriftProtocolStore(db),
+            keyManager: keys,
+          )
+        : SessionManager(store: DriftProtocolStore(db), keyManager: keys);
     final device = TestDevice._(id, db, secureStorage, keys, sessions);
     // Pre-generate all key material, as onboarding does on a real device.
     await keys.getOrCreateIdentityKeyPair();
@@ -102,6 +114,37 @@ class InMemorySecureStorage extends SecureStorage {
 
   @override
   Future<void> delete(String key) async => _values.remove(key);
+}
+
+/// A [SessionManager] that keeps every plaintext it decrypted, as
+/// `(peer device, decoded JSON payload)`. Payloads that are not a JSON
+/// object are kept as `{'raw': text}`.
+class RecordingSessionManager extends SessionManager {
+  RecordingSessionManager({required super.store, required super.keyManager});
+
+  final decrypted = <(String, Map<String, dynamic>)>[];
+
+  @override
+  Future<String> decryptMessage(
+    String peerDeviceId,
+    String envelopeJson, {
+    bool deferPreKeyCleanup = false,
+  }) async {
+    final plaintext = await super.decryptMessage(
+      peerDeviceId,
+      envelopeJson,
+      deferPreKeyCleanup: deferPreKeyCleanup,
+    );
+    Map<String, dynamic> payload;
+    try {
+      final decoded = jsonDecode(plaintext);
+      payload = decoded is Map<String, dynamic> ? decoded : {'raw': plaintext};
+    } on FormatException {
+      payload = {'raw': plaintext};
+    }
+    decrypted.add((peerDeviceId, payload));
+    return plaintext;
+  }
 }
 
 /// An API with no device lists at all.

@@ -33,6 +33,12 @@ id, group id) but never the payload. Everything that matters for trust is
 inside the authenticated payload and is re-checked against the outer data
 by the receiver (message id, group id).
 
+Compatibility of the spaces additions (`thread`, `run`, `ask` keys, `read-state` v2 and the
+single-device control types) with the installed release 1.0.0 build 10 is proven by running today's
+payloads through that release's vendored receiver: `src/client/calltype/test/compat/v1_0_0_b10/`
+(`integrated_s31_test.dart` covers the later epics). Server-visible metadata of the additions:
+`docs/security/spaces-metadata.md`.
+
 ## Conventions used in all files
 
 - base64 = standard alphabet with padding (RFC 4648 section 4), unless a

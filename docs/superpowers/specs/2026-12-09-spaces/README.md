@@ -1,7 +1,10 @@
 # Spaces, threads and agent features: architecture overview
 
-Status: analysis and contract specs, nothing built. Revised after the architecture review by Codex and
-aligned with the UI review (section "Review log" at the end). Branch `feat/spaces`. Owner request of
+Status: built through package S30; S31 targeted tests and status inventory recorded 2026-12-09, with an
+explicit status for every acceptance row in `docs/acceptance/{spaces,threads,delegation,key-isolation,steering,
+canvas-search,agent-api,private-push}.md`, release notes with the migrations in
+`docs/acceptance/spaces-release-notes.md`, metadata ledger in `docs/security/spaces-metadata.md`. Revised after
+the architecture review by Codex and aligned with the UI review (section "Review log" at the end). Branch `feat/spaces`. Owner request of
 2026-12-09 (Martin Zahalka): "Chci vsechny [5 napadu]. Zapada do toho i pozadovana funkce z Discordu -
 vlakna. Vlastne jde o skupiny skupinovych chatu. Buzz UX se mi libi, nebranim se zmenam."
 
@@ -115,17 +118,17 @@ it). "Retention" = how long the server keeps it.
 
 | Field | Where | Audience | Retention | What it reveals |
 |---|---|---|---|---|
-| Space id, creator, created time, soft deletion time | `Spaces` | Members | Until the space is deleted; the row then stays as a tombstone (id, times) | That a space exists, who made it, when it ended |
-| Default channel id | `Spaces.DefaultChannelId` | Members | Life of the space | Which channel new members land in |
+| Space id, creator, created time, soft deletion time | `Spaces` | Members | Retained as a soft-deleted tombstone without a scheduled purge; creator, settings and other space-row fields also remain | That a space exists, who made it, when it ended |
+| Default channel id | `Spaces.DefaultChannelId` | Members | Retained on the soft-deleted space row; target channel is deleted | Which channel new members land in |
 | Space membership, role, join time, join provenance (`AddedBy`, `InviteId`) | `SpaceMembers` | Roster (identity, role, join time): members. Provenance: owner and admins | Until the member leaves or the device is deleted | Who is in which space with which role, who added them or which invite they used |
 | `Groups.SpaceId`, `Visibility`, `ArchivedAt`, creator, derived managers | `Groups`, `GroupMembers` | Members of the space (private channels: their members, owner, admins) | Life of the channel | Structure of a space: number of channels, open or private, who manages which |
 | Member version, device counts | `Spaces.MemberVersion`, computed | Members | Life of the space | How often membership changed; how many devices the members have in total |
-| Space settings: `MembersCanCreateChannels`, `MembersCanInvite`, `CanvasEdit`, `BotsEditCanvas` | `Spaces` | Members | Life of the space | Four flags |
-| Invite rows: id, creator, created, expiry, max uses, use count, time of the last use, revoked time, `AllowBots`, key epoch, stale flag, hash of the link's auth token, wrapped grant (opaque) | `SpaceInvites` | Owner and admins (all), other members (their own) | Until the space is deleted; revoked and expired rows are purged after 30 days | How many people joined by which invite and whether bots may. Not the link secret, not the key |
+| Space settings: `MembersCanCreateChannels`, `MembersCanInvite`, `CanvasEdit`, `BotsEditCanvas` | `Spaces` | Members | Retained on the soft-deleted space row | Four flags |
+| Invite rows: id, creator, created, expiry, max uses, use count, time of the last use, revoked time, `AllowBots`, key epoch, stale flag, hash of the link's auth token, wrapped grant (opaque) | `SpaceInvites` | Owner and admins (all), other members (their own) | Active rows persist; revoked, expired and used-up rows qualify for purge after 30 days. Space deletion revokes them; hourly cleanup purges later | How many people joined by which invite and whether bots may. Not the link secret, not the key |
 | Invite preview and join attempts | Request logs, rate limiter (per IP) | Operator only | Standard request log retention | That an IP tried an invite id. The link secret never arrives (URL fragment) |
 | Encrypted blobs: slot (space or channel, `state` or `canvas`), version, key kind, key epoch, author device, author role at write time, time, size (padded to 1 KiB steps) | `SpaceBlobs` | Members of the scope | Current version only (replaced on write and on rotation); deleted with the scope | That and when a name or canvas changed, who changed it and in which role. Not what |
 | Key epochs: epoch number, `RekeyPending` and since when, commitment (HMAC under the key), signer device, signer role, signature, time | `Spaces`, `Groups`, `SpaceKeyEpochs` | Members of the scope | Life of the scope | When keys were rotated and by whom. Nothing about the key |
-| Staged rotation: who started it, when, staged ciphertexts | `SpaceRekeys`, `SpaceRekeyBlobs` | The rotator | At most 24 hours | That a rotation is in progress |
+| Staged rotation: who started it, when, staged ciphertexts | `SpaceRekeys`, `SpaceRekeyBlobs` | The rotator | Expires after 24 hours; removed on commit, space deletion or the next successful hourly cleanup | That a rotation is in progress |
 | Device capabilities (short tokens: `spaces1`, `threads1`, `runs1`, `delegation1`, `canvas1`) | `Devices.Capabilities` | Any authenticated device that asks for that device id | Until the device republishes or is deleted | Roughly the app or bot generation of a device |
 | Capability lookups | Request logs of `POST /devices/capabilities/query` | Operator only | Standard request log retention | Which device asked about which other devices (the same pairs the fan-out already shows) |
 | Hub events `SpaceChanged` (space id, reason, scope id) | Sent, not stored | Recipients of `arch-spaces-channels.md` 3.3 | None | That something of a kind changed in a space, to members only; a private scope id only to those who may list it |
@@ -238,6 +241,26 @@ Each of the three bugs is tested in the package that owns the code AND again at 
 | Bots not visible to all members | Server: every member's `GET /spaces/{id}` returns the same bot rows; a member who joins later sees them too (S04). Flow: three members and a web-like companion see the same roster (S09), and again in S31. |
 | Deleting a bot or form really stops it | Removing a bot from a space removes it from every channel in the same transaction; the bot's next send is refused (S04). `/stop` ends the run or says that it could not (S23). |
 | Errors say the reason | Delegation rejects carry a reason code and detail shown by the app (S21, S22); run results carry a reason (S23, S24). |
+
+## S31 execution deviations and remaining gates
+
+- The stricter worker rules prohibit Docker builds and full suites. The live AC-G1 test instead ran
+  against `dotnet run --no-build` with disposable local PostgreSQL and Azurite containers, using the
+  production auth limit of 10 per minute. Its URL guard rejects non-loopback targets before registration.
+  A human is the second identity, as AC-G1 requires. No beta or production request was made.
+- No Flutter `integration_test` dependency was added: no Linux target or chromedriver is available, and
+  web builds are prohibited for this package. The row is explicitly platform-disabled for this host.
+- AGENTS.md and CLAUDE.md updates are blocked by the non-interactive instruction-file write guard.
+  Proposed additions are recorded in the release notes; the merge owner must apply them with approval.
+- S31 contains tests and docs only. The previous attempt's `jay_archiver` Dockerfile and lockfile edits
+  were withdrawn as out of scope. That Dockerfile needs the `jay_agent` path dependency copied before
+  `dart pub get` (via its `hermes_bridge` dev dependency); the owning package must fix and build it in
+  the final pipeline. No image build was attempted here.
+- Full suite, image, real-provider and physical-device gates remain as listed in
+  `docs/acceptance/spaces-release-notes.md`. Manual status assignment is not evidence of execution and
+  is not release approval. Metadata retention was reconciled with `SpaceService.DeleteAsync`,
+  `SpaceInviteService.PurgeAsync` and the hourly `SpaceCleanupService`: soft-delete retains all space-row
+  fields, invite deletion is delayed, and staged-rekey expiry is distinct from physical cleanup.
 
 ## Owner questions (implementation proceeds with the recommendation)
 

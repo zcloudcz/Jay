@@ -6,10 +6,14 @@
 
 import 'dart:async';
 
+import 'package:calltype/features/bots/bot_delegation_service.dart';
+import 'package:calltype/features/chat/bot_runs.dart';
 import 'package:calltype/features/chat/chat_controller.dart';
 import 'package:calltype/features/chat/message_inbox_service.dart';
 import 'package:calltype/features/spaces/space_control_queue.dart';
 import 'package:calltype/features/spaces/space_controller.dart';
+import 'package:calltype/features/threads/thread_roster.dart';
+import 'package:calltype/features/threads/thread_service.dart';
 import 'package:calltype_core/devices/device_directory.dart';
 import 'package:calltype_core/spaces/space_api.dart';
 import 'package:calltype_core/storage/database.dart';
@@ -43,26 +47,43 @@ class SpaceNode {
   AppDatabase get db => device.db;
 
   /// A device registered with the hub and the spaces model; nothing runs
-  /// yet (an offline device). [primary] makes it a companion.
+  /// yet (an offline device). [primary] makes it a companion. [isBot]
+  /// registers it as a bot device; [recordPlaintext] keeps every payload it
+  /// decrypts (`device.sessions` is a [RecordingSessionManager]).
   static Future<SpaceNode> create(
     FakeMultiDeviceServer server,
     String id, {
     String? primary,
     String handle = 'CT-TEST-0000',
+    bool isBot = false,
+    bool recordPlaintext = false,
   }) async {
-    final device = await TestDevice.create(id);
+    final device = await TestDevice.create(
+      id,
+      recordPlaintext: recordPlaintext,
+    );
     server.add(device);
-    await server.registerSpaceDevice(device, primary: primary, handle: handle);
+    await server.registerSpaceDevice(
+      device,
+      primary: primary,
+      handle: handle,
+      isBot: isBot,
+    );
     return SpaceNode._(server, device, primary ?? id);
   }
 
   /// Comes online: the inbox drains the queued hub messages and the
   /// controller starts (like main.dart). Does not sync by itself.
   /// Without [withInbox] the device's hub messages stay queued on the
-  /// server (a test reads them itself).
+  /// server (a test reads them itself). [threadRoster], [botRuns] and
+  /// [botDelegations] wire the thread, run state and delegation paths of
+  /// the inbox like main.dart does.
   Future<void> start({
     bool listenToEvents = false,
     bool withInbox = true,
+    ThreadRoster? threadRoster,
+    BotRunStore? botRuns,
+    BotDelegationStateQueue? botDelegations,
   }) async {
     if (withInbox) {
       inbox ??= MessageInboxService(
@@ -73,6 +94,9 @@ class SpaceNode {
         apiClient: FakeDeviceApi(server),
         acknowledge: hub.acknowledgeMessage,
         spaceControls: controls,
+        threadRoster: threadRoster,
+        botRuns: botRuns,
+        botDelegations: botDelegations,
       )..start();
     }
     _spaces = SpaceController(
@@ -101,7 +125,12 @@ class SpaceNode {
     }
   }
 
-  ChatController chat(String conversationId) => ChatController(
+  ChatController chat(
+    String conversationId, {
+    String? threadRootId,
+    ThreadService? threads,
+    BotRunStore? botRuns,
+  }) => ChatController(
     database: db,
     signalRClient: hub,
     sessionManager: device.sessions,
@@ -109,6 +138,9 @@ class SpaceNode {
     apiClient: FakeDeviceApi(server),
     conversationId: conversationId,
     directory: directory,
+    threadRootId: threadRootId,
+    threads: threads,
+    botRuns: botRuns,
   );
 
   Future<Conversation?> conversation(String id) => (db.select(

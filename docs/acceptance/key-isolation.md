@@ -14,7 +14,51 @@ in the visible mode `unisolated`). A dry run of the setup scripts is configurati
 | Hermes with `--bridge-user` (Linux) | `hermes_bridge` checks at every start who owns the socket behind `HERMES_URL` (`/proc/net/tcp`, `tcp6`; an address of this host counts as local) and that `state/` and every entry of `protectedPaths` are closed to group and others; `jay-new-bot.sh --bridge-user <name>` (default for a new bot with a local Hermes) installs the bridge as a system service under its own OS user (`/var/lib/jay-bots/<name>/`, 700, `User=`, `UMask=0077`, `ProtectHome=yes`), files shared through `<name>.exchange` (ACL). Package S16. | verified (bridge check) | `src/bots/hermes_bridge/test/isolation_test.dart` (21 tests), run 2026-12-09 on Ubuntu 26.04.1 LTS, kernel 7.0: a fake Hermes listening as THIS user makes the real bridge binary exit 78 on a new store and create no store (AC-D10); an old store starts `unisolated`; a remote URL reports `not_applicable`; a real listener of ANOTHER system user (systemd-resolved on 127.0.0.53:53) is recognised as separate; a fake Hermes started as user `nobody` (`sudo -n -u nobody`) makes the bridge report `verified`, and the same user cannot read `state/bot.key` while the bridge's user can (the boundary itself). Configuration coverage only (not evidence): `infra/bots/test-scripts.sh` dry runs and one non-dry install with a fake `sudo` (moves a same-user bot: same store and key, no secret in `bot.env`, nothing left in the home folder, `--remove`). The full installer with real `useradd`/systemd was NOT run on this host (it would create a system user on the owner's machine); first real install: record it here. |
 | Hermes with `--bridge-user` (macOS) | the same check through `lsof` (own sockets only; a listener that answers but is not ours counts as another user); role account `_jaybot_<name>`, LaunchDaemon with `UserName` | refused | NOT verified: no Mac. `hermesMacosBridgeUserVerified` (hermes_bridge) is `false` and `HERMES_MACOS_BRIDGE_USER_VERIFIED=0` (setup script): a new macOS bot next to a local Hermes is refused, an existing one runs `unisolated`. To verify: on a Mac install with `--bridge-user _jaybot`, check the start log says `Isolation: verified`, record macOS version here and flip both switches in one commit. |
 | Hermes (Windows) | none: the listener owner is not determined | refused | `jay-new-bot.ps1` refuses a new bot with a loopback `-HermesUrl`; the bridge treats the owner as unknown = shared (exit 78 on a new store, `unisolated` on an old one). |
-| Hermes in separate containers | `infra/bots/hermes-isolated.compose.yml`: the bridge's `/data` volume only in the bridge container, Hermes reached as `http://hermes:8642` | not_applicable | The bridge sees a non-local URL. The recipe is linted by `docker compose config` in `test-scripts.sh` (volumes per service checked); it was not started. |
+| Hermes in separate containers | `infra/bots/hermes-isolated.compose.yml`: the bridge's `/data` volume only in the bridge container, Hermes reached as `http://hermes:8642` | platform-disabled (local model boundary not applicable) | The bridge sees a non-local URL. The recipe is linted by `docker compose config` in `test-scripts.sh` (volumes per service checked); it was not started. |
 
 Owner-visible status: every bridge decides `verified`, `unisolated` or `not_applicable` at start
 (`IsolationDecision.toJson()` in `calltype_bot`). Every bridge stores it on the runtime at start (`CallTypeBot.isolation`, `isolationStatus` = the protocol's `BotIsolationStatus`: `llm_bridge` and `hermes_bridge` from their decision, `a2a_bridge` `not_applicable`; package S16); putting it into `bot-delegation-state` is package S21.
+
+## Sign-off (package S31)
+
+Status values: `verified` = an automated test or a recorded manual run passed (who and when given);
+`unverified` = not run yet (listed in the release notes `docs/acceptance/spaces-release-notes.md`);
+`refused` = the feature is deliberately off where it was not verified (fail closed); `platform-disabled`
+= the feature does not exist on that platform or provider. No row is blank (sign-off: package S31,
+Hermes Dev, 2026-12-09). Automated rows ran on Ubuntu 26.04.1 LTS (kernel 7.0) in the owning package;
+rows marked "re-run at the S31 gate" ran again on the integrated branch `feat/spaces`.
+
+### Per criterion
+
+| Criterion | What | Status | Evidence |
+|---|---|---|---|
+| AC-D1 | The environment of a model or action child contains no variable that holds the store key, an API key or `BRIDGE_SEND_KEY` (test with a fake CLI on Linux and with the ... | verified (automated, Linux, 2026-12-09) | `bots/calltype_bot/test/windows_launch_plan_test.dart`, `bots/llm_bridge/test/isolation_linux_test.dart`, `bots/llm_bridge/test/isolation_windows_plan_test.dart` |
+| AC-D2 | On Linux, a child started through the generated sandbox with the real launcher cannot read or list ANY entry of `protectedPaths(config)` (the same list the probe uses: ... | verified on Linux; macOS refused (see AC-D9) | `bots/llm_bridge/test/isolation_linux_test.dart`, `bots/llm_bridge/test/isolation_macos_test.dart` |
+| AC-D3 | With an isolation backend that lets the probe reach any protected path, a bridge on a NEW store with a local model exits with code 78 and names the path, and no setting ... | verified (automated, Linux, 2026-12-09) | `bots/calltype_bot/test/macos_launch_plan_test.dart`, `bots/calltype_bot/test/windows_launch_plan_test.dart`, `bots/llm_bridge/test/isolation_macos_plan_test.dart`, `bots/llm_bridge/test/isolation_start_test.dart`, `bots/llm_bridge/test/isolation_windows_plan_test.dart` |
+| AC-D4 | After a rerun of the installer on an old layout, the bot has the same device id and handle, the key is in `state/bot.key` and `bot.env` contains no secret. | verified (automated, Linux, 2026-12-09) | `infra/bots/test-scripts.sh` |
+| AC-D5 | A bot configured only with `BOT_STORE_KEY` in the environment (old install, Docker) still starts and logs one warning. | verified (automated, Linux, 2026-12-09) | `bots/calltype_bot/test/isolation_test.dart` "plain variable still works and warns once" |
+| AC-D6 | In the Docker image the CLI process runs as a user that cannot list `/data`. | unverified | `bots/llm_bridge/test/docker/image_probe.sh`, wired into `llm-bridge-image.yml`; not run by a developer (no image builds on the dev host). Listed in the release notes. |
+| AC-D7 | `--doctor` exits non-zero when a secret is in the environment, a protected file is group or world readable, or the probe fails. | verified (automated, Linux, 2026-12-09) | `bots/calltype_bot/test/isolation_test.dart`, `windows_launch_plan_test.dart`, `macos_launch_plan_test.dart` (doctor) |
+| AC-D8 | No log line, progress message or error text contains the store key, an API key or a stored secret value (test greps captured output for known values). | verified (automated, Linux, 2026-12-09) | `bots/llm_bridge/test/isolation_start_test.dart` "K7: provider errors and log lines never carry key material", `bots/calltype_bot/test/isolation_test.dart` "K7 scrubSecrets" |
+| AC-D9 | macOS and Windows: the documented mechanism passes the real probe with the real launcher on a real machine and is recorded as `verified`, or the status is `refused` and ... | refused (macOS and Windows) | Hermes Dev, 2026-12-09 (S14, S15): no macOS or Windows machine; the mechanisms are built and covered by plan tests only. A NEW bot with a CLI provider or actions is refused on both, an existing one runs `unisolated`. |
+| AC-D10 | `hermes_bridge` on a new store with a local Hermes under the same OS user exits with code 78; with `--bridge-user` (or a remote Hermes) it starts and reports `verified` ... | verified (Linux, bridge check) | `bots/hermes_bridge/test/isolation_test.dart` |
+| AC-D11 | The model's view contains no part of the operator's home folder: the user's `~/.claude`, `~/.codex` and other bot folders do not exist inside it; the CLI login it uses ... | verified (automated, Linux, 2026-12-09) | `bots/llm_bridge/test/isolation_linux_test.dart`, `bots/llm_bridge/test/isolation_macos_test.dart` |
+| AC-D12 | A launch plan with a mount that covers a protected path is refused at start (K10), also when the store is configured outside the default layout. | verified (automated, Linux, 2026-12-09) | `bots/calltype_bot/test/windows_launch_plan_test.dart`, `bots/llm_bridge/test/isolation_linux_test.dart` |
+| AC-D13 | The owner's app receives the isolation mode of the bot (`verified`, `unisolated`, `not_applicable`) in `bot-delegation-state`. | verified (automated, Linux, 2026-12-09) | `bots/calltype_bot/test/delegation_test.dart`, `bots/calltype_bot/test/isolation_test.dart`, `bots/hermes_bridge/test/isolation_test.dart`, `client/calltype/test/features/bots/bot_delegation_service_test.dart` |
+
+### Manual rows (platform table above)
+
+Manual inventory recorded by Hermes Dev on 2026-12-09 (S31). Where a row names no other tester or
+date, this is its recorder and date, not a claim that the manual scenario was executed.
+
+| Row | Status | Who, when |
+|---|---|---|
+| Linux `sandbox.sh` (bubblewrap) | verified | Hermes Dev, 2026-12-09 (S13), Ubuntu 26.04.1, bubblewrap 0.11.1 |
+| Docker image users `bot` / `model` (AC-D6) | unverified | Not run (needs the image workflow); listed in the release notes |
+| macOS `sandbox-exec` / `_jaymodel` (AC-D9) | refused | Hermes Dev, 2026-12-09 (S14): no Mac available |
+| Windows `jaymodel_<slug>` (AC-D9) | refused | Hermes Dev, 2026-12-09 (S15): no Windows machine available |
+| Hermes `--bridge-user` on Linux, bridge check | verified | Hermes Dev, 2026-12-09 (S16), `hermes_bridge/test/isolation_test.dart` |
+| Hermes `--bridge-user` on Linux, full installer with real `useradd` and systemd | unverified | Not run on the owner's host on purpose (it creates a system user); first real install to be recorded here; listed in the release notes |
+| Hermes `--bridge-user` on macOS | refused | Hermes Dev, 2026-12-09 (S16): no Mac |
+| Hermes on Windows | refused | Listener owner not determined; new bots refused |
+| Hermes in separate containers | platform-disabled | Not applicable: the bridge sees a remote URL; the compose recipe is linted only |
