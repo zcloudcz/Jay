@@ -264,11 +264,15 @@ Results of package S23 (2026-12-09):
   clock; documented).
 - The button is on the progress message ("Working on it..."), handled by `onAction` with the same
   permission rule, and removed when the run ends.
+- When an A2A agent publishes its own `stop` skill, the bridge routes the slash command to that skill.
+  The runtime's progress button still cancels the scoped run.
 - Results, in the run state and as text: `stopped` (the backend ended within the kill timeout of 10 s),
   `stop_failed` (it did not; the key stays busy until the process exits, at most 60 s, then `detached`),
   `detached`, `already_ended`. A stopped run posts no apology; M1 gets 🛑; partial text already streamed
   into the progress message stays, marked "(stopped)", with "an action may have completed" when
-  `sideEffects` is `some` or `unknown`.
+  `sideEffects` is `some` or `unknown`. While the backend is still running after a stop timeout,
+  the immediate `stop_failed` result is sent as text. The run state stays `stopping` until the backend
+  ends or the bridge detaches, when the final outcome is included.
 
 ### 3.5 Per-message model and effort
 
@@ -310,7 +314,9 @@ class RunAuthority { final String initiatorId; final Set<BotScope> scopes; final
 
 ## 4. App rules (state, not screens)
 
-- `BotMenu.run` per bot from the existing cache. No options = no picker, no `run` key.
+- `BotMenu.run` per bot from the existing cache. Offer model and effort pickers only for advertised choices.
+  A bot with a known run ID can receive a scoped run control even if its menu is unavailable.
+  A reaction-only legacy bot with no menu or run ID continues to receive ordinary messages.
 - `ChatController.send(..., RunRequest? run)`: the key is attached only when the target bot is addressed
   (1:1 with the bot, or a mention of or reply to that bot in a group) and at least one field is set. The
   model and effort choice resets after the send ("for one message"). When a run of that bot is known, a

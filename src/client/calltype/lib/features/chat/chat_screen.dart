@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:calltype_core/messaging/agent_payload.dart';
+import 'package:calltype_core/messaging/run_state.dart' show BotRunPhase;
 import 'package:calltype_core/messaging/thread.dart'
     show ThreadEvent, threadEventMessageType;
 import 'package:flutter/material.dart';
@@ -37,6 +38,8 @@ import 'image_attachment.dart';
 import 'image_compression.dart';
 import 'photo_send_preview.dart';
 import 'bot_commands.dart';
+import 'bot_run_widgets.dart';
+import 'bot_runs.dart';
 import 'package:calltype_core/storage/database.dart';
 import '../../l10n/l10n.dart';
 import '../../shared/widgets/avatar.dart';
@@ -1150,6 +1153,8 @@ class ChatScreen extends StatelessWidget {
     required bool group,
     required bool business,
     required List<Contact> allContacts,
+    required List<CommandBot> runBots,
+    required bool canControlRuns,
   }) {
     final l10n = context.l10n;
     final mine = message.senderId == controller.myIdentityId;
@@ -1282,12 +1287,13 @@ class ChatScreen extends StatelessWidget {
           // Only under a RECEIVED message of a bot: a human
           // (or this user's own copy) never gets buttons.
           buttons: spaceReadOnlyMessage == null && !mine &&
-                  isBotSender(
-                    message.senderId,
-                    members: controller.groupMembers,
-                    contacts: allContacts,
-                  )
-              ? decodeActionsJson(message.actionsJson)
+                  (runBots.any((bot) => bot.deviceId == message.senderId) ||
+                      isBotSender(
+                        message.senderId,
+                        members: controller.groupMembers,
+                        contacts: allContacts,
+                      ))
+              ? _botButtons(controller, message, l10n, canStop: canControlRuns)
               : const [],
           onButton: (button) =>
               controller.sendAction(message, button),
@@ -1378,6 +1384,15 @@ class ChatScreen extends StatelessWidget {
             colors: participantColors,
           ),
         ),
+        if (mine && !message.deleted && runBots.isNotEmpty)
+          BotMessageRunStatus(
+            key: ValueKey('bot-result:${message.id}'),
+            messageId: message.id,
+            bots: runBots,
+            busyOf: controller.botBusyState,
+            reactions: controller.reactionsOf(message.id),
+            group: group,
+          ),
         if (threadSummaries[message.id] case final summary?)
           ThreadSummaryTile(
             key: ValueKey('thread-summary:${message.id}'),
@@ -1415,6 +1430,30 @@ class ChatScreen extends StatelessWidget {
     );
   }
 
+  List<MessageButton> _botButtons(
+    ChatController controller,
+    Message message,
+    AppLocalizations l10n, {
+    required bool canStop,
+  }) {
+    final buttons = <MessageButton>[];
+    for (final button in decodeActionsJson(message.actionsJson)) {
+      final runId = runIdOfStopButton(button.id);
+      if (runId == null) {
+        buttons.add(button);
+        continue;
+      }
+      final state = controller.botBusyState(message.senderId);
+      if (canStop &&
+          state.canStop &&
+          state.runId == runId &&
+          state.phase != BotRunPhase.stopping) {
+        buttons.add(MessageButton(id: button.id, label: l10n.botRunStop));
+      }
+    }
+    return buttons;
+  }
+
   Widget _timeline(
     BuildContext context,
     ChatController controller,
@@ -1422,6 +1461,8 @@ class ChatScreen extends StatelessWidget {
     bool business,
     List<Contact> contacts,
     int mainUnread,
+    List<CommandBot> runBots,
+    bool canControlRuns,
   ) {
     if (controller.messages.isEmpty) return Center(child: Text(context.l10n.chatEmpty));
     Widget buildList([ValueChanged<bool>? onLatestVisible]) => ChatMessageList<Message>(
@@ -1432,7 +1473,14 @@ class ChatScreen extends StatelessWidget {
       idOf: (message) => message.id,
       isMine: (message) => message.senderId == controller.myIdentityId,
       itemBuilder: (context, message) => _messageRow(
-        context, controller, message, group: group, business: business, allContacts: contacts,
+        context,
+        controller,
+        message,
+        group: group,
+        business: business,
+        allContacts: contacts,
+        runBots: runBots,
+        canControlRuns: canControlRuns,
       ),
     );
     final current = thread;
@@ -1483,7 +1531,7 @@ class ChatScreen extends StatelessWidget {
     final contact = contacts.isEmpty ? null : contacts.first;
     // A 1:1 peer that is not a contact yet: its public profile instead of the
     // raw device id (spec 2026-11-09-contacts-from-replies, C4).
-    final peer = group || contact != null || conversation?.title != null
+    final peer = group || contact != null
         ? null
         : contactsController.peerProfile(contactId);
     final name =
@@ -1499,8 +1547,8 @@ class ChatScreen extends StatelessWidget {
       if (!group && isBot)
         CommandBot(
           deviceId: contactId,
-          handle: contact?.userHandle,
-          name: contact?.displayName,
+          handle: contact?.userHandle ?? peer?.handle,
+          name: name,
         ),
       if (group)
         for (final m in controller.groupMembers)
@@ -1577,6 +1625,9 @@ class ChatScreen extends StatelessWidget {
     final threadAvailable = group && conversation?.organizationId == null &&
         context.read<ThreadService?>() != null;
     final canWriteThread = spaceReadOnlyMessage == null && threadAvailable;
+    final canControlRuns = spaceReadOnlyMessage == null &&
+        (organizationName == null || !controller.isCompanion) &&
+        (currentThread == null || canWriteThread);
     return Scaffold(
       appBar: currentThread != null
         ? AppBar(
@@ -1846,9 +1897,16 @@ class ChatScreen extends StatelessWidget {
           Expanded(
             child: _timeline(
               context, controller, group, conversation?.organizationId != null,
-              allContacts, conversation?.unreadCount ?? 0,
+              allContacts, conversation?.unreadCount ?? 0, commandBots,
+              canControlRuns,
             ),
           ),
+          if (commandBots.isNotEmpty)
+            BotChatActivity(
+              key: ValueKey('bot-activity:$contactId:${currentThread?.rootId}'),
+              controller: controller,
+              bots: commandBots,
+            ),
           // v1: business conversations stay on the primary (KB2 auditor rules
           // are defined over member devices). A companion says why it cannot
           // write here instead of failing on send.
@@ -1873,8 +1931,13 @@ class ChatScreen extends StatelessWidget {
               loadDraft: controller.loadDraft,
               saveDraft: controller.saveDraft,
               onSend: controller.sendMessage,
-              onSendWithMentions: (text, mentions) =>
-                  controller.sendMessage(text, mentions: mentions),
+              onSendRun: (text, mentions, run) =>
+                  controller.sendMessage(text, mentions: mentions, run: run),
+              runBots: commandBots,
+              group: group,
+              replySenderId: controller.replyingTo?.senderId,
+              loadBotMenu: controller.botMenu,
+              botBusyOf: controller.botBusyState,
               commandSuggestions: commandBots.isEmpty
                   ? null
                   : () => controller.commandSuggestions(

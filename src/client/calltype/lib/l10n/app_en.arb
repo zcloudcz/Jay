@@ -3521,5 +3521,221 @@
     }
   },
   "delegationWrongBot": "The signed list names another bot. Open the correct bot before signing again.",
-  "delegationWrongOwner": "The signed list names another owner. Ask the operator to check owner enrollment."
+  "delegationWrongOwner": "The signed list names another owner. Ask the operator to check owner enrollment.",
+  "botRunModel": "Model",
+  "@botRunModel": {
+    "description": "Bot composer or task status: Model"
+  },
+  "botRunEffort": "Effort",
+  "@botRunEffort": {
+    "description": "Bot composer or task status: Effort"
+  },
+  "botRunOnce": "For this message only",
+  "@botRunOnce": {
+    "description": "Hint on the bot model and effort pickers."
+  },
+  "botRunDefault": "Default",
+  "@botRunDefault": {
+    "description": "Bot composer or task status: Default"
+  },
+  "botRunAuto": "Auto",
+  "@botRunAuto": {
+    "description": "Bot composer or task status: Auto"
+  },
+  "botRunTarget": "Choose target bot",
+  "@botRunTarget": {
+    "description": "Bot composer or task status: Choose target bot"
+  },
+  "botRunMode": "Send mode",
+  "@botRunMode": {
+    "description": "Bot composer or task status: Send mode"
+  },
+  "botRunUpdate": "Send update",
+  "@botRunUpdate": {
+    "description": "Bot composer or task status: Send update"
+  },
+  "botRunQueue": "Queue for next turn",
+  "@botRunQueue": {
+    "description": "Bot composer or task status: Queue for next turn"
+  },
+  "botRunInterrupt": "Interrupt",
+  "@botRunInterrupt": {
+    "description": "Bot composer or task status: Interrupt"
+  },
+  "botRunLive": "Joins the running task with its current model and effort.",
+  "@botRunLive": {
+    "description": "Bot composer or task status: Joins the running task with its current model and effort."
+  },
+  "botRunMayRestart": "May restart the running task.",
+  "@botRunMayRestart": {
+    "description": "Bot composer or task status: May restart the running task."
+  },
+  "botRunNamed": "{name}: {detail}",
+  "@botRunNamed": {
+    "description": "Label with a value, or a bot name with its activity or message status.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "detail": {
+        "type": "String"
+      }
+    }
+  },
+  "botRunWithDetail": "{status} · {detail}",
+  "@botRunWithDetail": {
+    "description": "A bot task state with an additional result, reason, or queue count.",
+    "placeholders": {
+      "status": {
+        "type": "String"
+      },
+      "detail": {
+        "type": "String"
+      }
+    }
+  },
+  "botRunApproximate": "{status} (approximate)",
+  "@botRunApproximate": {
+    "description": "Bot task state inferred from reactions or a progress message.",
+    "placeholders": {
+      "status": {
+        "type": "String"
+      }
+    }
+  },
+  "botRunUnavailable": "Bot status unavailable",
+  "@botRunUnavailable": {
+    "description": "Bot composer or task status: Bot status unavailable"
+  },
+  "botRunWorking": "Working",
+  "@botRunWorking": {
+    "description": "Bot composer or task status: Working"
+  },
+  "botRunStopping": "Stopping",
+  "@botRunStopping": {
+    "description": "Bot composer or task status: Stopping"
+  },
+  "botRunStop": "Stop",
+  "@botRunStop": {
+    "description": "Bot composer or task status: Stop"
+  },
+  "botRunStarted": "Started",
+  "@botRunStarted": {
+    "description": "Bot composer or task status: Started"
+  },
+  "botRunSteered": "Sent to running task",
+  "@botRunSteered": {
+    "description": "Bot composer or task status: Sent to running task"
+  },
+  "botRunRestarted": "Restarted",
+  "@botRunRestarted": {
+    "description": "Bot composer or task status: Restarted"
+  },
+  "botRunQueued": "Queued for next turn",
+  "@botRunQueued": {
+    "description": "Bot composer or task status: Queued for next turn"
+  },
+  "botRunPosition": "Queued · position {position}",
+  "@botRunPosition": {
+    "description": "Position of this message in the bot queue.",
+    "placeholders": {
+      "position": {
+        "type": "int"
+      }
+    }
+  },
+  "botRunInterrupted": "Interrupted previous task",
+  "@botRunInterrupted": {
+    "description": "Bot composer or task status: Interrupted previous task"
+  },
+  "botRunDone": "Done",
+  "@botRunDone": {
+    "description": "Bot composer or task status: Done"
+  },
+  "botRunRefused": "Refused",
+  "@botRunRefused": {
+    "description": "Bot composer or task status: Refused"
+  },
+  "botRunDropped": "Dropped",
+  "@botRunDropped": {
+    "description": "Bot composer or task status: Dropped"
+  },
+  "botRunFailed": "Task failed",
+  "@botRunFailed": {
+    "description": "Bot composer or task status: Task failed"
+  },
+  "botRunStopped": "Stopped",
+  "@botRunStopped": {
+    "description": "Bot composer or task status: Stopped"
+  },
+  "botRunStopFailed": "Task did not stop in time",
+  "@botRunStopFailed": {
+    "description": "Bot composer or task status: Task did not stop in time"
+  },
+  "botRunDetached": "Detached. The task may still be running.",
+  "@botRunDetached": {
+    "description": "Bot composer or task status: Detached. The task may still be running."
+  },
+  "botRunQueueFull": "Queue full",
+  "@botRunQueueFull": {
+    "description": "Bot composer or task status: Queue full"
+  },
+  "botRunNotAllowed": "Permission denied",
+  "@botRunNotAllowed": {
+    "description": "Bot composer or task status: Permission denied"
+  },
+  "botRunLeft": "No longer in the conversation",
+  "@botRunLeft": {
+    "description": "Bot composer or task status: No longer in the conversation"
+  },
+  "botRunStale": "The targeted run has changed",
+  "@botRunStale": {
+    "description": "Bot composer or task status: The targeted run has changed"
+  },
+  "botRunAlreadyEnded": "That task has already ended",
+  "@botRunAlreadyEnded": {
+    "description": "Bot composer or task status: That task has already ended"
+  },
+  "botRunModelDenied": "Model choice is restricted",
+  "@botRunModelDenied": {
+    "description": "Bot composer or task status: Model choice is restricted"
+  },
+  "botRunModelUnknown": "Unknown model",
+  "@botRunModelUnknown": {
+    "description": "Bot composer or task status: Unknown model"
+  },
+  "botRunQueueCleared": "Queue cleared",
+  "@botRunQueueCleared": {
+    "description": "Bot composer or task status: Queue cleared"
+  },
+  "botRunModelIgnored": "Model choice ignored: {reason}",
+  "@botRunModelIgnored": {
+    "description": "Explains why the requested model was not used.",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "botRunEffects": "An action completed.",
+  "@botRunEffects": {
+    "description": "Bot composer or task status: An action completed."
+  },
+  "botRunEffectsUnknown": "An action may have completed.",
+  "@botRunEffectsUnknown": {
+    "description": "Bot composer or task status: An action may have completed."
+  },
+  "botRunChooseAgain": "Choose a new model or effort, or use the defaults.",
+  "@botRunChooseAgain": {
+    "description": "Bot composer or task status: Choose a new model or effort, or use the defaults."
+  },
+  "botRunCount": "{count, plural, one {1 queued} other {{count} queued}}",
+  "@botRunCount": {
+    "description": "Number of turns waiting for the bot in this chat or thread.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  }
 }

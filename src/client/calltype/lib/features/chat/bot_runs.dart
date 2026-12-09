@@ -42,6 +42,7 @@ class BotBusyState {
     this.stale = false,
     this.phase,
     this.outcome,
+    this.sideEffects,
   });
 
   /// Nothing known: not busy, from reactions (the conservative default).
@@ -83,6 +84,7 @@ class BotBusyState {
 
   /// Set when the newest state reports an ended run.
   final BotRunOutcome? outcome;
+  final BotRunSideEffects? sideEffects;
 }
 
 /// The conversation key of the run state (the peer for 1:1, the group, plus
@@ -160,6 +162,7 @@ class BotRunStore extends ChangeNotifier {
       stale: stale,
       phase: run?.phase,
       outcome: run?.phase == BotRunPhase.ended ? run?.outcome : null,
+      sideEffects: run?.sideEffects,
     );
   }
 
@@ -248,6 +251,12 @@ String? runIdOfStopButton(String buttonId) {
   return runIdPattern.hasMatch(id) ? id : null;
 }
 
+/// Keep the composer's command recognition aligned with the bot runtime.
+bool isBotStopCommand(String text) => RegExp(
+  r'^/stop(?:@[a-z0-9-]+)?(?:\s+all)?$',
+  caseSensitive: false,
+).hasMatch(text.trim());
+
 /// The `run` key of an outgoing message (section 4), or null: attached only
 /// when the target bot is ADDRESSED (1:1 with the bot, or a mention of or a
 /// reply to that bot in a group) and the request asks for something. A
@@ -319,6 +328,9 @@ class BotRunQueries {
 
   final BotRunStore store;
 
+  Future<bool> supports(String botId) async =>
+      (await capabilitiesOf(botId)).contains(capabilityRuns);
+
   /// Queries each of [botIds] (bot identity = its device) for the key, when
   /// due ([BotRunStore.queryDue]). [conversation] is the app's conversation
   /// id (the bot itself for a 1:1 chat, which the bot accepts); the state
@@ -345,7 +357,7 @@ class BotRunQueries {
         continue;
       }
       try {
-        if (!(await capabilitiesOf(bot)).contains(capabilityRuns)) continue;
+        if (!await supports(bot)) continue;
         store.noteQueried(bot, stateConversation, threadRoot);
         await send(
           deviceId: bot,

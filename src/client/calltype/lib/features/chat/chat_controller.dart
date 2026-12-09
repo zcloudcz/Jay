@@ -296,6 +296,8 @@ class ChatController extends ChangeNotifier {
   /// reconnect queries them again.
   Set<String> _runBots = const {};
   bool _wasConnected = true;
+  Timer? _runFreshnessTimer;
+  Set<String> _staleRuns = const {};
 
   /// The bot's menu: commands and run options ([BotMenu.run]: models,
   /// efforts, defaults, `steer`, `stop`, `data`) through the 10-minute
@@ -306,22 +308,41 @@ class ChatController extends ChangeNotifier {
   /// The busy state of [botId] in this conversation key: from the bot's
   /// newest run state (bots with `runs1`, also runs other members started,
   /// also with reactions off), else derived from reactions (older bots).
-  BotBusyState botBusyState(String botId) => _botRuns.busyState(
-    botId: botId,
-    conversation: runStateConversation(
+  BotBusyState botBusyState(String botId) {
+    final conversation = runStateConversation(
       conversationId: conversationId,
       botId: botId,
       myIdentityId: myIdentityId,
-    ),
-    threadRoot: threadRootId,
-    myIdentityId: myIdentityId,
-    fallback: _reactionBusyState(botId),
-  );
+    );
+    if (!_botRuns.knows(botId, conversation, threadRootId)) {
+      return _reactionBusyState(botId);
+    }
+    return _botRuns.busyState(
+      botId: botId,
+      conversation: conversation,
+      threadRoot: threadRootId,
+      myIdentityId: myIdentityId,
+    );
+  }
+
+  Future<bool> supportsBotRuns(String botId) async =>
+      await _runQueries?.supports(botId) ?? false;
 
   /// Asks [botIds] for their run state here (on open; [force] false only
   /// asks for unknown or stale keys). Remembered for the next reconnect.
   Future<void> refreshBotRuns(Iterable<String> botIds, {bool force = true}) {
+    if (_disposed) return Future.value();
     _runBots = {for (final b in botIds) b.toLowerCase()};
+    _runFreshnessTimer?.cancel();
+    if (_runBots.isNotEmpty && _runQueries != null) {
+      _runFreshnessTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+        final stale = _runBots.where((bot) => botBusyState(bot).stale).toSet();
+        final changed = !setEquals(_staleRuns, stale);
+        _staleRuns = stale;
+        if (changed) notifyListeners();
+        if (stale.isNotEmpty) unawaited(_queryBotRuns(force: false));
+      });
+    }
     return _queryBotRuns(force: force);
   }
 
@@ -360,20 +381,28 @@ class ChatController extends ChangeNotifier {
     final bot = botId.toLowerCase();
     Set<String>? onNewest;
     for (final m in _messages) {
-      if (m.senderId != myIdentityId) continue;
+      if (m.senderId != myIdentityId || m.deleted) continue;
       final rows = _reactionRows[m.id];
       final mine = {
         for (final r in rows ?? const <MessageReaction>[])
           if (r.reactorId.toLowerCase() == bot) r.emoji,
       };
-      if (mine.isEmpty) continue;
+      if (mine.isEmpty &&
+          conversationId.toLowerCase() != bot &&
+          m.replySenderId?.toLowerCase() != bot) {
+        continue;
+      }
       onNewest = mine;
       break;
     }
     // A progress message keeps its Stop button until the run ends (3.4).
     String? stopRun;
     for (final m in _messages.take(20)) {
-      if (m.senderId.toLowerCase() != bot || m.actionsJson == null) continue;
+      if (m.senderId.toLowerCase() != bot ||
+          m.deleted ||
+          m.actionsJson == null) {
+        continue;
+      }
       for (final b in decodeActionsJson(m.actionsJson)) {
         stopRun ??= runIdOfStopButton(b.id);
       }
@@ -792,7 +821,7 @@ class ChatController extends ChangeNotifier {
             mentions: mentions,
             replyToSenderId: _replyingTo?.senderId,
             busy: botBusyState(run.bot),
-            isStopCommand: RegExp(r'^/stop(@\S+)?(\s|$)').hasMatch(text.trim()),
+            isStopCommand: isBotStopCommand(text),
           );
     return _send(
       text,
@@ -1501,10 +1530,8 @@ class ChatController extends ChangeNotifier {
     if (text.trim().isEmpty) return;
     final id = _uuid.v4();
     final now = DateTime.now();
-    if (reply == null) {
-      reply = forwarded ? null : _replyingTo;
-      if (reply != null) cancelReply();
-    }
+    final draftReply = reply == null && !forwarded ? _replyingTo : null;
+    reply ??= draftReply;
     await _db.transaction(() async {
       await _storeExtra(id, extra);
       await _db
@@ -1531,6 +1558,9 @@ class ChatController extends ChangeNotifier {
             ..where((c) => c.id.equals(conversationId)))
           .write(ConversationsCompanion(lastMessageAt: Value(now)));
     });
+    if (draftReply != null && identical(draftReply, _replyingTo)) {
+      cancelReply();
+    }
     if (!outboxOwnsRetry) {
       await retryMessage(id);
       return;
@@ -1604,6 +1634,7 @@ class ChatController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _botRuns.removeListener(_onBotRunsChanged);
+    _runFreshnessTimer?.cancel();
     if (_runQueries != null) _signalR.removeListener(_onHubChanged);
     _subscription.cancel();
     _reactionSubscription.cancel();

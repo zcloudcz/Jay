@@ -3,15 +3,41 @@ import 'dart:convert';
 
 import 'package:calltype/features/chat/bot_commands.dart';
 import 'package:calltype/features/chat/bot_runs.dart';
+import 'package:calltype/features/chat/chat_controller.dart';
 import 'package:calltype/features/chat/message_inbox_service.dart';
+import 'package:calltype_core/messaging/agent_payload.dart';
 import 'package:calltype_core/messaging/run_options.dart';
 import 'package:calltype_core/messaging/run_state.dart';
 import 'package:calltype_core/network/bot_dtos.dart';
 import 'package:calltype_core/spaces/capabilities.dart' show capabilityRuns;
+import 'package:calltype_core/storage/database.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../helpers/fake_multi_device_server.dart';
 import '../../helpers/test_device.dart';
+
+class _RetryHub extends FakeHubClient {
+  _RetryHub(super.server, super.deviceId);
+
+  bool offline = true;
+
+  @override
+  Future<void> sendDirectFanout(
+    String recipientIdentityId,
+    Map<String, String> encryptedPayloads, {
+    required String messageId,
+    bool silent = false,
+  }) async {
+    if (offline) throw StateError('offline');
+    await super.sendDirectFanout(
+      recipientIdentityId,
+      encryptedPayloads,
+      messageId: messageId,
+      silent: silent,
+    );
+  }
+}
 
 /// App state of bot runs (arch-steering-model.md 2.1, 2.3, 4): the run key
 /// on outgoing messages, the busy state from the run state and from
@@ -428,6 +454,114 @@ void main() {
     expect(commands.single.command, 'stop');
     expect(fetches, 1);
     expect((await cache.menu(otherBot, (_) => throw Exception())).run, isNull);
+  });
+
+  test('encrypted outbox keeps the original control across a retry', () async {
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+    final user = await TestDevice.create(me);
+    final recipient = await TestDevice.create(bot);
+    final server = FakeMultiDeviceServer()
+      ..add(user)
+      ..add(recipient);
+    final api = FakeDeviceApi(server);
+    final hub = _RetryHub(server, me);
+    final directory = server.directoryFor(user);
+    final inbox = MessageInboxService(
+      database: user.db,
+      sessionManager: user.sessions,
+      incomingMessages: server.inboxes[me]!.stream,
+      directory: () => directory,
+      acknowledge: hub.acknowledgeMessage,
+    )..start();
+    final store = BotRunStore(now: () => clock);
+    final chat = ChatController(
+      database: user.db,
+      signalRClient: hub,
+      sessionManager: user.sessions,
+      inbox: inbox,
+      apiClient: api,
+      conversationId: bot,
+      directory: directory,
+      botRuns: store,
+    );
+    final deliveries = StreamIterator(server.inboxes[bot]!.stream);
+    addTearDown(() async {
+      chat.dispose();
+      await deliveries.cancel();
+      await inbox.dispose();
+      hub.dispose();
+      await server.close();
+      await user.close();
+      await recipient.close();
+    });
+    await user.db
+        .into(user.db.conversations)
+        .insert(ConversationsCompanion.insert(id: bot, type: 'direct'));
+    store.apply(
+      state(
+        conversation: me,
+        run: running(initiator: me),
+      ),
+      senderIdentityId: bot,
+    );
+    Future<Map<String, dynamic>> received() async {
+      expect(await deliveries.moveNext(), isTrue);
+      final encrypted = deliveries.current['encryptedBody'] as String;
+      return jsonDecode(
+            await recipient.sessions.decryptMessage(
+              me,
+              utf8.decode(base64Decode(encrypted)),
+            ),
+          )
+          as Map<String, dynamic>;
+    }
+
+    await chat.sendMessage(
+      'Review this',
+      run: const RunRequest(bot: bot, model: 'deep', effort: 'high'),
+    );
+    final pending = await user.db.select(user.db.messages).getSingle();
+    store.apply(
+      state(
+        seq: 2,
+        conversation: me,
+        run: running(initiator: me, id: 'successor'),
+      ),
+      senderIdentityId: bot,
+    );
+    hub.offline = false;
+    await chat.retryMessage(pending.id);
+    final request = parseRunRequest((await received())[runKey])!;
+    expect(request.model, 'deep');
+    expect(request.effort, 'high');
+    expect(request.runId, 'r8fk2m1q');
+
+    await chat.sendMessage(
+      '/stop',
+      run: const RunRequest(bot: bot, runId: 'r8fk2m1q'),
+    );
+    final stop = await received();
+    expect(stop['body'], '/stop');
+    expect(parseRunRequest(stop[runKey])!.runId, 'r8fk2m1q');
+
+    await chat.sendAction(
+      Message(
+        id: 'progress',
+        conversationId: bot,
+        senderId: bot,
+        type: 'text',
+        status: 'delivered',
+        createdAt: clock,
+        deleted: false,
+        forwarded: false,
+      ),
+      const MessageButton(id: 'run:stop:r8fk2m1q', label: 'Stop'),
+    );
+    final action = (await received())['action'];
+    expect(action, {'messageId': 'progress', 'id': 'run:stop:r8fk2m1q'});
+
+    await chat.sendMessage('Use defaults');
+    expect((await received()).containsKey(runKey), isFalse);
   });
 
   group('inbox', () {

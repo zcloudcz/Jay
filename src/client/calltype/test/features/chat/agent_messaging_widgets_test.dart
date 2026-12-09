@@ -2,6 +2,7 @@ import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype/core/network/signalr_client.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:calltype/features/chat/bot_commands.dart';
+import 'package:calltype/features/chat/bot_runs.dart';
 import 'package:calltype/features/chat/chat_controller.dart';
 import 'package:calltype/features/chat/chat_screen.dart';
 import 'package:calltype/features/chat/mentions.dart';
@@ -11,6 +12,8 @@ import 'package:calltype/features/chat/message_input.dart';
 import 'package:calltype/features/chat_list/chat_list_controller.dart';
 import 'package:calltype/features/contacts/contacts_controller.dart';
 import 'package:calltype_core/messaging/agent_payload.dart';
+import 'package:calltype_core/messaging/run_state.dart';
+import 'package:calltype_core/network/bot_dtos.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -67,6 +70,10 @@ class _Transport extends SignalRClient {
 class _Api extends ApiClient {
   _Api(this.peers) : super(baseUrl: 'http://unused');
   final List<TestDevice> peers;
+
+  @override
+  Future<BotMenu> getBotMenu(String deviceId) async => const BotMenu();
+
   @override
   Future<Map<String, dynamic>> getKeyBundle(String id) =>
       peers.firstWhere((p) => p.id == id).keyBundle();
@@ -244,6 +251,8 @@ void main() {
     Future<({ChatController chat, _Transport hub, TestDevice alice})> pumpChat(
       WidgetTester tester, {
       required bool isBot,
+      bool progress = false,
+      BotRunStore? runs,
     }) async {
       driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
       final alice = (await tester.runAsync(() => TestDevice.create('alice')))!;
@@ -278,11 +287,17 @@ void main() {
                 status: const Value('delivered'),
                 createdAt: DateTime(2026, 1, 1, 10),
                 actionsJson: Value(
-                  encodeActionsJson(const [
-                    MessageButton(
-                      id: 'approve:r:q:once',
-                      label: 'Approve once',
-                    ),
+                  encodeActionsJson([
+                    if (progress)
+                      const MessageButton(
+                        id: 'run:stop:r8fk2m1q',
+                        label: 'Stop',
+                      )
+                    else
+                      const MessageButton(
+                        id: 'approve:r:q:once',
+                        label: 'Approve once',
+                      ),
                   ]),
                 ),
                 editedAt: Value(DateTime(2026, 1, 1, 10, 1)),
@@ -314,6 +329,7 @@ void main() {
           apiClient: _Api([peer]),
           conversationId: 'peer',
           directory: alice.directory,
+          botRuns: runs,
         );
         await Future<void>.delayed(const Duration(milliseconds: 50));
       });
@@ -348,6 +364,64 @@ void main() {
       });
       return (chat: chat, hub: hub, alice: alice);
     }
+
+    testWidgets('the progress Stop action follows the authoritative run', (
+      tester,
+    ) async {
+      final store = BotRunStore();
+      void apply(int seq, BotRunPhase phase, {String runId = 'r8fk2m1q'}) {
+        store.apply(
+          BotRunState(
+            bot: 'peer',
+            conversation: 'alice',
+            seq: seq,
+            at: 1,
+            queued: 1,
+            you: const BotRunRights(
+              chat: true,
+              steer: false,
+              stop: false,
+              model: false,
+            ),
+            run: BotRunInfo(
+              id: runId,
+              phase: phase,
+              initiator: 'alice',
+              startedAt: 1,
+              steer: SteerSupport.queue,
+            ),
+            results: const [
+              BotRunResult(
+                messageId: 'mine',
+                outcome: BotMessageOutcome.queued,
+                position: 1,
+              ),
+            ],
+          ),
+          senderIdentityId: 'peer',
+        );
+      }
+
+      apply(1, BotRunPhase.running);
+      await pumpChat(tester, isBot: true, progress: true, runs: store);
+      final button = find.widgetWithText(OutlinedButton, l10nEn.botRunStop);
+      expect(button, findsOneWidget);
+      expect(find.text(l10nEn.botRunPosition(1)), findsOneWidget);
+
+      final progress = tester.widget<MessageBubble>(
+        find.ancestor(of: button, matching: find.byType(MessageBubble)),
+      );
+      expect(progress.buttons.single.id, 'run:stop:r8fk2m1q');
+      expect(progress.onButton, isNotNull);
+
+      apply(2, BotRunPhase.stopping);
+      await tester.pump();
+      expect(button, findsNothing);
+
+      apply(3, BotRunPhase.running, runId: 'successor');
+      await tester.pump();
+      expect(button, findsNothing);
+    });
 
     testWidgets('a bot message shows its buttons and the edited label; a tap '
         'sends the press', (tester) async {

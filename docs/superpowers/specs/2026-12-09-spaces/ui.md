@@ -153,6 +153,10 @@ When busy, show the queue count when known and the next-send modes **Send update
 
 Show the sender's typed result after send, separately from Jay delivery: started, steered, restarted, queued (position), interrupted, done, refused or dropped (reason, including queue full, lost access or stale run). If injection loses a race with task completion, show the actual queued result. A late stop never affects a successor. Processing outcomes refer to the sent message. Announce meaningful state transitions once for assistive technology.
 
+Once the local outbox accepts a text message, the composer resets its choices. If delivery fails after that point, the message retains its original choices and run ID for retry. A failure before outbox acceptance leaves the draft and controls intact.
+
+The Stop button uses the active progress action, whose button ID binds it to the displayed run. When there is no progress action, the sender can type `/stop` to target the known run. An A2A agent may publish its own `stop` skill, in which case the bridge reserves the progress action for runtime cancellation and routes the slash command to the skill. During the runtime kill timeout, the state describes the run as stopping. An immediate timeout report arrives as the bot's text reply, while the typed outcome is available when the run ends or detaches.
+
 Keep existing slash commands, action buttons and form cards in the same conversation UI. Questionnaires keep their contract-permitted group behavior and responses stay directed to the bot; use the thread's context for the request where supported. Sensitive forms open only in the existing authenticated bot DM flow, with current secure entry, declined/expired/replaced/answered/failure states and platform-specific screen protection. Never surface answer values in search or the ask review, previews, chat context, notification bodies, outbox, diagnostics or screenshots used for acceptance. Existing restrictions on business conversations and form types apply.
 
 ## 6. Canvas and local search (R5)

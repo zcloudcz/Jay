@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:calltype_core/messaging/run_options.dart';
+import 'package:calltype_core/network/bot_dtos.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +10,8 @@ import '../../l10n/l10n.dart';
 import '../../shared/widgets/bot_badge.dart';
 import '../media/voice_composer.dart';
 import 'bot_commands.dart';
+import 'bot_run_widgets.dart';
+import 'bot_runs.dart';
 import 'mentions.dart';
 
 /// Composable message input bar with text field and send button.
@@ -37,6 +41,12 @@ class MessageInput extends StatefulWidget {
     this.saveDraft,
     this.enterSends,
     this.onVoice,
+    this.runBots = const [],
+    this.group = false,
+    this.replySenderId,
+    this.loadBotMenu,
+    this.botBusyOf,
+    this.onSendRun,
   });
 
   /// Lines the field grows to before it scrolls inside.
@@ -65,6 +75,14 @@ class MessageInput extends StatefulWidget {
   /// picked @mentions still present in the text (contract section 8).
   final Future<void> Function(String text, List<String> mentions)?
   onSendWithMentions;
+
+  final List<CommandBot> runBots;
+  final bool group;
+  final String? replySenderId;
+  final Future<BotMenu> Function(String botId)? loadBotMenu;
+  final BotBusyState Function(String botId)? botBusyOf;
+  final Future<void> Function(String text, List<String> mentions, RunRequest? run)?
+  onSendRun;
 
   /// Loads the "/" menu; null when the chat has no bot (no menu at all).
   /// Called each time a `/` starts the text, the caller caches.
@@ -96,6 +114,186 @@ class _MessageInputState extends State<MessageInput>
   late final _focus = FocusNode(onKeyEvent: _onKey);
 
   Timer? _draftTimer;
+  CommandBot? _runBot;
+  Future<BotMenu>? _menuLoad;
+  BotRunOptions? _runOptions;
+  String? _model;
+  String? _effort;
+  RunMode? _mode;
+  String? _explicitBot;
+
+  List<CommandBot> _addressedBots(String text) {
+    if (!widget.group) return widget.runBots;
+    final mentions = _mentionsFor(text);
+    final commandTarget = _slashTarget(text);
+    return [
+      for (final bot in widget.runBots)
+        if (mentions.contains(bot.deviceId) ||
+            (commandTarget == null && widget.replySenderId == bot.deviceId))
+          bot,
+    ];
+  }
+
+  String? _slashTarget(String text) =>
+      RegExp(r'^/[a-z0-9_]+@([a-z0-9-]+)(?=\s|$)')
+          .firstMatch(text.toLowerCase())
+          ?.group(1);
+
+  List<String> _mentionsFor(String text) {
+    if (!widget.group) return const [];
+    final slashTarget = _slashTarget(text);
+    // Resolve typed and restored bot mentions as well as inserted suggestions.
+    // The group roster supplies the bot's wire-facing name and handle.
+    return {
+      ...mentionedIds(text, _picked),
+      ...mentionedIds(text.toLowerCase(), [
+        for (final bot in widget.runBots) ...[
+          if (bot.name case final name? when name.isNotEmpty)
+            (token: name.toLowerCase(), id: bot.deviceId),
+          if (bot.handle case final handle? when handle.isNotEmpty)
+            (token: handle.toLowerCase(), id: bot.deviceId),
+        ],
+      ]),
+      if (slashTarget != null)
+        for (final bot in widget.runBots)
+          if (bot.handle?.toLowerCase() == slashTarget) bot.deviceId,
+    }.toList();
+  }
+
+  void _syncRunBot() {
+    final addressed = _addressedBots(_controller.text.trim());
+    CommandBot? target;
+    if (addressed.length <= 1) {
+      _explicitBot = null;
+      target = addressed.firstOrNull;
+    } else {
+      for (final bot in addressed) {
+        if (bot.deviceId == _explicitBot) target = bot;
+      }
+    }
+    if (target?.deviceId == _runBot?.deviceId) return;
+    _runBot = target;
+    _explicitBot = addressed.length > 1 ? target?.deviceId : null;
+    _model = null;
+    _effort = null;
+    _mode = null;
+    _runOptions = null;
+    final load = widget.loadBotMenu;
+    final future = _menuLoad = target == null || load == null
+        ? null
+        : load(target.deviceId);
+    future?.then((menu) {
+      if (mounted && identical(future, _menuLoad)) {
+        setState(() => _runOptions = menu.run);
+      }
+    }, onError: (Object _) {});
+  }
+
+  BotBusyState _busyOf(String bot) =>
+      widget.botBusyOf?.call(bot) ?? BotBusyState.idle;
+
+  String _sendLabel(AppLocalizations l) {
+    final bot = _runBot;
+    if (bot == null || !_hasText || isBotStopCommand(_controller.text.trim())) {
+      return l.chatInputSend;
+    }
+    final busy = _busyOf(bot.deviceId);
+    if (!busy.busy || (_runOptions == null && busy.runId == null)) {
+      return l.chatInputSend;
+    }
+    return runModeLabel(l, _mode ?? RunMode.steer);
+  }
+
+  Future<void> _pickOverride({
+    required CommandBot bot,
+    required bool model,
+    required Map<String, String> choices,
+  }) async {
+    final l = context.l10n;
+    final value = await pickRunOption(
+      context,
+      title: model ? l.botRunModel : l.botRunEffort,
+      subtitle: l.botRunOnce,
+      choices: choices,
+      selected: model ? _model : _effort,
+      defaultLabel: model ? l.botRunDefault : l.botRunAuto,
+    );
+    if (!mounted || value == null || _runBot?.deviceId != bot.deviceId) return;
+    setState(() {
+      if (model) {
+        _model = value.isEmpty ? null : value;
+      } else {
+        _effort = value.isEmpty ? null : value;
+      }
+    });
+  }
+
+  Widget? _runControls(BuildContext context) {
+    if (widget.onSendRun == null || isBotStopCommand(_controller.text.trim())) {
+      return null;
+    }
+    final l = context.l10n;
+    final addressed = _addressedBots(_controller.text.trim());
+    final bot = _runBot;
+    final controls = <Widget>[
+      if (addressed.length > 1)
+        TextButton(
+          onPressed: _sending ? null : () async {
+            final picked = await pickRunOption(
+              context,
+              title: l.botRunTarget,
+              choices: {for (final bot in addressed) bot.deviceId: botRunName(bot)},
+              selected: bot?.deviceId,
+            );
+            if (!mounted || picked == null) return;
+            setState(() {
+              _explicitBot = picked;
+              _syncRunBot();
+            });
+          },
+          child: Text(bot == null ? l.botRunTarget : botRunName(bot)),
+        ),
+    ];
+    if (bot != null) {
+      final busy = _busyOf(bot.deviceId);
+      final models = runModels(_runOptions, busy);
+      final efforts = runEfforts(_runOptions, busy);
+      if (models.isNotEmpty || _model != null) {
+        controls.add(TextButton(
+          onPressed: _sending ? null : () => _pickOverride(bot: bot, model: true, choices: models),
+          child: Text(l.botRunNamed(l.botRunModel, models[_model] ?? _model ?? l.botRunDefault)),
+        ));
+      }
+      if (efforts.isNotEmpty || _effort != null) {
+        controls.add(TextButton(
+          onPressed: _sending ? null : () => _pickOverride(
+            bot: bot,
+            model: false,
+            choices: {for (final effort in efforts) effort: effort},
+          ),
+          child: Text(l.botRunNamed(l.botRunEffort, _effort ?? l.botRunAuto)),
+        ));
+      }
+      if (busy.busy && (_runOptions != null || busy.runId != null)) {
+        controls.add(TextButton(
+          onPressed: _sending ? null : () async {
+            final selected = await pickRunOption(
+              context,
+              title: l.botRunMode,
+              subtitle: runModeHint(l, busy, _runOptions),
+              choices: {for (final mode in RunMode.values) mode.name: runModeLabel(l, mode)},
+              selected: (_mode ?? RunMode.steer).name,
+            );
+            if (!mounted || selected == null || _runBot?.deviceId != bot.deviceId) return;
+            setState(() => _mode = RunMode.fromWire(selected));
+          },
+          child: Text(runModeLabel(l, _mode ?? RunMode.steer)),
+        ));
+      }
+    }
+    if (controls.isEmpty) return null;
+    return Wrap(alignment: WrapAlignment.start, spacing: 4, children: controls);
+  }
 
   /// The text last handed to [MessageInput.saveDraft] (or loaded): an
   /// untouched composer never writes.
@@ -173,6 +371,7 @@ class _MessageInputState extends State<MessageInput>
   @override
   void didUpdateWidget(MessageInput oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _syncRunBot();
     // Choosing "Reply" means "I want to type now": put the cursor in the
     // field so the user does not have to click or tap it first.
     if (widget.replyText != null && oldWidget.replyText == null) {
@@ -195,6 +394,7 @@ class _MessageInputState extends State<MessageInput>
     } else {
       _restoreDraft();
     }
+    _syncRunBot();
     _controller.addListener(_onTextChanged);
     WidgetsBinding.instance.addObserver(this);
     if (widget.onVoice != null) _voice = _createVoice();
@@ -309,6 +509,8 @@ class _MessageInputState extends State<MessageInput>
     final hasText = _controller.text.trim().isNotEmpty;
     final cursor = _controller.selection.baseOffset;
     if (_controller.text.isEmpty) _picked.clear();
+    final previousBot = _runBot?.deviceId;
+    _syncRunBot();
     _updateCommands(_controller.text, cursor);
     final mention = activeMentionQuery(_controller.text, cursor);
     final suggestions = mention == null
@@ -317,7 +519,10 @@ class _MessageInputState extends State<MessageInput>
     final changed =
         suggestions.length != _suggestions.length ||
         !suggestions.indexed.every((e) => identical(e.$2, _suggestions[e.$1]));
-    if (hasText != _hasText || changed) {
+    if (hasText != _hasText ||
+        changed ||
+        previousBot != _runBot?.deviceId ||
+        (widget.group && widget.runBots.isNotEmpty)) {
       setState(() {
         _hasText = hasText;
         _mention = mention;
@@ -351,7 +556,50 @@ class _MessageInputState extends State<MessageInput>
     setState(() => _sending = true);
     try {
       final withMentions = widget.onSendWithMentions;
-      if (withMentions != null) {
+      final sendRun = widget.onSendRun;
+      final bot = _runBot;
+      if (sendRun != null) {
+        final mentions = _mentionsFor(text);
+        final busy = bot == null ? BotBusyState.idle : _busyOf(bot.deviceId);
+        final stop = isBotStopCommand(text);
+        final model = stop ? null : _model;
+        final effort = stop ? null : _effort;
+        final mode = !stop && busy.busy && (_runOptions != null || busy.runId != null)
+            ? (_mode ?? RunMode.steer)
+            : null;
+        final run = bot == null ? null : RunRequest(
+          bot: bot.deviceId,
+          model: model,
+          effort: effort,
+          mode: mode,
+          runId: stop || mode == RunMode.steer || mode == RunMode.interrupt
+              ? busy.runId
+              : null,
+        );
+        if (bot != null && (model != null || effort != null)) {
+          final menu = await widget.loadBotMenu?.call(bot.deviceId);
+          if (!mounted ||
+              _controller.text.trim() != text ||
+              _runBot?.deviceId != bot.deviceId) {
+            return;
+          }
+          final current = _busyOf(bot.deviceId);
+          setState(() => _runOptions = menu?.run);
+          if ((model != null && !runModels(menu?.run, current).containsKey(model)) ||
+              (effort != null && !runEfforts(menu?.run, current).contains(effort))) {
+            _snack(context.l10n.botRunChooseAgain);
+            return;
+          }
+        }
+        await sendRun(text, mentions, run?.hasChoice == true ? run : null);
+        if (mounted && _runBot?.deviceId == bot?.deviceId) {
+          _model = null;
+          _effort = null;
+          _mode = null;
+          _explicitBot = null;
+          _syncRunBot();
+        }
+      } else if (withMentions != null) {
         await withMentions(text, mentionedIds(text, _picked));
       } else {
         await widget.onSend(text);
@@ -437,7 +685,7 @@ class _MessageInputState extends State<MessageInput>
                   ? colorScheme.primary
                   : colorScheme.onSurfaceVariant,
             ),
-            tooltip: context.l10n.chatInputSend,
+            tooltip: _sendLabel(context.l10n),
             onPressed: _hasText && !_sending ? _submit : null,
           ),
       ],
@@ -562,6 +810,7 @@ class _MessageInputState extends State<MessageInput>
                 ],
               ),
             ),
+          ?_runControls(context),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
             child: ListenableBuilder(
