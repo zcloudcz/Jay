@@ -58,6 +58,7 @@ void main() {
       'EmergencyDrill',
       'DeviceListChanged',
       'GroupChanged',
+      'SpaceChanged',
       'LinkOffer',
       'LinkConsent',
     });
@@ -93,6 +94,13 @@ void main() {
     ]);
     expect((await post)['postId'], 'p1');
     expect((await deleted)['channelId'], 'ch1');
+
+    // Spaces: the SpaceChanged hint is forwarded as is (a refetch trigger).
+    final spaceChanged = client.onSpaceChanged.first;
+    transport.handlers['SpaceChanged']!([
+      {'spaceId': 's1', 'reason': 'key', 'scopeId': 's1'},
+    ]);
+    expect(await spaceChanged, {'spaceId': 's1', 'reason': 'key', 'scopeId': 's1'});
 
     // A reconnect must re-request queued messages and tell listeners.
     transport.invocations.clear();

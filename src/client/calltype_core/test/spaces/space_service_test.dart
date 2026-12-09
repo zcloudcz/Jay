@@ -1,0 +1,780 @@
+// SpaceService flows against the in-memory server (package S08):
+// arch-spaces-channels.md sections 5.4, 6, 7 and AC-A2, A5, A6, A7, A15,
+// A16, A20, plus the Buzz regression "invited member ends up with no
+// channels".
+
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:calltype_core/spaces/space_service.dart';
+import 'package:calltype_core/spaces/space_key_store.dart';
+import 'package:calltype_protocol/crypto/space_crypto.dart';
+import 'package:calltype_protocol/messaging/space_key.dart';
+import 'package:calltype_protocol/messaging/space_state.dart';
+import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:test/test.dart';
+
+import 'support/fake_space_server.dart';
+import 'support/space_harness.dart';
+
+void main() {
+  late FakeSpaceServer server;
+  late Net net;
+  final clients = <TestClient>[];
+
+  Future<TestClient> client({
+    String? primary,
+    bool capable = true,
+    bool bot = false,
+  }) async {
+    final c = await TestClient.create(
+      server,
+      net,
+      primary: primary,
+      capable: capable,
+      bot: bot,
+    );
+    clients.add(c);
+    return c;
+  }
+
+  // Every client owns its own in-memory database on purpose.
+  driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+
+  setUp(() {
+    server = FakeSpaceServer();
+    net = Net();
+  });
+
+  tearDown(() async {
+    for (final c in clients) {
+      c.svc.dispose();
+      await c.close();
+    }
+    clients.clear();
+  });
+
+  Future<String> createSpace(TestClient owner, {String name = 'Jay dev'}) =>
+      owner.svc.create(name: name, defaultChannelName: 'general');
+
+  /// Every blob of the space as the server stores it.
+  Iterable<MapEntry<String, FakeBlob>> blobsOf(String spaceId) =>
+      server.spaces[spaceId]!.blobs.entries;
+
+  Future<bool> opensWith(
+    String spaceId,
+    String slot,
+    FakeBlob blob,
+    List<int> spaceKey,
+    int epoch,
+  ) async {
+    final scopeId = slot.split('/')[0];
+    final kind = slot.split('/')[1];
+    final scopeKey = scopeId == spaceId
+        ? spaceKey
+        : await deriveOpenChannelKey(spaceKey: spaceKey, groupId: scopeId);
+    final aad = SpaceBlobAad(
+      spaceId: spaceId,
+      scopeId: scopeId,
+      kind: kind,
+      keyKind: blob.keyKind,
+      keyEpoch: epoch,
+      version: blob.version,
+    );
+    final r = await openSpaceBlobChecked(
+      scopeKey: scopeKey,
+      aad: aad,
+      ciphertext: blob.ciphertext,
+      signingKeyOf: (_) async => null,
+    );
+    // Any result past the AEAD (here: unknownAuthor, since no signer is
+    // given) proves the key opened it.
+    return r.error != SpaceBlobError.decrypt;
+  }
+
+  group('create and add', () {
+    test('create stores the name, the default channel and a current key, '
+        'and sends the key only to capable own devices (AC-A7)', () async {
+      final owner = await client();
+      final companion = await client(primary: owner.id);
+      final oldCompanion = await client(primary: owner.id, capable: false);
+      final spaceId = await createSpace(owner);
+
+      expect((await owner.svc.spaceState(spaceId))!.name, 'Jay dev');
+      final channels = await owner.svc.channels(spaceId);
+      expect(channels.single.name, 'general');
+      expect(await owner.svc.keyState(spaceId), SpaceKeyState.ready);
+      expect(
+        await owner.svc.keys.pending(spaceId, 1),
+        isNull,
+        reason: 'the pending key was promoted',
+      );
+      expect(net.to(companion.id).single.type, spaceKeyType);
+      expect(net.to(oldCompanion.id), isEmpty);
+      expect(server.spaces[spaceId]!.blobs.keys, hasLength(2));
+
+      // The capable companion verifies the key against the server listing.
+      final outcome = (await companion.deliver()).single;
+      expect(outcome.promoted, 1);
+      expect(await companion.svc.keyState(spaceId), SpaceKeyState.ready);
+      expect((await companion.svc.spaceState(spaceId))!.name, 'Jay dev');
+    });
+
+    test(
+      'add member sends the space key, the member reads every name',
+      () async {
+        final owner = await client();
+        final bob = await client();
+        final oldBob = await client(primary: bob.id, capable: false);
+        final spaceId = await createSpace(owner);
+        await owner.svc.addMember(spaceId, bob.id);
+
+        expect(net.to(oldBob.id), isEmpty, reason: 'AC-A7');
+        expect((await bob.deliver()).single.promoted, 1);
+        expect((await bob.svc.spaceState(spaceId))!.name, 'Jay dev');
+        expect((await bob.svc.channels(spaceId)).single.name, 'general');
+      },
+    );
+
+    test('a crash after POST /spaces resumes from the outbox with the same '
+        'ids and key (space_exists = success)', () async {
+      final owner = await client();
+      var crash = true;
+      owner.build(
+        onStep: (s) {
+          if (s == 'create:b' && crash) {
+            crash = false;
+            throw StateError('killed');
+          }
+        },
+      );
+      await expectLater(createSpace(owner), throwsStateError);
+      final spaceId = server.spaces.keys.single;
+      expect(await owner.svc.keyState(spaceId), SpaceKeyState.removed);
+
+      owner.build();
+      await owner.svc.resumeOutbox();
+      expect(await owner.svc.keyState(spaceId), SpaceKeyState.ready);
+      expect((await owner.svc.spaceState(spaceId))!.name, 'Jay dev');
+      expect(server.spaces, hasLength(1));
+    });
+  });
+
+  group('join by link', () {
+    test('Buzz regression / AC-A2: an empty identity store joins with every '
+        'peer offline and gets channels with real names', () async {
+      final owner = await client();
+      final bob = await client();
+      final spaceId = await createSpace(owner);
+      // A member creates a channel; a later joiner must see its name.
+      await owner.svc.addMember(spaceId, bob.id);
+      await bob.deliver();
+      await bob.svc.createChannel(spaceId, name: 'bob-room');
+      final link = await owner.svc.createInvite(spaceId);
+      net.queue.clear(); // nobody delivers anything from here on
+
+      final joiner = await client();
+      final preview = await joiner.svc.previewInvite(link.toUri());
+      expect(preview.state!.name, 'Jay dev');
+      expect(preview.memberCount, 2);
+      final result = await joiner.svc.joinByLink(link.toUri());
+
+      expect(result.keyState, SpaceKeyState.ready);
+      expect(result.state!.name, 'Jay dev');
+      expect(
+        {for (final c in result.channels) c.name},
+        {'general', 'bob-room'},
+      );
+    });
+
+    test('AC-A15: join works after a rotation and after the state author '
+        'left', () async {
+      final owner = await client();
+      final admin = await client();
+      final carol = await client();
+      final spaceId = await createSpace(owner);
+      final link = await owner.svc.createInvite(spaceId);
+      for (final m in [admin, carol]) {
+        await owner.svc.addMember(spaceId, m.id);
+      }
+      await owner.svc.removeMember(spaceId, carol.id); // rotation
+      expect(server.spaces[spaceId]!.keyEpoch, 2);
+
+      // The admin writes the state, then leaves while the owner is away
+      // (no rotation yet): the state stays signed by the departed admin.
+      server.spaces[spaceId]!.members[admin.id] = 'admin';
+      await deliverAll([admin]);
+      await admin.svc.refresh(spaceId);
+      await admin.svc.setState(
+        spaceId,
+        (s) => SpaceState(
+          name: s.name,
+          description: 'written by the admin',
+          order: s.order,
+        ),
+      );
+      await admin.svc.leave(spaceId);
+      net.queue.clear();
+
+      final joiner = await client();
+      final result = await joiner.svc.joinByLink(link.toUri());
+      expect(result.state!.description, 'written by the admin');
+      expect(result.channels.single.name, 'general');
+      expect(await joiner.svc.keyState(spaceId), SpaceKeyState.ready);
+    });
+
+    test(
+      'a wrong secret and a stale invite are refused before joining',
+      () async {
+        final owner = await client();
+        final spaceId = await createSpace(owner);
+        final link = await owner.svc.createInvite(spaceId);
+        final joiner = await client();
+        final forged = link.toUri().replaceRange(
+          link.toUri().length - 4,
+          null,
+          'AAAA',
+        );
+        await expectLater(
+          joiner.svc.joinByLink(forged),
+          throwsA(isA<SpaceServiceException>()),
+        );
+        expect(server.spaces[spaceId]!.members, hasLength(1));
+      },
+    );
+  });
+
+  group('rotation', () {
+    Future<(TestClient, TestClient, TestClient, String)> threeMembers() async {
+      final owner = await client();
+      final bob = await client();
+      final carol = await client();
+      final spaceId = await createSpace(owner);
+      await owner.svc.addMember(spaceId, bob.id);
+      await owner.svc.addMember(spaceId, carol.id);
+      await deliverAll([bob, carol]);
+      return (owner, bob, carol, spaceId);
+    }
+
+    test('AC-A6: after a removal every blob moves to the new epoch and the '
+        'removed device cannot open any of them', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      final carolOld = (await carol.svc.keys.current(spaceId))!.key;
+      await owner.svc.removeMember(spaceId, carol.id);
+
+      final s = server.spaces[spaceId]!;
+      expect(s.keyEpoch, 2);
+      expect(s.rekeyPending, isFalse);
+      for (final e in blobsOf(spaceId)) {
+        expect(e.value.keyEpoch, 2, reason: e.key);
+        expect(await opensWith(spaceId, e.key, e.value, carolOld, 2), isFalse);
+      }
+      expect(carol.queuedKeys(), isEmpty, reason: 'the new key skips carol');
+
+      await bob.deliver();
+      expect(await bob.svc.keyState(spaceId), SpaceKeyState.ready);
+      final bobKey = (await bob.svc.keys.current(spaceId))!;
+      expect(bobKey.epoch, 2);
+      for (final e in blobsOf(spaceId)) {
+        expect(await opensWith(spaceId, e.key, e.value, bobKey.key, 2), isTrue);
+      }
+    });
+
+    for (final step in [
+      'rotate:a',
+      'rotate:b',
+      'rotate:c',
+      'rotate:stage',
+      'rotate:d',
+      'rotate:e',
+      'rotate:f',
+    ]) {
+      test(
+        'AC-A16: a rotator killed at $step resumes to a full commit',
+        () async {
+          final (owner, bob, carol, spaceId) = await threeMembers();
+          var crash = true;
+          owner.build(
+            onStep: (s) {
+              if (s == step && crash) {
+                crash = false;
+                throw StateError('killed at $s');
+              }
+            },
+          );
+          await expectLater(
+            owner.svc.removeMember(spaceId, carol.id),
+            throwsStateError,
+          );
+          final s = server.spaces[spaceId]!;
+          if (s.rekeyPending) {
+            // Never cleared while a blob is under the old epoch.
+            expect(
+              blobsOf(spaceId).every((e) => e.value.keyEpoch == 1),
+              isTrue,
+            );
+          }
+
+          owner.build();
+          await owner.svc.resumeOutbox();
+          await owner.svc.refresh(spaceId);
+          expect(s.keyEpoch, 2);
+          expect(s.rekeyPending, isFalse);
+          expect(blobsOf(spaceId).every((e) => e.value.keyEpoch == 2), isTrue);
+          final current = (await owner.svc.keys.current(spaceId))!;
+          expect(current.epoch, 2);
+          expect(current.commitment, s.keys['$spaceId/2']!.commitment);
+
+          await bob.deliver();
+          expect(await bob.svc.keyState(spaceId), SpaceKeyState.ready);
+          expect((await bob.svc.spaceState(spaceId))!.name, 'Jay dev');
+        },
+      );
+    }
+
+    test('AC-A16: a removal during the rotation forces a new key', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      final dave = await client();
+      await owner.svc.addMember(spaceId, dave.id);
+      await dave.deliver();
+      var removed = false;
+      owner.build(
+        onStep: (s) {
+          if (s == 'rotate:c' && !removed) {
+            removed = true;
+            server.removeIdentity(server.spaces[spaceId]!, dave.id);
+          }
+        },
+      );
+      await owner.svc.removeMember(spaceId, carol.id);
+
+      final s = server.spaces[spaceId]!;
+      expect(s.keyEpoch, 2);
+      expect(s.rekeyPending, isFalse);
+      final daveGot = dave.queuedKeys();
+      expect(daveGot, hasLength(1), reason: 'dave got the first K only');
+      expect(
+        daveGot.single.commitment,
+        isNot(s.keys['$spaceId/2']!.commitment),
+      );
+      for (final e in blobsOf(spaceId)) {
+        expect(
+          await opensWith(spaceId, e.key, e.value, daveGot.single.key, 2),
+          isFalse,
+        );
+      }
+      await bob.deliver();
+      expect((await bob.svc.keys.current(spaceId))!.epoch, 2);
+    });
+
+    test('AC-A17 client side: writes and invites wait while the key is '
+        'pending; the stored state stays', () async {
+      final (owner, _, carol, spaceId) = await threeMembers();
+      owner.build(autoRotate: false);
+      await owner.svc.removeMember(spaceId, carol.id);
+      expect(server.spaces[spaceId]!.rekeyPending, isTrue);
+      await expectLater(
+        owner.svc.setState(
+          spaceId,
+          (s) => SpaceState(name: 'Renamed', order: s.order),
+        ),
+        throwsA(
+          isA<SpaceServiceException>().having(
+            (e) => e.code,
+            'code',
+            'rekey_pending',
+          ),
+        ),
+      );
+      await expectLater(
+        owner.svc.createInvite(spaceId),
+        throwsA(isA<SpaceServiceException>()),
+      );
+      expect((await owner.svc.spaceState(spaceId))!.name, 'Jay dev');
+    });
+
+    test('a private channel rotates after a member leaves it, and '
+        'visibility changes keep epochs growing', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      final groupId = await owner.svc.createChannel(
+        spaceId,
+        name: 'board',
+        visibility: 'private',
+        memberIds: [bob.id, carol.id],
+      );
+      await deliverAll([bob, carol]);
+      expect(
+        (await bob.svc.channels(spaceId)).map((c) => c.name),
+        contains('board'),
+      );
+      await owner.svc.removeMember(spaceId, carol.id);
+      final c = server.spaces[spaceId]!.channels[groupId]!;
+      expect(c.keyEpoch, 2);
+      expect(c.rekeyPending, isFalse);
+      expect(server.spaces[spaceId]!.blobs['$groupId/state']!.keyEpoch, 2);
+
+      expect(
+        await owner.svc.setVisibility(spaceId, groupId, 'open'),
+        RotationResult.committed,
+      );
+      expect(c.visibility, 'open');
+      expect(
+        await owner.svc.setVisibility(spaceId, groupId, 'private'),
+        RotationResult.committed,
+      );
+      expect(c.keyEpoch, 3);
+      await deliverAll([bob]);
+      await bob.svc.refresh(spaceId);
+      expect(
+        (await bob.svc.channels(
+          spaceId,
+        )).firstWhere((x) => x.groupId == groupId).name,
+        'board',
+      );
+    });
+  });
+
+  group('key messages (AC-A20)', () {
+    test('a forged key for an unlisted epoch stays staged and never becomes '
+        'current; the real rotation wins', () async {
+      final owner = await client();
+      final bob = await client();
+      final alice = await client();
+      final spaceId = await createSpace(owner);
+      await owner.svc.addMember(spaceId, bob.id);
+      await owner.svc.addMember(spaceId, alice.id);
+      await deliverAll([bob, alice]);
+
+      final forgedKey = newSpaceKey();
+      final forged = SpaceKeyPayload(
+        spaceId: spaceId,
+        keys: [
+          SpaceKeyEntry(
+            scopeId: spaceId,
+            epoch: 2,
+            key: forgedKey,
+            commitment: computeSpaceKeyCommitment(
+              scopeKey: forgedKey,
+              spaceId: spaceId,
+              scopeId: spaceId,
+              epoch: 2,
+            ),
+          ),
+        ],
+      ).encode();
+      final staged = await alice.svc.handleKeyMessage(
+        senderIdentityId: bob.id,
+        body: forged,
+      );
+      expect(staged.staged, 1);
+      expect(await alice.svc.keys.verified(spaceId, 2), isNull);
+      expect((await alice.svc.keys.current(spaceId))!.epoch, 1);
+
+      // A wrong key for the LISTED epoch is dropped outright.
+      final wrong = newSpaceKey();
+      final forgedListed = SpaceKeyPayload(
+        spaceId: spaceId,
+        keys: [
+          SpaceKeyEntry(
+            scopeId: spaceId,
+            epoch: 1,
+            key: wrong,
+            commitment: computeSpaceKeyCommitment(
+              scopeKey: wrong,
+              spaceId: spaceId,
+              scopeId: spaceId,
+              epoch: 1,
+            ),
+          ),
+        ],
+      ).encode();
+      expect(
+        (await alice.svc.handleKeyMessage(
+          senderIdentityId: bob.id,
+          body: forgedListed,
+        )).dropped,
+        1,
+      );
+
+      // The staged forgery never answers a request.
+      final asker = await client(primary: alice.id);
+      final sent = await alice.svc.handleKeyRequest(
+        senderDeviceId: asker.id,
+        senderIdentityId: alice.id,
+        body: SpaceKeyRequestPayload(
+          spaceId: spaceId,
+          want: [SpaceKeyWant(scopeId: spaceId, epoch: 2)],
+        ).encode(),
+      );
+      expect(sent, 0);
+
+      // The real rotation: alice promotes the real key, the forgery goes.
+      await owner.svc.rotateKey(spaceId);
+      await alice.deliver();
+      final current = (await alice.svc.keys.current(spaceId))!;
+      expect(current.epoch, 2);
+      expect(current.key, isNot(forgedKey));
+      final rows = await alice.keyStore.keysOf(spaceId);
+      expect(rows.where((r) => r.status == SpaceKeyStatus.staged), isEmpty);
+    });
+
+    test('an own-device copy that arrives after the identity was removed is '
+        'dropped', () async {
+      final owner = await client();
+      final spaceId = await createSpace(owner);
+      final link = await owner.svc.createInvite(spaceId);
+      final alice = await client();
+      final aliceTablet = await client(primary: alice.id);
+      await alice.svc.joinByLink(link.toUri());
+      expect(net.to(aliceTablet.id), hasLength(1));
+
+      owner.build(autoRotate: false);
+      await owner.svc.removeMember(spaceId, alice.id);
+      final outcome = (await aliceTablet.deliver()).single;
+      expect(outcome.promoted + outcome.staged, 0);
+      expect(await aliceTablet.keyStore.keysOf(spaceId), isEmpty);
+    });
+
+    test('a member without the key asks; a member and an own device answer; '
+        'strangers and floods get nothing', () async {
+      final owner = await client();
+      final carol = await client();
+      final bob = await client();
+      final spaceId = await createSpace(owner);
+      await owner.svc.addMember(spaceId, carol.id);
+      await carol.deliver();
+      await owner.svc.addMember(spaceId, bob.id);
+      net.queue.clear(); // bob's key message is lost
+
+      // The refresh sees the missing key and asks: owner first, then carol.
+      await bob.svc.refresh(spaceId);
+      expect(await bob.svc.keyState(spaceId), SpaceKeyState.listed);
+      expect([for (final m in net.queue) m.to], [owner.id, carol.id]);
+      // The owner is offline; carol answers.
+      await carol.deliver();
+      await bob.deliver();
+      expect(await bob.svc.keyState(spaceId), SpaceKeyState.ready);
+      expect((await bob.svc.channels(spaceId)).single.name, 'general');
+
+      // An own device answers too.
+      final bobLaptop = await client(primary: bob.id);
+      net.queue.clear();
+      await bobLaptop.svc.refresh(spaceId);
+      expect(net.queue.first.to, bob.id, reason: 'own device asked first');
+      net.queue.removeWhere((m) => m.to != bob.id);
+      await bob.deliver();
+      await bobLaptop.deliver();
+      expect(await bobLaptop.svc.keyState(spaceId), SpaceKeyState.ready);
+
+      // A stranger gets nothing; a flood is cut at 10 per hour.
+      final stranger = await client();
+      final body = SpaceKeyRequestPayload(
+        spaceId: spaceId,
+        want: [SpaceKeyWant(scopeId: spaceId, epoch: 1)],
+      ).encode();
+      expect(
+        await carol.svc.handleKeyRequest(
+          senderDeviceId: stranger.id,
+          senderIdentityId: stranger.id,
+          body: body,
+        ),
+        0,
+      );
+      var answered = 0;
+      for (var i = 0; i < 12; i++) {
+        answered += await carol.svc.handleKeyRequest(
+          senderDeviceId: owner.id,
+          senderIdentityId: owner.id,
+          body: body,
+        );
+      }
+      expect(answered, 10);
+    });
+  });
+
+  group('blobs (AC-A5)', () {
+    Future<(TestClient, TestClient, String)> twoMembers() async {
+      final owner = await client();
+      final bob = await client();
+      final spaceId = await createSpace(owner);
+      await owner.svc.addMember(spaceId, bob.id);
+      await bob.deliver();
+      return (owner, bob, spaceId);
+    }
+
+    Future<void> expectRefused(
+      TestClient bob,
+      String spaceId,
+      void Function(FakeBlob blob) tamper,
+      SpaceBlobError error,
+    ) async {
+      final original = server.spaces[spaceId]!.blobs['$spaceId/state']!;
+      final copy = FakeBlob(
+        original.version + 1,
+        original.keyKind,
+        original.keyEpoch,
+        original.updatedBy,
+        original.authorRole,
+        Uint8List.fromList(original.ciphertext),
+      );
+      tamper(copy);
+      server.spaces[spaceId]!.blobs['$spaceId/state'] = copy;
+      await bob.svc.refresh(spaceId);
+      expect(bob.svc.blobErrors['$spaceId/state'], error);
+      expect((await bob.svc.spaceState(spaceId))!.name, 'Jay dev');
+      server.spaces[spaceId]!.blobs['$spaceId/state'] = original;
+    }
+
+    test('changed byte, wrong slot, wrong key kind, bad signature and a '
+        'role that may not write are refused; the old state stays', () async {
+      final (owner, bob, spaceId) = await twoMembers();
+      final channelId = server.spaces[spaceId]!.defaultChannelId;
+      await expectRefused(
+        bob,
+        spaceId,
+        (b) => b.ciphertext[40] ^= 1,
+        SpaceBlobError.decrypt,
+      );
+      await expectRefused(
+        bob,
+        spaceId,
+        (b) => b.ciphertext =
+            server.spaces[spaceId]!.blobs['$channelId/state']!.ciphertext,
+        SpaceBlobError.decrypt,
+      );
+      await expectRefused(
+        bob,
+        spaceId,
+        (b) => b.keyKind = SpaceKeyKind.open,
+        SpaceBlobError.badSlot,
+      );
+      // A correctly sealed blob with a role that may not write the state.
+      final key = (await owner.svc.keys.current(spaceId))!;
+      final reseal = await sealSpaceBlob(
+        scopeKey: key.key,
+        aad: SpaceBlobAad(
+          spaceId: spaceId,
+          scopeId: spaceId,
+          kind: 'state',
+          keyKind: 's',
+          keyEpoch: 1,
+          version: 2,
+        ),
+        content: const SpaceState(name: 'Hijacked').toJson(),
+        authorDeviceId: owner.id,
+        signingKey: await owner.device.keys.getSigningKeyPair(),
+      );
+      await expectRefused(bob, spaceId, (b) {
+        b
+          ..ciphertext = reseal
+          ..authorRole = 'member';
+      }, SpaceBlobError.roleNotAllowed);
+      // Signed by a key that is not the author's.
+      final forger = await client();
+      final forged = await sealSpaceBlob(
+        scopeKey: key.key,
+        aad: SpaceBlobAad(
+          spaceId: spaceId,
+          scopeId: spaceId,
+          kind: 'state',
+          keyKind: 's',
+          keyEpoch: 1,
+          version: 2,
+        ),
+        content: const SpaceState(name: 'Hijacked').toJson(),
+        authorDeviceId: owner.id,
+        signingKey: await forger.device.keys.getSigningKeyPair(),
+      );
+      await expectRefused(
+        bob,
+        spaceId,
+        (b) => b.ciphertext = forged,
+        SpaceBlobError.badSignature,
+      );
+    });
+
+    test('a replayed lower version is refused (rollback)', () async {
+      final (owner, bob, spaceId) = await twoMembers();
+      final v1 = server.spaces[spaceId]!.blobs['$spaceId/state']!;
+      await owner.svc.setState(
+        spaceId,
+        (s) => SpaceState(name: 'Renamed', order: s.order),
+      );
+      await bob.svc.refresh(spaceId);
+      expect((await bob.svc.spaceState(spaceId))!.name, 'Renamed');
+      final outcome = await bob.svc.opener.open(
+        spaceId: spaceId,
+        scopeId: spaceId,
+        kind: 'state',
+        blob: v1.dto(),
+        settings: (await bob.server.api(bob.id).getSpace(spaceId)).settings,
+        storedVersion: 2,
+      );
+      expect(outcome.error, SpaceBlobError.rollback);
+    });
+
+    test('two admins editing at once: version_conflict is retried with the '
+        'edit re-applied to the newer state', () async {
+      final (owner, bob, spaceId) = await twoMembers();
+      server.spaces[spaceId]!.members[bob.id] = 'admin';
+      await bob.svc.refresh(spaceId);
+      await owner.svc.setState(
+        spaceId,
+        (s) => SpaceState(name: 'Owner name', order: s.order),
+      );
+      // Bob still holds version 1.
+      final result = await bob.svc.setState(
+        spaceId,
+        (s) => SpaceState(
+          name: s.name,
+          description: 'Bob description',
+          order: s.order,
+        ),
+      );
+      expect(result.name, 'Owner name');
+      expect(result.description, 'Bob description');
+      expect(server.spaces[spaceId]!.blobs['$spaceId/state']!.version, 3);
+    });
+  });
+
+  test('refreshAll marks a space this identity left as removed and keeps '
+      'the channel read only', () async {
+    final owner = await client();
+    final bob = await client();
+    final spaceId = await createSpace(owner);
+    await owner.svc.addMember(spaceId, bob.id);
+    await bob.deliver();
+    owner.build(autoRotate: false);
+    await owner.svc.removeMember(spaceId, bob.id);
+    await bob.svc.refreshAll();
+    expect(await bob.svc.keyState(spaceId), SpaceKeyState.removed);
+    expect(await bob.keyStore.keysOf(spaceId), isEmpty);
+    final channel = (await bob.svc.channels(spaceId)).single;
+    expect(channel.name, 'general');
+    expect(channel.archived, isTrue);
+  });
+
+  test('the outbox payload never carries a key', () async {
+    final owner = await client();
+    final bob = await client();
+    final spaceId = await createSpace(owner);
+    await owner.svc.addMember(spaceId, bob.id);
+    owner.build(
+      onStep: (s) {
+        if (s == 'rotate:c') throw StateError('stop');
+      },
+    );
+    await expectLater(
+      owner.svc.removeMember(spaceId, bob.id),
+      throwsStateError,
+    );
+    final pending = (await owner.keyStore.keysOf(
+      spaceId,
+    )).firstWhere((k) => k.status == SpaceKeyStatus.pending);
+    final rows = await owner.device.db
+        .select(owner.device.db.spaceOutbox)
+        .get();
+    expect(rows.single.payload, isNot(contains(base64Encode(pending.key))));
+    expect(jsonDecode(rows.single.payload), containsPair('epoch', 2));
+  });
+}

@@ -87,6 +87,7 @@ class SignalRClient {
   final _onDeviceListChanged =
       StreamController<Map<String, dynamic>>.broadcast();
   final _onGroupChanged = StreamController<Map<String, dynamic>>.broadcast();
+  final _onSpaceChanged = StreamController<Map<String, dynamic>>.broadcast();
   final _onLinkOffer = StreamController<Map<String, dynamic>>.broadcast();
   final _onLinkConsent = StreamController<Map<String, dynamic>>.broadcast();
 
@@ -102,6 +103,12 @@ class SignalRClient {
   /// Payload: `groupId`. Like [onDeviceListChanged] only a hint to re-read
   /// `GET /groups/{id}`; the REST answer is the truth.
   Stream<Map<String, dynamic>> get onGroupChanged => _onGroupChanged.stream;
+
+  /// Spaces (arch-spaces-channels.md 3.3): `{spaceId, reason, scopeId?}`
+  /// with reason `state`, `settings`, `canvas`, `key`, `channels`,
+  /// `members`, `removed` or `deleted`. A hint only: SpaceService refetches
+  /// `GET /spaces` / `GET /spaces/{id}` and never trusts the event itself.
+  Stream<Map<String, dynamic>> get onSpaceChanged => _onSpaceChanged.stream;
 
   Stream<Map<String, dynamic>> get onLinkOffer => _onLinkOffer.stream;
 
@@ -203,6 +210,10 @@ class SignalRClient {
     _hubConnection!.on(
       'GroupChanged',
       (arguments) => _forward(arguments, _onGroupChanged),
+    );
+    _hubConnection!.on(
+      'SpaceChanged',
+      (arguments) => _forward(arguments, _onSpaceChanged),
     );
     _hubConnection!.on(
       'LinkOffer',
@@ -597,6 +608,7 @@ class SignalRClient {
     _onEmergencyDrill.close();
     _onDeviceListChanged.close();
     _onGroupChanged.close();
+    _onSpaceChanged.close();
     _onLinkOffer.close();
     _onLinkConsent.close();
   }

@@ -1,0 +1,2206 @@
+// ---------------------------------------------------------------------------
+// space_service.dart - every state change of spaces goes through here
+// ---------------------------------------------------------------------------
+// Contract: arch-spaces-channels.md sections 4 (services), 5.4 (key
+// messages), 6 (flows) and 7 (failure modes). Shared by the app (S09) and
+// the bots (S17): pure Dart, no widgets, no strings.
+//
+// The rules that matter most, and why:
+// - A key is used only when it is `current`, i.e. its commitment and the
+//   signer's signature match what the server lists (verifySpaceKey). A key
+//   message for an epoch the server does not list is only `staged`; a forged
+//   key can therefore never seal, answer a request or be forwarded.
+// - Create, channel create and rotation are written to the SpaceOutbox
+//   BEFORE their request, with the generated key kept as `pending` in the
+//   key store. A crash at any step resumes with the same ids and key, so a
+//   space never exists without its name and a rotation never half commits.
+// - Every key message is checked against a FRESH `GET /spaces/{id}`: a copy
+//   that arrives after the receiver or the sender left the space is dropped.
+// ---------------------------------------------------------------------------
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:calltype_protocol/crypto/space_crypto.dart';
+import 'package:calltype_protocol/messaging/space_invite.dart';
+import 'package:calltype_protocol/messaging/space_key.dart';
+import 'package:calltype_protocol/messaging/space_state.dart';
+import 'package:cryptography/cryptography.dart';
+import 'package:drift/drift.dart';
+
+import '../storage/database.dart';
+import 'capabilities.dart';
+import 'signer_resolver.dart';
+import 'space_api.dart';
+import 'space_blob_opener.dart';
+import 'space_control_sender.dart';
+import 'space_key_store.dart';
+
+/// A refusal of a SpaceService call. [code] is a server code (`space_full`,
+/// `rekey_pending`, `invite_not_found`, ...) or a client one:
+/// `invalid_link`, `missing_key`, `key_unverified`, `not_allowed`,
+/// `conflict`, `invalid_state`, `offline`.
+class SpaceServiceException implements Exception {
+  const SpaceServiceException(this.code, [this.cause]);
+  final String code;
+  final Object? cause;
+
+  @override
+  String toString() => 'SpaceServiceException($code)';
+}
+
+/// Member state of a space on this device (section 6).
+enum SpaceKeyState {
+  /// Listed by the server, no verified key.
+  listed,
+
+  /// The key of the server's epoch is verified.
+  ready,
+
+  /// The server lists a newer epoch than the newest verified key.
+  stale,
+
+  /// Deleted, or this identity was removed.
+  removed,
+}
+
+/// One channel as a join or a refresh sees it.
+class SpaceChannelInfo {
+  const SpaceChannelInfo({
+    required this.groupId,
+    required this.visibility,
+    required this.name,
+    this.archived = false,
+  });
+
+  final String groupId;
+  final String visibility;
+
+  /// Channel name from its verified `state` blob; null = placeholder.
+  final String? name;
+  final bool archived;
+}
+
+/// Result of [SpaceService.previewInvite].
+class SpaceJoinPreview {
+  const SpaceJoinPreview({
+    required this.spaceId,
+    required this.memberCount,
+    required this.inviterId,
+    this.state,
+  });
+
+  final String spaceId;
+  final int memberCount;
+  final String inviterId;
+
+  /// Verified space state (name, emoji, description); null when the
+  /// server served none or it did not verify.
+  final SpaceState? state;
+}
+
+/// Result of [SpaceService.joinByLink]. [channels] is never empty for a
+/// successful join (the default channel at least).
+class SpaceJoinResult {
+  const SpaceJoinResult({
+    required this.spaceId,
+    required this.channels,
+    required this.keyState,
+    this.state,
+  });
+
+  final String spaceId;
+  final List<SpaceChannelInfo> channels;
+  final SpaceKeyState keyState;
+  final SpaceState? state;
+}
+
+enum RotationResult {
+  /// The new key is committed and current.
+  committed,
+
+  /// Another device's rotation of the scope is running (`rekey_in_progress`).
+  busy,
+
+  /// Another rotation won, or the scope moved on; nothing more to do here.
+  superseded,
+
+  /// Nothing to rotate (no permission, no flag, companion device).
+  notNeeded,
+}
+
+/// What a received `space-key` message did.
+class KeyMessageOutcome {
+  const KeyMessageOutcome({
+    this.promoted = 0,
+    this.staged = 0,
+    this.dropped = 0,
+  });
+  final int promoted;
+  final int staged;
+  final int dropped;
+}
+
+class SpaceService {
+  SpaceService({
+    required SpaceApi api,
+    required AppDatabase db,
+    required SpaceKeyStore keyStore,
+    required SignerResolver signers,
+    required CapabilityDirectory capabilities,
+    required SpaceControlSender sender,
+    required String selfDeviceId,
+    required String Function() selfIdentityId,
+    required Future<SimpleKeyPair> Function() signingKey,
+    required Future<List<String>> Function(String identityId) devicesOf,
+    DateTime Function()? now,
+    Random? random,
+    this.autoRotate = true,
+    this.requestRetryAfter = const Duration(seconds: 30),
+    this.onStep,
+  }) : _api = api,
+       _db = db,
+       _signers = signers,
+       _caps = capabilities,
+       _sender = sender,
+       selfDeviceId = selfDeviceId.toLowerCase(),
+       _selfIdentity = selfIdentityId,
+       _signingKey = signingKey,
+       _devicesOf = devicesOf,
+       _now = now ?? DateTime.now,
+       _random = random ?? Random.secure() {
+    keys = SpaceKeyRing(keyStore, now: _now);
+    opener = SpaceBlobOpener(keys: keys, signers: signers);
+  }
+
+  final SpaceApi _api;
+  final AppDatabase _db;
+  final SignerResolver _signers;
+  final CapabilityDirectory _caps;
+  final SpaceControlSender _sender;
+  final String selfDeviceId;
+  final String Function() _selfIdentity;
+  final Future<SimpleKeyPair> Function() _signingKey;
+  final Future<List<String>> Function(String identityId) _devicesOf;
+  final DateTime Function() _now;
+  final Random _random;
+
+  /// Run a pending rotation as soon as a refresh sees `rekeyPending` and this
+  /// device may rotate (section 6 flow 4).
+  final bool autoRotate;
+
+  /// Delay before [requestMissingKeys] asks the next 5 devices.
+  final Duration requestRetryAfter;
+
+  /// Test hook: called at every durable step (`create:a`, `rotate:b`, ...);
+  /// a throw simulates a crash at that point.
+  final void Function(String step)? onStep;
+
+  late final SpaceKeyRing keys;
+  late final SpaceBlobOpener opener;
+
+  /// Last refusal per blob slot (`<scopeId>/<kind>`), for diagnostics and
+  /// the placeholder state of the UI.
+  final blobErrors = <String, SpaceBlobError>{};
+
+  final _changes = StreamController<String>.broadcast();
+
+  /// Space ids whose local rows changed.
+  Stream<String> get changes => _changes.stream;
+
+  final _rotating = <String>{};
+  final _answered = <String, List<DateTime>>{};
+  final _requestCursor = <String, int>{};
+  final _requestTimers = <String, Timer>{};
+
+  String get selfIdentityId => _selfIdentity().toLowerCase();
+  bool get isCompanion => selfIdentityId != selfDeviceId;
+
+  void dispose() {
+    for (final t in _requestTimers.values) {
+      t.cancel();
+    }
+    _requestTimers.clear();
+    _changes.close();
+  }
+
+  void _step(String name) => onStep?.call(name);
+
+  String _uuid() => newSpaceUuid(_random);
+
+  // -------------------------------------------------------------------------
+  // Crypto helpers
+  // -------------------------------------------------------------------------
+
+  Future<Uint8List> _seal({
+    required String spaceId,
+    required String scopeId,
+    required String kind,
+    required String keyKind,
+    required int keyEpoch,
+    required int version,
+    required List<int> scopeKey,
+    required Map<String, dynamic> content,
+  }) async => sealSpaceBlob(
+    scopeKey: scopeKey,
+    aad: SpaceBlobAad(
+      spaceId: spaceId,
+      scopeId: scopeId,
+      kind: kind,
+      keyKind: keyKind,
+      keyEpoch: keyEpoch,
+      version: version,
+    ),
+    content: content,
+    authorDeviceId: selfDeviceId,
+    signingKey: await _signingKey(),
+  );
+
+  Future<bool> _verifyKey(
+    String spaceId,
+    String scopeId,
+    List<int> key,
+    KeyDto dto,
+  ) async {
+    final signer = await _signers.signingKeyOf(dto.signer);
+    if (signer == null) return false;
+    return verifySpaceKey(
+      scopeKey: key,
+      spaceId: spaceId,
+      scopeId: scopeId,
+      epoch: dto.epoch,
+      commitment: dto.commitment,
+      signature: dto.signature,
+      signerSigningKey: signer,
+      signerRole: dto.signerRole,
+    );
+  }
+
+  StoredSpaceKey _keyRow(
+    String scopeId,
+    int epoch,
+    List<int> key,
+    List<int> commitment,
+    SpaceKeyStatus status,
+  ) => StoredSpaceKey(
+    scopeId: scopeId,
+    epoch: epoch,
+    key: Uint8List.fromList(key),
+    commitment: Uint8List.fromList(commitment),
+    status: status,
+    receivedAt: _now().toUtc(),
+  );
+
+  /// Key, key kind and epoch that seal a NEW blob of [scopeId] now.
+  Future<({Uint8List key, String keyKind, int epoch})> _sealingKey(
+    String spaceId,
+    String scopeId, {
+    String? visibility,
+  }) async {
+    if (scopeId == spaceId) {
+      final k = await keys.current(spaceId);
+      if (k == null) throw const SpaceServiceException('missing_key');
+      return (key: k.key, keyKind: SpaceKeyKind.space, epoch: k.epoch);
+    }
+    if (visibility == 'private') {
+      final k = await keys.current(scopeId);
+      if (k == null) throw const SpaceServiceException('missing_key');
+      return (key: k.key, keyKind: SpaceKeyKind.private, epoch: k.epoch);
+    }
+    final k = await keys.current(spaceId);
+    if (k == null) throw const SpaceServiceException('missing_key');
+    return (
+      key: await deriveOpenChannelKey(spaceKey: k.key, groupId: scopeId),
+      keyKind: SpaceKeyKind.open,
+      epoch: k.epoch,
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Local rows
+  // -------------------------------------------------------------------------
+
+  Future<Space?> localSpace(String spaceId) => (_db.select(
+    _db.spaces,
+  )..where((s) => s.id.equals(spaceId))).getSingleOrNull();
+
+  /// The verified space state of [spaceId], or null (placeholder).
+  Future<SpaceState?> spaceState(String spaceId) async {
+    final row = await localSpace(spaceId);
+    final json = row?.stateJson;
+    return json == null ? null : SpaceState.fromJson(jsonDecode(json));
+  }
+
+  Future<SpaceKeyState> keyState(String spaceId) async {
+    final row = await localSpace(spaceId);
+    if (row == null || row.deleted) return SpaceKeyState.removed;
+    if (await keys.verified(spaceId, row.keyEpoch) != null) {
+      return SpaceKeyState.ready;
+    }
+    return await keys.current(spaceId) == null
+        ? SpaceKeyState.listed
+        : SpaceKeyState.stale;
+  }
+
+  /// The channel conversations of [spaceId] this device holds.
+  Future<List<SpaceChannelInfo>> channels(String spaceId) async {
+    final rows = await (_db.select(
+      _db.conversations,
+    )..where((c) => c.spaceId.equals(spaceId))).get();
+    return [
+      for (final c in rows)
+        SpaceChannelInfo(
+          groupId: c.id,
+          visibility: c.channelVisibility ?? 'open',
+          name: c.title,
+          archived: c.channelArchived,
+        ),
+    ];
+  }
+
+  Future<void> _writeSpaceRow(SpaceDto space, {DateTime? joinedAt}) async {
+    final existing = await localSpace(space.spaceId);
+    await _db.transaction(() async {
+      await _db
+          .into(_db.spaces)
+          .insertOnConflictUpdate(
+            SpacesCompanion(
+              id: Value(space.spaceId),
+              role: Value(space.role),
+              keyEpoch: Value(space.keyEpoch),
+              rekeyPending: Value(space.rekeyPending),
+              memberVersion: Value(space.memberVersion),
+              defaultChannelId: Value(space.defaultChannelId),
+              settingsJson: Value(jsonEncode(space.settings.toJson())),
+              memberCount: Value(space.members.length),
+              joinedAt: Value(
+                existing?.joinedAt ??
+                    joinedAt ??
+                    space.member(selfIdentityId)?.joinedAt ??
+                    _now().toUtc(),
+              ),
+              deleted: const Value(false),
+            ),
+          );
+      await (_db.delete(
+        _db.spaceMembers,
+      )..where((m) => m.spaceId.equals(space.spaceId))).go();
+      for (final m in space.members) {
+        await _db
+            .into(_db.spaceMembers)
+            .insert(
+              SpaceMembersCompanion.insert(
+                spaceId: space.spaceId,
+                deviceId: m.deviceId,
+                role: m.role,
+                userHandle: m.userHandle,
+                displayName: Value(m.displayName),
+                isBot: Value(m.isBot),
+                joinedAt: Value(m.joinedAt),
+              ),
+            );
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Create (flow 1)
+  // -------------------------------------------------------------------------
+
+  /// Creates a space with its default channel. Returns the space id.
+  Future<String> create({
+    required String name,
+    String description = '',
+    String? emoji,
+    required String defaultChannelName,
+  }) async {
+    final spaceId = _uuid();
+    final channelId = _uuid();
+    final key = newSpaceKey(_random);
+    final proof = await commitSpaceKey(
+      scopeKey: key,
+      spaceId: spaceId,
+      scopeId: spaceId,
+      epoch: 1,
+      signingKey: await _signingKey(),
+    );
+    final state = SpaceState(
+      name: name,
+      description: description,
+      emoji: emoji,
+      order: [SpaceOrderEntry(id: channelId)],
+    );
+    if (state.validate() != null) {
+      throw const SpaceServiceException('invalid_state');
+    }
+    final stateCt = await _seal(
+      spaceId: spaceId,
+      scopeId: spaceId,
+      kind: SpaceBlobKind.state,
+      keyKind: SpaceKeyKind.space,
+      keyEpoch: 1,
+      version: 1,
+      scopeKey: key,
+      content: state.toJson(),
+    );
+    final channelCt = await _seal(
+      spaceId: spaceId,
+      scopeId: channelId,
+      kind: SpaceBlobKind.state,
+      keyKind: SpaceKeyKind.open,
+      keyEpoch: 1,
+      version: 1,
+      scopeKey: await deriveOpenChannelKey(spaceKey: key, groupId: channelId),
+      content: ChannelState(name: defaultChannelName).toJson(),
+    );
+    await keys.store.put(
+      _keyRow(spaceId, 1, key, proof.commitment, SpaceKeyStatus.pending),
+    );
+    final opId = _uuid();
+    await _db
+        .into(_db.spaceOutbox)
+        .insert(
+          SpaceOutboxCompanion.insert(
+            id: opId,
+            spaceId: spaceId,
+            kind: 'create',
+            payload: jsonEncode({
+              'defaultChannelId': channelId,
+              'commitment': base64Encode(proof.commitment),
+              'signature': base64Encode(proof.signature),
+              'state': base64Encode(stateCt),
+              'defaultChannelState': base64Encode(channelCt),
+            }),
+            createdAt: _now().toUtc(),
+          ),
+        );
+    _step('create:a');
+    await _runCreate(opId);
+    return spaceId;
+  }
+
+  Future<SpaceOutboxEntry?> _outbox(String id) => (_db.select(
+    _db.spaceOutbox,
+  )..where((o) => o.id.equals(id))).getSingleOrNull();
+
+  Future<void> _dropOutbox(String id) =>
+      (_db.delete(_db.spaceOutbox)..where((o) => o.id.equals(id))).go();
+
+  Future<void> _savePayload(String id, Map<String, dynamic> payload) =>
+      (_db.update(_db.spaceOutbox)..where((o) => o.id.equals(id))).write(
+        SpaceOutboxCompanion(payload: Value(jsonEncode(payload))),
+      );
+
+  Future<void> _runCreate(String opId) async {
+    final entry = await _outbox(opId);
+    if (entry == null) return;
+    final spaceId = entry.spaceId;
+    final p = jsonDecode(entry.payload) as Map<String, dynamic>;
+    final commitment = base64Decode(p['commitment'] as String);
+    try {
+      await _api.createSpace(
+        spaceId: spaceId,
+        defaultChannelId: p['defaultChannelId'] as String,
+        key: KeyProofDto(
+          commitment: commitment,
+          signature: base64Decode(p['signature'] as String),
+        ),
+        state: base64Decode(p['state'] as String),
+        defaultChannelState: base64Decode(p['defaultChannelState'] as String),
+      );
+    } on SpaceApiException catch (e) {
+      // 409 space_exists for our own earlier request = it went through
+      // before a crash or a lost answer: the server lists it for us.
+      if (e.code != 'space_exists') {
+        if (_permanent(e)) await _abandon(entry, spaceId, 1, commitment);
+        rethrow;
+      }
+      final listed = await _api.getSpace(spaceId);
+      if (listed.key == null ||
+          !constantTimeEquals(listed.key!.commitment, commitment)) {
+        await _abandon(entry, spaceId, 1, commitment);
+        rethrow;
+      }
+    }
+    _step('create:b');
+    final pending = await keys.pending(spaceId, 1);
+    if (pending != null) await keys.promote(pending);
+    await refresh(spaceId);
+    await _sendKeysToOwnDevices(spaceId);
+    await _dropOutbox(opId);
+  }
+
+  static bool _permanent(SpaceApiException e) =>
+      e.status >= 400 && e.status < 500;
+
+  Future<void> _abandon(
+    SpaceOutboxEntry entry,
+    String scopeId,
+    int epoch,
+    List<int> commitment,
+  ) async {
+    await keys.store.remove(scopeId, epoch, commitment);
+    await _dropOutbox(entry.id);
+  }
+
+  // -------------------------------------------------------------------------
+  // Refresh and reconcile (flow 7, 8)
+  // -------------------------------------------------------------------------
+
+  /// `GET /spaces`, then `GET /spaces/{id}` for every changed space; a
+  /// locally known space the server no longer lists is a removal.
+  Future<void> refreshAll() async {
+    final listed = await _api.listSpaces();
+    final ids = {for (final s in listed) s.spaceId};
+    for (final s in listed) {
+      final row = await localSpace(s.spaceId);
+      final changed =
+          row == null ||
+          row.deleted ||
+          row.keyEpoch != s.keyEpoch ||
+          row.memberVersion != s.memberVersion ||
+          row.stateVersion != s.stateVersion ||
+          row.rekeyPending != s.rekeyPending ||
+          row.role != s.role ||
+          await keys.verified(s.spaceId, s.keyEpoch) == null;
+      if (changed) await refresh(s.spaceId);
+    }
+    final local = await (_db.select(
+      _db.spaces,
+    )..where((s) => s.deleted.equals(false))).get();
+    for (final row in local) {
+      if (!ids.contains(row.id)) await _markRemoved(row.id);
+    }
+    await resumeOutbox();
+  }
+
+  /// Reacts to the hub's `SpaceChanged {spaceId, reason, scopeId?}` by
+  /// refetching; the event itself is never trusted.
+  Future<void> handleSpaceChanged(Map<String, dynamic> event) async {
+    final spaceId = (event['spaceId'] as String?)?.toLowerCase();
+    if (spaceId == null) return;
+    // Every reason (also `removed` and `deleted`) is confirmed by the
+    // refetch: a 404 there is what marks the space removed.
+    await refresh(spaceId);
+  }
+
+  /// Refetches one space and reconciles keys, state, roster and channels.
+  /// Returns null when the space is gone for this identity.
+  Future<SpaceDto?> refresh(String spaceId) async {
+    final SpaceDto space;
+    try {
+      space = await _api.getSpace(spaceId);
+    } on SpaceApiException catch (e) {
+      if (e.status == 404) {
+        await _markRemoved(spaceId);
+        return null;
+      }
+      rethrow;
+    }
+    await _writeSpaceRow(space);
+    await _applyKeys(space);
+    await _applySpaceState(space);
+    await _reconcileChannels(space);
+    await _rewrapOwnInvites(space);
+    _changes.add(spaceId);
+    if ((await _missingWants(space)).isNotEmpty) {
+      try {
+        await requestMissingKeys(spaceId, space: space);
+      } on Object {
+        // Asking is best effort; the next event or start asks again.
+      }
+    }
+    if (autoRotate) await _maybeRotate(space);
+    return space;
+  }
+
+  /// Promotes staged or pending keys the server now lists, drops losers.
+  Future<void> _applyKeys(SpaceDto space) async {
+    final scopes = <String, KeyDto>{
+      if (space.key != null) space.spaceId: space.key!,
+      for (final c in space.channels)
+        if (c.isMember && c.isPrivate && c.key != null) c.groupId: c.key!,
+    };
+    for (final e in scopes.entries) {
+      await keys.prune(e.key);
+      final dto = e.value;
+      for (final k in await keys.store.keysOf(e.key)) {
+        if (k.epoch != dto.epoch || k.status == SpaceKeyStatus.current) {
+          continue;
+        }
+        if (k.status == SpaceKeyStatus.previous) continue;
+        if (!constantTimeEquals(k.commitment, dto.commitment)) continue;
+        if (await _verifyKey(space.spaceId, e.key, k.key, dto)) {
+          await keys.promote(k);
+        }
+      }
+    }
+  }
+
+  Future<void> _applySpaceState(SpaceDto space) async {
+    final meta = space.state;
+    final row = await localSpace(space.spaceId);
+    if (meta == null || row == null || meta.version <= row.stateVersion) {
+      return;
+    }
+    final blob = await _api.getBlob(
+      space.spaceId,
+      space.spaceId,
+      SpaceBlobKind.state,
+    );
+    if (blob == null) return;
+    final outcome = await opener.open(
+      spaceId: space.spaceId,
+      scopeId: space.spaceId,
+      kind: SpaceBlobKind.state,
+      blob: blob,
+      settings: space.settings,
+      storedVersion: row.stateVersion,
+      scopeKey: space.key,
+    );
+    final opened = outcome.blob;
+    if (opened == null) {
+      if (outcome.error != null) {
+        blobErrors['${space.spaceId}/state'] = outcome.error!;
+      }
+      return;
+    }
+    blobErrors.remove('${space.spaceId}/state');
+    await (_db.update(
+      _db.spaces,
+    )..where((s) => s.id.equals(space.spaceId))).write(
+      SpacesCompanion(
+        stateVersion: Value(blob.version),
+        stateJson: Value(jsonEncode(opened.content)),
+      ),
+    );
+  }
+
+  Future<void> _reconcileChannels(SpaceDto space) async {
+    final readable = <String>{};
+    for (final c in space.channels) {
+      if (!c.isMember) continue;
+      readable.add(c.groupId);
+      final conv = await (_db.select(
+        _db.conversations,
+      )..where((x) => x.id.equals(c.groupId))).getSingleOrNull();
+      if (conv == null) {
+        await _db
+            .into(_db.conversations)
+            .insert(
+              ConversationsCompanion.insert(
+                id: c.groupId,
+                type: 'group',
+                spaceId: Value(space.spaceId),
+                channelVisibility: Value(c.visibility),
+                channelArchived: Value(c.archived),
+              ),
+            );
+      } else {
+        // A moved group (A13) keeps its conversation id and history.
+        await (_db.update(
+          _db.conversations,
+        )..where((x) => x.id.equals(c.groupId))).write(
+          ConversationsCompanion(
+            spaceId: Value(space.spaceId),
+            channelVisibility: Value(c.visibility),
+            channelArchived: Value(c.archived),
+          ),
+        );
+      }
+      await _applyChannelState(space, c);
+    }
+    // Lost channels: history stays, sending is disabled (as built: the
+    // conversation is marked archived), keys and canvas of the scope go.
+    final local = await (_db.select(
+      _db.conversations,
+    )..where((x) => x.spaceId.equals(space.spaceId))).get();
+    for (final conv in local) {
+      if (readable.contains(conv.id)) continue;
+      await (_db.update(_db.conversations)..where((x) => x.id.equals(conv.id)))
+          .write(const ConversationsCompanion(channelArchived: Value(true)));
+      await _forgetScope(conv.id);
+    }
+  }
+
+  Future<void> _applyChannelState(SpaceDto space, ChannelDto c) async {
+    final meta = c.state;
+    if (meta == null) return;
+    final conv = await (_db.select(
+      _db.conversations,
+    )..where((x) => x.id.equals(c.groupId))).getSingle();
+    if (meta.version <= conv.channelStateVersion) return;
+    final blob = await _api.getBlob(
+      space.spaceId,
+      c.groupId,
+      SpaceBlobKind.state,
+    );
+    if (blob == null) return;
+    final outcome = await opener.open(
+      spaceId: space.spaceId,
+      scopeId: c.groupId,
+      kind: SpaceBlobKind.state,
+      blob: blob,
+      settings: space.settings,
+      storedVersion: conv.channelStateVersion,
+      scopeKey: c.key,
+    );
+    final opened = outcome.blob;
+    final state = opened == null ? null : ChannelState.fromJson(opened.content);
+    if (state == null) {
+      if (outcome.error != null) {
+        blobErrors['${c.groupId}/state'] = outcome.error!;
+      }
+      return;
+    }
+    blobErrors.remove('${c.groupId}/state');
+    await (_db.update(
+      _db.conversations,
+    )..where((x) => x.id.equals(c.groupId))).write(
+      ConversationsCompanion(
+        title: Value(state.name),
+        channelStateVersion: Value(blob.version),
+      ),
+    );
+  }
+
+  Future<void> _forgetScope(String scopeId) async {
+    await keys.store.removeScope(scopeId);
+    await (_db.delete(
+      _db.canvases,
+    )..where((c) => c.scopeId.equals(scopeId))).go();
+    await (_db.delete(
+      _db.canvasVersions,
+    )..where((c) => c.scopeId.equals(scopeId))).go();
+  }
+
+  /// Flow 8: the space is gone for this identity. Conversations keep their
+  /// history and titles and become read-only; keys, canvases, local invites
+  /// and pending operations of the space are deleted.
+  Future<void> _markRemoved(String spaceId) async {
+    final row = await localSpace(spaceId);
+    if (row == null) return;
+    final convs = await (_db.select(
+      _db.conversations,
+    )..where((x) => x.spaceId.equals(spaceId))).get();
+    for (final c in convs) {
+      await _forgetScope(c.id);
+    }
+    await _forgetScope(spaceId);
+    await _db.transaction(() async {
+      await (_db.update(_db.spaces)..where((s) => s.id.equals(spaceId))).write(
+        const SpacesCompanion(deleted: Value(true), rekeyPending: Value(false)),
+      );
+      await (_db.update(_db.conversations)
+            ..where((x) => x.spaceId.equals(spaceId)))
+          .write(const ConversationsCompanion(channelArchived: Value(true)));
+      await (_db.delete(
+        _db.spaceMembers,
+      )..where((m) => m.spaceId.equals(spaceId))).go();
+      await (_db.delete(
+        _db.spaceInvitesLocal,
+      )..where((i) => i.spaceId.equals(spaceId))).go();
+      await (_db.delete(
+        _db.spaceOutbox,
+      )..where((o) => o.spaceId.equals(spaceId))).go();
+    });
+    _changes.add(spaceId);
+  }
+
+  // -------------------------------------------------------------------------
+  // Members, channels, state
+  // -------------------------------------------------------------------------
+
+  /// A6: adds an identity (a bot gets only the space row) and sends it the
+  /// space key.
+  Future<void> addMember(String spaceId, String identityId) async {
+    identityId = identityId.toLowerCase();
+    await _api.addMember(spaceId, identityId);
+    final k = await keys.current(spaceId);
+    if (k != null) {
+      await _sendKeys(spaceId, [identityId], [k]);
+    }
+    await refresh(spaceId);
+  }
+
+  /// A7 by an owner or admin; the refresh that follows starts the rotation.
+  Future<void> removeMember(String spaceId, String identityId) async {
+    await _api.removeMember(spaceId, identityId.toLowerCase());
+    await refresh(spaceId);
+  }
+
+  /// A7 for the own identity.
+  Future<void> leave(String spaceId) async {
+    await _api.removeMember(spaceId, selfIdentityId);
+    await _markRemoved(spaceId);
+  }
+
+  /// A9: creates a channel with its name (flow 5). Returns the group id.
+  Future<String> createChannel(
+    String spaceId, {
+    required String name,
+    String description = '',
+    String visibility = 'open',
+    List<String> memberIds = const [],
+    List<String> botIds = const [],
+  }) async {
+    final groupId = _uuid();
+    final state = ChannelState(name: name, description: description);
+    if (state.validate() != null) {
+      throw const SpaceServiceException('invalid_state');
+    }
+    Uint8List scopeKey;
+    String keyKind;
+    int epoch;
+    KeyProofDto? proof;
+    if (visibility == 'private') {
+      scopeKey = newSpaceKey(_random);
+      keyKind = SpaceKeyKind.private;
+      epoch = 1;
+      final p = await commitSpaceKey(
+        scopeKey: scopeKey,
+        spaceId: spaceId,
+        scopeId: groupId,
+        epoch: 1,
+        signingKey: await _signingKey(),
+      );
+      proof = KeyProofDto(commitment: p.commitment, signature: p.signature);
+      await keys.store.put(
+        _keyRow(groupId, 1, scopeKey, p.commitment, SpaceKeyStatus.pending),
+      );
+    } else {
+      final s = await _sealingKey(spaceId, groupId);
+      (scopeKey, keyKind, epoch) = (s.key, s.keyKind, s.epoch);
+    }
+    final ct = await _seal(
+      spaceId: spaceId,
+      scopeId: groupId,
+      kind: SpaceBlobKind.state,
+      keyKind: keyKind,
+      keyEpoch: epoch,
+      version: 1,
+      scopeKey: scopeKey,
+      content: state.toJson(),
+    );
+    final opId = _uuid();
+    await _db
+        .into(_db.spaceOutbox)
+        .insert(
+          SpaceOutboxCompanion.insert(
+            id: opId,
+            spaceId: spaceId,
+            kind: 'channel-create',
+            payload: jsonEncode({
+              'groupId': groupId,
+              'visibility': visibility,
+              'state': base64Encode(ct),
+              'name': state.name,
+              'members': [for (final m in memberIds) m.toLowerCase()],
+              'bots': [for (final b in botIds) b.toLowerCase()],
+              if (proof != null) 'commitment': base64Encode(proof.commitment),
+              if (proof != null) 'signature': base64Encode(proof.signature),
+            }),
+            createdAt: _now().toUtc(),
+          ),
+        );
+    _step('channel:a');
+    await _runChannelCreate(opId);
+    return groupId;
+  }
+
+  Future<void> _runChannelCreate(String opId) async {
+    final entry = await _outbox(opId);
+    if (entry == null) return;
+    final spaceId = entry.spaceId;
+    final p = jsonDecode(entry.payload) as Map<String, dynamic>;
+    final groupId = p['groupId'] as String;
+    final private = p['visibility'] == 'private';
+    final commitment = private ? base64Decode(p['commitment'] as String) : null;
+    try {
+      await _api.createChannel(
+        spaceId,
+        groupId: groupId,
+        visibility: p['visibility'] as String,
+        state: base64Decode(p['state'] as String),
+        memberDeviceIds: [for (final m in p['members'] as List) m as String],
+        botDeviceIds: [for (final b in p['bots'] as List) b as String],
+        key: private
+            ? KeyProofDto(
+                commitment: commitment!,
+                signature: base64Decode(p['signature'] as String),
+              )
+            : null,
+      );
+    } on SpaceApiException catch (e) {
+      final ours =
+          e.code == 'channel_exists' &&
+          (await _api.getSpace(spaceId)).channel(groupId) != null;
+      if (!ours) {
+        if (_permanent(e)) {
+          if (commitment != null) {
+            await keys.store.remove(groupId, 1, commitment);
+          }
+          await _dropOutbox(opId);
+        }
+        rethrow;
+      }
+    }
+    _step('channel:b');
+    await _db
+        .into(_db.conversations)
+        .insertOnConflictUpdate(
+          ConversationsCompanion.insert(
+            id: groupId,
+            type: 'group',
+            title: Value(p['name'] as String),
+            spaceId: Value(spaceId),
+            channelVisibility: Value(p['visibility'] as String),
+            channelStateVersion: const Value(1),
+          ),
+        );
+    if (private) {
+      final pending = await keys.pending(groupId, 1);
+      if (pending != null) {
+        await keys.promote(pending);
+        await _sendKeys(
+          spaceId,
+          [selfIdentityId, for (final m in p['members'] as List) m as String],
+          [pending],
+        );
+      }
+    }
+    await _dropOutbox(opId);
+    await refresh(spaceId);
+  }
+
+  /// Edits the space state (owner/admin). [edit] gets the newest verified
+  /// state and is re-applied after a `version_conflict` (field-level edits),
+  /// at most 3 times.
+  Future<SpaceState> setState(
+    String spaceId,
+    SpaceState Function(SpaceState current) edit,
+  ) async {
+    for (var round = 0; round < 3; round++) {
+      final row = await localSpace(spaceId);
+      final current = await spaceState(spaceId);
+      if (row == null || current == null) {
+        throw const SpaceServiceException('missing_key');
+      }
+      final next = edit(current);
+      if (next.validate() != null) {
+        throw const SpaceServiceException('invalid_state');
+      }
+      final k = await _sealingKey(spaceId, spaceId);
+      final version = row.stateVersion + 1;
+      final ct = await _seal(
+        spaceId: spaceId,
+        scopeId: spaceId,
+        kind: SpaceBlobKind.state,
+        keyKind: k.keyKind,
+        keyEpoch: k.epoch,
+        version: version,
+        scopeKey: k.key,
+        content: next.toJson(),
+      );
+      try {
+        await _api.putBlob(
+          spaceId,
+          spaceId,
+          SpaceBlobKind.state,
+          baseVersion: row.stateVersion,
+          keyEpoch: k.epoch,
+          ciphertext: ct,
+        );
+      } on SpaceApiException catch (e) {
+        if (e.code == 'version_conflict') {
+          await refresh(spaceId);
+          continue;
+        }
+        throw SpaceServiceException(e.code, e);
+      }
+      await (_db.update(_db.spaces)..where((s) => s.id.equals(spaceId))).write(
+        SpacesCompanion(
+          stateVersion: Value(version),
+          stateJson: Value(jsonEncode(next.toJson())),
+        ),
+      );
+      _changes.add(spaceId);
+      return next;
+    }
+    throw const SpaceServiceException('conflict');
+  }
+
+  /// Edits a channel's own `state` blob (a channel manager), same retry rule
+  /// as [setState].
+  Future<ChannelState> setChannelState(
+    String spaceId,
+    String groupId,
+    ChannelState Function(ChannelState current) edit,
+  ) async {
+    for (var round = 0; round < 3; round++) {
+      final conv = await (_db.select(
+        _db.conversations,
+      )..where((x) => x.id.equals(groupId))).getSingleOrNull();
+      if (conv == null || conv.spaceId != spaceId) {
+        throw const SpaceServiceException('not_allowed');
+      }
+      final next = edit(
+        ChannelState(name: conv.title?.isNotEmpty == true ? conv.title! : '-'),
+      );
+      if (next.validate() != null) {
+        throw const SpaceServiceException('invalid_state');
+      }
+      final k = await _sealingKey(
+        spaceId,
+        groupId,
+        visibility: conv.channelVisibility,
+      );
+      final version = conv.channelStateVersion + 1;
+      final ct = await _seal(
+        spaceId: spaceId,
+        scopeId: groupId,
+        kind: SpaceBlobKind.state,
+        keyKind: k.keyKind,
+        keyEpoch: k.epoch,
+        version: version,
+        scopeKey: k.key,
+        content: next.toJson(),
+      );
+      try {
+        await _api.putBlob(
+          spaceId,
+          groupId,
+          SpaceBlobKind.state,
+          baseVersion: conv.channelStateVersion,
+          keyEpoch: k.epoch,
+          ciphertext: ct,
+        );
+      } on SpaceApiException catch (e) {
+        if (e.code == 'version_conflict') {
+          await refresh(spaceId);
+          continue;
+        }
+        throw SpaceServiceException(e.code, e);
+      }
+      await (_db.update(
+        _db.conversations,
+      )..where((x) => x.id.equals(groupId))).write(
+        ConversationsCompanion(
+          title: Value(next.name),
+          channelStateVersion: Value(version),
+        ),
+      );
+      _changes.add(spaceId);
+      return next;
+    }
+    throw const SpaceServiceException('conflict');
+  }
+
+  /// Flow 6: open <-> private through the staged rekey.
+  Future<RotationResult> setVisibility(
+    String spaceId,
+    String groupId,
+    String visibility,
+  ) => rotateKey(spaceId, scopeId: groupId, targetVisibility: visibility);
+
+  // -------------------------------------------------------------------------
+  // Invites and join (flow 3)
+  // -------------------------------------------------------------------------
+
+  /// A14: a new invite link carrying the current space key.
+  Future<SpaceInviteLink> createInvite(
+    String spaceId, {
+    DateTime? expiresAt,
+    int? maxUses,
+    bool allowBots = false,
+  }) async {
+    final row = await localSpace(spaceId);
+    final k = await keys.current(spaceId);
+    if (row == null || k == null || k.epoch != row.keyEpoch) {
+      throw const SpaceServiceException('missing_key');
+    }
+    final link = SpaceInviteLink.generate(_random);
+    final wrapped = await _wrapGrant(link.secret, spaceId, k);
+    try {
+      await _api.createInvite(
+        spaceId,
+        inviteId: link.inviteId,
+        authTokenHash: inviteAuthTokenHash(
+          await deriveInviteAuthToken(link.secret),
+        ),
+        wrappedKey: wrapped,
+        keyEpoch: k.epoch,
+        expiresAt: expiresAt,
+        maxUses: maxUses,
+        allowBots: allowBots,
+      );
+    } on SpaceApiException catch (e) {
+      throw SpaceServiceException(e.code, e);
+    }
+    await _db
+        .into(_db.spaceInvitesLocal)
+        .insert(
+          SpaceInvitesLocalCompanion.insert(
+            inviteId: link.inviteId,
+            spaceId: spaceId,
+            secret: link.secret,
+            keyEpoch: k.epoch,
+            createdAt: _now().toUtc(),
+            expiresAt: Value(expiresAt),
+          ),
+        );
+    return link;
+  }
+
+  Future<Uint8List> _wrapGrant(
+    List<int> secret,
+    String spaceId,
+    StoredSpaceKey key,
+  ) async {
+    final pub = await (await _signingKey()).extractPublicKey();
+    return wrapInviteGrant(
+      secret: secret,
+      spaceId: spaceId,
+      keyEpoch: key.epoch,
+      grant: SpaceInviteGrant(
+        spaceKey: key.key,
+        inviterId: selfIdentityId,
+        inviterSigningKey: Uint8List.fromList(pub.bytes),
+      ),
+    );
+  }
+
+  /// After a rotation the invites this device created are stale until it
+  /// re-wraps them under the new key (A15, section 5.3).
+  Future<void> _rewrapOwnInvites(SpaceDto space) async {
+    if (space.rekeyPending || isCompanion) return;
+    final k = await keys.verified(space.spaceId, space.keyEpoch);
+    if (k == null) return;
+    final stale =
+        await (_db.select(_db.spaceInvitesLocal)..where(
+              (i) =>
+                  i.spaceId.equals(space.spaceId) &
+                  i.keyEpoch.isSmallerThanValue(space.keyEpoch),
+            ))
+            .get();
+    for (final invite in stale) {
+      try {
+        await _api.rewrapInvite(
+          space.spaceId,
+          invite.inviteId,
+          wrappedKey: await _wrapGrant(invite.secret, space.spaceId, k),
+          keyEpoch: k.epoch,
+        );
+      } on SpaceApiException catch (e) {
+        if (e.code == 'invite_not_found') {
+          await (_db.delete(
+            _db.spaceInvitesLocal,
+          )..where((i) => i.inviteId.equals(invite.inviteId))).go();
+        }
+        continue;
+      }
+      await (_db.update(_db.spaceInvitesLocal)
+            ..where((i) => i.inviteId.equals(invite.inviteId)))
+          .write(SpaceInvitesLocalCompanion(keyEpoch: Value(k.epoch)));
+    }
+  }
+
+  /// Opens the grant of [link] and verifies the key it carries; shared by
+  /// preview and join.
+  Future<
+    ({
+      SpaceInviteLink link,
+      Uint8List authToken,
+      InvitePreviewDto preview,
+      SpaceInviteGrant grant,
+    })
+  >
+  _openInvite(String text) async {
+    final link = SpaceInviteLink.parse(text);
+    if (link == null) throw const SpaceServiceException('invalid_link');
+    final authToken = await deriveInviteAuthToken(link.secret);
+    final InvitePreviewDto preview;
+    try {
+      preview = await _api.previewInvite(link.inviteId, authToken);
+    } on SpaceApiException catch (e) {
+      throw SpaceServiceException(e.code, e);
+    }
+    final grant = await unwrapInviteGrant(
+      secret: link.secret,
+      spaceId: preview.spaceId,
+      keyEpoch: preview.keyEpoch,
+      wrappedKey: preview.wrappedKey,
+    );
+    if (grant == null || preview.key.epoch != preview.keyEpoch) {
+      throw const SpaceServiceException('invite_not_found');
+    }
+    // The link secret is the joiner's only trust root: the inviter's
+    // signing key comes from inside the grant, never from the server.
+    _signers.pinGrant(grant.inviterId, grant.inviterSigningKey);
+    if (!await _verifyKey(
+      preview.spaceId,
+      preview.spaceId,
+      grant.spaceKey,
+      preview.key,
+    )) {
+      throw const SpaceServiceException('key_unverified');
+    }
+    return (link: link, authToken: authToken, preview: preview, grant: grant);
+  }
+
+  Future<SpaceState?> _openPreviewState(
+    InvitePreviewDto preview,
+    Uint8List spaceKey,
+  ) async {
+    final blob = preview.state;
+    if (blob == null || blob.keyKind != SpaceKeyKind.space) return null;
+    if (blob.keyEpoch != preview.keyEpoch) return null;
+    final signer = await _signers.resolve(blob.updatedBy);
+    final result = await openSpaceBlobChecked(
+      scopeKey: spaceKey,
+      aad: SpaceBlobAad(
+        spaceId: preview.spaceId,
+        scopeId: preview.spaceId,
+        kind: SpaceBlobKind.state,
+        keyKind: blob.keyKind,
+        keyEpoch: blob.keyEpoch,
+        version: blob.version,
+      ),
+      ciphertext: blob.ciphertext,
+      signingKeyOf: (id) async =>
+          id == blob.updatedBy ? signer.signingKey : null,
+      expectedAuthor: blob.updatedBy,
+      authorRole: blob.authorRole,
+    );
+    final opened = result.blob;
+    return opened == null ? null : SpaceState.fromJson(opened.content);
+  }
+
+  /// A16 preview: space name and member count before joining.
+  Future<SpaceJoinPreview> previewInvite(String link) async {
+    final o = await _openInvite(link);
+    return SpaceJoinPreview(
+      spaceId: o.preview.spaceId,
+      memberCount: o.preview.memberCount,
+      inviterId: o.grant.inviterId,
+      state: await _openPreviewState(o.preview, o.grant.spaceKey),
+    );
+  }
+
+  /// Flow 3: joins with a link. Works from an empty identity store with
+  /// every other member offline: the link carries the CURRENT key (a stale
+  /// invite answers 404), the server holds every name blob, and signers are
+  /// resolved from the grant or the server's signed key bundles.
+  Future<SpaceJoinResult> joinByLink(String link) async {
+    final o = await _openInvite(link);
+    final spaceId = o.preview.spaceId;
+    final JoinSpaceDto joined;
+    try {
+      joined = await _api.joinSpace(o.link.inviteId, o.authToken);
+    } on SpaceApiException catch (e) {
+      throw SpaceServiceException(e.code, e);
+    }
+    // The join answer must name the key we verified, else the server raced
+    // a rotation between preview and join: the grant is not the key then.
+    if (joined.keyEpoch != o.preview.keyEpoch ||
+        !constantTimeEquals(joined.key.commitment, o.preview.key.commitment)) {
+      throw const SpaceServiceException('key_unverified');
+    }
+    await keys.promote(
+      _keyRow(
+        spaceId,
+        joined.keyEpoch,
+        o.grant.spaceKey,
+        joined.key.commitment,
+        SpaceKeyStatus.current,
+      ),
+    );
+    final space = await refresh(spaceId);
+    if (space == null) throw const SpaceServiceException('space_not_found');
+    await _sendKeysToOwnDevices(spaceId);
+    return SpaceJoinResult(
+      spaceId: spaceId,
+      channels: await channels(spaceId),
+      keyState: await keyState(spaceId),
+      state: await spaceState(spaceId),
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Key messages (section 5.4)
+  // -------------------------------------------------------------------------
+
+  Future<List<String>> _capableDevices(String identityId) async {
+    final devices = await _devicesOf(identityId);
+    final others = [
+      for (final d in devices)
+        if (d.toLowerCase() != selfDeviceId) d.toLowerCase(),
+    ];
+    if (others.isEmpty) return const [];
+    return _caps.withCapability(others, capabilitySpaces);
+  }
+
+  Future<void> _sendKeys(
+    String spaceId,
+    Iterable<String> identities,
+    List<StoredSpaceKey> list,
+  ) async {
+    if (list.isEmpty) return;
+    final body = SpaceKeyPayload(
+      spaceId: spaceId,
+      keys: [
+        for (final k in list)
+          SpaceKeyEntry(
+            scopeId: k.scopeId,
+            epoch: k.epoch,
+            key: k.key,
+            commitment: k.commitment,
+          ),
+      ],
+    ).encode();
+    for (final identity in {for (final i in identities) i.toLowerCase()}) {
+      for (final device in await _capableDevices(identity)) {
+        await _sender.send(
+          deviceId: device,
+          toIdentity: identity,
+          type: spaceKeyType,
+          body: body,
+        );
+      }
+    }
+  }
+
+  Future<void> _sendKeysToOwnDevices(String spaceId) async {
+    final k = await keys.current(spaceId);
+    if (k == null) return;
+    final list = [k];
+    for (final c in await channels(spaceId)) {
+      if (c.visibility != 'private') continue;
+      final ck = await keys.current(c.groupId);
+      if (ck != null) list.add(ck);
+    }
+    await _sendKeys(spaceId, [selfIdentityId], list);
+  }
+
+  /// Receiver of `space-key` (section 5.4), for every sender including our
+  /// own other devices. [senderIdentityId] is the AUTHENTICATED sender
+  /// identity from the pairwise session.
+  Future<KeyMessageOutcome> handleKeyMessage({
+    required String senderIdentityId,
+    required String body,
+  }) async {
+    final payload = SpaceKeyPayload.decode(body);
+    if (payload == null) return const KeyMessageOutcome(dropped: 1);
+    final spaceId = payload.spaceId;
+    final SpaceDto space;
+    try {
+      space = await _api.getSpace(spaceId);
+    } on SpaceApiException catch (e) {
+      if (e.status == 404) {
+        return KeyMessageOutcome(dropped: payload.keys.length);
+      }
+      rethrow;
+    }
+    final sender = senderIdentityId.toLowerCase();
+    if (space.member(sender) == null) {
+      return KeyMessageOutcome(dropped: payload.keys.length);
+    }
+    var promoted = 0, staged = 0, dropped = 0;
+    final channelMembers = <String, List<String>>{};
+    for (final entry in payload.keys) {
+      KeyDto? dto;
+      if (entry.scopeId == spaceId) {
+        dto = space.key;
+      } else {
+        final c = space.channel(entry.scopeId);
+        if (c == null || !c.isMember || !c.isPrivate) {
+          dropped++;
+          continue;
+        }
+        final members = channelMembers[c.groupId] ??= await _api.channelMembers(
+          c.groupId,
+        );
+        if (!members.contains(sender)) {
+          dropped++;
+          continue;
+        }
+        dto = c.key;
+      }
+      final row = _keyRow(
+        entry.scopeId,
+        entry.epoch,
+        entry.key,
+        entry.commitment,
+        SpaceKeyStatus.staged,
+      );
+      if (dto != null && dto.epoch == entry.epoch) {
+        if (await keys.verified(entry.scopeId, entry.epoch) != null) {
+          dropped++; // already hold the verified key
+        } else if (constantTimeEquals(dto.commitment, entry.commitment) &&
+            await _verifyKey(spaceId, entry.scopeId, entry.key, dto)) {
+          await keys.promote(row);
+          promoted++;
+        } else {
+          dropped++;
+        }
+      } else if (dto == null || entry.epoch > dto.epoch) {
+        if (await keys.stage(row)) {
+          staged++;
+        } else {
+          dropped++;
+        }
+      } else {
+        dropped++; // an epoch older than the listed one: never needed
+      }
+    }
+    if (promoted > 0) await refresh(spaceId);
+    return KeyMessageOutcome(
+      promoted: promoted,
+      staged: staged,
+      dropped: dropped,
+    );
+  }
+
+  /// Receiver of `space-key-request`: answers only with `current` keys, only
+  /// to a current member of every requested scope, at most 10 answers per
+  /// requester identity per hour. Returns the number of keys sent.
+  Future<int> handleKeyRequest({
+    required String senderDeviceId,
+    required String senderIdentityId,
+    required String body,
+  }) async {
+    final request = SpaceKeyRequestPayload.decode(body);
+    if (request == null) return 0;
+    final requester = senderIdentityId.toLowerCase();
+    final now = _now();
+    final recent = (_answered[requester] ?? const <DateTime>[])
+        .where((t) => now.difference(t) < const Duration(hours: 1))
+        .toList();
+    _answered[requester] = recent;
+    if (recent.length >= 10) return 0;
+    final SpaceDto space;
+    try {
+      space = await _api.getSpace(request.spaceId);
+    } on SpaceApiException catch (e) {
+      if (e.status == 404) return 0;
+      rethrow;
+    }
+    if (space.member(requester) == null) return 0;
+    final answer = <StoredSpaceKey>[];
+    for (final want in request.want) {
+      if (want.scopeId != request.spaceId) {
+        final c = space.channel(want.scopeId);
+        if (c == null || !c.isMember || !c.isPrivate) continue;
+        if (!(await _api.channelMembers(c.groupId)).contains(requester)) {
+          continue;
+        }
+      }
+      for (final k in await keys.store.keysOf(want.scopeId)) {
+        if (k.epoch == want.epoch && k.status == SpaceKeyStatus.current) {
+          answer.add(k);
+        }
+      }
+    }
+    if (answer.isEmpty) return 0;
+    recent.add(now);
+    await _sender.send(
+      deviceId: senderDeviceId.toLowerCase(),
+      toIdentity: requester,
+      type: spaceKeyType,
+      body: SpaceKeyPayload(
+        spaceId: request.spaceId,
+        keys: [
+          for (final k in answer)
+            SpaceKeyEntry(
+              scopeId: k.scopeId,
+              epoch: k.epoch,
+              key: k.key,
+              commitment: k.commitment,
+            ),
+        ],
+      ).encode(),
+    );
+    return answer.length;
+  }
+
+  Future<List<SpaceKeyWant>> _missingWants(SpaceDto space) async {
+    final wants = <SpaceKeyWant>[];
+    if (space.keyEpoch >= 1 &&
+        await keys.verified(space.spaceId, space.keyEpoch) == null) {
+      wants.add(SpaceKeyWant(scopeId: space.spaceId, epoch: space.keyEpoch));
+    }
+    for (final c in space.channels) {
+      final k = c.key;
+      if (!c.isMember || !c.isPrivate || k == null) continue;
+      if (await keys.verified(c.groupId, k.epoch) == null) {
+        wants.add(SpaceKeyWant(scopeId: c.groupId, epoch: k.epoch));
+      }
+    }
+    return wants;
+  }
+
+  /// Asks for the keys this device lacks: our own capable devices first,
+  /// then the next 5 capable devices of other members (owner and admins
+  /// first); again after [requestRetryAfter] while still missing. Returns
+  /// the number of devices asked.
+  Future<int> requestMissingKeys(String spaceId, {SpaceDto? space}) async {
+    final SpaceDto s;
+    try {
+      s = space ?? await _api.getSpace(spaceId);
+    } on SpaceApiException catch (e) {
+      if (e.status == 404) return 0;
+      rethrow;
+    }
+    final wants = await _missingWants(s);
+    if (wants.isEmpty) {
+      _requestTimers.remove(spaceId)?.cancel();
+      _requestCursor.remove(spaceId);
+      return 0;
+    }
+    final body = SpaceKeyRequestPayload(
+      spaceId: spaceId,
+      want: wants.take(64).toList(),
+    ).encode();
+    final targets = <(String, String)>[];
+    final cursor = _requestCursor[spaceId] ?? 0;
+    if (cursor == 0) {
+      for (final d in await _capableDevices(selfIdentityId)) {
+        targets.add((d, selfIdentityId));
+      }
+    }
+    const rank = {'owner': 0, 'admin': 1, 'member': 2};
+    final others = [
+      for (final m in s.members)
+        if (m.deviceId != selfIdentityId) m,
+    ]..sort((a, b) => (rank[a.role] ?? 3).compareTo(rank[b.role] ?? 3));
+    final candidates = <(String, String)>[];
+    for (final m in others) {
+      for (final d in await _capableDevices(m.deviceId)) {
+        candidates.add((d, m.deviceId));
+      }
+    }
+    final batch = candidates.skip(cursor).take(5).toList();
+    targets.addAll(batch);
+    _requestCursor[spaceId] = cursor + batch.length;
+    for (final (device, identity) in targets) {
+      await _sender.send(
+        deviceId: device,
+        toIdentity: identity,
+        type: spaceKeyRequestType,
+        body: body,
+      );
+    }
+    _requestTimers.remove(spaceId)?.cancel();
+    if (cursor + batch.length < candidates.length) {
+      _requestTimers[spaceId] = Timer(requestRetryAfter, () {
+        _requestTimers.remove(spaceId);
+        unawaited(requestMissingKeys(spaceId).catchError((_) => 0));
+      });
+    }
+    return targets.length;
+  }
+
+  // -------------------------------------------------------------------------
+  // Rotation (flow 4, flow 6)
+  // -------------------------------------------------------------------------
+
+  Future<void> _maybeRotate(SpaceDto space) async {
+    if (isCompanion) return;
+    final me = space.member(selfIdentityId);
+    if (me == null) return;
+    final admin = space.role == 'owner' || space.role == 'admin';
+    if (space.rekeyPending && admin) {
+      await rotateKey(space.spaceId, onlyIfPending: true);
+    }
+    for (final c in space.channels) {
+      if (!c.isPrivate || !c.rekeyPending || !c.isMember || me.isBot) continue;
+      if (admin || c.managers.contains(selfIdentityId)) {
+        await rotateKey(space.spaceId, scopeId: c.groupId, onlyIfPending: true);
+      }
+    }
+  }
+
+  /// Rotates the key of [scopeId] (default: the space), or changes a
+  /// channel's visibility with [targetVisibility], through the staged,
+  /// membership-versioned rekey of section 6.4.
+  Future<RotationResult> rotateKey(
+    String spaceId, {
+    String? scopeId,
+    String? targetVisibility,
+    bool onlyIfPending = false,
+  }) async {
+    scopeId ??= spaceId;
+    if (isCompanion) return RotationResult.notNeeded;
+    if (!_rotating.add(scopeId)) return RotationResult.busy;
+    try {
+      final existing =
+          await (_db.select(_db.spaceOutbox)..where(
+                (o) => o.spaceId.equals(spaceId) & o.kind.equals('rotate'),
+              ))
+              .get();
+      for (final e in existing) {
+        final p = jsonDecode(e.payload) as Map<String, dynamic>;
+        if (p['scopeId'] == scopeId) {
+          return await _runRotation(e.id, resumed: true);
+        }
+      }
+      final space = await _api.getSpace(spaceId);
+      // A nested refresh may already have rotated this scope (the caller
+      // decided on an older listing): rotate only while still pending.
+      if (onlyIfPending &&
+          !(scopeId == spaceId
+              ? space.rekeyPending
+              : space.channel(scopeId)?.rekeyPending ?? false)) {
+        return RotationResult.notNeeded;
+      }
+      final opId = await _startRotation(space, scopeId, targetVisibility);
+      if (opId == null) return RotationResult.notNeeded;
+      return await _runRotation(opId, resumed: false);
+    } finally {
+      _rotating.remove(scopeId);
+    }
+  }
+
+  /// Step a: new key, commitment, signature, persisted before any request.
+  Future<String?> _startRotation(
+    SpaceDto space,
+    String scopeId,
+    String? target, {
+    String? reuseOpId,
+  }) async {
+    final spaceId = space.spaceId;
+    int epoch;
+    Uint8List? key;
+    if (scopeId == spaceId) {
+      epoch = space.keyEpoch + 1;
+      key = newSpaceKey(_random);
+    } else {
+      final c = space.channel(scopeId);
+      if (c == null) return null;
+      if (target == 'open') {
+        if (!c.isPrivate) return null;
+        epoch = space.keyEpoch;
+      } else {
+        if (target == 'private' && c.isPrivate) return null;
+        if (target == null && !c.isPrivate) return null;
+        epoch = c.keyEpoch + 1;
+        key = newSpaceKey(_random);
+      }
+    }
+    final payload = <String, dynamic>{
+      'scopeId': scopeId,
+      'epoch': epoch,
+      'targetVisibility': ?target,
+      'recipients': <String>[],
+    };
+    if (key != null) {
+      final proof = await commitSpaceKey(
+        scopeKey: key,
+        spaceId: spaceId,
+        scopeId: scopeId,
+        epoch: epoch,
+        signingKey: await _signingKey(),
+      );
+      payload['commitment'] = base64Encode(proof.commitment);
+      payload['signature'] = base64Encode(proof.signature);
+      await keys.store.put(
+        _keyRow(scopeId, epoch, key, proof.commitment, SpaceKeyStatus.pending),
+      );
+    }
+    final opId = reuseOpId ?? _uuid();
+    if (reuseOpId != null) {
+      await _savePayload(opId, payload);
+    } else {
+      await _db
+          .into(_db.spaceOutbox)
+          .insert(
+            SpaceOutboxCompanion.insert(
+              id: opId,
+              spaceId: spaceId,
+              kind: 'rotate',
+              payload: jsonEncode(payload),
+              createdAt: _now().toUtc(),
+            ),
+          );
+    }
+    _step('rotate:a');
+    return opId;
+  }
+
+  Future<List<String>> _scopeMembers(SpaceDto space, String scopeId) async {
+    if (scopeId == space.spaceId) {
+      return [for (final m in space.members) m.deviceId];
+    }
+    return _api.channelMembers(scopeId);
+  }
+
+  /// Whether the server already lists the outcome of this rotation (a crash
+  /// after commit), and whether another rotation moved past it.
+  ({bool done, bool superseded}) _serverOutcome(
+    SpaceDto space,
+    Map<String, dynamic> p,
+  ) {
+    final scopeId = p['scopeId'] as String;
+    final epoch = p['epoch'] as int;
+    final target = p['targetVisibility'] as String?;
+    final commitment = p['commitment'] == null
+        ? null
+        : base64Decode(p['commitment'] as String);
+    if (scopeId == space.spaceId) {
+      final dto = space.key;
+      if (dto == null) return (done: false, superseded: false);
+      final done =
+          dto.epoch == epoch && constantTimeEquals(dto.commitment, commitment!);
+      return (done: done, superseded: !done && dto.epoch >= epoch);
+    }
+    final c = space.channel(scopeId);
+    if (c == null) return (done: false, superseded: true);
+    if (target == 'open') {
+      return (done: !c.isPrivate, superseded: false);
+    }
+    final dto = c.key;
+    if (dto == null || !c.isPrivate) {
+      return (done: false, superseded: target == null && !c.isPrivate);
+    }
+    final done =
+        dto.epoch == epoch && constantTimeEquals(dto.commitment, commitment!);
+    return (done: done, superseded: !done && dto.epoch >= epoch);
+  }
+
+  Future<RotationResult> _runRotation(
+    String opId, {
+    required bool resumed,
+  }) async {
+    for (var restart = 0; restart < 5; restart++) {
+      final entry = await _outbox(opId);
+      if (entry == null) return RotationResult.superseded;
+      final spaceId = entry.spaceId;
+      final p = jsonDecode(entry.payload) as Map<String, dynamic>;
+      final scopeId = p['scopeId'] as String;
+      final epoch = p['epoch'] as int;
+      final target = p['targetVisibility'] as String?;
+      final commitment = p['commitment'] == null
+          ? null
+          : base64Decode(p['commitment'] as String);
+      final pending = commitment == null
+          ? null
+          : await keys.pending(scopeId, epoch);
+
+      if (resumed || p['rekeyId'] != null) {
+        final space = await _api.getSpace(spaceId);
+        final outcome = _serverOutcome(space, p);
+        if (outcome.done) {
+          return _finishRotation(opId, space, p, resendKeys: true);
+        }
+        if (outcome.superseded) {
+          await _discardRotation(opId, scopeId, epoch, commitment);
+          await refresh(spaceId);
+          return RotationResult.superseded;
+        }
+      }
+      if (commitment != null && pending == null) {
+        // The key of the attempt is gone (wiped store): start over.
+        await _discardRotation(opId, scopeId, epoch, commitment);
+        return RotationResult.superseded;
+      }
+
+      // b. begin
+      if (p['rekeyId'] == null) {
+        final RekeyBeginDto begun;
+        try {
+          begun = await _api.beginRekey(
+            spaceId,
+            scopeId: scopeId,
+            epoch: epoch,
+            key: commitment == null
+                ? null
+                : KeyProofDto(
+                    commitment: commitment,
+                    signature: base64Decode(p['signature'] as String),
+                  ),
+            targetVisibility: target,
+          );
+        } on SpaceApiException catch (e) {
+          if (e.code == 'rekey_in_progress' || e.code == 'rekey_pending') {
+            await _discardRotation(opId, scopeId, epoch, commitment);
+            return RotationResult.busy;
+          }
+          if (_permanent(e)) {
+            await _discardRotation(opId, scopeId, epoch, commitment);
+            if (e.code == 'stale_key_epoch') {
+              await refresh(spaceId);
+              return RotationResult.superseded;
+            }
+            throw SpaceServiceException(e.code, e);
+          }
+          rethrow;
+        }
+        p['rekeyId'] = begun.rekeyId;
+        p['memberVersion'] = begun.memberVersion;
+        p['slots'] = [
+          for (final s in begun.slots)
+            {'scopeId': s.scopeId, 'kind': s.kind, 'version': s.version},
+        ];
+        await _savePayload(opId, p);
+        _step('rotate:b');
+      }
+
+      // c. distribute K' to every capable device of every CURRENT member.
+      final space = await _api.getSpace(spaceId);
+      final members = await _scopeMembers(space, scopeId);
+      if (pending != null) {
+        await _sendKeys(spaceId, members, [pending]);
+      }
+      p['recipients'] = members;
+      await _savePayload(opId, p);
+      _step('rotate:c');
+
+      // d. re-seal every slot under the new key.
+      try {
+        for (final s in p['slots'] as List) {
+          await _stageSlot(space, p, pending, s as Map);
+        }
+        _step('rotate:d');
+        final result = await _commit(opId, space, p, pending);
+        if (result == null) {
+          // A removal since begin: K' reached the removed identity, so it
+          // is discarded and the rotation restarts with a new key (a).
+          await _discardRotation(opId, scopeId, epoch, commitment);
+          final fresh = await _api.getSpace(spaceId);
+          final again = await _startRotation(fresh, scopeId, target);
+          if (again == null) return RotationResult.superseded;
+          opId = again;
+          resumed = false;
+          continue;
+        }
+        return result;
+      } on SpaceApiException catch (e) {
+        if (e.code == 'rekey_not_found') {
+          // Expired or replaced: begin again with the same key.
+          p.remove('rekeyId');
+          await _savePayload(opId, p);
+          resumed = false;
+          continue;
+        }
+        rethrow;
+      }
+    }
+    throw const SpaceServiceException('conflict');
+  }
+
+  Future<void> _discardRotation(
+    String opId,
+    String scopeId,
+    int epoch,
+    List<int>? commitment,
+  ) async {
+    if (commitment != null) {
+      await keys.store.remove(scopeId, epoch, commitment);
+    }
+    await _dropOutbox(opId);
+  }
+
+  /// Key (and kind) a slot is re-sealed under by this rotation.
+  Future<({Uint8List key, String keyKind, int epoch})> _targetKey(
+    SpaceDto space,
+    Map<String, dynamic> p,
+    StoredSpaceKey? pending,
+    String slotScope,
+  ) async {
+    final scopeId = p['scopeId'] as String;
+    final epoch = p['epoch'] as int;
+    if (scopeId == space.spaceId) {
+      if (slotScope == space.spaceId) {
+        return (key: pending!.key, keyKind: SpaceKeyKind.space, epoch: epoch);
+      }
+      return (
+        key: await deriveOpenChannelKey(
+          spaceKey: pending!.key,
+          groupId: slotScope,
+        ),
+        keyKind: SpaceKeyKind.open,
+        epoch: epoch,
+      );
+    }
+    if (p['targetVisibility'] == 'open') {
+      final k = await keys.verified(space.spaceId, epoch);
+      if (k == null) throw const SpaceServiceException('missing_key');
+      return (
+        key: await deriveOpenChannelKey(spaceKey: k.key, groupId: slotScope),
+        keyKind: SpaceKeyKind.open,
+        epoch: epoch,
+      );
+    }
+    return (key: pending!.key, keyKind: SpaceKeyKind.private, epoch: epoch);
+  }
+
+  Future<void> _stageSlot(
+    SpaceDto space,
+    Map<String, dynamic> p,
+    StoredSpaceKey? pending,
+    Map slot,
+  ) async {
+    final slotScope = slot['scopeId'] as String;
+    final kind = slot['kind'] as String;
+    final blob = await _api.getBlob(space.spaceId, slotScope, kind);
+    if (blob == null) return;
+    final content = await _readForReseal(space, slotScope, kind, blob);
+    final k = await _targetKey(space, p, pending, slotScope);
+    final ct = await _seal(
+      spaceId: space.spaceId,
+      scopeId: slotScope,
+      kind: kind,
+      keyKind: k.keyKind,
+      keyEpoch: k.epoch,
+      version: blob.version + 1,
+      scopeKey: k.key,
+      content: content,
+    );
+    await _api.stageRekeyBlob(
+      space.spaceId,
+      p['rekeyId'] as String,
+      scopeId: slotScope,
+      kind: kind,
+      baseVersion: blob.version,
+      ciphertext: ct,
+    );
+    _step('rotate:stage');
+  }
+
+  /// The content of a slot for re-sealing: verified like any read. When only
+  /// the AUTHOR is unknown (its device was deleted), the AEAD under the old
+  /// scope key still proves a key holder wrote it and the server recorded a
+  /// role allowed for the kind, so the rotator re-seals it under its own
+  /// signature: section 5.2 step 4 relies on exactly this to end the
+  /// `unknownAuthor` placeholder at the next rotation.
+  Future<Map<String, dynamic>> _readForReseal(
+    SpaceDto space,
+    String slotScope,
+    String kind,
+    BlobDto blob,
+  ) async {
+    final outcome = await opener.open(
+      spaceId: space.spaceId,
+      scopeId: slotScope,
+      kind: kind,
+      blob: blob,
+      settings: space.settings,
+      scopeKey: slotScope == space.spaceId
+          ? space.key
+          : space.channel(slotScope)?.key,
+    );
+    if (outcome.blob != null) return outcome.blob!.content;
+    if (outcome.missingKey) throw const SpaceServiceException('missing_key');
+    if (outcome.error == SpaceBlobError.unknownAuthor ||
+        outcome.error == SpaceBlobError.roleNotAllowed) {
+      final key = await keys.slotKey(
+        spaceId: space.spaceId,
+        scopeId: slotScope,
+        keyKind: blob.keyKind,
+        keyEpoch: blob.keyEpoch,
+      );
+      final content = await _aeadContent(
+        space.spaceId,
+        slotScope,
+        kind,
+        blob,
+        key!,
+      );
+      if (content != null) return content;
+    }
+    throw SpaceServiceException('blob_${outcome.error?.name ?? 'unreadable'}');
+  }
+
+  Future<Map<String, dynamic>?> _aeadContent(
+    String spaceId,
+    String scopeId,
+    String kind,
+    BlobDto blob,
+    List<int> scopeKey,
+  ) async {
+    final aad = SpaceBlobAad(
+      spaceId: spaceId,
+      scopeId: scopeId,
+      kind: kind,
+      keyKind: blob.keyKind,
+      keyEpoch: blob.keyEpoch,
+      version: blob.version,
+    );
+    final ct = blob.ciphertext;
+    if (ct.length < 28) return null;
+    try {
+      final plain = await AesGcm.with256bits().decrypt(
+        SecretBox(
+          ct.sublist(12, ct.length - 16),
+          nonce: ct.sublist(0, 12),
+          mac: Mac(ct.sublist(ct.length - 16)),
+        ),
+        secretKey: SecretKey(
+          await deriveSpaceBlobKey(scopeKey: scopeKey, kind: kind),
+        ),
+        aad: aad.bytes(),
+      );
+      final envelope = jsonDecode(utf8.decode(plain));
+      final content = envelope is Map ? envelope['content'] : null;
+      return content is Map<String, dynamic> ? content : null;
+    } on SecretBoxAuthenticationError {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// e. commit. Returns null when a member was REMOVED since the keys were
+  /// sent (the caller restarts with a new key).
+  Future<RotationResult?> _commit(
+    String opId,
+    SpaceDto space,
+    Map<String, dynamic> p,
+    StoredSpaceKey? pending,
+  ) async {
+    final spaceId = space.spaceId;
+    final scopeId = p['scopeId'] as String;
+    for (var round = 0; round < 6; round++) {
+      final invites = <String, List<int>>{};
+      if (scopeId == spaceId && pending != null) {
+        final own = await (_db.select(
+          _db.spaceInvitesLocal,
+        )..where((i) => i.spaceId.equals(spaceId))).get();
+        for (final i in own) {
+          invites[i.inviteId] = await _wrapGrant(i.secret, spaceId, pending);
+        }
+      }
+      try {
+        await _api.commitRekey(
+          spaceId,
+          p['rekeyId'] as String,
+          memberVersion: p['memberVersion'] as int,
+          invites: invites,
+        );
+        _step('rotate:e');
+        final fresh = await _api.getSpace(spaceId);
+        return _finishRotation(opId, fresh, p, resendKeys: false);
+      } on SpaceApiException catch (e) {
+        switch (e.code) {
+          case 'membership_changed':
+            final fresh = await _api.getSpace(spaceId);
+            final now = await _scopeMembers(fresh, scopeId);
+            final before = {for (final r in p['recipients'] as List) r};
+            if (before.any((r) => !now.contains(r))) return null;
+            // Only additions: send K' to the new members, commit again.
+            if (pending != null) {
+              await _sendKeys(
+                spaceId,
+                [
+                  for (final m in now)
+                    if (!before.contains(m)) m,
+                ],
+                [pending],
+              );
+            }
+            p['recipients'] = now;
+            p['memberVersion'] =
+                (e.body['memberVersion'] as int?) ?? fresh.memberVersion;
+            await _savePayload(opId, p);
+          case 'rekey_incomplete':
+            for (final s in (e.body['missing'] as List? ?? const [])) {
+              final slot = s as Map;
+              final list = (p['slots'] as List)..add(slot);
+              p['slots'] = list;
+              await _stageSlot(space, p, pending, slot);
+            }
+            await _savePayload(opId, p);
+          case 'version_conflict':
+            await _stageSlot(space, p, pending, {
+              'scopeId': e.body['scopeId'],
+              'kind': e.body['kind'],
+            });
+          case 'stale_key_epoch':
+            final fresh = await _api.getSpace(spaceId);
+            if (_serverOutcome(fresh, p).done) {
+              return _finishRotation(opId, fresh, p, resendKeys: false);
+            }
+            await _discardRotation(
+              opId,
+              scopeId,
+              p['epoch'] as int,
+              pending?.commitment,
+            );
+            await refresh(spaceId);
+            return RotationResult.superseded;
+          default:
+            rethrow;
+        }
+      }
+    }
+    throw const SpaceServiceException('conflict');
+  }
+
+  Future<RotationResult> _finishRotation(
+    String opId,
+    SpaceDto space,
+    Map<String, dynamic> p, {
+    required bool resendKeys,
+  }) async {
+    final scopeId = p['scopeId'] as String;
+    final epoch = p['epoch'] as int;
+    final pending = p['commitment'] == null
+        ? null
+        : await keys.pending(scopeId, epoch);
+    if (pending != null) {
+      await keys.promote(pending);
+      if (resendKeys) {
+        // A crash after the commit: devices that missed the key get it
+        // again (receivers drop a key they already hold).
+        await _sendKeys(space.spaceId, await _scopeMembers(space, scopeId), [
+          pending,
+        ]);
+      }
+      if (scopeId == space.spaceId) {
+        await (_db.update(_db.spaceInvitesLocal)
+              ..where((i) => i.spaceId.equals(space.spaceId)))
+            .write(SpaceInvitesLocalCompanion(keyEpoch: Value(epoch)));
+      }
+    }
+    await _dropOutbox(opId);
+    _step('rotate:f');
+    await refresh(space.spaceId);
+    return RotationResult.committed;
+  }
+
+  // -------------------------------------------------------------------------
+  // Outbox
+  // -------------------------------------------------------------------------
+
+  /// Resumes every pending create, channel create and rotation (app start,
+  /// reconnect). Transient failures keep the entry for the next run.
+  Future<void> resumeOutbox() async {
+    final entries = await (_db.select(
+      _db.spaceOutbox,
+    )..orderBy([(o) => OrderingTerm.asc(o.createdAt)])).get();
+    for (final e in entries) {
+      try {
+        switch (e.kind) {
+          case 'create':
+            await _runCreate(e.id);
+          case 'channel-create':
+            await _runChannelCreate(e.id);
+          case 'rotate':
+            final p = jsonDecode(e.payload) as Map<String, dynamic>;
+            final scopeId = p['scopeId'] as String;
+            if (!_rotating.add(scopeId)) continue;
+            try {
+              await _runRotation(e.id, resumed: true);
+            } finally {
+              _rotating.remove(scopeId);
+            }
+        }
+      } on SpaceApiException {
+        continue;
+      } on SpaceServiceException {
+        continue;
+      }
+    }
+  }
+}

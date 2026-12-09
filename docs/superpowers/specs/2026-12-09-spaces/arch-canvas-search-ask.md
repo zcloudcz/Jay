@@ -107,6 +107,11 @@ Future<void> CallTypeBot.setCanvas(String scopeId, String text, {String? summary
   memory and in the encrypted store (not the plaintext SQLite).
 - The runtime reads canvases through the shared read layer of `calltype_core` (`canvas_reader.dart`, epic
   A section 4), the same code as the app. It publishes the capability `canvas1`.
+  As built (S08): `CanvasReader.read({spaceId, scopeId, settings, listed?, scopeKey?})` and
+  `refresh(spaceId, scopeId)` return `CanvasReadResult {status: fresh | unchanged | absent | missingKey |
+  refused | offline, canvas (newest VERIFIED snapshot, fresh or cached), error}`; a listed version not
+  newer than the cached one is answered without a request; `onMissingKey(spaceId)` lets the owner of the
+  reader ask for keys. Bots pass their own `CanvasCache` (encrypted store), the app `DriftCanvasCache`.
 - `CANVAS_CONTEXT_CHARS` (default 8000 per canvas): a longer canvas is cut at a line end and marked
   `[canvas truncated]`. The app data carries this number for a bot with `canvas1`, so the UI can say that
   bots read only the first part of a long canvas.
