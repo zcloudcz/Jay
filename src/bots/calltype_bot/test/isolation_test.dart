@@ -513,10 +513,54 @@ void main() {
         markerPresent: false,
         probe: pass,
         backend: 'bwrap',
+        checkedAt: DateTime.fromMillisecondsSinceEpoch(1765270000000),
       );
       expect(d.status, 'verified');
       expect(d.allowsAgentTools, isTrue);
-      expect(d.toJson(), {'mode': 'verified', 'backend': 'bwrap'});
+      expect(d.toJson(), {
+        'mode': 'verified',
+        'backend': 'bwrap',
+        'checkedAt': 1765270000000,
+      });
+    });
+
+    // AC-D13 (bridge side): the decision becomes the protocol's status
+    // object, which survives the delegation-state codec.
+    test('status object for bot-delegation-state', () {
+      final at = DateTime.fromMillisecondsSinceEpoch(1765270000000);
+      final verified = decideIsolation(
+        hasModelProcess: true,
+        newStore: true,
+        markerPresent: false,
+        probe: pass,
+        backend: 'bwrap',
+        checkedAt: at,
+      ).toStatus();
+      expect(verified.mode, BotIsolationMode.verified);
+      expect(verified.backend, 'bwrap');
+      expect(verified.checkedAt, 1765270000000);
+      final back = BotIsolationStatus.fromJson(verified.toJson())!;
+      expect(back.mode, BotIsolationMode.verified);
+      expect(back.checkedAt, 1765270000000);
+
+      final na = decideIsolation(
+        hasModelProcess: false,
+        newStore: true,
+        markerPresent: false,
+      );
+      expect(na.toStatus().mode, BotIsolationMode.notApplicable);
+      expect(na.toJson().containsKey('checkedAt'), isFalse);
+      expect(na.toStatus().checkedAt, isNull);
+
+      final legacy = decideIsolation(
+        hasModelProcess: true,
+        newStore: false,
+        markerPresent: false,
+        probe: const ProbeReport(reachable: ['/x/state/bot.key']),
+        checkedAt: at,
+      );
+      expect(legacy.toStatus().mode, BotIsolationMode.unisolated);
+      expect(legacy.withMessage('m').toStatus().mode, legacy.toStatus().mode);
     });
 
     test('a probe that never ran does not pass', () {

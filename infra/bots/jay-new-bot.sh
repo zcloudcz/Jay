@@ -70,6 +70,15 @@ Usage: new-bot.sh --name NAME --owner CT-XXXX-XXXX[,CT-...] [options]
   --model-user NAME    macOS: run every CLI and action as this separate OS
                        user (a role account like _jaymodel, created with one
                        sudo prompt) instead of the sandbox-exec profile
+  --bridge-user NAME   hermes: run the bot as this separate OS user (created
+                       with one sudo prompt; Linux: a system user like
+                       jaybot, macOS: a role account like _jaybot) as a system
+                       service in $JAY_SYSTEM_BOTS_DIR (default /var/lib/jay-bots
+                       on Linux, /usr/local/var/jay-bots on macOS), so Hermes,
+                       which runs as you, cannot read the bot's keys. Default
+                       for a NEW bot with a Hermes on this machine
+                       (jaybot-<name> / _jaybot_<name>); an existing bot moves
+                       there, same identity, when you give it
   --docker             run as a Docker container instead of a native service
   --remove             stop and remove the bot (asks before deleting its identity)
   --yes                with --remove: also delete the identity without asking
@@ -99,6 +108,16 @@ writes a sandbox-exec profile (model.sb) instead; it has not passed the
 isolation probe on a real Mac yet, so a NEW macOS bot with a CLI provider
 or actions is refused for now. An existing bot keeps running, visibly
 unisolated, until it can be isolated.
+
+Hermes (--provider hermes) is a model with file tools that the bot does not
+start, so the boundary is the OS user: with a Hermes on this machine the bot
+runs as its own user (--bridge-user), and it refuses to start a NEW identity
+next to a Hermes of the same user. Received files are shared with Hermes
+through <bot folder>.exchange (an ACL for you); files Hermes wants to send
+must be put there too. Or run both in separate containers:
+infra/bots/hermes-isolated.compose.yml. An existing same-user bot keeps
+running, visibly unisolated (no form secrets), until you rerun this with
+--bridge-user.
 EOF
 }
 
@@ -110,7 +129,7 @@ base_url='' hermes_url='' remove=0 dry=0 docker=0 yes=0 group_replies='' check_o
 model_set=0 prompt_set=0 base_url_set=0 hermes_url_set=0 group_replies_set=0
 actions='' actions_set=0 rescue='' log_file_arg='' fallback='' fallback_set=0
 os_override='' arch_override='' public_dm='' public_dm_set=0 sandbox_only=0
-model_user=''
+model_user='' bridge_user='' bridge_user_default=0
 
 need_value() { if [ $# -lt 2 ] || [ -z "$2" ]; then die "$1 needs a value (see --help)"; fi; }
 while [ $# -gt 0 ]; do
@@ -131,6 +150,7 @@ while [ $# -gt 0 ]; do
     --no-public-dm) public_dm=off; public_dm_set=1; shift ;;
     --log-file) need_value "$@"; log_file_arg=$2; shift 2 ;;
     --model-user) need_value "$@"; model_user=$2; shift 2 ;;
+    --bridge-user) need_value "$@"; bridge_user=$2; shift 2 ;;
     --docker) docker=1; shift ;;
     --remove) remove=1; shift ;;
     --yes) yes=1; shift ;;
@@ -258,6 +278,17 @@ if [ -n "$model_user" ]; then
   [[ "$model_user" =~ ^_[a-z][a-z0-9_]{0,30}$ ]] || die "--model-user must be a role account name like _jaymodel (starts with _, then a-z, 0-9, _)"
 fi
 
+if [ -n "$bridge_user" ]; then
+  [ "$provider" = hermes ] || die "--bridge-user is for --provider hermes (other bots isolate their model with the sandbox instead)"
+  [ "$docker" = 0 ] || die "--bridge-user is for a native bot; with Docker run the bot and Hermes in separate containers (infra/bots/hermes-isolated.compose.yml)"
+  if [ "$os" = macos ]; then
+    [[ "$bridge_user" =~ ^_[a-z][a-z0-9_]{0,30}$ ]] || die "--bridge-user on macOS must be a role account name like _jaybot (starts with _, then a-z, 0-9, _)"
+  else
+    [[ "$bridge_user" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--bridge-user must be a system user name like jaybot (a-z, 0-9, _ and -, at most 32)"
+  fi
+  [ "$bridge_user" != "$(id -un)" ] || die "--bridge-user must be another OS user than yours: Hermes runs as you"
+fi
+
 bot_dir="$BOTS_DIR/$slug"
 env_file="$bot_dir/bot.env"
 log_file="$bot_dir/bot.log"
@@ -356,13 +387,84 @@ find_interpreter() { # cli_path
 # Escapes text for an XML element (launchd plist).
 xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
-# Reads KEY from the existing settings file (rerun = update). The file is
-# ours, 600, and written with shq(), so sourcing it in a subshell is safe.
-old_value() {
-  [ -f "$env_file" ] || return 0
-  # shellcheck disable=SC1090
-  ( set +u; . "$env_file"; printf '%s' "${!1:-}" )
+# Prints a file of this bot. A bot that runs as its own OS user
+# (--bridge-user) keeps its files in a folder only that user can open, so
+# they are read through sudo (not in a dry run).
+read_file() {
+  if [ -r "$1" ]; then cat -- "$1"
+  elif [ -n "$bridge_user" ] && [ "$dry" = 0 ] && sudo test -f "$1"; then sudo cat -- "$1"; fi
 }
+file_exists() {
+  [ -e "$1" ] || { [ -n "$bridge_user" ] && [ "$dry" = 0 ] && sudo test -e "$1"; }
+}
+
+# Reads KEY from the existing settings file (rerun = update). The file is
+# ours, 600, and written with shq(), so evaluating it in a subshell is safe.
+# A bot that moves to its own OS user still finds the settings of its old
+# same-user folder ($user_env_file).
+old_value() {
+  local text v=''
+  text=$(read_file "$env_file" || true)
+  if [ -n "$text" ]; then
+    v=$( set +u; eval "$text"; printf '%s' "${!1:-}" )
+  fi
+  if [ -z "$v" ] && [ "${user_env_file:-$env_file}" != "$env_file" ] && [ -f "$user_env_file" ]; then
+    # shellcheck disable=SC1090
+    v=$( set +u; . "$user_env_file"; printf '%s' "${!1:-}" )
+  fi
+  printf '%s' "$v"
+}
+
+# --- Hermes: the bot as its own OS user (arch-key-isolation 2.2) -------------
+# Hermes runs as the operator and has file tools: in the same OS user it
+# could read the bot's keys, and the bot cannot sandbox a process it does
+# not start. So with a Hermes on this machine the bot runs as another OS
+# user, as a system service, in a folder Hermes' user cannot open. A NEW
+# bot gets that by default; an EXISTING same-user bot keeps running
+# (unisolated, visibly) until the operator gives --bridge-user.
+if [ "$os" = macos ]; then SYSTEM_BOTS_DIR=${JAY_SYSTEM_BOTS_DIR:-/usr/local/var/jay-bots}
+else SYSTEM_BOTS_DIR=${JAY_SYSTEM_BOTS_DIR:-/var/lib/jay-bots}; fi
+# 1 only after a real Mac run recorded in docs/acceptance/key-isolation.md
+# (flip together with hermesMacosBridgeUserVerified in hermes_bridge): while
+# 0 a NEW macOS bot next to a local Hermes is refused (the bot would exit 78).
+HERMES_MACOS_BRIDGE_USER_VERIFIED=0
+user_bot_dir=$bot_dir
+user_env_file=$env_file
+bridge_user_file="$user_bot_dir/bridge-user"
+hermes_local=0 hermes_same_user_store=0
+# --remove needs no --provider: the note alone says where the bot lives.
+if [ "$docker" = 0 ] && [ -z "$bridge_user" ] && [ "$remove" = 1 ]; then
+  bridge_user=$(cat "$bridge_user_file" 2> /dev/null || true)
+fi
+if [ "$provider" = hermes ] && [ "$docker" = 0 ]; then
+  [ -n "$bridge_user" ] || bridge_user=$(cat "$bridge_user_file" 2> /dev/null || true)
+  h_url=$hermes_url
+  [ "$hermes_url_set" = 1 ] || h_url=$(old_value HERMES_URL)
+  [ -n "$h_url" ] || h_url=http://127.0.0.1:8642
+  h_host=${h_url#*://}
+  h_host=${h_host%%/*}
+  case "$h_host" in
+    \[*) h_host=${h_host%%]*}; h_host=${h_host#\[} ;;
+    *) h_host=${h_host%:*} ;;
+  esac
+  case "$h_host" in localhost|127.*|::1|0.0.0.0) hermes_local=1 ;; esac
+  { [ -f "$user_bot_dir/state/bot.store" ] || [ -f "$user_bot_dir/data/bot.store" ]; } && hermes_same_user_store=1
+  if [ -z "$bridge_user" ] && [ "$hermes_local" = 1 ] && [ "$hermes_same_user_store" = 0 ] && [ "$remove" = 0 ]; then
+    if [ "$os" = macos ]; then bridge_user="_jaybot_${slug//-/_}"; else bridge_user="jaybot-$slug"; fi
+    bridge_user=${bridge_user:0:32}
+    bridge_user_default=1
+  fi
+fi
+if [ -n "$bridge_user" ]; then
+  bot_dir="$SYSTEM_BOTS_DIR/$slug"
+  env_file="$bot_dir/bot.env"
+  log_file="$bot_dir/bot.log"
+  exchange_dir="$SYSTEM_BOTS_DIR/$slug.exchange"
+  if [ "$os" = macos ]; then mode=daemon; else mode=system; fi
+fi
+# Test hooks (infra/bots/test-scripts.sh installs into a temp folder).
+sys_unit="${JAY_SYSTEM_UNIT_DIR:-/etc/systemd/system}/$service.service"
+daemon_plist="${JAY_LAUNCH_DAEMONS_DIR:-/Library/LaunchDaemons}/cz.zcloud.$service.plist"
 
 # --- remove -------------------------------------------------------------------
 stop_service() {
@@ -382,6 +484,14 @@ stop_service() {
       fi ;;
     docker)
       run docker rm -f "$service" > /dev/null 2>&1 || true ;;
+    system)
+      if [ -f "$sys_unit" ] || [ "$dry" = 1 ]; then
+        run sudo systemctl disable --now "$service.service" || true
+      fi ;;
+    daemon)
+      if [ -f "$daemon_plist" ] || [ "$dry" = 1 ]; then
+        run sudo launchctl bootout system "$daemon_plist" 2> /dev/null || true
+      fi ;;
   esac
 }
 
@@ -391,6 +501,8 @@ if [ "$remove" = 1 ]; then
   case "$mode" in
     systemd) run rm -f "$unit"; run systemctl --user daemon-reload ;;
     launchd) run rm -f "$plist" ;;
+    system) run sudo rm -f "$sys_unit"; run sudo systemctl daemon-reload ;;
+    daemon) run sudo rm -f "$daemon_plist" ;;
   esac
   # The macOS model user's sudoers rule (spec 3.2): it only ever served
   # this bot. The role account itself is left: other bots may use it.
@@ -406,6 +518,13 @@ if [ "$remove" = 1 ]; then
     note "would ask before deleting the identity in $bot_dir"
   fi
   if [ "$delete" = 1 ]; then
+    if [ -n "$bridge_user" ]; then
+      # The bot's own OS user served only this bot.
+      run sudo rm -rf "$bot_dir" "$exchange_dir"
+      if [ "$os" = macos ]; then run sudo /usr/sbin/sysadminctl -deleteUser "$bridge_user" || true
+      else run sudo userdel "$bridge_user" || true; fi
+      run rm -rf "$user_bot_dir"
+    fi
     run rm -rf "$bot_dir"
     [ "$mode" = docker ] && { run docker volume rm "$service" > /dev/null 2>&1 || true; }
     say "Deleted. The bot's identity is gone."
@@ -478,11 +597,15 @@ key_of() {
 # state/bot.key; an older install kept it in bot.env. Either keeps the
 # identity.
 old_file() { # path: prints the trimmed content of an existing file
-  [ -f "$1" ] || return 0
-  tr -d ' \t\r\n' < "$1"
+  read_file "$1" | tr -d ' \t\r\n'
 }
 store_key=$(old_value BOT_STORE_KEY)
 [ -n "$store_key" ] || store_key=$(old_file "$bot_dir/state/bot.key")
+# A same-user bot moving to its own OS user keeps its key (same identity).
+[ -n "$store_key" ] || [ "$user_bot_dir" = "$bot_dir" ] || store_key=$(old_file "$user_bot_dir/state/bot.key")
+if [ -z "$store_key" ] && [ -n "$bridge_user" ] && { [ "$hermes_same_user_store" = 1 ] || file_exists "$bot_dir/state/bot.store"; }; then
+  [ "$dry" = 1 ] || die "the existing bot store has no readable key (bot.key or BOT_STORE_KEY); refusing to create a new identity over it"
+fi
 if [ -z "$store_key" ]; then
   if [ "$dry" = 1 ]; then
     note "would generate BOT_STORE_KEY (32 random bytes, never printed)"
@@ -509,7 +632,10 @@ for p in "${chain[@]}"; do
   if [ -z "$api_key" ]; then
     # provider.key belongs to the stored primary only: a switched provider
     # must not inherit another vendor's key.
-    if [ "$p" = "$provider" ] && [ "$(old_value LLM_PROVIDER)" = "$p" ]; then api_key=$(old_file "$bot_dir/state/provider.key")
+    if [ "$p" = "$provider" ] && [ "$p" = hermes ] && [ -n "$(old_value HERMES_URL)" ]; then
+      api_key=$(old_file "$bot_dir/state/provider.key")
+      [ -n "$api_key" ] || api_key=$(old_file "$user_bot_dir/state/provider.key")
+    elif [ "$p" = "$provider" ] && [ "$(old_value LLM_PROVIDER)" = "$p" ]; then api_key=$(old_file "$bot_dir/state/provider.key")
     elif [ "$p" != "$provider" ]; then api_key=$(old_file "$bot_dir/state/$p.key"); fi
   fi
   if [ -z "$api_key" ]; then
@@ -1024,6 +1150,24 @@ if [ "$model_proc" = 1 ] && [ "$docker" = 0 ] && [ "$isolated" = 0 ] && [ "$prov
   fi
 fi
 
+# Hermes (spec arch-key-isolation 2.0, 2.2): what protects this bot's keys.
+if [ "$provider" = hermes ] && [ "$docker" = 0 ] && [ "$remove" = 0 ]; then
+  if [ -n "$bridge_user" ]; then
+    if [ "$os" = macos ] && [ "$HERMES_MACOS_BRIDGE_USER_VERIFIED" = 0 ] \
+      && [ "$hermes_same_user_store" = 0 ] && ! file_exists "$bot_dir/state/bot.store"; then
+      die "a new bot next to a Hermes on this Mac cannot be separated from it verifiably yet (the separate bot user has not passed the check on a real Mac). Use a Hermes on another machine (--hermes-url), the container recipe infra/bots/hermes-isolated.compose.yml, or Linux."
+    fi
+    say "Isolation: the bot runs as its own OS user $bridge_user in $bot_dir; Hermes (your user) cannot read its keys. Files are shared with Hermes through $exchange_dir."
+    if [ "$bridge_user_default" = 1 ]; then
+      say "  ($bridge_user is the default for a Hermes on this machine; choose another name with --bridge-user NAME.)"
+    fi
+  elif [ "$hermes_local" = 1 ]; then
+    say "WARNING: this existing bot keeps running UNISOLATED: Hermes runs as your user and can read the bot's keys. Form secrets and agent tools stay off. Rerun this command with --bridge-user NAME (e.g. jaybot) to move it to its own OS user, same identity."
+  else
+    say "Isolation: Hermes runs on another machine ($hermes_url); nothing local can read the bot's keys through it (not_applicable)."
+  fi
+fi
+
 # Spec F8: owners only by default when ANY provider of the chain is a CLI.
 effective_replies=$group_replies
 if [ -z "$effective_replies" ] && [ "$provider" != hermes ]; then
@@ -1054,12 +1198,11 @@ if [ "$public_dm" = on ]; then
 fi
 
 # --- settings file ------------------------------------------------------------------
-# K2 (spec 2026-12-09-spaces/arch-key-isolation): a native llm_bridge reads
-# its secrets from files in state/ (bot.key, provider.key, <provider>.key),
-# so bot.env holds no secret. A Docker --env-file and hermes_bridge (which
-# reads *_FILE settings from a later version on) keep them inline.
+# K2 (spec 2026-12-09-spaces/arch-key-isolation): a native bot reads its
+# secrets from files in state/ (bot.key, provider.key, <provider>.key), so
+# bot.env holds no secret. A Docker --env-file keeps them inline.
 secret_files=0
-[ "$mode" != docker ] && [ "$provider" != hermes ] && secret_files=1
+[ "$mode" != docker ] && secret_files=1
 state_dir="$bot_dir/state"
 # The file name (in state/) of API key number $1 of the chain.
 key_file_of() {
@@ -1070,16 +1213,16 @@ key_file_of() {
 isolation_setting=$(old_value ISOLATION)
 sandbox_ro=''
 [ -n "$rescue" ] && [ -n "$log_file_arg" ] && sandbox_ro=$log_file_arg
-write_secret_files() {
-  local k f
-  mkdir -p "$state_dir"
-  chmod 700 "$state_dir"
-  printf '%s\n' "$store_key" > "$state_dir/bot.key.tmp"
-  chmod 600 "$state_dir/bot.key.tmp"
-  mv -f "$state_dir/bot.key.tmp" "$state_dir/bot.key"
+write_secret_files() { # [dir]: state/ (default) or a staging folder
+  local k f dir=${1:-$state_dir}
+  mkdir -p "$dir"
+  chmod 700 "$dir"
+  printf '%s\n' "$store_key" > "$dir/bot.key.tmp"
+  chmod 600 "$dir/bot.key.tmp"
+  mv -f "$dir/bot.key.tmp" "$dir/bot.key"
   for ((k = 0; k < ${#key_vars[@]}; k++)); do
     [ -n "${key_vals[$k]}" ] || continue
-    f="$state_dir/$(key_file_of "$k")"
+    f="$dir/$(key_file_of "$k")"
     printf '%s\n' "${key_vals[$k]}" > "$f.tmp"
     chmod 600 "$f.tmp"
     mv -f "$f.tmp" "$f"
@@ -1104,7 +1247,18 @@ write_settings() {
     emit BOT_DISPLAY_NAME "$name"
     if [ "$provider" = hermes ]; then
       emit HERMES_URL "$hermes_url"
-      emit HERMES_API_KEY "${key_vals[0]:-}"
+      if [ "$secret_files" = 1 ]; then emit HERMES_API_KEY_FILE "$state_dir/provider.key"
+      else emit HERMES_API_KEY "${key_vals[0]:-}"; fi
+      if [ "$mode" != docker ]; then
+        emit JAY_BOT_DIR "$bot_dir"
+        emit ISOLATION "$isolation_setting"
+      fi
+      if [ -n "$bridge_user" ]; then
+        # Hermes cannot open the bot's folder: received files and files to
+        # send go through the shared exchange folder instead.
+        emit MEDIA_DIR "$exchange_dir/media"
+        emit MEDIA_SEND_ROOTS "$exchange_dir"
+      fi
     else
       emit LLM_PROVIDER "$provider"
       emit LLM_FALLBACK "$fallback"
@@ -1183,8 +1337,11 @@ setup_logins() {
 }
 
 say "Setting up bot '$name' for $owner ($chain_text, $mode) in $bot_dir"
-run mkdir -p "$bot_dir"
-run chmod 700 "$bot_dir"
+# A bot with its own OS user gets its folder from sudo below.
+if [ -z "$bridge_user" ]; then
+  run mkdir -p "$bot_dir"
+  run chmod 700 "$bot_dir"
+fi
 
 # --- docker ---------------------------------------------------------------------------
 wait_ready() { # $1 = function printing the log since the start
@@ -1269,6 +1426,166 @@ unpack() { # zip dir
   elif command -v python3 > /dev/null 2>&1; then python3 -m zipfile -e "$1" "$2"
   else die "unzip (or bsdtar or python3) is needed"; fi
 }
+
+# --- Hermes bot as its own OS user (spec arch-key-isolation 2.2) ------------
+# Everything is prepared in a private temp folder and installed with sudo
+# (one password prompt): the bot's folder is 700 and owned by $bridge_user,
+# so neither this user nor Hermes can open it afterwards. A same-user bot
+# that moves here keeps its identity: its state/ is copied, compared and
+# then deleted from the home folder (a copy left there would defeat this).
+if [ -n "$bridge_user" ]; then
+  me=$(id -un)
+  say "Installing '$name' as the OS user $bridge_user (asks for your password once)."
+  if [ "$os" = macos ]; then
+    if [ "$dry" = 1 ] || ! id "$bridge_user" > /dev/null 2>&1; then
+      run sudo /usr/sbin/sysadminctl -addUser "$bridge_user" -roleAccount -shell /usr/bin/false -home /var/empty
+    fi
+  elif [ "$dry" = 1 ] || ! id "$bridge_user" > /dev/null 2>&1; then
+    run sudo useradd --system --user-group --home-dir "$bot_dir" --no-create-home --shell /usr/sbin/nologin "$bridge_user"
+  fi
+  run sudo mkdir -p "$bot_dir/state" "$bot_dir/work" "$exchange_dir/media"
+  run sudo chown -R "$bridge_user" "$bot_dir" "$exchange_dir"
+  run sudo chmod 700 "$bot_dir" "$bot_dir/state" "$bot_dir/work" "$exchange_dir"
+  # Hermes (this user) reads received files and drops files to send here.
+  if [ "$os" = macos ]; then
+    run sudo chmod -R +a "user:$me allow list,add_file,search,add_subdirectory,delete_child,read,write,append,readattr,writeattr,readextattr,readsecurity,file_inherit,directory_inherit" "$exchange_dir"
+  else
+    run sudo setfacl -R -m "u:$me:rwX,d:u:$me:rwX,d:u:$bridge_user:rwX" "$exchange_dir"
+  fi
+
+  # Migration of a same-user bot (old layout state/ or data/).
+  old_state=''
+  if [ -f "$user_bot_dir/state/bot.store" ]; then old_state="$user_bot_dir/state"
+  elif [ -f "$user_bot_dir/data/bot.store" ]; then old_state="$user_bot_dir/data"; fi
+  if [ -n "$old_state" ]; then
+    if [ "$os" = macos ]; then
+      if [ -f "$plist" ] || [ "$dry" = 1 ]; then
+        run launchctl bootout "gui/$(id -u)" "$plist" 2> /dev/null || true
+        run rm -f "$plist"
+      fi
+    elif [ -f "$unit" ] || [ "$dry" = 1 ]; then
+      run systemctl --user disable --now "$service.service" || true
+      run rm -f "$unit"
+      run systemctl --user daemon-reload
+    fi
+    run sudo cp -Rp "$old_state/." "$bot_dir/state/"
+    run sudo chown -R "$bridge_user" "$bot_dir/state"
+    if [ "$dry" = 0 ] && ! sudo cmp -s "$old_state/bot.store" "$bot_dir/state/bot.store"; then
+      die "copying the bot's identity to $bot_dir/state failed; the old bot is untouched in $old_state"
+    fi
+    run rm -rf "$old_state" "$user_bot_dir/bot.env" "$user_bot_dir/run.sh" "$user_bot_dir/app" "$user_bot_dir/work" "$user_bot_dir/bot.log" "$user_bot_dir/bot.log.1"
+    say "Moved the bot's identity from $old_state to $bot_dir/state (same handle); your home folder no longer holds its keys."
+  fi
+
+  if [ "$dry" = 1 ]; then
+    note "would download $url and check it against $BUNDLE_BASE/SHA256SUMS"
+    stop_service
+    note "would install it to $bot_dir/app (owner $bridge_user)"
+    note "would write $env_file (600, owner $bridge_user): settings only, no secrets"
+    note "would write $state_dir/bot.key and $state_dir/provider.key (600, owner $bridge_user, values hidden)"
+    note "would write $bot_dir/run.sh (loads the settings, starts app/bin/$bridge, logs to $log_file)"
+  else
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/jay-bot.XXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+    say "Downloading $asset ..."
+    download "$url" "$tmp/$asset" || die "download failed: $url"
+    download "$BUNDLE_BASE/SHA256SUMS" "$tmp/SHA256SUMS" || die "download failed: $BUNDLE_BASE/SHA256SUMS"
+    want=$(grep " \*\{0,1\}$asset\$" "$tmp/SHA256SUMS" | cut -d' ' -f1 || true)
+    [ -n "$want" ] || die "$asset is not listed in SHA256SUMS"
+    [ "$(sha256 "$tmp/$asset")" = "$want" ] || die "checksum mismatch for $asset (download damaged?); nothing was changed"
+    mkdir -p "$tmp/app" "$tmp/stage"
+    unpack "$tmp/$asset" "$tmp/app"
+    chmod +x "$tmp/app/bin/"*
+    if [ "$os" = macos ]; then xattr -dr com.apple.quarantine "$tmp/app" 2> /dev/null || true; fi
+    stop_service
+    sudo rm -rf "$bot_dir/app"
+    sudo cp -R "$tmp/app" "$bot_dir/app"
+    sudo chown -R "$bridge_user" "$bot_dir/app"
+    # Settings and keys: written to the private staging folder, then
+    # installed for the bot user (the values never touch a shared place).
+    final_env=$env_file
+    env_file="$tmp/stage/bot.env"
+    write_settings "$state_dir/bot.store" 1
+    env_file=$final_env
+    write_secret_files "$tmp/stage/state"
+    {
+      printf '#!/bin/sh\n'
+      printf "# Generated by jay-new-bot.sh: starts the bot '%s' as the OS user\n" "$slug"
+      printf '# %s (spec 2026-12-09-spaces/arch-key-isolation 2.2).\n' "$bridge_user"
+      printf 'DIR=%s\n' "$(shq "$bot_dir")"
+      # shellcheck disable=SC2016 # expanded by run.sh
+      printf '%s\n' 'set -a' '. "$DIR/bot.env"' 'set +a' \
+        'if [ -f "$DIR/bot.log" ] && [ "$(wc -c < "$DIR/bot.log")" -gt 5000000 ]; then' \
+        '  mv -f "$DIR/bot.log" "$DIR/bot.log.1"' 'fi' \
+        "exec \"\$DIR/app/bin/$bridge\" >> \"\$DIR/bot.log\" 2>&1"
+    } > "$tmp/stage/run.sh"
+    sudo install -m 600 -o "$bridge_user" "$tmp/stage/bot.env" "$env_file"
+    sudo install -m 700 -o "$bridge_user" "$tmp/stage/run.sh" "$bot_dir/run.sh"
+    for f in "$tmp/stage/state/"*; do
+      sudo install -m 600 -o "$bridge_user" "$f" "$state_dir/$(basename "$f")"
+    done
+    rm -rf "$tmp/stage"
+  fi
+
+  start_offset=0
+  if [ "$dry" = 0 ] && sudo test -f "$log_file"; then start_offset=$(sudo wc -c "$log_file" | awk '{print $1}'); fi
+  if [ "$os" = macos ]; then
+    if [ "$dry" = 1 ]; then
+      note "would write $daemon_plist (UserName $bridge_user, Umask 077, RunAtLoad, KeepAlive on failure)"
+    else
+      {
+        printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+          '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+          '<plist version="1.0">' '<dict>'
+        printf '  <key>Label</key><string>cz.zcloud.%s</string>\n' "$service"
+        printf '  <key>UserName</key><string>%s</string>\n' "$bridge_user"
+        printf '  <key>Umask</key><integer>63</integer>\n'
+        printf '  <key>ProgramArguments</key>\n  <array><string>/bin/sh</string><string>%s</string></array>\n' "$(xml_escape "$bot_dir/run.sh")"
+        printf '%s\n' '  <key>RunAtLoad</key><true/>' \
+          '  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>' \
+          '  <key>ThrottleInterval</key><integer>10</integer>' '</dict>' '</plist>'
+      } > "$tmp/daemon.plist"
+      sudo install -m 644 -o root -g wheel "$tmp/daemon.plist" "$daemon_plist"
+    fi
+    run sudo launchctl bootstrap system "$daemon_plist"
+  else
+    if [ "$dry" = 1 ]; then
+      note "would write $sys_unit (User=$bridge_user, UMask=0077, ProtectHome=yes, Restart=on-failure, no restart on exit 78, NoNewPrivileges=yes)"
+    else
+      {
+        printf '[Unit]\nDescription=Jay bot %s (as %s)\n' "$slug" "$bridge_user"
+        printf 'After=network-online.target\nWants=network-online.target\n\n[Service]\n'
+        printf 'User=%s\nExecStart=/bin/sh "%s"\n' "$bridge_user" "$bot_dir/run.sh"
+        printf 'Restart=on-failure\nRestartSec=10\n'
+        printf '# 78 = configuration error (also: Hermes could read the keys).\n'
+        printf 'RestartPreventExitStatus=78\nUMask=0077\nNoNewPrivileges=yes\n'
+        printf '# Nothing from home folders: Hermes files come through %s.\n' "$exchange_dir"
+        printf 'ProtectHome=yes\nProtectSystem=full\n\n[Install]\nWantedBy=multi-user.target\n'
+      } > "$tmp/unit"
+      sudo install -m 644 -o root -g root "$tmp/unit" "$sys_unit"
+    fi
+    run sudo systemctl daemon-reload
+    run sudo systemctl enable "$service.service"
+    run sudo systemctl restart "$service.service"
+  fi
+  # Not secret: tells a rerun (and --remove) where this bot lives.
+  if [ "$dry" = 1 ]; then
+    note "would record $bridge_user in $bridge_user_file"
+    note "would wait for 'Connected.' in $log_file and print the handle and invite"
+    exit 0
+  fi
+  mkdir -p "$user_bot_dir"
+  chmod 700 "$user_bot_dir"
+  printf '%s\n' "$bridge_user" > "$bridge_user_file"
+  say "Starting ..."
+  # shellcheck disable=SC2329 # called through wait_ready
+  sys_log() { sudo tail -c "+$((start_offset + 1))" "$log_file" 2> /dev/null; }
+  if ! out=$(wait_ready sys_log); then
+    die "the bot did not start (log: sudo tail $log_file)"
+  fi
+  report "$out"
+  exit 0
+fi
 
 if [ "$dry" = 1 ]; then
   note "would download $url and check it against $BUNDLE_BASE/SHA256SUMS"

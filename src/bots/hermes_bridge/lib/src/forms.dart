@@ -12,7 +12,13 @@ import 'package:calltype_bot/calltype_bot.dart';
 class HermesForms {
   HermesForms({required this.secrets, this.language = 'en'});
 
-  final BotSecrets secrets;
+  /// Null when the bridge runs `unisolated` (spec 2026-12-09-spaces
+  /// arch-key-isolation 2.0): Hermes could read the secrets file and the
+  /// key that opens it, so no form may ask for a secret.
+  final BotSecrets? secrets;
+
+  /// Whether forms may contain `secret` and `otp` fields at all.
+  bool get allowsSecrets => secrets != null;
 
   /// `en` or `cs`: language of the fallback text an old app shows.
   final String language;
@@ -49,8 +55,15 @@ class HermesForms {
           if (value == null) continue;
           if (field.type.isSecret) {
             final name = BotSecrets.nameFor(form.id, field.id);
+            final store = secrets;
+            if (store == null) {
+              // Never sent while unisolated; an answer to an older form
+              // is dropped, not stored where Hermes could read it.
+              lines.add('${field.label}: not saved (secrets are off)');
+              continue;
+            }
             try {
-              await secrets.put(name, value as String);
+              await store.put(name, value as String);
               log('Secret $name saved.');
               lines.add('${field.label}: saved as secret:$name');
             } catch (e) {

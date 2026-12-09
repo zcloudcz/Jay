@@ -82,7 +82,19 @@ import 'package:hermes_bridge/hermes_bridge.dart';
 /// - `JAY_SERVER_TIMEOUT_SECONDS` silence from the Jay hub after which the
 ///                            session counts as dead and is reconnected
 ///                            (default 60, minimum 20; the hub pings every 15 s).
-Future<void> main() async {
+///
+/// Key isolation (spec 2026-12-09-spaces/arch-key-isolation 2.0, 2.2):
+/// - every secret `<NAME>` (`BOT_STORE_KEY`, `HERMES_API_KEY`,
+///   `BRIDGE_SEND_KEY`, the ElevenLabs keys) is read from the file named by
+///   `<NAME>_FILE` first; a plain variable still works and logs one warning.
+/// - `ISOLATION`              `required` or `unisolated` (operator override).
+/// - `HERMES_DETECT_SECONDS`  how long to wait for a local Hermes to listen
+///                            before its owner counts as unknown (default 30).
+/// - `--doctor`               prints folder modes, secrets in the environment
+///                            and who listens on HERMES_URL; exit 0 = all OK.
+Future<void> main(List<String> args) async {
+  // K6: every file the bridge writes is 600, every folder 700.
+  restrictProcessUmask();
   final env = Platform.environment;
   String required(String name) {
     final value = env[name]?.trim() ?? '';
@@ -93,8 +105,61 @@ Future<void> main() async {
     return value;
   }
 
-  void log(String line) =>
-      stdout.writeln('${DateTime.now().toUtc().toIso8601String()} $line');
+  // K7: no key value in a log line.
+  final scrub = <String>{};
+  void log(String line) => stdout.writeln(
+    '${DateTime.now().toUtc().toIso8601String()} ${scrubSecrets(line, scrub)}',
+  );
+
+  // K2: secrets from `<NAME>_FILE`, the plain variable as a fallback.
+  final secretSettings = SecretSettings(env);
+  String secret(String name) {
+    try {
+      return secretSettings.read(name) ?? '';
+    } on StateError catch (e) {
+      stderr.writeln('configuration error: ${e.message}');
+      exit(78); // EX_CONFIG
+    }
+  }
+
+  final hermesKey = secret('HERMES_API_KEY');
+  final storeKeyText = secret('BOT_STORE_KEY');
+  final sendKey = secret('BRIDGE_SEND_KEY');
+  final sttKeyFile = secret('STT_ELEVENLABS_API_KEY');
+  final ttsKeyFile = secret('TTS_ELEVENLABS_API_KEY');
+  final elevenKey = secret('ELEVENLABS_API_KEY');
+  scrub.addAll(secretSettings.values);
+  final storeLayout = BotLayout.fromEnvironment(env, defaultStore: 'bot.store');
+
+  if (args.contains('--doctor')) {
+    final listener = await findHermesListener(
+      env['HERMES_URL']?.trim().isNotEmpty == true
+          ? env['HERMES_URL']!.trim()
+          : 'http://127.0.0.1:8642',
+    );
+    final local = listener.placement == HermesPlacement.local;
+    final probe = local
+        ? hermesProbe(listener, layout: storeLayout, env: env)
+        : null;
+    final code = await runDoctor(
+      layout: storeLayout,
+      env: env,
+      backend: const NoIsolation(),
+      hasModelProcess: false,
+    );
+    if (!local) {
+      stdout.writeln(
+        'OK   Hermes is not on this host: isolation not_applicable',
+      );
+      exit(code);
+    }
+    final ok = probe!.passed;
+    stdout.writeln(
+      '${ok ? 'OK  ' : 'FAIL'} Hermes on port ${listener.port}: '
+      '${ok ? 'another OS user (uid ${listener.uid ?? '?'}), state closed' : probe.describe()}',
+    );
+    exit(code == 0 && ok ? 0 : 1);
+  }
 
   int positiveInt(String name, int fallback) {
     final raw = env[name]?.trim() ?? '';
@@ -166,10 +231,10 @@ Future<void> main() async {
     imageMaxBytes: positiveInt('IMAGE_MAX_BYTES', 5 * 1000 * 1000),
     imageInput: flag('IMAGE_INPUT', fallback: true),
   );
-  final sttKeyName = (env['STT_ELEVENLABS_API_KEY'] ?? '').trim().isNotEmpty
+  final sttKeyName = sttKeyFile.isNotEmpty
       ? 'STT_ELEVENLABS_API_KEY'
       : 'ELEVENLABS_API_KEY';
-  final sttKey = (env[sttKeyName] ?? '').trim();
+  final sttKey = sttKeyFile.isNotEmpty ? sttKeyFile : elevenKey;
   final sttModel = (env['STT_MODEL'] ?? '').trim();
   final transcriber = sttKey.isEmpty
       ? null
@@ -223,10 +288,10 @@ Future<void> main() async {
     }
   }
   final sendMaxBytes = positiveInt('MEDIA_SEND_MAX_BYTES', 200 * 1000 * 1000);
-  final ttsKeyName = (env['TTS_ELEVENLABS_API_KEY'] ?? '').trim().isNotEmpty
+  final ttsKeyName = ttsKeyFile.isNotEmpty
       ? 'TTS_ELEVENLABS_API_KEY'
       : 'ELEVENLABS_API_KEY';
-  final ttsKey = (env[ttsKeyName] ?? '').trim();
+  final ttsKey = ttsKeyFile.isNotEmpty ? ttsKeyFile : elevenKey;
   final voiceId = (env['ELEVENLABS_VOICE_ID'] ?? '').trim();
   final ttsModel = (env['TTS_MODEL'] ?? '').trim();
   final tts = ttsKey.isEmpty || voiceId.isEmpty
@@ -247,7 +312,6 @@ Future<void> main() async {
   // this is only the operator's ceiling over all of them.
   final peerTurnsCap = positiveInt('PEER_MAX_TURNS_CAP', 50);
   // The local POST /send endpoint (see README). No key = no endpoint.
-  final sendKey = env['BRIDGE_SEND_KEY']?.trim() ?? '';
   final sendPort = positiveInt('BRIDGE_PORT', 8650);
 
   // The new name wins and is validated; the old one keeps its old lenient
@@ -268,9 +332,37 @@ Future<void> main() async {
     exit(78); // EX_CONFIG
   }
 
+  if (hermesKey.isEmpty) {
+    stderr.writeln(
+      'Missing required environment variable HERMES_API_KEY '
+      '(or HERMES_API_KEY_FILE).',
+    );
+    exit(64); // EX_USAGE
+  }
+  final warning = secretSettings.warning;
+  if (warning != null) log(warning);
+
+  // Spec arch-key-isolation 2.0 and 2.2: a local Hermes is a model process
+  // with file tools. Decide BEFORE the store is opened or created: a new
+  // store next to a same-user Hermes must never come into existence.
+  required('BOT_STORE_PATH');
+  final newStore = !File(storeLayout.storePath).existsSync();
+  final HermesIsolation isolation;
+  try {
+    isolation = await prepareHermesIsolation(env, layout: storeLayout);
+  } on HermesIsolationRefused catch (e) {
+    stderr.writeln(e.message);
+    exit(isolationExitCode);
+  }
+  isolation.warnings.forEach(log);
+  log(
+    'Isolation: ${isolation.decision.status} (backend '
+    '${isolation.decision.backend}, Hermes ${isolation.listener.how}).',
+  );
+
   final hermes = HermesClient(
     baseUrl: env['HERMES_URL'] ?? 'http://127.0.0.1:8642',
-    apiKey: required('HERMES_API_KEY'),
+    apiKey: hermesKey,
     timeout: askTimeout,
     stream: useStream,
     log: log,
@@ -281,6 +373,7 @@ Future<void> main() async {
     bot = await CallTypeBot.start(
       apiBaseUrl: required('CALLTYPE_API_URL'),
       storePath: required('BOT_STORE_PATH'),
+      storeKeyBase64: storeKeyText.isEmpty ? null : storeKeyText,
       displayName: env['BOT_DISPLAY_NAME'] ?? 'Hermes',
       log: log,
       hubServerTimeout: hubTimeout,
@@ -296,6 +389,10 @@ Future<void> main() async {
     exit(69); // EX_UNAVAILABLE
   }
   log('Bot ${bot.handle} starting — invite: ${bot.inviteLink}');
+  // The store exists now; a new one is held to the protected mode from
+  // here on (spec 2.0), and the owner sees the status (AC-D13).
+  if (newStore) writeIsolationMarker(storeLayout.storePath);
+  bot.isolation = isolation.decision;
   bot.mediaTools = BotMediaTools(
     ffmpeg: ffmpegPath.isEmpty ? null : ffmpegPath,
     ffprobe: ffprobePath.isEmpty ? null : ffprobePath,
@@ -371,10 +468,16 @@ Future<void> main() async {
     final language = (env['FORM_LANGUAGE'] ?? 'en').trim().toLowerCase();
     try {
       forms = HermesForms(
-        secrets: await BotSecrets.open(
-          '${required('BOT_STORE_PATH')}.secrets',
-          EncryptedFileStore.parseKey(env['BOT_STORE_KEY']),
-        ),
+        // Unisolated: Hermes could read the secrets file and its key, so
+        // forms carry no secret fields at all (spec 2.0).
+        secrets: isolation.allowsSecrets
+            ? await BotSecrets.open(
+                '${required('BOT_STORE_PATH')}.secrets',
+                EncryptedFileStore.parseKey(
+                  storeKeyText.isEmpty ? null : storeKeyText,
+                ),
+              )
+            : null,
         language: language == 'cs' ? 'cs' : 'en',
       );
     } on StateError catch (e) {

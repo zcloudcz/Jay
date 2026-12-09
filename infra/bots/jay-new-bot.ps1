@@ -341,6 +341,9 @@ foreach ($p in $chain) {
   $role = if ($p -ne $Provider) { " for -Fallback $p" } else { '' }
   $apiKey = [Environment]::GetEnvironmentVariable($keyVar)
   if (-not $apiKey) { $apiKey = Get-Old $old $keyVar }
+  if (-not $apiKey -and $p -eq 'hermes' -and (Get-Old $old 'HERMES_URL')) {
+    $apiKey = Read-OldFile (Join-Path $stateDir 'provider.key')
+  }
   if (-not $apiKey -and $p -ne 'hermes') {
     # provider.key belongs to the stored primary only: a switched provider
     # must not inherit another vendor's key.
@@ -565,6 +568,20 @@ if ($hasModelProcess -and -not $isolate) {
   }
   Write-Host "WARNING: this bot runs UNISOLATED: $what can read the bot's keys (the Windows model account is not verified yet). Agent tools and model-driven secrets stay off." -ForegroundColor Yellow
 }
+# Hermes (spec arch-key-isolation 2.2): a Hermes on this machine runs as
+# your user and can read the bot's keys. Windows has no verified way to
+# tell or separate the two yet, so the bridge refuses a NEW store next to a
+# local Hermes (exit 78); refuse it here before anything is written. An
+# existing bot keeps running unisolated, visibly.
+if ($Provider -eq 'hermes') {
+  $hermesHost = ([Uri]$HermesUrl).Host.Trim('[', ']')
+  if ($hermesHost -match '^(localhost|127\..*|::1|0\.0\.0\.0)$') {
+    if (-not $oldStore) {
+      Fail "a new bot next to a Hermes on this Windows machine cannot be separated from it yet (Hermes runs as your user and could read the bot's keys). Use a Hermes on another machine (-HermesUrl), the container recipe infra/bots/hermes-isolated.compose.yml, or Linux with --bridge-user."
+    }
+    Write-Host "WARNING: this bot runs UNISOLATED: Hermes runs as your user and can read the bot's keys. Form secrets and agent tools stay off." -ForegroundColor Yellow
+  }
+}
 $modelUser = ''
 $roGrants = @()
 if ($isolate) {
@@ -635,11 +652,10 @@ if ($DryRun) {
 }
 
 # --- settings + start wrapper -----------------------------------------------------------
-# K2: llm_bridge reads its secrets from files in state\ (bot.key,
+# K2: the bridges read their secrets from files in state\ (bot.key,
 # provider.key for -Provider, <provider>.key for a fallback); the settings
-# file holds none. hermes_bridge keeps them inline until it reads *_FILE
-# settings (package S16).
-$secretFiles = $Provider -ne 'hermes'
+# file holds none.
+$secretFiles = $true
 $keyFiles = [ordered]@{}
 $settings = [ordered]@{
   CALLTYPE_API_URL = $Api
@@ -656,7 +672,10 @@ if ($secretFiles) {
 }
 if ($Provider -eq 'hermes') {
   $settings.HERMES_URL = $HermesUrl
-  $settings.HERMES_API_KEY = if ($keys.Contains('HERMES_API_KEY')) { $keys['HERMES_API_KEY'] } else { '' }
+  if ($keys.Contains('HERMES_API_KEY') -and $keys['HERMES_API_KEY']) {
+    $settings.HERMES_API_KEY_FILE = Join-Path $stateDir 'provider.key'
+    $keyFiles[$settings.HERMES_API_KEY_FILE] = $keys['HERMES_API_KEY']
+  }
 } else {
   $settings.LLM_PROVIDER = $Provider
   if ($fallbackList) { $settings.LLM_FALLBACK = $fallbackList }

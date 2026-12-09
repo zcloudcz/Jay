@@ -9,6 +9,7 @@ under Settings > Bots > New bot with your handle and API already filled in.
 | `jay-new-bot.sh` | `https://app.jaychat.app/bots/new-bot.sh` | Linux (systemd --user), macOS (launchd), any Docker host (`--docker`) |
 | `jay-new-bot.ps1` | `https://app.jaychat.app/bots/new-bot.ps1` | Windows (Scheduled Task at logon) |
 | `test-scripts.sh` | | shellcheck, the `--dry-run` matrix, PowerShell parse + `-DryRun` matrix (CI job `bot-scripts`) |
+| `hermes-isolated.compose.yml` | | `hermes_bridge` and Hermes in separate containers with separate volumes (key isolation 2.2) |
 
 The web app serves them through symlinks in `src/client/calltype/web/bots/`
 (one source of truth; `flutter build web` copies the content, `deploy.yml`
@@ -41,9 +42,10 @@ What it sets up (per bot, `~/.jay-bots/<name>/`, Windows
   key is generated once and never printed; the API key comes from the
   environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `HERMES_API_KEY`) or a
   hidden prompt, never from an argument. Windows (`llm_bridge`) does the same
-  with `state\bot.key` and `state\provider.key`. Docker and `hermes_bridge`
-  still keep them in the settings file (the plain variables keep working
-  with one warning line at start).
+  with `state\bot.key` and `state\provider.key`; `hermes_bridge` too
+  (`HERMES_API_KEY_FILE` = `state/provider.key`). Docker still keeps them
+  in the `--env-file` (the plain variables keep working with one warning
+  line at start).
 - `state/` (700): the bot identity (`bot.store`), sessions
   (`bot.store.sqlite`), stored secrets, encrypted chat history, key files.
   Only the bridge process reads it. Rerunning the same command updates the
@@ -132,6 +134,24 @@ status per OS in `docs/acceptance/key-isolation.md`):
   runs unisolated, even when its own probe passes. To verify: run
   `dart test test/isolation_macos_test.dart` in `src/bots/llm_bridge` on a
   Mac and record it in `docs/acceptance/key-isolation.md`.
+- Hermes (`--provider hermes`, spec 2.2): Hermes is a model with file tools
+  that the bot does not start, so the boundary is the OS user. With a Hermes
+  on this machine (`--hermes-url` on loopback, the default) a NEW bot is
+  installed as its own OS user (`--bridge-user NAME`, default
+  `jaybot-<name>` on Linux): a system user, `/var/lib/jay-bots/<name>/`
+  (700, `JAY_SYSTEM_BOTS_DIR`), a system unit with `User=`, `UMask=0077`,
+  `ProtectHome=yes`; received files and files to send go through
+  `/var/lib/jay-bots/<name>.exchange` (ACL for you). One sudo prompt. A rerun
+  finds it by `~/.jay-bots/<name>/bridge-user`. An EXISTING same-user bot
+  keeps running unisolated (warning, no form secrets) until you rerun with
+  `--bridge-user`: its `state/` is copied, compared and removed from your
+  home (same handle). The bridge checks the listener's owner at every start
+  and exits 78 for a new store next to a same-user Hermes. macOS: the role
+  account path (`_jaybot_<name>`, LaunchDaemon with `UserName`) is written
+  but not verified on a real Mac, so a new macOS bot next to a local Hermes
+  is refused; Windows (`jay-new-bot.ps1`) refuses it too. Containers:
+  `hermes-isolated.compose.yml` (separate containers and volumes; the
+  bridge reports `not_applicable`).
 
 Who can reach a bot: its owners; members of a group that has an owner in it,
 when they mention the bot (`--group-replies members`, default for API keys;

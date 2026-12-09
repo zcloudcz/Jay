@@ -170,7 +170,7 @@ copy: own-device copies go only to devices with the capability `delegation1`).
 | `relay` | `published`, `pending` (will be retried) or `failed` (with `relayError`, a server code): whether the server's inbound policy matches this list (section 4.1). |
 | `root` | ALWAYS present, also with no list: the pinned root owner, its fingerprint and whether it was verified. This is how the app knows the bot is "mine" and for which identity. |
 | `legacy` | The operator configuration: static handles and the two switches, so the app can show them and prefill the first list. |
-| `isolation` | Epic D status for the owner: `mode` = `verified`, `unisolated` or `not_applicable` (no model process on the host), the backend name, the time of the last probe. Absent from an old runtime. |
+| `isolation` | Epic D status for the owner: `mode` = `verified`, `unisolated` or `not_applicable` (no model process on the host), the backend name (`bwrap`, `sandbox-exec`, `sudo`, `windows-user`, `none`; `hermes_bridge`: `bridge-user`, `remote`), the time of the last probe (`checkedAt`, absent when no check ran). Absent from an old runtime. Every bridge sets it at start (`CallTypeBot.isolationStatus`, package S16). |
 | `botTime` | Lets the app explain a clock problem. |
 
 Codec details fixed by package S02 (`calltype_protocol/lib/messaging/bot_delegation.dart`): bodies at most

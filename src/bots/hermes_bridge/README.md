@@ -41,11 +41,13 @@ messages, therefore:
 | Variable | Required | Meaning |
 | --- | --- | --- |
 | `CALLTYPE_API_URL` | yes | CallType API base URL |
-| `BOT_STORE_KEY` | yes | base64 of exactly 32 bytes (`openssl rand -base64 32`); encrypts the identity store |
+| `BOT_STORE_KEY` | yes | base64 of exactly 32 bytes (`openssl rand -base64 32`); encrypts the identity store. Prefer `BOT_STORE_KEY_FILE` (a file holding it): every secret `<NAME>` in this table (`BOT_STORE_KEY`, `HERMES_API_KEY`, `BRIDGE_SEND_KEY`, the ElevenLabs keys) is read from `<NAME>_FILE` first; a plain variable still works and logs one warning |
 | `BOT_STORE_PATH` | yes (image default `/data/bot.store`) | identity store; `<path>.sqlite` is created next to it |
 | `BOT_DISPLAY_NAME` | no, default `Hermes` | name users can `@mention` in groups |
 | `HERMES_URL` | no, default `http://127.0.0.1:8642` | Hermes API server |
-| `HERMES_API_KEY` | yes | Hermes' `API_SERVER_KEY` |
+| `HERMES_API_KEY` | yes | Hermes' `API_SERVER_KEY` (or `HERMES_API_KEY_FILE`) |
+| `ISOLATION` | no | `required` or `unisolated`: the operator's choice of the key isolation mode (see "Key isolation") |
+| `HERMES_DETECT_SECONDS` | no, default `30` | how long a starting bridge waits for a local Hermes to listen before its owner counts as unknown (= the same user) |
 | `HERMES_ASK_TIMEOUT_SECONDS` | no, default `300` | longest wait for a Hermes answer (`/chat`), or longest silence while streaming; raise it for long agent turns |
 | `HERMES_TIMEOUT_SECONDS` | no | older name of `HERMES_ASK_TIMEOUT_SECONDS`, still read when the new one is unset |
 | `JAY_SERVER_TIMEOUT_SECONDS` | no, default `60`, min `20` | the Jay hub pings every 15 s; this long without any frame from it = dead session, the bridge logs it and reconnects (same identity) |
@@ -117,6 +119,38 @@ docker run -d --restart unless-stopped --network host -v hermes-bridge:/data \
 
 Docker image (built by `.github/workflows/hermes-bridge-image.yml`):
 `docker run ... ghcr.io/zcloudcz/jay-hermes-bridge:latest` (same flags as above).
+
+With `--network host` and a Hermes on the same machine the bridge cannot
+tell that the container separates the files, so a NEW store is refused
+(exit 78, see "Key isolation"); an existing one runs `unisolated`. Use the
+two-container recipe `infra/bots/hermes-isolated.compose.yml` instead.
+
+## Key isolation
+
+Spec `docs/superpowers/specs/2026-12-09-spaces/arch-key-isolation.md` 2.0
+and 2.2. Hermes is a model with file tools: as the SAME OS user it could
+read the bridge's store, sessions and key files. At start the bridge
+decides, before it opens or creates the store:
+
+| Hermes | Mode (`isolation.mode` for the owner) | Start |
+| --- | --- | --- |
+| `HERMES_URL` is not an address of this host (another machine or container) | `not_applicable` (backend `remote`) | normal |
+| local, listener owned by another non-root user, the state folder and key files closed to group and others (Linux `/proc/net/tcp`) | `verified` (backend `bridge-user`) | normal |
+| local, same user, root, or owner unknown (Windows; nobody listening after `HERMES_DETECT_SECONDS`) | new store, store with the `isolation-epoch` marker, or `ISOLATION=required`: refused, exit 78, naming the fix | |
+| same, but an OLD store (created before this check, no marker) or `ISOLATION=unisolated` | `unisolated`: a warning at every start, no form `secret`/`otp` fields and no secrets file, agent tools off | normal |
+
+macOS: the owner comes from `lsof` (own sockets only); a listener that is
+not in it but answers counts as another user. That rule has not run on a
+real Mac yet, so there a passing check is treated as not passed (status
+`refused` in `docs/acceptance/key-isolation.md`).
+
+The fix for a local Hermes: `jay-new-bot.sh --provider hermes --bridge-user
+<name>` (the default for a new bot with a local Hermes) installs the bridge
+as a system service under its own OS user with `state/` mode 700; received
+files and files to send go through `<bot folder>.exchange` (an ACL lets
+Hermes' user in). Or the containers of `hermes-isolated.compose.yml`.
+`--doctor` prints folder modes, secrets in the environment and who listens
+on `HERMES_URL`; exit 0 only when all pass.
 
 ## Voice messages, images and files
 

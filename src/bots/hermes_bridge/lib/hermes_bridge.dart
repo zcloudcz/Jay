@@ -18,6 +18,7 @@ export 'package:calltype_bot/calltype_bot.dart'
     show BotTalkPolicy, BotTalkRefusal, PeerVerdict;
 export 'src/forms.dart';
 export 'src/hermes_events.dart';
+export 'src/isolation.dart';
 export 'src/media.dart';
 export 'src/outgoing.dart';
 export 'src/progress.dart';
@@ -629,7 +630,8 @@ class HermesBridge {
             : '$reactDirectiveHint\n$filesDirectiveHint\n$label';
         // Secrets only in the owner's own 1:1 chat (spec F5).
         if (forms != null) {
-          label = '${HermesForms.hint(sensitive: groupId == null)}\n$label';
+          final sensitive = groupId == null && forms!.allowsSecrets;
+          label = '${HermesForms.hint(sensitive: sensitive)}\n$label';
         }
       }
     } else {
@@ -1043,6 +1045,14 @@ class HermesBridge {
     if (f == null) return;
     for (final directive in asked) {
       final form = directive.form;
+      if (form.sensitive && !f.allowsSecrets) {
+        // Spec arch-key-isolation 2.0: unisolated = no secrets at all.
+        _log('Sensitive form ${form.id} refused: the bridge runs unisolated.');
+        await message.reply(
+          '(Form not sent: this bot cannot keep secrets safely on its host)',
+        );
+        continue;
+      }
       if (form.sensitive && message.groupId != null) {
         _log('Sensitive form ${form.id} refused in a group.');
         await message.reply(

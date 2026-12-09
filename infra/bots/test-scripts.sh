@@ -18,6 +18,12 @@
 #   6. (both) --public-dm / -PublicDm: the public 1:1 notice and warnings,
 #      the stored setting kept on a rerun, refused for hermes and rescue
 #      bots (spec 2026-11-27-bot-public-dm P11)
+#   8. (bash) Hermes key isolation (arch-key-isolation 2.2): --bridge-user
+#      dry runs, the default for a local Hermes, refusals, an existing
+#      same-user bot kept, and a NON-dry install with a fake sudo that
+#      moves a same-user bot to its own user (same store and key, no
+#      secret in bot.env, nothing left in the home folder), plus a lint of
+#      hermes-isolated.compose.yml (docker compose config, when available)
 #   7. (bash) key isolation (spec 2026-12-09-spaces/arch-key-isolation):
 #      state/ + work/ + login/ layout, no secret in bot.env, sandbox.sh
 #      binds neither the bot folder nor /, new bots with a CLI or actions
@@ -83,6 +89,14 @@ for target in linux macos docker; do
       expect_not "$label" "$out" "would download"
       continue
     fi
+    if [ "$target" = macos ] && [ "$provider" = hermes ]; then
+      # Key isolation 2.2: a NEW bot next to a local Hermes needs its own OS
+      # user, which is not verified on a real Mac yet: refused.
+      if [ "$rc" != 0 ]; then ok; else bad "$label: must refuse a new local-Hermes bot on macOS"; fi
+      expect_in "$label" "$out" "cannot be separated from it verifiably yet"
+      expect_not "$label" "$out" "would download"
+      continue
+    fi
     if [ "$rc" = 0 ]; then ok; else bad "$label: exit $rc"; printf '%s\n' "$out" | sed 's/^/    /' >&2; continue; fi
     expect_in "$label" "$out" "jay-bot-pepa-s-test-bot"
     expect_in "$label" "$out" "CT-AAAA-0001,CT-BBBB-0002"
@@ -93,19 +107,26 @@ for target in linux macos docker; do
     case "$target" in
       linux)
         expect_in "$label" "$out" "jay-$bridge-linux-x64.zip"
-        expect_in "$label" "$out" "systemd/user/jay-bot-pepa-s-test-bot.service"
-        expect_in "$label" "$out" "systemctl --user restart jay-bot-pepa-s-test-bot.service"
+        if [ "$provider" = hermes ]; then
+          # Key isolation 2.2: a local Hermes = the bot as its own OS user.
+          expect_in "$label" "$out" "sudo useradd --system --user-group --home-dir /var/lib/jay-bots/pepa-s-test-bot"
+          expect_in "$label" "$out" "/etc/systemd/system/jay-bot-pepa-s-test-bot.service (User=jaybot-pepa-s-test-bot"
+          expect_in "$label" "$out" "sudo systemctl restart jay-bot-pepa-s-test-bot.service"
+        else
+          expect_in "$label" "$out" "systemd/user/jay-bot-pepa-s-test-bot.service"
+          expect_in "$label" "$out" "systemctl --user restart jay-bot-pepa-s-test-bot.service"
+        fi
         # Key isolation 3.1: only a model process (CLI, action) gets the
         # sandbox; the bridge runs outside it under NoNewPrivileges.
         case "$provider" in
           claude-cli|codex-cli) expect_in "$label" "$out" "sandbox.sh (bubblewrap for each CLI and action: empty root" ;;
           *) expect_not "$label" "$out" "sandbox.sh" ;;
         esac
-        # K2/K3: the store in state/, secrets in files (hermes: later).
+        # K2/K3: the store in state/, secrets in files.
+        expect_in "$label" "$out" "settings only, no secrets"
         if [ "$provider" = hermes ]; then
-          expect_in "$label" "$out" "settings and secrets, values hidden"
+          expect_in "$label" "$out" "/var/lib/jay-bots/pepa-s-test-bot/state/bot.key"
         else
-          expect_in "$label" "$out" "settings only, no secrets"
           expect_in "$label" "$out" "$JAY_BOTS_DIR/pepa-s-test-bot/state/bot.key"
         fi
         expect_in "$label" "$out" "NoNewPrivileges=yes" ;;
@@ -176,6 +197,171 @@ out=$(bash "$sh_script" --dry-run --name x --owner CT-AAAA-0001 --provider claud
 expect_in "linux --model-user" "$out" "--model-user is for a native bot on macOS"
 out=$(bash "$sh_script" --dry-run --name x --owner CT-AAAA-0001 --provider claude-cli --model-user jay --os Darwin --arch arm64 2>&1 || true)
 expect_in "bad --model-user" "$out" "--model-user must be a role account name"
+
+echo "== bash Hermes isolation (arch-key-isolation 2.2, --bridge-user)"
+# Configuration coverage (dry runs) plus one NON-dry install through a fake
+# sudo that runs everything as this user in temp folders: it proves the
+# generated files, the identity move and the cleanup, NOT the OS-user
+# boundary itself (that is hermes_bridge/test/isolation_test.dart).
+out=$(bash "$sh_script" --dry-run --name hx --owner CT-AAAA-0001 --provider hermes --bridge-user jaybot --os Linux --arch x64 2>&1)
+label="hermes --bridge-user jaybot"
+expect_in "$label" "$out" "sudo useradd --system --user-group --home-dir /var/lib/jay-bots/hx --no-create-home --shell /usr/sbin/nologin jaybot"
+expect_in "$label" "$out" "sudo chmod 700 /var/lib/jay-bots/hx /var/lib/jay-bots/hx/state"
+expect_in "$label" "$out" "/var/lib/jay-bots/hx.exchange"
+expect_in "$label" "$out" "(User=jaybot, UMask=0077, ProtectHome=yes"
+expect_in "$label" "$out" "would write /var/lib/jay-bots/hx/bot.env (600, owner jaybot): settings only, no secrets"
+expect_not "$label" "$out" "systemctl --user"
+expect_not "$label" "$out" "default for a Hermes on this machine"
+expect_not "$label" "$out" "LEAKCHECK-3"
+out=$(bash "$sh_script" --dry-run --name hx --owner CT-AAAA-0001 --provider hermes --hermes-url https://hermes.example.invalid:8642 --os Linux --arch x64 2>&1)
+label="hermes remote url"
+expect_in "$label" "$out" "Hermes runs on another machine"
+expect_in "$label" "$out" "systemctl --user restart jay-bot-hx.service"
+expect_not "$label" "$out" "useradd"
+out=$(bash "$sh_script" --dry-run --name hx --owner CT-AAAA-0001 --provider hermes --bridge-user _jaybot --os Darwin --arch arm64 2>&1 || true)
+expect_in "macos new hermes bridge user" "$out" "cannot be separated from it verifiably yet"
+# An EXISTING same-user bot keeps running (visibly unisolated) without the
+# option, and moves (dry run) with it, also on macOS.
+mkdir -p "$JAY_BOTS_DIR/hold/state"
+printf 'x' > "$JAY_BOTS_DIR/hold/state/bot.store"
+printf "BOT_STORE_KEY='%s'\nHERMES_URL='http://127.0.0.1:8642'\n" "AAAA" > "$JAY_BOTS_DIR/hold/bot.env"
+out=$(bash "$sh_script" --dry-run --name hold --owner CT-AAAA-0001 --provider hermes --os Linux --arch x64 2>&1)
+label="hermes old same-user"
+expect_in "$label" "$out" "WARNING: this existing bot keeps running UNISOLATED: Hermes runs as your user"
+expect_in "$label" "$out" "systemctl --user restart jay-bot-hold.service"
+expect_not "$label" "$out" "useradd"
+out=$(bash "$sh_script" --dry-run --name hold --owner CT-AAAA-0001 --provider hermes --bridge-user _jaybot --os Darwin --arch arm64 2>&1)
+label="hermes old macos move"
+expect_in "$label" "$out" "sudo /usr/sbin/sysadminctl -addUser _jaybot -roleAccount"
+expect_in "$label" "$out" "sudo cp -Rp $JAY_BOTS_DIR/hold/state/. /usr/local/var/jay-bots/hold/state/"
+expect_in "$label" "$out" "LaunchDaemons/cz.zcloud.jay-bot-hold.plist (UserName _jaybot"
+expect_in "$label" "$out" "sudo launchctl bootstrap system"
+check_hermes_error() { # label needle args...
+  local l=$1 n=$2
+  shift 2
+  set +e
+  out=$(bash "$sh_script" --dry-run "$@" 2>&1)
+  rc=$?
+  set -e
+  if [ "$rc" != 0 ]; then ok; else bad "$l: must fail"; fi
+  expect_in "$l" "$out" "$n"
+}
+check_hermes_error "bridge-user not hermes" "--bridge-user is for --provider hermes" --name x --owner CT-AAAA-0001 --provider anthropic --bridge-user jaybot --os Linux --arch x64
+check_hermes_error "bridge-user docker" "separate containers" --name x --owner CT-AAAA-0001 --provider hermes --bridge-user jaybot --docker --os Linux --arch x64
+check_hermes_error "bridge-user bad name" "must be a system user name" --name x --owner CT-AAAA-0001 --provider hermes --bridge-user 'Bad Name' --os Linux --arch x64
+check_hermes_error "bridge-user mac name" "role account name like _jaybot" --name x --owner CT-AAAA-0001 --provider hermes --bridge-user jaybot --os Darwin --arch arm64
+check_hermes_error "bridge-user is me" "another OS user than yours" --name x --owner CT-AAAA-0001 --provider hermes --bridge-user "$(id -un)" --os Linux --arch x64
+
+# Non-dry: a same-user bot moves to its own (fake) OS user.
+if [ "$(uname -s)" = Linux ] && command -v zip > /dev/null 2>&1; then
+  hf="$work/hfake"
+  mkdir -p "$hf/bin" "$hf/bundle/bin" "$hf/home" "$hf/sys" "$hf/units"
+  cat > "$hf/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+# Fake sudo: runs the command as this user; user accounts, owners, ACLs and
+# service managers are recorded, not done. `systemctl restart` starts the
+# generated run.sh like the real unit would.
+printf '%s\n' "$*" >> "$HFAKE/sudo.calls"
+case "$1" in
+  useradd|userdel|chown|setfacl|launchctl) exit 0 ;;
+  systemctl)
+    if [ "$2" = restart ]; then (nohup /bin/sh "$HFAKE_RUN" > /dev/null 2>&1 &); fi
+    exit 0 ;;
+  install)
+    shift
+    a=()
+    while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2 ;; *) a+=("$1"); shift ;; esac; done
+    exec install "${a[@]}" ;;
+esac
+exec "$@"
+EOF
+  chmod +x "$hf/bin/sudo"
+  cat > "$hf/bundle/bin/hermes_bridge" <<'EOF'
+#!/bin/sh
+ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+echo "$(ts) Bot CT-FAKE-0001 starting, invite: ct://fake/CT-FAKE-0001"
+if [ ! -r "$BOT_STORE_KEY_FILE" ] || [ ! -r "$HERMES_API_KEY_FILE" ] || [ ! -f "$BOT_STORE_PATH" ]; then
+  echo "missing key files or store"
+  exit 3
+fi
+echo "$(ts) Connected. Waiting for messages"
+EOF
+  chmod +x "$hf/bundle/bin/hermes_bridge"
+  (cd "$hf/bundle" && zip -q -r jay-hermes-bridge-linux-x64.zip bin && sha256sum -- jay-hermes-bridge-linux-x64.zip > SHA256SUMS)
+  hb="$JAY_BOTS_DIR/hmig"
+  mkdir -p "$hb/state"
+  head -c 64 /dev/urandom > "$hb/state/bot.store"
+  printf 'sessions' > "$hb/state/bot.store.sqlite"
+  old_sum=$(sha256sum < "$hb/state/bot.store")
+  printf "BOT_STORE_KEY='%s'\nHERMES_URL='http://127.0.0.1:8642'\nHERMES_API_KEY='%s'\n" \
+    "HMIGKEY00000000000000000000000000000000000=" "$HERMES_API_KEY" > "$hb/bot.env"
+  henv=(env -u HERMES_API_KEY -u XDG_CONFIG_HOME "HOME=$hf/home" "PATH=$hf/bin:$PATH" "HFAKE=$hf"
+    "HFAKE_RUN=$hf/sys/hmig/run.sh" "JAY_SYSTEM_BOTS_DIR=$hf/sys" "JAY_SYSTEM_UNIT_DIR=$hf/units"
+    "JAY_BOT_BUNDLE_BASE=file://$hf/bundle")
+  set +e
+  out=$("${henv[@]}" bash "$sh_script" --name hmig --owner CT-AAAA-0001 --provider hermes --bridge-user jaybot-test 2>&1)
+  rc=$?
+  set -e
+  label="hermes move to bridge user"
+  if [ "$rc" = 0 ]; then ok; else bad "$label: exit $rc"; printf '%s\n' "$out" | sed 's/^/    /' >&2; fi
+  expect_in "$label" "$out" "Moved the bot's identity from $hb/state to $hf/sys/hmig/state (same handle)"
+  expect_in "$label" "$out" "Handle: CT-FAKE-0001"
+  if [ "$(sha256sum < "$hf/sys/hmig/state/bot.store")" = "$old_sum" ] && [ -f "$hf/sys/hmig/state/bot.store.sqlite" ]; then ok; else bad "$label: store must move unchanged"; fi
+  if [ "$(cat "$hf/sys/hmig/state/bot.key")" = "HMIGKEY00000000000000000000000000000000000=" ]; then ok; else bad "$label: key must move to state/bot.key"; fi
+  if grep -q LEAKCHECK-3 "$hf/sys/hmig/state/provider.key"; then ok; else bad "$label: Hermes key must move to state/provider.key"; fi
+  settings=$(cat "$hf/sys/hmig/bot.env")
+  expect_not "$label" "$settings" "HMIGKEY"
+  expect_not "$label" "$settings" "LEAKCHECK"
+  expect_in "$label" "$settings" "HERMES_API_KEY_FILE='$hf/sys/hmig/state/provider.key'"
+  expect_in "$label" "$settings" "BOT_STORE_KEY_FILE='$hf/sys/hmig/state/bot.key'"
+  expect_in "$label" "$settings" "MEDIA_DIR='$hf/sys/hmig.exchange/media'"
+  for f in "$hf/sys/hmig/bot.env" "$hf/sys/hmig/state/bot.key" "$hf/sys/hmig/state/provider.key"; do
+    if [ "$(stat -c %a "$f")" = 600 ]; then ok; else bad "$label: $f must be 600"; fi
+  done
+  if [ ! -e "$hb/state" ] && [ ! -e "$hb/bot.env" ] && [ "$(cat "$hb/bridge-user")" = jaybot-test ]; then ok; else bad "$label: the home folder must keep only the bridge-user note"; fi
+  unit_text=$(cat "$hf/units/jay-bot-hmig.service")
+  expect_in "$label" "$unit_text" "User=jaybot-test"
+  expect_in "$label" "$unit_text" "RestartPreventExitStatus=78"
+  calls=$(cat "$hf/sudo.calls")
+  expect_in "$label" "$calls" "useradd --system --user-group --home-dir $hf/sys/hmig"
+  expect_in "$label" "$calls" "setfacl -R -m u:$(id -un):rwX,d:u:$(id -un):rwX,d:u:jaybot-test:rwX $hf/sys/hmig.exchange"
+  for secret in LEAKCHECK-3 HMIGKEY; do expect_not "$label" "$out" "$secret"; expect_not "$label" "$calls" "$secret"; done
+  # A rerun without the option finds the bot by its note and keeps the key.
+  : > "$hf/sudo.calls"
+  set +e
+  out=$("${henv[@]}" bash "$sh_script" --name hmig --owner CT-AAAA-0001 --provider hermes 2>&1)
+  rc=$?
+  set -e
+  if [ "$rc" = 0 ] && [ "$(cat "$hf/sys/hmig/state/bot.key")" = "HMIGKEY00000000000000000000000000000000000=" ]; then ok; else bad "hermes bridge-user rerun: exit $rc or key changed"; printf '%s\n' "$out" | sed 's/^/    /' >&2; fi
+  expect_in "hermes bridge-user rerun" "$out" "as its own OS user jaybot-test"
+  # --remove --yes deletes the folders and the user.
+  set +e
+  out=$("${henv[@]}" bash "$sh_script" --name hmig --remove --yes 2>&1)
+  rc=$?
+  set -e
+  if [ "$rc" = 0 ] && [ ! -e "$hf/sys/hmig" ] && [ ! -e "$hb" ]; then ok; else bad "hermes bridge-user remove: exit $rc or folders left"; fi
+  expect_in "hermes bridge-user remove" "$(cat "$hf/sudo.calls")" "userdel jaybot-test"
+else
+  echo "   skipped the non-dry --bridge-user install: needs Linux and zip"
+fi
+
+compose="$here/hermes-isolated.compose.yml"
+if docker compose version > /dev/null 2>&1; then
+  cdir="$work/compose"
+  mkdir -p "$cdir"
+  cp "$compose" "$cdir/"
+  if vols=$(cd "$cdir" && HERMES_IMAGE=example/hermes ALLOWED_HANDLES=CT-AAAA-0001 docker compose -f hermes-isolated.compose.yml config --format json \
+    | python3 -c 'import json,sys; c=json.load(sys.stdin)["services"]; print(" ".join(sorted(v["source"] for v in c["hermes"]["volumes"])), "|", " ".join(sorted(v["source"] for v in c["jay-bridge"]["volumes"])), "|", c["jay-bridge"]["environment"].get("BOT_STORE_KEY", "none"))'); then
+    ok
+    # The bridge's state volume is never mounted into Hermes; no key in env.
+    if [ "$vols" = "exchange hermes-data | bot-state exchange | none" ]; then ok; else bad "compose: unexpected volumes/env: $vols"; fi
+  else
+    bad "compose: docker compose config failed"
+  fi
+else
+  echo "   compose lint skipped: no docker compose"
+  if [ "$(grep -c 'bot-state' "$compose")" -ge 2 ]; then ok; else bad "compose: bot-state volume missing"; fi
+fi
 
 echo "== bash public 1:1 (spec 2026-11-27-bot-public-dm)"
 out=$(bash "$sh_script" --dry-run --name pub --owner CT-AAAA-0001 --provider anthropic --public-dm --os Linux --arch x64 2>&1)
@@ -635,6 +821,15 @@ else
     expect_not "ps1 refuse new ($args)" "$out" "would download"
   done
   if [ ! -e "$JAY_BOTS_DIR/newcli" ]; then ok; else bad "ps1 refused bot left a folder"; fi
+  # Hermes (spec 2.2): a NEW bot next to a local Hermes is refused (no
+  # verified separation on Windows); a remote Hermes is fine; K2 key files.
+  set +e; out=$(ps_iso "-Name newherm -Provider hermes"); rc=$?; set -e
+  if [ "$rc" != 0 ]; then ok; else bad "ps1 new local-Hermes bot must be refused"; fi
+  expect_in "ps1 new local hermes" "$out" "cannot be separated from it yet"
+  set +e; out=$(ps_iso "-Name remherm -Provider hermes -HermesUrl https://hermes.example.invalid:8642"); rc=$?; set -e
+  if [ "$rc" = 0 ]; then ok; else bad "ps1 remote hermes: exit $rc"; printf '%s\n' "$out" | sed 's/^/    /' >&2; fi
+  expect_not "ps1 remote hermes" "$out" "UNISOLATED"
+  expect_not "ps1 remote hermes" "$out" "LEAKCHECK-3"
   out=$(ps_iso "-Name pepa-s-test-bot -Provider claude-cli")
   expect_in "ps1 existing CLI bot" "$out" "WARNING: this bot runs UNISOLATED: a CLI provider (claude) can read the bot's keys"
   expect_in "ps1 existing CLI bot" "$out" "would move $JAY_BOTS_DIR/pepa-s-test-bot/data to $JAY_BOTS_DIR/pepa-s-test-bot/state (same identity)"

@@ -13,6 +13,8 @@ import 'package:calltype_core/devices/fanout_sender.dart';
 import 'package:calltype_core/media/media_info.dart';
 import 'package:calltype_core/network/media_api.dart';
 import 'package:calltype_core/messaging/agent_payload.dart';
+import 'package:calltype_core/messaging/bot_delegation.dart'
+    show BotIsolationStatus;
 import 'package:calltype_core/messaging/form.dart';
 import 'package:calltype_core/messaging/group_topic.dart';
 import 'package:calltype_core/messaging/poll.dart';
@@ -34,6 +36,7 @@ import 'src/encrypted_file_store.dart';
 import 'src/secret_files.dart';
 import 'src/forms.dart';
 import 'src/group_info.dart';
+import 'src/isolation.dart';
 import 'src/media_tools.dart';
 import 'src/media_upload.dart';
 import 'src/ws_hub_transport.dart';
@@ -80,6 +83,9 @@ export 'src/attachment.dart';
 export 'src/encrypted_file_store.dart';
 export 'src/child_env.dart';
 export 'src/isolation.dart';
+// The owner-visible isolation status (arch-delegation 3.2).
+export 'package:calltype_core/messaging/bot_delegation.dart'
+    show BotIsolationMode, BotIsolationStatus;
 export 'src/model_launcher.dart';
 export 'src/windows_isolation.dart';
 export 'src/secret_files.dart';
@@ -601,6 +607,16 @@ class CallTypeBot {
 
   /// What the app's "add contact" accepts (QR content / pasted invite).
   String get inviteLink => 'ct://$deviceId/$handle';
+
+  /// The isolation decision of this start (spec 2026-12-09-spaces
+  /// arch-key-isolation 2.0), set by the bridge right after [start]. Every
+  /// bridge sets it (`not_applicable` where no model process runs on the
+  /// host), so the owner's view never has to guess.
+  IsolationDecision? isolation;
+
+  /// The owner-visible status object for `bot-delegation-state`
+  /// (arch-delegation 3.2, AC-D13); null before the bridge set [isolation].
+  BotIsolationStatus? get isolationStatus => isolation?.toStatus();
 
   BotMessageHandler? _handler;
   BotMessageHandler? _actionHandler;

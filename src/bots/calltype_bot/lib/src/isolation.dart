@@ -7,6 +7,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:calltype_core/messaging/bot_delegation.dart'
+    show BotIsolationMode, BotIsolationStatus;
+
 import 'child_env.dart';
 import 'model_launcher.dart';
 import 'secret_files.dart';
@@ -475,11 +478,16 @@ class IsolationDecision {
     this.probe,
     this.refused = false,
     this.message = '',
+    this.checkedAt,
   });
 
   final IsolationMode mode;
   final String backend;
   final ProbeReport? probe;
+
+  /// When the probe (or, for `hermes_bridge`, the listener check) behind
+  /// this decision ran; null when none ran (`not_applicable`).
+  final DateTime? checkedAt;
 
   /// True: exit with [isolationExitCode] and [message].
   final bool refused;
@@ -509,8 +517,35 @@ class IsolationDecision {
       rootOwner || !isUnisolated || (scope != 'agent' && scope != 'secrets');
 
   /// The isolation status object reported to the owner
-  /// (`bot-delegation-state`, arch-delegation 3.2).
-  Map<String, Object?> toJson() => {'mode': status, 'backend': backend};
+  /// (`bot-delegation-state`, arch-delegation 3.2): `mode`, `backend` and,
+  /// when a check ran, `checkedAt` (ms since epoch).
+  Map<String, Object?> toJson() => {
+    'mode': status,
+    'backend': backend,
+    if (checkedAt != null) 'checkedAt': checkedAt!.millisecondsSinceEpoch,
+  };
+
+  /// The same object as the protocol type the delegation state carries
+  /// (package S21 puts it into `bot-delegation-state`).
+  BotIsolationStatus toStatus() => BotIsolationStatus(
+    mode: switch (mode) {
+      IsolationMode.required => BotIsolationMode.verified,
+      IsolationMode.unisolated => BotIsolationMode.unisolated,
+      IsolationMode.notApplicable => BotIsolationMode.notApplicable,
+    },
+    backend: backend,
+    checkedAt: checkedAt?.millisecondsSinceEpoch,
+  );
+
+  /// This decision with another [message] (a bridge names its own fix).
+  IsolationDecision withMessage(String message) => IsolationDecision(
+    mode: mode,
+    backend: backend,
+    probe: probe,
+    refused: refused,
+    message: message,
+    checkedAt: checkedAt,
+  );
 }
 
 /// Decides the mode (spec 2.0). Pure: the caller runs the probe.
@@ -528,12 +563,15 @@ IsolationDecision decideIsolation({
   ProbeReport? probe,
   String backend = 'none',
   bool backendVerified = true,
+  DateTime? checkedAt,
 }) {
   final s = setting?.trim().toLowerCase() ?? '';
+  final at = probe == null ? null : (checkedAt ?? DateTime.now().toUtc());
   if (s.isNotEmpty && s != 'required' && s != 'unisolated') {
     return IsolationDecision(
       mode: IsolationMode.required,
       backend: backend,
+      checkedAt: at,
       refused: true,
       message: 'ISOLATION must be required or unisolated, got "$setting".',
     );
@@ -542,12 +580,14 @@ IsolationDecision decideIsolation({
     return IsolationDecision(
       mode: IsolationMode.notApplicable,
       backend: backend,
+      checkedAt: at,
     );
   }
   if (s == 'unisolated') {
     return IsolationDecision(
       mode: IsolationMode.unisolated,
       backend: backend,
+      checkedAt: at,
       probe: probe,
       message:
           'ISOLATION=unisolated (set by the operator): the model process can '
@@ -559,6 +599,7 @@ IsolationDecision decideIsolation({
     return IsolationDecision(
       mode: IsolationMode.required,
       backend: backend,
+      checkedAt: at,
       probe: probe,
     );
   }
@@ -573,6 +614,7 @@ IsolationDecision decideIsolation({
     return IsolationDecision(
       mode: IsolationMode.required,
       backend: backend,
+      checkedAt: at,
       probe: probe,
       refused: true,
       message:
@@ -587,6 +629,7 @@ IsolationDecision decideIsolation({
   return IsolationDecision(
     mode: IsolationMode.unisolated,
     backend: backend,
+    checkedAt: at,
     probe: probe,
     message:
         'WARNING: this bot runs UNISOLATED (an older bot store on a machine '

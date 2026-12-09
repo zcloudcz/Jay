@@ -1,0 +1,84 @@
+# Jay hermes_bridge and Hermes in SEPARATE containers (spec
+# docs/superpowers/specs/2026-12-09-spaces/arch-key-isolation.md 2.2).
+#
+# WHY: Hermes is a model with file tools. In one container, or as the same
+# OS user on one machine, it could read the bridge's identity keys and
+# sessions. Here the bridge's state lives in the volume `bot-state`, which
+# only the bridge container mounts; Hermes gets its own volume. They share
+# only a network (the bridge calls http://hermes:8642) and the `exchange`
+# volume for received files and files Hermes wants to send. The bridge
+# sees a non-local HERMES_URL and reports isolation `not_applicable` (no
+# model process next to its keys).
+#
+# Use:
+#   mkdir -p secrets
+#   openssl rand -base64 32 > secrets/bot_store_key      # the bot identity key
+#   printf '%s\n' '<Hermes API_SERVER_KEY>' > secrets/hermes_api_key
+#   # The bridge runs as the image's user `bot`: make both files readable for
+#   # it and nobody else (uid: docker run --rm --entrypoint id \
+#   #   ghcr.io/zcloudcz/jay-hermes-bridge:latest), e.g. chown <uid> + chmod 400.
+#   # hermes.env: your Hermes settings (model provider keys, and
+#   # API_SERVER_KEY = the same value as secrets/hermes_api_key).
+#   HERMES_IMAGE=<your Hermes Agent image> ALLOWED_HANDLES=CT-XXXX-XXXX \
+#     docker compose -f hermes-isolated.compose.yml up -d
+#
+# Never add the `bot-state` volume (or a bind mount of it) to the hermes
+# service: that would undo the separation.
+name: jay-hermes
+
+services:
+  hermes:
+    image: ${HERMES_IMAGE:?set HERMES_IMAGE to your Hermes Agent image}
+    restart: unless-stopped
+    env_file:
+      - path: hermes.env
+        required: false
+    environment:
+      # Listen inside the private network only; no port is published.
+      API_SERVER_HOST: 0.0.0.0
+      API_SERVER_PORT: "8642"
+    volumes:
+      - hermes-data:${HERMES_DATA_DIR:-/root/.hermes}
+      - exchange:/exchange
+    networks:
+      - hermes-net
+
+  jay-bridge:
+    image: ${JAY_BRIDGE_IMAGE:-ghcr.io/zcloudcz/jay-hermes-bridge:latest}
+    restart: unless-stopped
+    depends_on:
+      - hermes
+    environment:
+      CALLTYPE_API_URL: ${CALLTYPE_API_URL:-https://api.jaychat.app}
+      BOT_STORE_PATH: /data/bot.store
+      # K2: secrets from files, never from the environment.
+      BOT_STORE_KEY_FILE: /run/secrets/bot_store_key
+      HERMES_API_KEY_FILE: /run/secrets/hermes_api_key
+      HERMES_URL: http://hermes:8642
+      ALLOWED_HANDLES: ${ALLOWED_HANDLES:?set ALLOWED_HANDLES to your Jay handle(s)}
+      BOT_DISPLAY_NAME: ${BOT_DISPLAY_NAME:-Hermes}
+      MEDIA_DIR: /exchange/media
+      MEDIA_SEND_ROOTS: /exchange
+    secrets:
+      - bot_store_key
+      - hermes_api_key
+    volumes:
+      # The bridge's state: in THIS container only.
+      - bot-state:/data
+      - exchange:/exchange
+    networks:
+      - hermes-net
+
+secrets:
+  bot_store_key:
+    file: ./secrets/bot_store_key
+  hermes_api_key:
+    file: ./secrets/hermes_api_key
+
+volumes:
+  bot-state:
+  hermes-data:
+  exchange:
+
+networks:
+  hermes-net:

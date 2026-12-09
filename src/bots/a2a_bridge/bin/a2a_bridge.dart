@@ -82,6 +82,13 @@ Future<void> main(List<String> args) async {
     exit(69); // EX_UNAVAILABLE
   }
   log('Bot ${bot.handle} starting, invite: ${bot.inviteLink}');
+  // The agent is remote: no model process on this host (arch-key-isolation
+  // F11), reported to the owner as not_applicable (AC-D13).
+  bot.isolation = decideIsolation(
+    hasModelProcess: false,
+    newStore: false,
+    markerPresent: false,
+  );
 
   // ponytail: resolved at startup only; restart after changing
   // ALLOWED_HANDLES or after an owner reinstalls Jay (new device id).

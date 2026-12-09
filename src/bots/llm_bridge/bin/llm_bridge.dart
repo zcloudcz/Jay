@@ -180,6 +180,8 @@ Future<void> main(List<String> args) async {
   }
   // The setup scripts wait for this line (handle + invite).
   log('Bot ${bot.handle} starting, invite: ${bot.inviteLink}');
+  // The owner-visible status (arch-delegation 3.2, AC-D13).
+  bot.isolation = isolation.decision;
 
   // ponytail: resolved at startup only; restart after changing
   // ALLOWED_HANDLES or after an owner reinstalls Jay (new device id).

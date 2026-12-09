@@ -54,16 +54,19 @@ void main() {
       '${dir.path}/bot.store.secrets',
       base64Decode(testStoreKey),
     );
-    await runBridge(
-      bot,
-      ackReactions: false,
-      allowedHandles: {'CT-AAAA-0001'},
-      stream: stream,
-      progress: ProgressSettings.never,
-      forms: HermesForms(secrets: secrets, language: 'cs'),
-      log: logs.add,
-    );
   });
+
+  /// [secretsOn] false = the bridge runs `unisolated` (spec 2026-12-09-spaces
+  /// arch-key-isolation 2.0): no secrets file, no secret fields.
+  Future<void> startBridge({bool secretsOn = true}) => runBridge(
+    bot,
+    ackReactions: false,
+    allowedHandles: {'CT-AAAA-0001'},
+    stream: stream,
+    progress: ProgressSettings.never,
+    forms: HermesForms(secrets: secretsOn ? secrets : null, language: 'cs'),
+    log: logs.add,
+  );
 
   tearDown(() async {
     await bot.close();
@@ -112,6 +115,7 @@ void main() {
       '{"id":"model","label":"Model","type":"choice","options":["a","b"]}]}]';
 
   test('Hermes asks, the secret never reaches Hermes', () async {
+    await startBridge();
     replies
       ..add(secretAsk)
       ..add('Thanks, stored.');
@@ -145,6 +149,7 @@ void main() {
   test(
     'an invalid directive is dropped with a note, nothing is sent',
     () async {
+      await startBridge();
       replies.add('Here.\n[form: {"id":"x","title":"T","fields":[]}]');
       hub.deliver(await alice.messageTo(bot.deviceId, api.botBundle, 'go'));
       await until(() => hub.calls('SendReliableDirectFanout').length == 2);
@@ -154,4 +159,18 @@ void main() {
       expect(out.every((m) => m[formKey] == null), isTrue);
     },
   );
+
+  test('unisolated: a form asking for a secret is not sent, the hint '
+      'never offers secret fields', () async {
+    await startBridge(secretsOn: false);
+    replies.add(secretAsk);
+    hub.deliver(await alice.messageTo(bot.deviceId, api.botBundle, 'setup'));
+    await until(() => hub.calls('SendReliableDirectFanout').length == 2);
+    final out = await sentToAlice();
+    expect(out.first['body'], 'Send me your key.');
+    expect(out.last['body'], startsWith('(Form not sent'));
+    expect(out.every((m) => m[formKey] == null), isTrue);
+    expect(prompts.first, contains('Never ask for passwords or keys'));
+    expect(logs.join('\n'), contains('refused: the bridge runs unisolated'));
+  });
 }
