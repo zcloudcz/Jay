@@ -17,6 +17,7 @@ floor 1.0.0 build 10 (commit `ae3e43a`), 1 to 9 are older installs.
 | 8 | `dd371dd^` | message reactions |
 | 9 | `6bd858e^` | pins, poll votes |
 | 10 | `ae3e43a` (release floor; equal to the first v10 commit and to the spaces base) | `contacts.name_changed_at` |
+| 11 | dump only, no data fixture until it ships (package S07) | spaces, threads, canvas tables; conversation and message columns; indexes |
 
 Each version's dump was compared with the dump of the commit that introduced
 it: no version changed its tables after the bump.
@@ -43,6 +44,10 @@ it: no version changed its tables after the bump.
 
 Dump the new version into `drift/`, regenerate `generated/`, extend `DATA` in
 `make_data.py` if the version adds tables or columns worth data, rerun it, and
-add the version to `schemaFixtureVersions` once it ships. `test/storage/schema_fixtures_test.dart`
+add the version to `schemaFixtureVersions` once it ships. Until then
+`drift/` and `generated/` hold the current version's dump without a
+`data_v<N>.sql` (do not rerun `make_data.py` before it ships), and the
+migration tests validate against it. `test/storage/schema11_migration_test.dart`
+(S07) migrates every fixture to 11 row by row and covers the failure rules. `test/storage/schema_fixtures_test.dart`
 migrates every fixture with today's `AppDatabase` and validates the result
 against the dump of the current version.

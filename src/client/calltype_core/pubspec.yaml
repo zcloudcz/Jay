@@ -23,3 +23,6 @@ dev_dependencies:
   lints: ^6.0.0
   build_runner: ^2.15.0
   drift_dev: ^2.33.0
+  # Raw file access in the migration tests (reads a database file at its
+  # old schema without drift's migration).
+  sqlite3: ^3.6.0

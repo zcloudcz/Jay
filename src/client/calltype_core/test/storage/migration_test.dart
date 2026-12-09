@@ -25,6 +25,30 @@ const _schemaV1 = [
       'PRIMARY KEY ("key"))',
 ];
 
+/// Statements that turn today's fresh schema back into schema 10: the tests
+/// below derive older schemas from the fresh DDL and then remove what later
+/// versions added. Indexes first, SQLite cannot drop an indexed column.
+const _dropSchema11 = [
+  'DROP INDEX conversations_space',
+  'DROP INDEX messages_conversation_created',
+  'DROP INDEX messages_conversation_thread_created',
+  'DROP INDEX threads_conversation_activity',
+  'DROP TABLE spaces',
+  'DROP TABLE space_members',
+  'DROP TABLE space_keys',
+  'DROP TABLE space_invites_local',
+  'DROP TABLE space_outbox',
+  'DROP TABLE threads',
+  'DROP TABLE canvases',
+  'DROP TABLE canvas_versions',
+  'ALTER TABLE conversations DROP COLUMN space_id',
+  'ALTER TABLE conversations DROP COLUMN channel_visibility',
+  'ALTER TABLE conversations DROP COLUMN channel_archived',
+  'ALTER TABLE conversations DROP COLUMN channel_state_version',
+  'ALTER TABLE conversations DROP COLUMN thread_unread_count',
+  'ALTER TABLE messages DROP COLUMN thread_root_id',
+];
+
 void main() {
   test('v1 -> v4 keeps contacts, messages and sessions and adds bots + '
       'channels + organization + message action columns', () async {
@@ -120,7 +144,10 @@ void main() {
     expect(message.deleted, isFalse);
 
     final version = await db.customSelect('PRAGMA user_version').getSingle();
-    expect(version.read<int>('user_version'), 10);
+    expect(
+      version.read<int>('user_version'),
+      AppDatabase.currentSchemaVersion,
+    );
   });
 
   test('a fresh install creates the v2 schema directly', () async {
@@ -186,7 +213,7 @@ void main() {
       final db = AppDatabase(
         NativeDatabase.memory(
           setup: (raw) {
-            for (final statement in ddl) {
+            for (final statement in [...ddl, ..._dropSchema11]) {
               raw.execute(statement);
             }
             raw.execute('ALTER TABLE messages DROP COLUMN edited_at');
@@ -229,7 +256,10 @@ void main() {
       expect(updated.editedAt!.toUtc(), edited);
       expect(updated.actionsJson, '[{"id":"a","label":"A"}]');
       final version = await db.customSelect('PRAGMA user_version').getSingle();
-      expect(version.read<int>('user_version'), 10);
+      expect(
+      version.read<int>('user_version'),
+      AppDatabase.currentSchemaVersion,
+    );
     },
   );
 
@@ -252,7 +282,7 @@ void main() {
       final db = AppDatabase(
         NativeDatabase.memory(
           setup: (raw) {
-            for (final statement in ddl) {
+            for (final statement in [...ddl, ..._dropSchema11]) {
               raw.execute(statement);
             }
             raw.execute('ALTER TABLE channels DROP COLUMN status');
@@ -285,7 +315,10 @@ void main() {
       expect(post.byBot, isFalse);
       expect(post.publishedHere, isFalse);
       final version = await db.customSelect('PRAGMA user_version').getSingle();
-      expect(version.read<int>('user_version'), 10);
+      expect(
+      version.read<int>('user_version'),
+      AppDatabase.currentSchemaVersion,
+    );
     },
   );
 
@@ -306,7 +339,7 @@ void main() {
     final db = AppDatabase(
       NativeDatabase.memory(
         setup: (raw) {
-          for (final statement in ddl) {
+          for (final statement in [...ddl, ..._dropSchema11]) {
             raw.execute(statement);
           }
           raw.execute('DROP TABLE message_reactions');
@@ -340,7 +373,10 @@ void main() {
     expect(reaction.emoji, '👍');
     expect(reaction.reactedAt, 1700000002000);
     final version = await db.customSelect('PRAGMA user_version').getSingle();
-    expect(version.read<int>('user_version'), 10);
+    expect(
+      version.read<int>('user_version'),
+      AppDatabase.currentSchemaVersion,
+    );
   });
 
   test('v8 -> v9 adds message_pins and poll_votes, rows survive', () async {
@@ -360,7 +396,7 @@ void main() {
     final db = AppDatabase(
       NativeDatabase.memory(
         setup: (raw) {
-          for (final statement in ddl) {
+          for (final statement in [...ddl, ..._dropSchema11]) {
             raw.execute(statement);
           }
           raw.execute('DROP TABLE message_pins');
@@ -410,7 +446,10 @@ void main() {
     expect((await db.select(db.messagePins).getSingle()).pinned, isTrue);
     expect((await db.select(db.pollVotes).getSingle()).options, '[0]');
     final version = await db.customSelect('PRAGMA user_version').getSingle();
-    expect(version.read<int>('user_version'), 10);
+    expect(
+      version.read<int>('user_version'),
+      AppDatabase.currentSchemaVersion,
+    );
   });
 
   test('v9 -> v10 adds contacts.name_changed_at, rows keep their names', () async {
@@ -430,7 +469,7 @@ void main() {
     final db = AppDatabase(
       NativeDatabase.memory(
         setup: (raw) {
-          for (final statement in ddl) {
+          for (final statement in [...ddl, ..._dropSchema11]) {
             raw.execute(statement);
           }
           raw.execute('ALTER TABLE contacts DROP COLUMN name_changed_at');
@@ -457,6 +496,9 @@ void main() {
       1762590000123,
     );
     final version = await db.customSelect('PRAGMA user_version').getSingle();
-    expect(version.read<int>('user_version'), 10);
+    expect(
+      version.read<int>('user_version'),
+      AppDatabase.currentSchemaVersion,
+    );
   });
 }

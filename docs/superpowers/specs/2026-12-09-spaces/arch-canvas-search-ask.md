@@ -62,10 +62,12 @@ existing link confirmation (`2026-11-10-clickable-links.md`).
 
 ### 1.2 Client (`calltype_core/lib/spaces/canvas_service.dart`)
 
-Table `Canvases` (schema 11): `scopeId` (PK), `spaceId`, `version`, `keyEpoch`, `text`, `editor`,
+Table `Canvases` (schema 11): `scopeId` (PK), `spaceId`, `version`, `keyEpoch`, `body`, `editor`,
 `editedAt`, `summary`, `authorDeviceId`, `fetchedAt`, `draftText?`, `draftBaseVersion?`. Table
-`CanvasVersions` (`scopeId`, `version`, `text`, `editor`, `editedAt`, `summary`), newest 10 per scope,
-local only (undo and "what changed"). Neither is exported in backups (the server blob is the truth); the
+`CanvasVersions` (`scopeId`, `version`, `body`, `editor`, `editedAt`, `summary`), newest 10 per scope,
+local only (undo and "what changed"). As built (S07): the canvas text column is `body`, not `text`
+(`text` is drift's column builder and breaks drift's generated schema helpers); `editedAt` is ms since
+epoch (int). Neither is exported in backups (the server blob is the truth); the
 draft is.
 
 ```dart

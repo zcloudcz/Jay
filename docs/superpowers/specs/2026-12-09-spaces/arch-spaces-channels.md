@@ -332,7 +332,30 @@ One migration `from < 11` (package S07). New tables and columns:
 | `Conversations` + | spaceId?, channelVisibility?, channelArchived (default false), channelStateVersion (default 0), threadUnreadCount (default 0) | |
 | `Messages` + | threadRootId? (index on (conversationId, threadRootId, createdAt)) | |
 
-Keys sit in the same database as the ratchet sessions (plaintext SQLite under OS protection, as documented
+As built (S07, `calltype_core/lib/storage/tables.dart`, `database.dart`):
+
+- Types: ids, roles, kinds, JSON and status values are text; `key`, `commitment`, `secret` are blobs;
+  `joinedAt`, `receivedAt`, `createdAt`, `expiresAt`, `fetchedAt`, `lastActivityAt` are drift DateTimes
+  (whole seconds); `Threads.readUpTo` and the canvas `editedAt` are ms since epoch (int). Counters,
+  versions, epochs and flags default to 0 / false, `Spaces.sortOrder` to 0, `SpaceKeys.status` to
+  `staged`, `Threads.notify` to `default`. `SpaceOutbox.id` is the client-generated operation id (text).
+- Row classes: `Space`, `SpaceMember`, `SpaceKey`, `SpaceInviteLocal`, `SpaceOutboxEntry`, `Thread`,
+  `CanvasRow`, `CanvasVersion`.
+- Indexes: `conversations_space (space_id)`, `messages_conversation_created (conversation_id,
+  created_at)`, `messages_conversation_thread_created (conversation_id, thread_root_id, created_at)`,
+  `threads_conversation_activity (conversation_id, last_activity_at)`.
+- Opening: `AppDatabase.open(executor)` runs the pending migration at once and returns
+  `AppDatabaseOpened(database)` or `MigrationFailure {fromVersion, toVersion, step, errorClass}`
+  (`calltype_core/lib/storage/migration_failure.dart`; `toDiagnosticJson()` carries only these four
+  fields, the cause stays local). Steps: `v2` .. `v11`, `commit` (writes `user_version` inside the
+  transaction), `create` (fresh install), `downgrade` (file from a newer app, refused, nothing written),
+  `open` (the file itself cannot be opened, `fromVersion` null). All upgrade steps and the new
+  `user_version` run in ONE transaction, also the steps 1 to 10, so a failure or a killed process leaves
+  the old schema and rows; the storage library imports no `dart:io` and never deletes or recreates a
+  file. Callers that still use the plain constructor (the app's `openAppDatabase`, `calltype_bot`,
+  `jay_archiver`) keep working; wiring the recovery surface to `open` is S11 (app) and S17 (bots).
+
+ (plaintext SQLite under OS protection, as documented
 in `CLAUDE.md`). Backup and history transfer carry `Spaces`, `SpaceKeys` (status `current` only),
 `SpaceInvitesLocal` and the new columns (additive JSON sections `spaces`, `spaceKeys`, `spaceInvites`,
 imported leniently); `SpaceMembers` is a cache and is not exported. Wipe and `resetForLinking` clear all of

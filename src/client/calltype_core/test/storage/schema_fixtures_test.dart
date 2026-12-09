@@ -146,14 +146,14 @@ void main() {
           if (version >= 9) {
             expect(await db.select(db.messagePins).get(), hasLength(1));
           }
-          if (schemaFixtureVersions.contains(db.schemaVersion)) {
-            // The upgraded tables equal a fresh install of the current
-            // version (drift's own schema comparison).
-            await schemaFixtureVerifier().migrateAndValidate(
-              db,
-              db.schemaVersion,
-            );
-          }
+          // The upgraded tables equal a fresh install of the current
+          // version (drift's own schema comparison). drift/ holds a dump
+          // of the current version also before it ships with a data
+          // fixture (schema 11, package S07).
+          await schemaFixtureVerifier().migrateAndValidate(
+            db,
+            db.schemaVersion,
+          );
         } finally {
           await db.close();
         }
