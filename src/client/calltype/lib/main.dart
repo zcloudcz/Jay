@@ -11,6 +11,7 @@ import 'package:calltype_core/auth/auth_service.dart';
 import 'package:calltype_core/crypto/key_manager.dart';
 import 'package:calltype_core/crypto/session_manager.dart';
 import 'package:calltype_core/network/api_client.dart';
+import 'package:calltype_core/spaces/space_api.dart' show SpaceApiClient;
 import 'package:calltype_core/storage/drift_protocol_store.dart';
 import 'core/network/signalr_client.dart';
 import 'core/network/webrtc_manager.dart';
@@ -39,6 +40,8 @@ import 'features/media/media_store.dart';
 import 'features/mute/mute_controller.dart';
 import 'features/privacy/block_controller.dart';
 import 'features/settings/account_deletion.dart';
+import 'features/spaces/space_control_queue.dart';
+import 'features/spaces/space_controller.dart';
 import 'features/notifications/notification_directory.dart';
 import 'features/notifications/notification_platform.dart';
 import 'features/notifications/notification_service.dart';
@@ -131,6 +134,9 @@ void main() async {
   // no chat screen is open. Must start before SignalR connects — the server
   // flushes queued (offline) messages immediately on connect and deletes
   // them after delivery, so a late subscriber would lose them permanently.
+  // Space key messages (arch-spaces-channels.md 5.4) are queued by the
+  // inbox in its transaction and checked by SpaceService after the commit.
+  final spaceControls = SpaceControlQueue(database: db);
   final inbox = MessageInboxService(
     database: db,
     sessionManager: sessionManager,
@@ -138,8 +144,29 @@ void main() async {
     directory: () => devices.directory,
     apiClient: apiClient,
     acknowledge: signalRClient.acknowledgeMessage,
+    spaceControls: spaceControls,
   );
   inbox.start();
+  // Spaces (package S09): app-wide like the inbox, so `SpaceChanged` and
+  // queued key messages are handled whatever screen is open. The service
+  // exists once the device is open (after onboarding on a fresh install).
+  final spaces = SpaceController(
+    database: db,
+    runtime: () => devices.isOpen
+        ? buildSpaceRuntime(
+            database: db,
+            api: apiClient.spaces,
+            apiClient: apiClient,
+            directory: devices.directory,
+            keyManager: keyManager,
+            sessionManager: sessionManager,
+            hub: signalRClient,
+          )
+        : null,
+    controls: spaceControls,
+    spaceChanged: signalRClient.onSpaceChanged,
+  );
+  await spaces.start();
 
   // Contact sync and history transfer between own devices (spec
   // 2026-11-08-contact-sync): app-wide like the inbox, so a snapshot request
@@ -403,6 +430,9 @@ void main() async {
       // permission prompt (mobile); every connect re-registers the push
       // token, which also retries a registration that failed offline.
       unawaited(notifications.onConnected());
+      // Flow 7: capabilities, spaces, pending space operations, queued key
+      // messages. A hub event missed while offline is caught up here.
+      unawaited(spaces.sync().catchError((Object _) {}));
     }
     wasConnected = connected;
   });
@@ -423,6 +453,7 @@ void main() async {
       await MediaService.instance.deleteAllLocal();
       await secureStorage.deleteAllExceptDbKey();
       blocks.clear();
+      spaces.reset();
       await channels.load();
       router.go('/onboarding');
     },
@@ -481,6 +512,7 @@ void main() async {
           ),
         ),
         ChangeNotifierProvider.value(value: channels),
+        ChangeNotifierProvider.value(value: spaces),
         ChangeNotifierProvider.value(value: mutes),
         ChangeNotifierProvider.value(value: blocks),
         Provider.value(value: accountDeletion),

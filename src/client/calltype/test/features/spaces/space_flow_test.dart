@@ -1,0 +1,462 @@
+// Spaces app flows over FakeMultiDeviceServer (package S09): real
+// databases, ratchets, inboxes, key-message queues and SpaceControllers;
+// only the hub and the HTTP API are in memory.
+//
+// arch-spaces-channels.md sections 6 and 8, AC-A2, AC-A9 (flow), and the
+// Buzz regressions "invited member ends up with no channels" and "bots not
+// visible to all members" (README.md, regression table).
+
+import 'package:calltype/features/spaces/space_controller.dart';
+import 'package:calltype/features/spaces/space_error.dart';
+import 'package:calltype_core/spaces/capabilities.dart';
+import 'package:calltype_core/spaces/space_api.dart';
+import 'package:calltype_core/spaces/space_service.dart';
+import 'package:drift/drift.dart' hide isNull, isNotNull;
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../helpers/fake_multi_device_server.dart';
+import '../../helpers/test_device.dart';
+import 'space_node.dart';
+
+const ownerId = 'a0000000-0000-4000-8000-000000000001';
+const ownerWebId = 'a0000000-0000-4000-8000-000000000002';
+const ownerOldWebId = 'a0000000-0000-4000-8000-000000000003';
+const bobId = 'b0000000-0000-4000-8000-000000000001';
+const carolId = 'c0000000-0000-4000-8000-000000000001';
+const botId = 'd0000000-0000-4000-8000-000000000001';
+
+/// A server that predates spaces: every spaces route answers 404.
+class _OldServerApi extends FakeSpaceApi {
+  _OldServerApi(super.server, super.device);
+
+  @override
+  Future<List<SpaceSummary>> listSpaces() async =>
+      throw const SpaceApiException(404, '');
+
+  @override
+  Future<void> putCapabilities(String deviceId, List<String> c) async =>
+      throw const SpaceApiException(404, '');
+}
+
+void main() {
+  late FakeMultiDeviceServer server;
+  final nodes = <SpaceNode>[];
+
+  driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+
+  Future<SpaceNode> node(String id, {String? primary, String? handle}) async {
+    final n = await SpaceNode.create(
+      server,
+      id,
+      primary: primary,
+      handle: handle ?? 'CT-${id.substring(0, 4).toUpperCase()}-0000',
+    );
+    nodes.add(n);
+    return n;
+  }
+
+  /// [phone] signs a list with [companions]; every device verifies it.
+  Future<void> link(SpaceNode phone, List<SpaceNode> companions) async {
+    await server.link(phone.device, [
+      for (final c in companions) c.device,
+    ], version: 1);
+    await phone.directory.refresh(phone.id, ensurePinned: (_) async {});
+    for (final c in companions) {
+      await c.directory.refresh(
+        phone.id,
+        ensurePinned: server.pinFor(c.device),
+      );
+    }
+  }
+
+  Future<void> addBot() async {
+    final bot = await TestDevice.create(botId);
+    server.add(bot);
+    await server.registerSpaceDevice(bot, isBot: true, handle: 'CT-B0T0-0001');
+  }
+
+  setUp(() {
+    server = FakeMultiDeviceServer();
+  });
+
+  tearDown(() async {
+    final all = [...nodes];
+    nodes.clear();
+    for (final n in all) {
+      await n.close();
+    }
+    await server.close();
+    for (final n in all) {
+      await n.device.close();
+    }
+  });
+
+  test('create: the owner sees the space and its default channel, the '
+      'capable companion gets the key over the inbox and shows the names, '
+      'the old companion gets no key message, management is read only on '
+      'the companion (AC-A7 at app level)', () async {
+    final owner = await node(ownerId);
+    final web = await node(ownerWebId, primary: ownerId);
+    final oldWeb = await node(ownerOldWebId, primary: ownerId);
+    await link(owner, [web, oldWeb]);
+    await owner.start();
+    await web.start();
+    // The new companion publishes `spaces1`; the old one never does.
+    await web.spaces.sync();
+
+    final spaceId = await owner.spaces.createSpace(
+      name: 'Jay dev',
+      emoji: '🚀',
+      defaultChannelName: 'general',
+    );
+    final item = owner.spaces.spaces.single;
+    expect(item.spaceId, spaceId);
+    expect(item.name, 'Jay dev');
+    expect(item.emoji, '🚀');
+    expect(item.role, 'owner');
+    expect(item.keyState, SpaceKeyState.ready);
+    final detail = (await owner.spaces.loadDetail(spaceId))!;
+    expect(detail.channels.single.name, 'general');
+    expect(detail.channels.single.isDefault, isTrue);
+    expect(detail.people.single.identityId, ownerId);
+    expect(detail.people.single.isSelf, isTrue);
+    expect(detail.canManage, isTrue);
+    expect(detail.capacity.members, 1);
+    expect(detail.capacity.membersLeft, 99);
+
+    // Exactly one key message, to the capable companion (5.4, AC-A7).
+    final keySends = [for (final s in owner.hub.directSends) s.$1];
+    expect(keySends, [ownerWebId]);
+
+    await web.settle();
+    await web.spaces.sync();
+    final onWeb = web.spaces.spaces.single;
+    expect(onWeb.name, 'Jay dev');
+    expect(onWeb.keyState, SpaceKeyState.ready);
+    expect(web.spaces.isCompanion, isTrue);
+    final webDetail = (await web.spaces.loadDetail(spaceId))!;
+    expect(webDetail.channels.single.name, 'general');
+    expect(webDetail.canManage, isFalse);
+    expect(webDetail.readOnlyReason, isNotNull);
+    // No row, no unread, a control marker only.
+    expect(await web.db.select(web.db.messages).get(), isEmpty);
+    expect(
+      (await web.conversation(webDetail.channels.single.groupId))!.unreadCount,
+      0,
+    );
+    await expectLater(
+      web.spaces.createSpace(name: 'x', defaultChannelName: 'y'),
+      throwsA(
+        isA<SpaceFailure>().having(
+          (f) => f.error,
+          'error',
+          SpaceError.companion,
+        ),
+      ),
+    );
+    // The channel is not a Home conversation.
+    final channel = (await owner.conversation(detail.channels.single.groupId))!;
+    expect(SpaceController.isHomeConversation(channel), isFalse);
+  });
+
+  test('join by link with every other member offline and an empty identity '
+      'store lists every channel with its real name (AC-A2, Buzz: invited '
+      'member has channels); invites carry hasSecret and usable', () async {
+    final owner = await node(ownerId);
+    await owner.start();
+    final spaceId = await owner.spaces.createSpace(
+      name: 'Release',
+      description: 'Ship it',
+      defaultChannelName: 'general',
+    );
+    await owner.spaces.createChannel(spaceId, name: 'random');
+    final link = await owner.spaces.createInvite(spaceId);
+    final invites = await owner.spaces.invites(spaceId);
+    expect(invites.single.hasSecret, isTrue);
+    expect(invites.single.link, link);
+    expect(invites.single.usable, isTrue);
+    expect(invites.single.canShare, isTrue);
+    expect(
+      server.spaceServer.spaces[spaceId]!.invites.values.single.maxUses,
+      25,
+      reason: 'ui.md default',
+    );
+    // The owner goes away; nothing of it runs from here on.
+
+    final carol = await node(carolId);
+    await carol.start();
+    expect(await carol.db.select(carol.db.contacts).get(), isEmpty);
+    final preview = await carol.spaces.previewInvite(link);
+    expect(preview.name, 'Release');
+    expect(preview.description, 'Ship it');
+    expect(preview.memberCount, 1);
+    expect(preview.inviterId, ownerId);
+    expect(preview.inviterName, isNull, reason: 'not a contact');
+    expect(preview.alreadyMember, isFalse);
+
+    final joined = await carol.spaces.joinByLink(link);
+    expect(joined.channels, isNotEmpty);
+    expect({for (final c in joined.channels) c.name}, {'general', 'random'});
+    final item = carol.spaces.spaces.single;
+    expect(item.name, 'Release');
+    expect(item.role, 'member');
+    final detail = (await carol.spaces.loadDetail(spaceId))!;
+    expect([for (final c in detail.channels) c.name], ['general', 'random']);
+    expect(detail.channels.every((c) => c.isMember), isTrue);
+    expect(detail.joinedAt, isNotNull, reason: 'late-joiner boundary');
+    expect(detail.canManage, isFalse);
+    expect(detail.canCreateChannel, isTrue, reason: 'default setting');
+    expect(detail.canInvite, isFalse);
+    expect((await carol.spaces.previewInvite(link)).alreadyMember, isTrue);
+
+    // A malformed link is its own error, unlike an unusable invite.
+    await expectLater(
+      carol.spaces.previewInvite('https://example.com/nope'),
+      throwsA(
+        isA<SpaceFailure>().having(
+          (f) => f.error,
+          'error',
+          SpaceError.invalidLink,
+        ),
+      ),
+    );
+    await owner.spaces.revokeInvite(spaceId, invites.single.inviteId);
+    final revoked = (await owner.spaces.invites(spaceId)).single;
+    expect(revoked.revoked, isTrue);
+    expect(revoked.hasSecret, isFalse, reason: 'the secret is forgotten');
+    expect(revoked.canShare, isFalse);
+    final dave = await node('e0000000-0000-4000-8000-000000000001');
+    await dave.start();
+    await expectLater(
+      dave.spaces.joinByLink(link),
+      throwsA(
+        isA<SpaceFailure>().having(
+          (f) => f.error,
+          'error',
+          SpaceError.inviteUnusable,
+        ),
+      ),
+    );
+  });
+
+  test('three members and a companion see the same roster with the bot '
+      '(AC-A9 flow, Buzz: bots visible to all members); the invite list of '
+      'the companion has no secret', () async {
+    final owner = await node(ownerId);
+    final web = await node(ownerWebId, primary: ownerId);
+    final bob = await node(bobId);
+    final carol = await node(carolId);
+    await link(owner, [web]);
+    await addBot();
+    for (final n in [owner, web, bob, carol]) {
+      await n.start();
+    }
+    final spaceId = await owner.spaces.createSpace(
+      name: 'Team',
+      defaultChannelName: 'general',
+    );
+    final link1 = await owner.spaces.createInvite(spaceId);
+    await bob.spaces.joinByLink(link1);
+    await owner.spaces.addMember(spaceId, botId);
+    // Carol joins after the bot was added (a late joiner).
+    await carol.spaces.joinByLink(link1);
+
+    Future<(Set<String>, Set<String>)> roster(SpaceNode n) async {
+      await n.spaces.sync();
+      final d = (await n.spaces.loadDetail(spaceId))!;
+      return (
+        {for (final p in d.people) p.identityId},
+        {for (final b in d.bots) b.identityId},
+      );
+    }
+
+    for (final n in [owner, web, bob, carol]) {
+      final (people, bots) = await roster(n);
+      expect(people, {ownerId, bobId, carolId}, reason: n.id);
+      expect(bots, {botId}, reason: n.id);
+    }
+    final bots = (await carol.spaces.loadDetail(spaceId))!.bots;
+    expect(bots.single.isBot, isTrue);
+    expect(bots.single.userHandle, 'CT-B0T0-0001');
+
+    final onWeb = (await web.spaces.invites(spaceId)).single;
+    expect(onWeb.hasSecret, isFalse, reason: 'created on the phone');
+    expect(onWeb.link, isNull);
+    expect(onWeb.canShare, isFalse);
+  });
+
+  test('removal and rotation: the removed member keeps read-only history '
+      'without keys, the remaining member gets the new key through the '
+      'inbox, and the owner\'s invite is re-wrapped (not stale)', () async {
+    final owner = await node(ownerId);
+    final bob = await node(bobId);
+    final carol = await node(carolId);
+    for (final n in [owner, bob, carol]) {
+      await n.start();
+    }
+    final spaceId = await owner.spaces.createSpace(
+      name: 'Board',
+      defaultChannelName: 'general',
+    );
+    final invite = await owner.spaces.createInvite(spaceId);
+    await bob.spaces.joinByLink(invite);
+    await carol.spaces.joinByLink(invite);
+    // Both publish `spaces1`, so the rotator can send them the new key.
+    await bob.spaces.sync();
+    await carol.spaces.sync();
+    final channelId = (await bob.spaces.loadDetail(
+      spaceId,
+    ))!.channels.single.groupId;
+
+    await owner.spaces.removeMember(spaceId, bobId);
+    final epoch = server.spaceServer.spaces[spaceId]!.keyEpoch;
+    expect(epoch, 2, reason: 'the owner rotated at once');
+    expect(server.spaceServer.spaces[spaceId]!.rekeyPending, isFalse);
+
+    await settleAll([carol, bob]);
+    await carol.spaces.sync();
+    expect(carol.spaces.spaces.single.keyState, SpaceKeyState.ready);
+    expect(
+      (await carol.spaces.loadDetail(spaceId))!.channels.single.name,
+      'general',
+    );
+    expect(
+      await (carol.db.select(
+        carol.db.spaceKeys,
+      )..where((k) => k.epoch.equals(2) & k.status.equals('current'))).get(),
+      hasLength(1),
+    );
+
+    await bob.spaces.sync();
+    expect(bob.spaces.lastSyncError, isNull);
+    expect(bob.spaces.spaces, isEmpty);
+    expect(bob.spaces.removedSpaces.single.spaceId, spaceId);
+    final kept = (await bob.conversation(channelId))!;
+    expect(kept.channelArchived, isTrue, reason: 'read only');
+    expect(kept.title, 'general', reason: 'history and title stay');
+    expect(await bob.db.select(bob.db.spaceKeys).get(), isEmpty);
+    expect(
+      [for (final s in owner.hub.directSends) s.$1],
+      isNot(contains(bobId)),
+      reason: 'the removed member never got the new key',
+    );
+    expect([for (final s in owner.hub.directSends) s.$1], contains(carolId));
+
+    final invites = await owner.spaces.invites(spaceId);
+    expect(invites.single.stale, isFalse);
+    expect(invites.single.usable, isTrue);
+  });
+
+  test('a channel message reaches every member through the channel '
+      'membership and lands in the channel conversation', () async {
+    final owner = await node(ownerId);
+    final bob = await node(bobId);
+    for (final n in [owner, bob]) {
+      await n.start();
+    }
+    final spaceId = await owner.spaces.createSpace(
+      name: 'Chat',
+      defaultChannelName: 'general',
+    );
+    await bob.spaces.joinByLink(await owner.spaces.createInvite(spaceId));
+    final channelId = (await owner.spaces.loadDetail(
+      spaceId,
+    ))!.channels.single.groupId;
+
+    final chat = owner.chat(channelId);
+    await chat.sendMessage('hello channel');
+    await bob.settle();
+    final rows = await bob.db.select(bob.db.messages).get();
+    expect(rows.single.body, 'hello channel');
+    expect(rows.single.conversationId, channelId);
+    final conv = (await bob.conversation(channelId))!;
+    expect(conv.spaceId, spaceId);
+    expect(conv.unreadCount, 1);
+    await bob.spaces.load();
+    expect(bob.spaces.spaces.single.unread, 1);
+    chat.dispose();
+  });
+
+  test('SpaceChanged from the hub refreshes an online member; a new app on '
+      'an old server hides spaces', () async {
+    server.spaceEvents = true;
+    final owner = await node(ownerId);
+    final bob = await node(bobId);
+    await owner.start();
+    await bob.start(listenToEvents: true);
+    final spaceId = await owner.spaces.createSpace(
+      name: 'Live',
+      defaultChannelName: 'general',
+    );
+    await bob.spaces.joinByLink(await owner.spaces.createInvite(spaceId));
+    await owner.spaces.createChannel(spaceId, name: 'news');
+    await until(() async {
+      final rows = await (bob.db.select(
+        bob.db.conversations,
+      )..where((c) => c.spaceId.equals(spaceId))).get();
+      return rows.any((c) => c.title == 'news');
+    });
+
+    final old = await node(carolId);
+    old.apiOverride = () => _OldServerApi(server.spaceServer, carolId);
+    await old.start();
+    await old.spaces.sync();
+    expect(old.spaces.supported, isFalse);
+    expect(old.spaces.spaces, isEmpty);
+  });
+
+  test('mixed devices: a member without `spaces1` (installed 1.0.0) gets no '
+      'key message and nothing lands in its database; the app republishes '
+      'its full capability list at every sync', () async {
+    final owner = await node(ownerId);
+    final bob = await node(bobId);
+    await owner.start();
+    await bob.start();
+    // Bob never publishes `spaces1` (an installed 1.0.0 app).
+    final spaceId = await owner.spaces.createSpace(
+      name: 'Mixed',
+      defaultChannelName: 'general',
+    );
+    await owner.spaces.addMember(spaceId, bobId);
+    expect(owner.hub.directSends, isEmpty, reason: 'nobody capable');
+    expect(await owner.spaces.service!.keys.current(spaceId), isNotNull);
+    // Capabilities are published in full at every sync.
+    await owner.spaces.sync();
+    expect(server.spaceServer.devices[ownerId]!.capabilities, [
+      capabilitySpaces,
+    ]);
+    await bob.settle();
+    expect(await bob.db.select(bob.db.backupState).get(), isEmpty);
+  });
+
+  test('the space list keeps the user\'s own order: new spaces follow the '
+      'moved ones, and the order is local (sortOrder)', () async {
+    final owner = await node(ownerId);
+    await owner.start();
+    final a = await owner.spaces.createSpace(
+      name: 'A',
+      defaultChannelName: 'g',
+    );
+    final b = await owner.spaces.createSpace(
+      name: 'B',
+      defaultChannelName: 'g',
+    );
+    final c = await owner.spaces.createSpace(
+      name: 'C',
+      defaultChannelName: 'g',
+    );
+    List<String> order() => [for (final s in owner.spaces.spaces) s.spaceId];
+    expect(order(), [a, b, c], reason: 'oldest membership first');
+    await owner.spaces.moveSpace(c, 0);
+    expect(order(), [c, a, b]);
+    final d = await owner.spaces.createSpace(
+      name: 'D',
+      defaultChannelName: 'g',
+    );
+    expect(order(), [c, a, b, d], reason: 'a new space appears at the end');
+    await owner.spaces.moveSpace(d, 1);
+    expect(order(), [c, d, a, b]);
+    final rows = await owner.db.select(owner.db.spaces).get();
+    expect({for (final r in rows) r.id: r.sortOrder}, {c: 1, d: 2, a: 3, b: 4});
+  });
+}

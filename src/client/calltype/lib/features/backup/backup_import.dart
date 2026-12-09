@@ -11,6 +11,7 @@ import '../chat/polls.dart';
 import '../forms/form_summary.dart';
 import '../chat/reactions.dart';
 import '../groups/group_topic_store.dart';
+import '../spaces/space_backup.dart';
 
 /// Imports a backup JSON: insert-or-ignore, so rows already here stay.
 ///
@@ -62,12 +63,14 @@ Future<void> importBackup(
         ),
       )
       .toList();
+  // Spaces (S09): parsed first so a channel row can keep its space.
+  final spaceImport = parseSpaceBackup(input);
   final conversations = rows('conversations').map((c) {
     final type = requiredText(c, 'type');
     if (!['direct', 'group'].contains(type)) {
       throw const FormatException('Invalid conversation type');
     }
-    return ConversationsCompanion.insert(
+    return spaceImport.withChannel(ConversationsCompanion.insert(
       id: requiredText(c, 'id'),
       type: type,
       title: Value(c['title'] as String?),
@@ -81,7 +84,7 @@ Future<void> importBackup(
             ? c['organizationName'] as String
             : null,
       ),
-    );
+    ), c);
   }).toList();
   final conversationIds = conversations.map((c) => c.id.value).toSet();
   // 'delete' / 'edit' / 'reaction' rows are transient outbox control messages
@@ -313,6 +316,7 @@ Future<void> importBackup(
       );
       batch.insertAll(db.messages, messages, mode: InsertMode.insertOrIgnore);
     });
+    await spaceImport.write(db);
     // Not insertOrIgnore: a history transfer may bring a NEWER version than
     // this device has; the higher server version wins like in the inbox.
     for (final (conversationId, topic) in topics) {

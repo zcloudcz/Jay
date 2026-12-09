@@ -5,9 +5,17 @@ import 'package:calltype/core/network/signalr_client.dart';
 import 'package:calltype/features/devices/device_service.dart';
 import 'package:calltype_core/crypto/device_list.dart';
 import 'package:calltype_core/devices/device_directory.dart';
+import 'package:calltype_core/spaces/space_api.dart';
 import 'package:dio/dio.dart';
 
+// The spaces model is the core's in-memory server (package S08), shared on
+// purpose: the app flows then run against exactly the refusal codes and
+// derived memberships the core service tests pin.
+import '../../../calltype_core/test/spaces/support/fake_space_server.dart';
 import 'test_device.dart';
+
+export '../../../calltype_core/test/spaces/support/fake_space_server.dart'
+    show FakeSpaceServer, FakeSpaceApi, FakeSpace, FakeChannel, FakeDevice;
 
 /// In-memory stand-in for the parts of the API and hub that multi-device
 /// needs. Like the real server it stores device lists as opaque signed bytes
@@ -33,6 +41,63 @@ class FakeMultiDeviceServer {
   /// PUT device-list demands one for every NEW companion.
   final consents = <(String, String)>{};
   final _services = <DeviceService>[];
+
+  /// Spaces, channels, blobs, invites, staged rekey and capabilities
+  /// (arch-spaces-channels.md 3.2), one model for every device.
+  final spaceServer = FakeSpaceServer();
+
+  /// When true, every space change sends `SpaceChanged {spaceId, reason}`
+  /// to the hubs of every device of the members before and after it (3.3).
+  /// Off by default so "every peer offline" is the normal case.
+  bool spaceEvents = false;
+
+  /// Registers [device] with the spaces model: its identity ([primary] for a
+  /// companion), key bundle (signer resolution), bot flag and handle.
+  /// Capabilities are published by the device itself (A20) at sync.
+  Future<void> registerSpaceDevice(
+    TestDevice device, {
+    String? primary,
+    bool isBot = false,
+    String handle = 'CT-TEST-0000',
+  }) async {
+    spaceServer.devices[device.id] = FakeDevice(
+      id: device.id,
+      identity: primary ?? device.id,
+      bundle: await device.keyBundle(includeOneTime: false),
+      isBot: isBot,
+      handle: handle,
+    );
+  }
+
+  /// [deviceId]'s view of the spaces API.
+  SpaceApi spaceApiFor(String deviceId) => _EventingSpaceApi(this, deviceId);
+
+  /// Members of a standalone group, or of a channel (derived membership).
+  List<String> groupMembers(String groupId) {
+    final group = groups[groupId];
+    if (group != null) return group;
+    for (final s in spaceServer.spaces.values) {
+      final c = s.channels[groupId];
+      if (c != null) return c.members.toList();
+    }
+    throw StateError('unknown group $groupId');
+  }
+
+  /// `SpaceChanged` to every device of [identities].
+  void emitSpaceChanged(
+    String spaceId,
+    Iterable<String> identities, {
+    String reason = 'members',
+  }) {
+    for (final identity in identities.toSet()) {
+      for (final device in devicesOf(identity)) {
+        final hub = hubs[device]?.spaceChanged;
+        if (hub != null && !hub.isClosed) {
+          hub.add({'spaceId': spaceId, 'reason': reason});
+        }
+      }
+    }
+  }
 
   void add(TestDevice device) {
     devices[device.id] = device;
@@ -282,7 +347,142 @@ class FakeDeviceApi extends ApiClient {
 
   @override
   Future<List<String>> getGroupMembers(String groupId) async =>
-      server.groups[groupId]!;
+      server.groupMembers(groupId);
+}
+
+/// The core's fake spaces API plus the hub events of 3.3 when
+/// [FakeMultiDeviceServer.spaceEvents] is on.
+class _EventingSpaceApi extends FakeSpaceApi {
+  _EventingSpaceApi(this.multi, String deviceId)
+    : super(multi.spaceServer, deviceId);
+  final FakeMultiDeviceServer multi;
+
+  Set<String> _members(String spaceId) =>
+      server.spaces[spaceId]?.members.keys.toSet() ?? <String>{};
+
+  Future<T> _emit<T>(String spaceId, Future<T> Function() call) async {
+    final before = _members(spaceId);
+    final result = await call();
+    if (multi.spaceEvents) {
+      multi.emitSpaceChanged(spaceId, {...before, ..._members(spaceId)});
+    }
+    return result;
+  }
+
+  @override
+  Future<SpaceSettings> patchSpace(
+    String spaceId, {
+    bool? membersCanCreateChannels,
+    bool? membersCanInvite,
+    String? canvasEdit,
+    bool? botsEditCanvas,
+  }) => _emit(
+    spaceId,
+    () => super.patchSpace(
+      spaceId,
+      membersCanCreateChannels: membersCanCreateChannels,
+      membersCanInvite: membersCanInvite,
+      canvasEdit: canvasEdit,
+      botsEditCanvas: botsEditCanvas,
+    ),
+  );
+
+  @override
+  Future<void> deleteSpace(String spaceId) =>
+      _emit(spaceId, () => super.deleteSpace(spaceId));
+
+  @override
+  Future<String> addMember(String spaceId, String deviceId) =>
+      _emit(spaceId, () => super.addMember(spaceId, deviceId));
+
+  @override
+  Future<void> removeMember(String spaceId, String deviceId) =>
+      _emit(spaceId, () => super.removeMember(spaceId, deviceId));
+
+  @override
+  Future<String> setRole(String spaceId, String deviceId, String role) =>
+      _emit(spaceId, () => super.setRole(spaceId, deviceId, role));
+
+  @override
+  Future<void> createChannel(
+    String spaceId, {
+    required String groupId,
+    required String visibility,
+    required List<int> state,
+    List<String> memberDeviceIds = const [],
+    List<String> botDeviceIds = const [],
+    KeyProofDto? key,
+  }) => _emit(
+    spaceId,
+    () => super.createChannel(
+      spaceId,
+      groupId: groupId,
+      visibility: visibility,
+      state: state,
+      memberDeviceIds: memberDeviceIds,
+      botDeviceIds: botDeviceIds,
+      key: key,
+    ),
+  );
+
+  @override
+  Future<void> setChannelArchived(
+    String spaceId,
+    String groupId, {
+    required bool archived,
+  }) => _emit(
+    spaceId,
+    () => super.setChannelArchived(spaceId, groupId, archived: archived),
+  );
+
+  @override
+  Future<void> deleteChannel(String spaceId, String groupId) =>
+      _emit(spaceId, () => super.deleteChannel(spaceId, groupId));
+
+  @override
+  Future<JoinSpaceDto> joinSpace(String inviteId, List<int> authToken) async {
+    final joined = await super.joinSpace(inviteId, authToken);
+    if (multi.spaceEvents) {
+      multi.emitSpaceChanged(joined.spaceId, _members(joined.spaceId));
+    }
+    return joined;
+  }
+
+  @override
+  Future<void> commitRekey(
+    String spaceId,
+    String rekeyId, {
+    required int memberVersion,
+    Map<String, List<int>> invites = const {},
+  }) => _emit(
+    spaceId,
+    () => super.commitRekey(
+      spaceId,
+      rekeyId,
+      memberVersion: memberVersion,
+      invites: invites,
+    ),
+  );
+
+  @override
+  Future<BlobWriteDto> putBlob(
+    String spaceId,
+    String scopeId,
+    String kind, {
+    required int baseVersion,
+    required int keyEpoch,
+    required List<int> ciphertext,
+  }) => _emit(
+    spaceId,
+    () => super.putBlob(
+      spaceId,
+      scopeId,
+      kind,
+      baseVersion: baseVersion,
+      keyEpoch: keyEpoch,
+      ciphertext: ciphertext,
+    ),
+  );
 }
 
 /// The app's SignalRClient with the hub replaced by [FakeMultiDeviceServer]
@@ -294,6 +494,7 @@ class FakeHubClient extends SignalRClient {
   final offers = StreamController<Map<String, dynamic>>.broadcast();
   final consents = StreamController<Map<String, dynamic>>.broadcast();
   final listChanged = StreamController<Map<String, dynamic>>.broadcast();
+  final spaceChanged = StreamController<Map<String, dynamic>>.broadcast();
   final sentOffers = <String>[];
   final sentConsents = <(String, String)>[];
   final acks = <String>[];
@@ -307,6 +508,8 @@ class FakeHubClient extends SignalRClient {
   Stream<Map<String, dynamic>> get onLinkConsent => consents.stream;
   @override
   Stream<Map<String, dynamic>> get onDeviceListChanged => listChanged.stream;
+  @override
+  Stream<Map<String, dynamic>> get onSpaceChanged => spaceChanged.stream;
 
   @override
   Future<void> sendDirectFanout(
@@ -359,7 +562,7 @@ class FakeHubClient extends SignalRClient {
     if (silent) silentSends.add(messageId);
     server.fanout(
       sender: deviceId,
-      identities: server.groups[groupId]!.toSet(),
+      identities: server.groupMembers(groupId).toSet(),
       messageId: messageId,
       payloads: encryptedPayloads,
       groupId: groupId,
@@ -388,6 +591,7 @@ class FakeHubClient extends SignalRClient {
     offers.close();
     consents.close();
     listChanged.close();
+    spaceChanged.close();
     super.dispose();
   }
 }

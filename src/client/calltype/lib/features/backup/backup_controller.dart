@@ -16,6 +16,7 @@ import 'package:calltype_core/network/backup_api.dart';
 import 'backup_import.dart';
 import '../chat/participant_colors.dart' show participantColorKeyPrefix;
 import '../groups/group_topic_store.dart';
+import '../spaces/space_backup.dart';
 import 'package:calltype_core/storage/database.dart';
 import '../../l10n/l10n.dart';
 
@@ -395,6 +396,7 @@ Future<Map<String, Object?>> buildBackupData(
       await (db.select(
         db.backupState,
       )..where((s) => s.key.like('$groupTopicKeyPrefix%'))).get(),
+      await spaceBackupSections(db),
     ),
   );
   final contacts = snapshot.$1;
@@ -448,6 +450,8 @@ Future<Map<String, Object?>> buildBackupData(
             // for the server backfill.
             'organizationId': c.organizationId,
             'organizationName': c.organizationName,
+            // Additive (spaces S09): the space a channel belongs to.
+            ...spaceConversationColumns(c),
           },
         )
         .toList(),
@@ -508,6 +512,9 @@ Future<Map<String, Object?>> buildBackupData(
           if (StoredGroupTopic.parse(row.value) case final topic?)
             {'conversationId': conversationId, ...topic.toJson()},
     ],
+    // Additive (arch-spaces-channels.md section 4): `spaces`, `spaceKeys`,
+    // `spaceInvites`; older apps ignore them.
+    ...snapshot.$9,
   };
 }
 

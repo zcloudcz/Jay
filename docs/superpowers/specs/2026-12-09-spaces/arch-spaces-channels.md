@@ -732,6 +732,43 @@ archive, delete, change visibility, change the default channel, add member (from
 space and to channel, remove member, leave, change role, transfer ownership, create, copy and revoke
 invite, preview and join by link or QR, move a standalone group into a space, delete space.
 
+As built (S09, `src/client/calltype/lib/features/spaces/`):
+
+- `space_controller.dart`: `SpaceController` (ChangeNotifier, provided app-wide in `main.dart`) with
+  `spaces` (the user's order: `sortOrder` 1..n after a move, never-moved spaces after them by
+  `joinedAt`, then arrival order on this device), `removedSpaces` (flow 8 history), `supported`
+  (false when `GET /spaces` or `PUT capabilities` answers 404), `isCompanion`, `loadDetail` ->
+  `SpaceDetail` (categories, channels in `SpaceState.arrange` order with unread and thread unread,
+  people and bots from the cached roster, `joinedAt`, `rekeyPending` + `rekeyPendingSince`,
+  `SpaceCapacity`, `canManage` / `canCreateChannel` / `canInvite`, `fresh` = from a live listing),
+  `invites` -> `SpaceInviteRow` (`hasSecret`, `link` only with the secret, `stale`, `usable`,
+  `canShare`), `previewInvite` -> `SpaceJoinPreviewData` (inviter name from contacts, else null),
+  and the actions of this section; each throws `SpaceFailure {error: SpaceError, code, retryAfter,
+  count}` (`space_error.dart`). Management is refused locally on a companion
+  (`SpaceError.companion`); preview, invite listing and Retry sync are allowed. Home =
+  `conversation.spaceId == null` (`SpaceController.isHomeConversation`,
+  `ChatListController.homeConversations`). `buildSpaceRuntime` is the one wiring of SpaceService
+  for the app and the flow tests; its key sends run in `MessageProcessingQueue` (the ratchet is
+  shared with the inbox). Full capability list (`appCapabilities`, today `spaces1`) at every sync.
+- Not exposed yet: "move a standalone group into a space" (A13 needs a key proof and a state blob
+  that only a SpaceService method could build; none exists in S08) and "add a bot to an existing
+  channel" (the app's ApiClient has no `PUT /groups/{id}/members`). Bots are added to channels at
+  channel create (`botIds`). A later package adds both to SpaceService first.
+- Key messages: the inbox accepts `space-key` and `space-key-request` only as single-device sends
+  (a group delivery is acked and dropped), writes them in its decrypt transaction to `backup_state`
+  under `spacectl:<messageId>` plus the `control:` marker, acks, and `SpaceControlQueue` hands them
+  to SpaceService after the commit (and at every sync). Offline, 429 or 5xx keep the row; any other
+  answer drops it. The rows are never exported and are deleted by wipe and resetForLinking.
+- Backup and history transfer: top-level `spaces` (not deleted ones), `spaceKeys` (status
+  `current`, only scopes of an exported space or its channels), `spaceInvites`; conversation rows
+  gain `spaceId`, `channelVisibility`, `channelArchived`, `channelStateVersion`. Import is lenient
+  (bad rows skipped; a channel whose space row is missing stays in Home); a restored space has
+  `memberVersion` 0 and no roster, so the first sync refetches it, and a space the identity left
+  meanwhile is marked removed. The frozen 1.0.0 importer restores such a file (channels as groups).
+- Wipe and resetForLinking delete `Spaces`, `SpaceMembers`, `SpaceKeys`, `SpaceInvitesLocal`,
+  `SpaceOutbox`, `Canvases`, `CanvasVersions` and `Threads` (their conversations go in the same
+  transaction).
+
 ## 9. Tests
 
 Unit (`calltype_protocol`): blob seal/open round trip; wrong key, wrong slot, wrong key kind, wrong

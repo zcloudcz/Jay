@@ -102,12 +102,22 @@ void main() {
     db = AppDatabase.forTesting(NativeDatabase.memory());
     deletion = _Deletion(db);
     chats = _Chats(db, [
-      const Conversation(id: _bob, type: 'direct', unreadCount: 0),
+      const Conversation(
+        id: _bob,
+        type: 'direct',
+        unreadCount: 0,
+        channelArchived: false,
+        channelStateVersion: 0,
+        threadUnreadCount: 0,
+      ),
       const Conversation(
         id: _group,
         type: 'group',
         title: 'Hiking',
         unreadCount: 0,
+        channelArchived: false,
+        channelStateVersion: 0,
+        threadUnreadCount: 0,
       ),
       const Conversation(
         id: _business,
@@ -116,8 +126,18 @@ void main() {
         unreadCount: 0,
         organizationId: 'org-1',
         organizationName: 'Acme',
+        channelArchived: false,
+        channelStateVersion: 0,
+        threadUnreadCount: 0,
       ),
-      const Conversation(id: _bot, type: 'direct', unreadCount: 0),
+      const Conversation(
+        id: _bot,
+        type: 'direct',
+        unreadCount: 0,
+        channelArchived: false,
+        channelStateVersion: 0,
+        threadUnreadCount: 0,
+      ),
     ]);
     contacts = _Contacts(db, [
       _contact(_bob, 'CT-BOB0-0001'),

@@ -24,6 +24,12 @@ class ChatListController extends ChangeNotifier {
   List<Conversation> get conversations => List.unmodifiable(_conversations);
   List<Conversation> _conversations = [];
 
+  /// Home (spaces, arch-spaces-channels.md section 8): every conversation
+  /// outside a space, i.e. 1:1 chats, bot chats and standalone groups exactly
+  /// as before spaces. Channels show under their space instead.
+  List<Conversation> get homeConversations =>
+      List.unmodifiable(_conversations.where((c) => c.spaceId == null));
+
   /// Loads all conversations from the database.
   ///
   /// Orders by lastMessageAt descending (most recent first) with nulls

@@ -1,0 +1,142 @@
+// ---------------------------------------------------------------------------
+// space_control_queue.dart - durable hand-off of `space-key` and
+// `space-key-request` from the inbox to SpaceService
+// ---------------------------------------------------------------------------
+// Contract: arch-spaces-channels.md 5.4 ("Both types are in the app's
+// controlTypes: no row, no unread, no notification, marker control:<id>.
+// Never exported, never forwarded").
+//
+// WHY a queue instead of calling SpaceService inside the inbox: the inbox
+// decrypts inside one drift transaction (the ratchet step and the stored
+// result commit together), and SpaceService answers a key message only
+// after a FRESH `GET /spaces/{id}` (5.4 step 1). A network call inside that
+// transaction would stall every other incoming message, and an offline
+// device would have to leave the message unacked. So the inbox only writes
+// the decrypted control message into `backup_state` in its transaction
+// (durable: a killed app still has it), acks it, and this queue processes
+// it after the commit, again at every start and connect. A row is deleted
+// once SpaceService handled it or refused it for good; a network failure
+// leaves it for the next drain.
+// ---------------------------------------------------------------------------
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:calltype_core/messaging/space_key.dart';
+import 'package:calltype_core/spaces/space_api.dart';
+import 'package:calltype_core/storage/database.dart';
+import 'package:drift/drift.dart';
+
+/// `backup_state` key prefix of queued space control messages. Not exported
+/// by backups (they select their prefixes explicitly), deleted by wipe and
+/// resetForLinking.
+const spaceControlKeyPrefix = 'spacectl:';
+
+/// The control types of the spaces epic (arch-spaces-channels.md 5.4).
+const spaceControlTypes = {spaceKeyType, spaceKeyRequestType};
+
+/// What the queue calls for one message; returns normally when the message
+/// is done (handled or dropped), throws to keep it for a later drain.
+typedef SpaceControlHandler =
+    Future<void> Function({
+      required String type,
+      required String body,
+      required String senderDeviceId,
+      required String senderIdentityId,
+    });
+
+class SpaceControlQueue {
+  SpaceControlQueue({required AppDatabase database, this.handler})
+    : _db = database;
+
+  final AppDatabase _db;
+
+  /// Null until the device is open (a fresh install gets its identity during
+  /// onboarding); rows wait until then.
+  SpaceControlHandler? handler;
+
+  Future<void>? _draining;
+  bool _again = false;
+
+  /// Called by the inbox INSIDE its transaction: the row commits together
+  /// with the ratchet step and the `control:` marker.
+  Future<void> enqueue({
+    required String messageId,
+    required String type,
+    required String body,
+    required String senderDeviceId,
+    required String senderIdentityId,
+  }) => _db
+      .into(_db.backupState)
+      .insertOnConflictUpdate(
+        BackupStateCompanion.insert(
+          key: '$spaceControlKeyPrefix$messageId',
+          value: jsonEncode({
+            'type': type,
+            'body': body,
+            'device': senderDeviceId.toLowerCase(),
+            'identity': senderIdentityId.toLowerCase(),
+          }),
+        ),
+      );
+
+  /// Processes every queued row, oldest key first. Concurrent calls share
+  /// one run (a second call while running schedules one more pass).
+  Future<void> drain() {
+    if (_draining != null) {
+      _again = true;
+      return _draining!;
+    }
+    final run = _drain().whenComplete(() => _draining = null);
+    _draining = run;
+    return run;
+  }
+
+  Future<void> _drain() async {
+    do {
+      _again = false;
+      final handle = handler;
+      if (handle == null) return;
+      final rows =
+          await (_db.select(_db.backupState)
+                ..where((s) => s.key.like('$spaceControlKeyPrefix%'))
+                ..orderBy([(s) => OrderingTerm.asc(s.rowId)]))
+              .get();
+      for (final row in rows) {
+        Map<String, dynamic>? entry;
+        try {
+          final decoded = jsonDecode(row.value);
+          if (decoded is Map<String, dynamic>) entry = decoded;
+        } on FormatException {
+          entry = null;
+        }
+        final type = entry?['type'], body = entry?['body'];
+        final device = entry?['device'], identity = entry?['identity'];
+        if (type is String &&
+            body is String &&
+            device is String &&
+            identity is String) {
+          try {
+            await handle(
+              type: type,
+              body: body,
+              senderDeviceId: device,
+              senderIdentityId: identity,
+            );
+          } on SpaceApiException catch (e) {
+            // Offline, 429 or a server error: the answer may differ later.
+            // Any other status is a final answer about this message.
+            if (e.isOffline || e.status == 429 || e.status >= 500) return;
+          } on Object {
+            // A transport error outside the API layer (session, hub): keep
+            // the row; the next connect retries.
+            return;
+          }
+        }
+        await (_db.delete(
+          _db.backupState,
+        )..where((s) => s.key.equals(row.key))).go();
+      }
+    } while (_again);
+  }
+}

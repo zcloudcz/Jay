@@ -3,11 +3,11 @@
 // Do not manually edit this file.
 
 // ignore_for_file: no_leading_underscores_for_library_prefixes
-import 'dart:async' as _i6;
+import 'dart:async' as _i7;
 
-import 'package:calltype_core/network/api_client.dart' as _i5;
-import 'package:calltype_core/network/bot_dtos.dart' as _i7;
-import 'package:calltype_core/network/channel_dtos.dart' as _i4;
+import 'package:calltype_core/network/api_client.dart' as _i6;
+import 'package:calltype_core/network/bot_dtos.dart' as _i4;
+import 'package:calltype_core/network/channel_dtos.dart' as _i5;
 import 'package:calltype_core/network/group_dtos.dart' as _i3;
 import 'package:dio/dio.dart' as _i2;
 import 'package:mockito/mockito.dart' as _i1;
@@ -44,27 +44,38 @@ class _FakeBotTalkSettings_2 extends _i1.SmartFake
     : super(parent, parentInvocation);
 }
 
-class _FakeChannelInfo_3 extends _i1.SmartFake implements _i4.ChannelInfo {
-  _FakeChannelInfo_3(Object parent, Invocation parentInvocation)
+class _FakeGroupTopicRecord_3 extends _i1.SmartFake
+    implements _i3.GroupTopicRecord {
+  _FakeGroupTopicRecord_3(Object parent, Invocation parentInvocation)
     : super(parent, parentInvocation);
 }
 
-class _FakeChannelPostDto_4 extends _i1.SmartFake
-    implements _i4.ChannelPostDto {
-  _FakeChannelPostDto_4(Object parent, Invocation parentInvocation)
+class _FakeBotMenu_4 extends _i1.SmartFake implements _i4.BotMenu {
+  _FakeBotMenu_4(Object parent, Invocation parentInvocation)
     : super(parent, parentInvocation);
 }
 
-class _FakeChannelPostTotals_5 extends _i1.SmartFake
-    implements _i4.ChannelPostTotals {
-  _FakeChannelPostTotals_5(Object parent, Invocation parentInvocation)
+class _FakeChannelInfo_5 extends _i1.SmartFake implements _i5.ChannelInfo {
+  _FakeChannelInfo_5(Object parent, Invocation parentInvocation)
+    : super(parent, parentInvocation);
+}
+
+class _FakeChannelPostDto_6 extends _i1.SmartFake
+    implements _i5.ChannelPostDto {
+  _FakeChannelPostDto_6(Object parent, Invocation parentInvocation)
+    : super(parent, parentInvocation);
+}
+
+class _FakeChannelPostTotals_7 extends _i1.SmartFake
+    implements _i5.ChannelPostTotals {
+  _FakeChannelPostTotals_7(Object parent, Invocation parentInvocation)
     : super(parent, parentInvocation);
 }
 
 /// A class which mocks [ApiClient].
 ///
 /// See the documentation for Mockito's code generation for more information.
-class MockApiClient extends _i1.Mock implements _i5.ApiClient {
+class MockApiClient extends _i1.Mock implements _i6.ApiClient {
   MockApiClient() {
     _i1.throwOnMissingStub(this);
   }
@@ -90,7 +101,7 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
   );
 
   @override
-  _i6.Future<Map<String, dynamic>> createGroup(
+  _i7.Future<Map<String, dynamic>> createGroup(
     String? name,
     List<String>? memberDeviceIds, {
     String? organizationId,
@@ -101,145 +112,203 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               [name, memberDeviceIds],
               {#organizationId: organizationId},
             ),
-            returnValue: _i6.Future<Map<String, dynamic>>.value(
+            returnValue: _i7.Future<Map<String, dynamic>>.value(
               <String, dynamic>{},
             ),
           )
-          as _i6.Future<Map<String, dynamic>>);
+          as _i7.Future<Map<String, dynamic>>);
 
   @override
-  _i6.Future<List<String>> getGroupMembers(String? groupId) =>
+  _i7.Future<List<String>> getGroupMembers(String? groupId) =>
       (super.noSuchMethod(
             Invocation.method(#getGroupMembers, [groupId]),
-            returnValue: _i6.Future<List<String>>.value(<String>[]),
+            returnValue: _i7.Future<List<String>>.value(<String>[]),
           )
-          as _i6.Future<List<String>>);
+          as _i7.Future<List<String>>);
 
   @override
-  _i6.Future<List<_i5.GroupMemberInfo>> getGroupMemberInfos(String? groupId) =>
+  _i7.Future<List<_i6.GroupMemberInfo>> getGroupMemberInfos(String? groupId) =>
       (super.noSuchMethod(
             Invocation.method(#getGroupMemberInfos, [groupId]),
-            returnValue: _i6.Future<List<_i5.GroupMemberInfo>>.value(
-              <_i5.GroupMemberInfo>[],
+            returnValue: _i7.Future<List<_i6.GroupMemberInfo>>.value(
+              <_i6.GroupMemberInfo>[],
             ),
           )
-          as _i6.Future<List<_i5.GroupMemberInfo>>);
+          as _i7.Future<List<_i6.GroupMemberInfo>>);
 
   @override
-  _i6.Future<void> removeGroupMember(String? groupId, String? deviceId) =>
+  _i7.Future<void> removeGroupMember(String? groupId, String? deviceId) =>
       (super.noSuchMethod(
             Invocation.method(#removeGroupMember, [groupId, deviceId]),
-            returnValue: _i6.Future<void>.value(),
-            returnValueForMissingStub: _i6.Future<void>.value(),
+            returnValue: _i7.Future<void>.value(),
+            returnValueForMissingStub: _i7.Future<void>.value(),
           )
-          as _i6.Future<void>);
+          as _i7.Future<void>);
 
   @override
-  _i6.Future<_i3.GroupDetails> getGroup(String? groupId) =>
+  _i7.Future<_i3.GroupDetails> getGroup(String? groupId) =>
       (super.noSuchMethod(
             Invocation.method(#getGroup, [groupId]),
-            returnValue: _i6.Future<_i3.GroupDetails>.value(
+            returnValue: _i7.Future<_i3.GroupDetails>.value(
               _FakeGroupDetails_1(
                 this,
                 Invocation.method(#getGroup, [groupId]),
               ),
             ),
           )
-          as _i6.Future<_i3.GroupDetails>);
+          as _i7.Future<_i3.GroupDetails>);
 
   @override
-  _i6.Future<_i3.BotTalkSettings> setGroupBotTalk(
+  _i7.Future<_i3.BotTalkSettings> setGroupBotTalk(
     String? groupId,
     _i3.BotTalkSettings? settings,
   ) =>
       (super.noSuchMethod(
             Invocation.method(#setGroupBotTalk, [groupId, settings]),
-            returnValue: _i6.Future<_i3.BotTalkSettings>.value(
+            returnValue: _i7.Future<_i3.BotTalkSettings>.value(
               _FakeBotTalkSettings_2(
                 this,
                 Invocation.method(#setGroupBotTalk, [groupId, settings]),
               ),
             ),
           )
-          as _i6.Future<_i3.BotTalkSettings>);
+          as _i7.Future<_i3.BotTalkSettings>);
 
   @override
-  _i6.Future<void> setGroupMute(String? groupId, _i3.MuteSetting? mute) =>
+  _i7.Future<_i3.GroupTopicRecord> recordGroupTopic(String? groupId) =>
+      (super.noSuchMethod(
+            Invocation.method(#recordGroupTopic, [groupId]),
+            returnValue: _i7.Future<_i3.GroupTopicRecord>.value(
+              _FakeGroupTopicRecord_3(
+                this,
+                Invocation.method(#recordGroupTopic, [groupId]),
+              ),
+            ),
+          )
+          as _i7.Future<_i3.GroupTopicRecord>);
+
+  @override
+  _i7.Future<void> setGroupMemberRole(
+    String? groupId,
+    String? deviceId,
+    String? role,
+  ) =>
+      (super.noSuchMethod(
+            Invocation.method(#setGroupMemberRole, [groupId, deviceId, role]),
+            returnValue: _i7.Future<void>.value(),
+            returnValueForMissingStub: _i7.Future<void>.value(),
+          )
+          as _i7.Future<void>);
+
+  @override
+  _i7.Future<void> setGroupMute(String? groupId, _i3.MuteSetting? mute) =>
       (super.noSuchMethod(
             Invocation.method(#setGroupMute, [groupId, mute]),
-            returnValue: _i6.Future<void>.value(),
-            returnValueForMissingStub: _i6.Future<void>.value(),
+            returnValue: _i7.Future<void>.value(),
+            returnValueForMissingStub: _i7.Future<void>.value(),
           )
-          as _i6.Future<void>);
+          as _i7.Future<void>);
 
   @override
-  _i6.Future<void> setDirectMute(String? peerDeviceId, _i3.MuteSetting? mute) =>
+  _i7.Future<void> setDirectMute(String? peerDeviceId, _i3.MuteSetting? mute) =>
       (super.noSuchMethod(
             Invocation.method(#setDirectMute, [peerDeviceId, mute]),
-            returnValue: _i6.Future<void>.value(),
-            returnValueForMissingStub: _i6.Future<void>.value(),
+            returnValue: _i7.Future<void>.value(),
+            returnValueForMissingStub: _i7.Future<void>.value(),
           )
-          as _i6.Future<void>);
+          as _i7.Future<void>);
 
   @override
-  _i6.Future<List<_i3.MuteEntry>> getMutes() =>
+  _i7.Future<List<_i3.MuteEntry>> getMutes() =>
       (super.noSuchMethod(
             Invocation.method(#getMutes, []),
-            returnValue: _i6.Future<List<_i3.MuteEntry>>.value(
+            returnValue: _i7.Future<List<_i3.MuteEntry>>.value(
               <_i3.MuteEntry>[],
             ),
           )
-          as _i6.Future<List<_i3.MuteEntry>>);
+          as _i7.Future<List<_i3.MuteEntry>>);
 
   @override
-  _i6.Future<List<_i7.BotCommand>> getBotCommands(String? deviceId) =>
+  _i7.Future<List<_i4.BotCommand>> getBotCommands(String? deviceId) =>
       (super.noSuchMethod(
             Invocation.method(#getBotCommands, [deviceId]),
-            returnValue: _i6.Future<List<_i7.BotCommand>>.value(
-              <_i7.BotCommand>[],
+            returnValue: _i7.Future<List<_i4.BotCommand>>.value(
+              <_i4.BotCommand>[],
             ),
           )
-          as _i6.Future<List<_i7.BotCommand>>);
+          as _i7.Future<List<_i4.BotCommand>>);
 
   @override
-  _i6.Future<List<_i7.BotCommand>> setBotCommands(
+  _i7.Future<_i4.BotMenu> getBotMenu(String? deviceId) =>
+      (super.noSuchMethod(
+            Invocation.method(#getBotMenu, [deviceId]),
+            returnValue: _i7.Future<_i4.BotMenu>.value(
+              _FakeBotMenu_4(this, Invocation.method(#getBotMenu, [deviceId])),
+            ),
+          )
+          as _i7.Future<_i4.BotMenu>);
+
+  @override
+  _i7.Future<_i4.BotRunOptions?> setBotRunOptions(
     String? deviceId,
-    List<_i7.BotCommand>? commands,
+    _i4.BotRunOptions? options,
+  ) =>
+      (super.noSuchMethod(
+            Invocation.method(#setBotRunOptions, [deviceId, options]),
+            returnValue: _i7.Future<_i4.BotRunOptions?>.value(),
+          )
+          as _i7.Future<_i4.BotRunOptions?>);
+
+  @override
+  _i7.Future<List<_i4.BotCommand>> setBotCommands(
+    String? deviceId,
+    List<_i4.BotCommand>? commands,
   ) =>
       (super.noSuchMethod(
             Invocation.method(#setBotCommands, [deviceId, commands]),
-            returnValue: _i6.Future<List<_i7.BotCommand>>.value(
-              <_i7.BotCommand>[],
+            returnValue: _i7.Future<List<_i4.BotCommand>>.value(
+              <_i4.BotCommand>[],
             ),
           )
-          as _i6.Future<List<_i7.BotCommand>>);
+          as _i7.Future<List<_i4.BotCommand>>);
 
   @override
-  _i6.Future<List<String>> setBotPolicy(
+  _i7.Future<List<String>> setBotPolicy(
     String? deviceId, {
     required String? mode,
     List<String>? owners = const [],
+    List<String>? ownerIds = const [],
+    List<String>? spaceIds = const [],
+    List<String>? directSpaceIds = const [],
+    List<String>? groupIds = const [],
   }) =>
       (super.noSuchMethod(
             Invocation.method(
               #setBotPolicy,
               [deviceId],
-              {#mode: mode, #owners: owners},
+              {
+                #mode: mode,
+                #owners: owners,
+                #ownerIds: ownerIds,
+                #spaceIds: spaceIds,
+                #directSpaceIds: directSpaceIds,
+                #groupIds: groupIds,
+              },
             ),
-            returnValue: _i6.Future<List<String>>.value(<String>[]),
+            returnValue: _i7.Future<List<String>>.value(<String>[]),
           )
-          as _i6.Future<List<String>>);
+          as _i7.Future<List<String>>);
 
   @override
-  _i6.Future<int> getOneTimePreKeyCount(String? deviceId) =>
+  _i7.Future<int> getOneTimePreKeyCount(String? deviceId) =>
       (super.noSuchMethod(
             Invocation.method(#getOneTimePreKeyCount, [deviceId]),
-            returnValue: _i6.Future<int>.value(0),
+            returnValue: _i7.Future<int>.value(0),
           )
-          as _i6.Future<int>);
+          as _i7.Future<int>);
 
   @override
-  _i6.Future<int> uploadOneTimePreKeys(
+  _i7.Future<int> uploadOneTimePreKeys(
     String? deviceId,
     List<Map<String, dynamic>>? oneTimePreKeys,
   ) =>
@@ -248,12 +317,12 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               deviceId,
               oneTimePreKeys,
             ]),
-            returnValue: _i6.Future<int>.value(0),
+            returnValue: _i7.Future<int>.value(0),
           )
-          as _i6.Future<int>);
+          as _i7.Future<int>);
 
   @override
-  _i6.Future<Map<String, dynamic>> registerDevice({
+  _i7.Future<Map<String, dynamic>> registerDevice({
     required String? identityKey,
     required String? signedPreKey,
     required List<Map<String, dynamic>>? oneTimePreKeys,
@@ -270,52 +339,52 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               #signature: signature,
               #isBot: isBot,
             }),
-            returnValue: _i6.Future<Map<String, dynamic>>.value(
+            returnValue: _i7.Future<Map<String, dynamic>>.value(
               <String, dynamic>{},
             ),
           )
-          as _i6.Future<Map<String, dynamic>>);
+          as _i7.Future<Map<String, dynamic>>);
 
   @override
-  _i6.Future<Map<String, dynamic>> findDeviceByHandle(String? handle) =>
+  _i7.Future<Map<String, dynamic>> findDeviceByHandle(String? handle) =>
       (super.noSuchMethod(
             Invocation.method(#findDeviceByHandle, [handle]),
-            returnValue: _i6.Future<Map<String, dynamic>>.value(
+            returnValue: _i7.Future<Map<String, dynamic>>.value(
               <String, dynamic>{},
             ),
           )
-          as _i6.Future<Map<String, dynamic>>);
+          as _i7.Future<Map<String, dynamic>>);
 
   @override
-  _i6.Future<Map<String, dynamic>> getDeviceProfile(String? deviceId) =>
+  _i7.Future<Map<String, dynamic>> getDeviceProfile(String? deviceId) =>
       (super.noSuchMethod(
             Invocation.method(#getDeviceProfile, [deviceId]),
-            returnValue: _i6.Future<Map<String, dynamic>>.value(
+            returnValue: _i7.Future<Map<String, dynamic>>.value(
               <String, dynamic>{},
             ),
           )
-          as _i6.Future<Map<String, dynamic>>);
+          as _i7.Future<Map<String, dynamic>>);
 
   @override
-  _i6.Future<Map<String, dynamic>> getKeyBundle(String? deviceId) =>
+  _i7.Future<Map<String, dynamic>> getKeyBundle(String? deviceId) =>
       (super.noSuchMethod(
             Invocation.method(#getKeyBundle, [deviceId]),
-            returnValue: _i6.Future<Map<String, dynamic>>.value(
+            returnValue: _i7.Future<Map<String, dynamic>>.value(
               <String, dynamic>{},
             ),
           )
-          as _i6.Future<Map<String, dynamic>>);
+          as _i7.Future<Map<String, dynamic>>);
 
   @override
-  _i6.Future<Map<String, dynamic>?> getDeviceList(String? deviceId) =>
+  _i7.Future<Map<String, dynamic>?> getDeviceList(String? deviceId) =>
       (super.noSuchMethod(
             Invocation.method(#getDeviceList, [deviceId]),
-            returnValue: _i6.Future<Map<String, dynamic>?>.value(),
+            returnValue: _i7.Future<Map<String, dynamic>?>.value(),
           )
-          as _i6.Future<Map<String, dynamic>?>);
+          as _i7.Future<Map<String, dynamic>?>);
 
   @override
-  _i6.Future<void> putDeviceList(
+  _i7.Future<void> putDeviceList(
     String? primaryDeviceId, {
     required String? payload,
     required String? signature,
@@ -326,23 +395,23 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               [primaryDeviceId],
               {#payload: payload, #signature: signature},
             ),
-            returnValue: _i6.Future<void>.value(),
-            returnValueForMissingStub: _i6.Future<void>.value(),
+            returnValue: _i7.Future<void>.value(),
+            returnValueForMissingStub: _i7.Future<void>.value(),
           )
-          as _i6.Future<void>);
+          as _i7.Future<void>);
 
   @override
-  _i6.Future<Map<String, dynamic>> getTurnCredentials(String? deviceId) =>
+  _i7.Future<Map<String, dynamic>> getTurnCredentials(String? deviceId) =>
       (super.noSuchMethod(
             Invocation.method(#getTurnCredentials, [deviceId]),
-            returnValue: _i6.Future<Map<String, dynamic>>.value(
+            returnValue: _i7.Future<Map<String, dynamic>>.value(
               <String, dynamic>{},
             ),
           )
-          as _i6.Future<Map<String, dynamic>>);
+          as _i7.Future<Map<String, dynamic>>);
 
   @override
-  _i6.Future<Map<String, dynamic>> registerAccount({
+  _i7.Future<Map<String, dynamic>> registerAccount({
     required String? email,
     required String? authKey,
   }) =>
@@ -351,27 +420,27 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               #email: email,
               #authKey: authKey,
             }),
-            returnValue: _i6.Future<Map<String, dynamic>>.value(
+            returnValue: _i7.Future<Map<String, dynamic>>.value(
               <String, dynamic>{},
             ),
           )
-          as _i6.Future<Map<String, dynamic>>);
+          as _i7.Future<Map<String, dynamic>>);
 
   @override
-  _i6.Future<Map<String, dynamic>> login({
+  _i7.Future<Map<String, dynamic>> login({
     required String? email,
     required String? authKey,
   }) =>
       (super.noSuchMethod(
             Invocation.method(#login, [], {#email: email, #authKey: authKey}),
-            returnValue: _i6.Future<Map<String, dynamic>>.value(
+            returnValue: _i7.Future<Map<String, dynamic>>.value(
               <String, dynamic>{},
             ),
           )
-          as _i6.Future<Map<String, dynamic>>);
+          as _i7.Future<Map<String, dynamic>>);
 
   @override
-  _i6.Future<void> updatePushToken({
+  _i7.Future<void> updatePushToken({
     required String? deviceId,
     required String? token,
     required String? platform,
@@ -386,13 +455,13 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               #locale: locale,
               #ringCalls: ringCalls,
             }),
-            returnValue: _i6.Future<void>.value(),
-            returnValueForMissingStub: _i6.Future<void>.value(),
+            returnValue: _i7.Future<void>.value(),
+            returnValueForMissingStub: _i7.Future<void>.value(),
           )
-          as _i6.Future<void>);
+          as _i7.Future<void>);
 
   @override
-  _i6.Future<void> updateVoipToken({
+  _i7.Future<void> updateVoipToken({
     required String? deviceId,
     required String? token,
   }) =>
@@ -401,39 +470,39 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               #deviceId: deviceId,
               #token: token,
             }),
-            returnValue: _i6.Future<void>.value(),
-            returnValueForMissingStub: _i6.Future<void>.value(),
+            returnValue: _i7.Future<void>.value(),
+            returnValueForMissingStub: _i7.Future<void>.value(),
           )
-          as _i6.Future<void>);
+          as _i7.Future<void>);
 
   @override
-  _i6.Future<void> deleteVoipToken(String? deviceId) =>
+  _i7.Future<void> deleteVoipToken(String? deviceId) =>
       (super.noSuchMethod(
             Invocation.method(#deleteVoipToken, [deviceId]),
-            returnValue: _i6.Future<void>.value(),
-            returnValueForMissingStub: _i6.Future<void>.value(),
+            returnValue: _i7.Future<void>.value(),
+            returnValueForMissingStub: _i7.Future<void>.value(),
           )
-          as _i6.Future<void>);
+          as _i7.Future<void>);
 
   @override
-  _i6.Future<void> deletePushToken(String? deviceId) =>
+  _i7.Future<void> deletePushToken(String? deviceId) =>
       (super.noSuchMethod(
             Invocation.method(#deletePushToken, [deviceId]),
-            returnValue: _i6.Future<void>.value(),
-            returnValueForMissingStub: _i6.Future<void>.value(),
+            returnValue: _i7.Future<void>.value(),
+            returnValueForMissingStub: _i7.Future<void>.value(),
           )
-          as _i6.Future<void>);
+          as _i7.Future<void>);
 
   @override
-  _i6.Future<String?> getWebPushPublicKey() =>
+  _i7.Future<String?> getWebPushPublicKey() =>
       (super.noSuchMethod(
             Invocation.method(#getWebPushPublicKey, []),
-            returnValue: _i6.Future<String?>.value(),
+            returnValue: _i7.Future<String?>.value(),
           )
-          as _i6.Future<String?>);
+          as _i7.Future<String?>);
 
   @override
-  _i6.Future<void> updateDisplayName({
+  _i7.Future<void> updateDisplayName({
     required String? deviceId,
     required String? displayName,
   }) =>
@@ -442,29 +511,29 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               #deviceId: deviceId,
               #displayName: displayName,
             }),
-            returnValue: _i6.Future<void>.value(),
-            returnValueForMissingStub: _i6.Future<void>.value(),
+            returnValue: _i7.Future<void>.value(),
+            returnValueForMissingStub: _i7.Future<void>.value(),
           )
-          as _i6.Future<void>);
+          as _i7.Future<void>);
 
   @override
-  _i6.Future<_i4.ChannelInfo> createChannel(
+  _i7.Future<_i5.ChannelInfo> createChannel(
     String? name,
     String? description,
   ) =>
       (super.noSuchMethod(
             Invocation.method(#createChannel, [name, description]),
-            returnValue: _i6.Future<_i4.ChannelInfo>.value(
-              _FakeChannelInfo_3(
+            returnValue: _i7.Future<_i5.ChannelInfo>.value(
+              _FakeChannelInfo_5(
                 this,
                 Invocation.method(#createChannel, [name, description]),
               ),
             ),
           )
-          as _i6.Future<_i4.ChannelInfo>);
+          as _i7.Future<_i5.ChannelInfo>);
 
   @override
-  _i6.Future<_i4.ChannelInfo> updateChannel(
+  _i7.Future<_i5.ChannelInfo> updateChannel(
     String? channelId, {
     String? name,
     String? description,
@@ -475,8 +544,8 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               [channelId],
               {#name: name, #description: description},
             ),
-            returnValue: _i6.Future<_i4.ChannelInfo>.value(
-              _FakeChannelInfo_3(
+            returnValue: _i7.Future<_i5.ChannelInfo>.value(
+              _FakeChannelInfo_5(
                 this,
                 Invocation.method(
                   #updateChannel,
@@ -486,60 +555,60 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               ),
             ),
           )
-          as _i6.Future<_i4.ChannelInfo>);
+          as _i7.Future<_i5.ChannelInfo>);
 
   @override
-  _i6.Future<void> deleteChannel(String? channelId) =>
+  _i7.Future<void> deleteChannel(String? channelId) =>
       (super.noSuchMethod(
             Invocation.method(#deleteChannel, [channelId]),
-            returnValue: _i6.Future<void>.value(),
-            returnValueForMissingStub: _i6.Future<void>.value(),
+            returnValue: _i7.Future<void>.value(),
+            returnValueForMissingStub: _i7.Future<void>.value(),
           )
-          as _i6.Future<void>);
+          as _i7.Future<void>);
 
   @override
-  _i6.Future<_i4.ChannelInfo> getChannel(String? idOrHandle) =>
+  _i7.Future<_i5.ChannelInfo> getChannel(String? idOrHandle) =>
       (super.noSuchMethod(
             Invocation.method(#getChannel, [idOrHandle]),
-            returnValue: _i6.Future<_i4.ChannelInfo>.value(
-              _FakeChannelInfo_3(
+            returnValue: _i7.Future<_i5.ChannelInfo>.value(
+              _FakeChannelInfo_5(
                 this,
                 Invocation.method(#getChannel, [idOrHandle]),
               ),
             ),
           )
-          as _i6.Future<_i4.ChannelInfo>);
+          as _i7.Future<_i5.ChannelInfo>);
 
   @override
-  _i6.Future<List<_i4.ChannelInfo>> getMyChannels() =>
+  _i7.Future<List<_i5.ChannelInfo>> getMyChannels() =>
       (super.noSuchMethod(
             Invocation.method(#getMyChannels, []),
-            returnValue: _i6.Future<List<_i4.ChannelInfo>>.value(
-              <_i4.ChannelInfo>[],
+            returnValue: _i7.Future<List<_i5.ChannelInfo>>.value(
+              <_i5.ChannelInfo>[],
             ),
           )
-          as _i6.Future<List<_i4.ChannelInfo>>);
+          as _i7.Future<List<_i5.ChannelInfo>>);
 
   @override
-  _i6.Future<void> followChannel(String? channelId) =>
+  _i7.Future<void> followChannel(String? channelId) =>
       (super.noSuchMethod(
             Invocation.method(#followChannel, [channelId]),
-            returnValue: _i6.Future<void>.value(),
-            returnValueForMissingStub: _i6.Future<void>.value(),
+            returnValue: _i7.Future<void>.value(),
+            returnValueForMissingStub: _i7.Future<void>.value(),
           )
-          as _i6.Future<void>);
+          as _i7.Future<void>);
 
   @override
-  _i6.Future<void> unfollowChannel(String? channelId) =>
+  _i7.Future<void> unfollowChannel(String? channelId) =>
       (super.noSuchMethod(
             Invocation.method(#unfollowChannel, [channelId]),
-            returnValue: _i6.Future<void>.value(),
-            returnValueForMissingStub: _i6.Future<void>.value(),
+            returnValue: _i7.Future<void>.value(),
+            returnValueForMissingStub: _i7.Future<void>.value(),
           )
-          as _i6.Future<void>);
+          as _i7.Future<void>);
 
   @override
-  _i6.Future<List<_i4.ChannelPostDto>> getChannelPosts(
+  _i7.Future<List<_i5.ChannelPostDto>> getChannelPosts(
     String? channelId, {
     String? before,
     String? after,
@@ -551,14 +620,14 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               [channelId],
               {#before: before, #after: after, #limit: limit},
             ),
-            returnValue: _i6.Future<List<_i4.ChannelPostDto>>.value(
-              <_i4.ChannelPostDto>[],
+            returnValue: _i7.Future<List<_i5.ChannelPostDto>>.value(
+              <_i5.ChannelPostDto>[],
             ),
           )
-          as _i6.Future<List<_i4.ChannelPostDto>>);
+          as _i7.Future<List<_i5.ChannelPostDto>>);
 
   @override
-  _i6.Future<_i4.ChannelPostDto> createChannelPost(
+  _i7.Future<_i5.ChannelPostDto> createChannelPost(
     String? channelId, {
     required String? postId,
     required String? kind,
@@ -576,8 +645,8 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
                 #attachmentBlobPath: attachmentBlobPath,
               },
             ),
-            returnValue: _i6.Future<_i4.ChannelPostDto>.value(
-              _FakeChannelPostDto_4(
+            returnValue: _i7.Future<_i5.ChannelPostDto>.value(
+              _FakeChannelPostDto_6(
                 this,
                 Invocation.method(
                   #createChannelPost,
@@ -592,27 +661,27 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               ),
             ),
           )
-          as _i6.Future<_i4.ChannelPostDto>);
+          as _i7.Future<_i5.ChannelPostDto>);
 
   @override
-  _i6.Future<void> deleteChannelPost(String? channelId, String? postId) =>
+  _i7.Future<void> deleteChannelPost(String? channelId, String? postId) =>
       (super.noSuchMethod(
             Invocation.method(#deleteChannelPost, [channelId, postId]),
-            returnValue: _i6.Future<void>.value(),
-            returnValueForMissingStub: _i6.Future<void>.value(),
+            returnValue: _i7.Future<void>.value(),
+            returnValueForMissingStub: _i7.Future<void>.value(),
           )
-          as _i6.Future<void>);
+          as _i7.Future<void>);
 
   @override
-  _i6.Future<_i4.ChannelPostTotals> setChannelReaction(
+  _i7.Future<_i5.ChannelPostTotals> setChannelReaction(
     String? channelId,
     String? postId,
     String? emoji,
   ) =>
       (super.noSuchMethod(
             Invocation.method(#setChannelReaction, [channelId, postId, emoji]),
-            returnValue: _i6.Future<_i4.ChannelPostTotals>.value(
-              _FakeChannelPostTotals_5(
+            returnValue: _i7.Future<_i5.ChannelPostTotals>.value(
+              _FakeChannelPostTotals_7(
                 this,
                 Invocation.method(#setChannelReaction, [
                   channelId,
@@ -622,10 +691,10 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               ),
             ),
           )
-          as _i6.Future<_i4.ChannelPostTotals>);
+          as _i7.Future<_i5.ChannelPostTotals>);
 
   @override
-  _i6.Future<_i4.ChannelPostTotals> voteChannelPoll(
+  _i7.Future<_i5.ChannelPostTotals> voteChannelPoll(
     String? channelId,
     String? postId,
     int? optionIndex,
@@ -636,8 +705,8 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               postId,
               optionIndex,
             ]),
-            returnValue: _i6.Future<_i4.ChannelPostTotals>.value(
-              _FakeChannelPostTotals_5(
+            returnValue: _i7.Future<_i5.ChannelPostTotals>.value(
+              _FakeChannelPostTotals_7(
                 this,
                 Invocation.method(#voteChannelPoll, [
                   channelId,
@@ -647,10 +716,10 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               ),
             ),
           )
-          as _i6.Future<_i4.ChannelPostTotals>);
+          as _i7.Future<_i5.ChannelPostTotals>);
 
   @override
-  _i6.Future<String> uploadChannelAttachment(
+  _i7.Future<String> uploadChannelAttachment(
     String? channelId,
     List<int>? bytes,
     String? fileName,
@@ -661,7 +730,7 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               bytes,
               fileName,
             ]),
-            returnValue: _i6.Future<String>.value(
+            returnValue: _i7.Future<String>.value(
               _i8.dummyValue<String>(
                 this,
                 Invocation.method(#uploadChannelAttachment, [
@@ -672,21 +741,21 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               ),
             ),
           )
-          as _i6.Future<String>);
+          as _i7.Future<String>);
 
   @override
-  _i6.Future<List<int>> getChannelAttachment(
+  _i7.Future<List<int>> getChannelAttachment(
     String? channelId,
     String? blobPath,
   ) =>
       (super.noSuchMethod(
             Invocation.method(#getChannelAttachment, [channelId, blobPath]),
-            returnValue: _i6.Future<List<int>>.value(<int>[]),
+            returnValue: _i7.Future<List<int>>.value(<int>[]),
           )
-          as _i6.Future<List<int>>);
+          as _i7.Future<List<int>>);
 
   @override
-  _i6.Future<int> reportChannel(
+  _i7.Future<int> reportChannel(
     String? channelId, {
     String? postId,
     required String? reason,
@@ -706,42 +775,42 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
                 #goodFaith: goodFaith,
               },
             ),
-            returnValue: _i6.Future<int>.value(0),
+            returnValue: _i7.Future<int>.value(0),
           )
-          as _i6.Future<int>);
+          as _i7.Future<int>);
 
   @override
-  _i6.Future<List<_i4.MyReport>> getMyReports() =>
+  _i7.Future<List<_i5.MyReport>> getMyReports() =>
       (super.noSuchMethod(
             Invocation.method(#getMyReports, []),
-            returnValue: _i6.Future<List<_i4.MyReport>>.value(<_i4.MyReport>[]),
+            returnValue: _i7.Future<List<_i5.MyReport>>.value(<_i5.MyReport>[]),
           )
-          as _i6.Future<List<_i4.MyReport>>);
+          as _i7.Future<List<_i5.MyReport>>);
 
   @override
-  _i6.Future<List<_i4.ModerationStatement>> getChannelModeration(
+  _i7.Future<List<_i5.ModerationStatement>> getChannelModeration(
     String? channelId,
   ) =>
       (super.noSuchMethod(
             Invocation.method(#getChannelModeration, [channelId]),
-            returnValue: _i6.Future<List<_i4.ModerationStatement>>.value(
-              <_i4.ModerationStatement>[],
+            returnValue: _i7.Future<List<_i5.ModerationStatement>>.value(
+              <_i5.ModerationStatement>[],
             ),
           )
-          as _i6.Future<List<_i4.ModerationStatement>>);
+          as _i7.Future<List<_i5.ModerationStatement>>);
 
   @override
-  _i6.Future<List<_i4.ChannelAdminDto>> getChannelAdmins(String? channelId) =>
+  _i7.Future<List<_i5.ChannelAdminDto>> getChannelAdmins(String? channelId) =>
       (super.noSuchMethod(
             Invocation.method(#getChannelAdmins, [channelId]),
-            returnValue: _i6.Future<List<_i4.ChannelAdminDto>>.value(
-              <_i4.ChannelAdminDto>[],
+            returnValue: _i7.Future<List<_i5.ChannelAdminDto>>.value(
+              <_i5.ChannelAdminDto>[],
             ),
           )
-          as _i6.Future<List<_i4.ChannelAdminDto>>);
+          as _i7.Future<List<_i5.ChannelAdminDto>>);
 
   @override
-  _i6.Future<void> setChannelAdmin(
+  _i7.Future<void> setChannelAdmin(
     String? channelId,
     String? deviceId, {
     required bool? admin,
@@ -753,8 +822,8 @@ class MockApiClient extends _i1.Mock implements _i5.ApiClient {
               [channelId, deviceId],
               {#admin: admin, #role: role},
             ),
-            returnValue: _i6.Future<void>.value(),
-            returnValueForMissingStub: _i6.Future<void>.value(),
+            returnValue: _i7.Future<void>.value(),
+            returnValueForMissingStub: _i7.Future<void>.value(),
           )
-          as _i6.Future<void>);
+          as _i7.Future<void>);
 }

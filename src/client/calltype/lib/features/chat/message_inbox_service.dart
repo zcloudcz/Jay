@@ -20,6 +20,7 @@ import '../groups/group_topic_inbox.dart';
 import '../media/media_cleanup.dart';
 import '../media/media_message.dart';
 import '../media/media_service.dart';
+import '../spaces/space_control_queue.dart';
 import 'attachment.dart';
 import 'chat_deletion.dart';
 import 'pins.dart';
@@ -100,8 +101,10 @@ class MessageInboxService {
     ApiClient? apiClient,
     Future<void> Function(String senderId, String messageId)? acknowledge,
     MediaService? media,
+    SpaceControlQueue? spaceControls,
   }) : _db = database,
        _media = media,
+       _spaceControls = spaceControls,
        _sessionManager = sessionManager,
        _incoming = incomingMessages,
        _directory = directory,
@@ -125,6 +128,10 @@ class MessageInboxService {
   /// Where a deleted media message's local file is removed; the app-wide
   /// service unless a test injects one.
   final MediaService? _media;
+
+  /// Where `space-key` / `space-key-request` go (arch-spaces-channels.md
+  /// 5.4); null = this build handles no spaces and drops them (acked).
+  final SpaceControlQueue? _spaceControls;
   StreamSubscription<Map<String, dynamic>>? _subscription;
   final _persisted = StreamController<Message>.broadcast();
   final _reactions = StreamController<AppliedReaction>.broadcast();
@@ -246,6 +253,7 @@ class MessageInboxService {
       String? readConversation;
       ChatDeletion? chatDeletion;
       var contactsChanged = false;
+      var spaceControlQueued = false;
       await _db.transaction(() async {
         final envelope = utf8.decode(
           base64Decode(data['encryptedBody'] as String),
@@ -289,6 +297,7 @@ class MessageInboxService {
             type != pinType &&
             type != pollVoteType &&
             type != groupTopicType &&
+            !spaceControlTypes.contains(type) &&
             !ownSyncTypes.contains(type)) {
           throw const FormatException('Unsupported message type');
         }
@@ -416,6 +425,32 @@ class MessageInboxService {
                 senderDeviceId: senderId.toLowerCase(),
               );
             }
+          }
+          await _db
+              .into(_db.backupState)
+              .insert(
+                BackupStateCompanion.insert(
+                  key: 'control:$messageId',
+                  value: '1',
+                ),
+              );
+          return;
+        }
+        // arch-spaces-channels.md 5.4: a key message is a single-device
+        // send (never a group fan-out). It is queued here, in this
+        // transaction, and checked by SpaceService after the commit (that
+        // check needs the network). No row, no unread, no notification.
+        if (spaceControlTypes.contains(type)) {
+          final queue = _spaceControls;
+          if (queue != null && groupId == null) {
+            await queue.enqueue(
+              messageId: messageId,
+              type: type,
+              body: body,
+              senderDeviceId: senderId,
+              senderIdentityId: route.senderIdentityId,
+            );
+            spaceControlQueued = true;
           }
           await _db
               .into(_db.backupState)
@@ -612,6 +647,7 @@ class MessageInboxService {
         );
       }
       await _acknowledge?.call(senderId, messageId);
+      if (spaceControlQueued) unawaited(_spaceControls!.drain());
     } catch (error) {
       // Leave failures queued on the server; never report corrupt ciphertext as delivered.
       _errors.add(error);

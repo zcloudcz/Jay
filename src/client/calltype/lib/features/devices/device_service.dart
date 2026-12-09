@@ -15,6 +15,8 @@ import '../../core/network/signalr_client.dart';
 import 'package:calltype_core/storage/database.dart';
 import '../chat/message_inbox_service.dart' show MessageProcessingQueue;
 import '../groups/group_topic_store.dart' show groupTopicKeyPrefix;
+import '../spaces/space_backup.dart' show deleteSpaceRows;
+import '../spaces/space_control_queue.dart' show spaceControlKeyPrefix;
 
 /// What a companion knows about its own link (shown on the chat list).
 enum CompanionStatus {
@@ -316,11 +318,13 @@ class DeviceService extends ChangeNotifier {
       await _db.delete(_db.pollVotes).go();
       await _db.delete(_db.conversations).go();
       await _db.delete(_db.contacts).go();
+      await deleteSpaceRows(_db);
       await (_db.delete(_db.backupState)..where(
             (s) =>
                 s.key.like('outbox:%') |
                 s.key.like('ownsync:%') |
                 s.key.like('control:%') |
+                s.key.like('$spaceControlKeyPrefix%') |
                 s.key.like('sendfail:%') |
                 s.key.like('read-upto:%') |
                 s.key.like('chat-deleted:%') |
@@ -359,11 +363,13 @@ class DeviceService extends ChangeNotifier {
         await _db.delete(_db.conversations).go();
         await _db.delete(_db.contacts).go();
         await _db.delete(_db.signalSessions).go();
+        await deleteSpaceRows(_db);
         await (_db.delete(_db.backupState)..where(
               (s) =>
                   s.key.like('outbox:%') |
                   s.key.like('ownsync:%') |
                   s.key.like('control:%') |
+                  s.key.like('$spaceControlKeyPrefix%') |
                   s.key.like('sendfail:%') |
                   s.key.like('read-upto:%') |
                   s.key.like('chat-deleted:%') |

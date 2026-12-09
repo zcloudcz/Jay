@@ -1,0 +1,874 @@
+// ---------------------------------------------------------------------------
+// space_controller.dart - app state of spaces and channels (package S09)
+// ---------------------------------------------------------------------------
+// Contract: arch-spaces-channels.md sections 6 (flows) and 8 (data for the
+// UI and user actions); ui.md section 3 for which states the screens need.
+// Every state change goes through SpaceService (calltype_core); this class
+// only reads drift rows, keeps the last server listing per space for the
+// detail view, gates management on a companion, and turns every refusal into
+// a [SpaceFailure]. No widget and no text lives here (the screens are S11).
+// ---------------------------------------------------------------------------
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:calltype_core/crypto/key_manager.dart';
+import 'package:calltype_core/crypto/session_manager.dart';
+import 'package:calltype_core/devices/device_directory.dart';
+import 'package:calltype_core/devices/fanout_sender.dart';
+import 'package:calltype_core/messaging/space_invite.dart';
+import 'package:calltype_core/messaging/space_key.dart';
+import 'package:calltype_core/messaging/space_state.dart';
+import 'package:calltype_core/network/api_client.dart';
+import 'package:calltype_core/network/signalr_client.dart' as core;
+import 'package:calltype_core/spaces/capabilities.dart';
+import 'package:calltype_core/spaces/signer_resolver.dart';
+import 'package:calltype_core/spaces/space_api.dart';
+import 'package:calltype_core/spaces/space_control_sender.dart';
+import 'package:calltype_core/spaces/space_key_store.dart';
+import 'package:calltype_core/spaces/space_service.dart';
+import 'package:calltype_core/storage/database.dart';
+import 'package:calltype_core/storage/drift_protocol_store.dart';
+import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart';
+
+import '../chat/message_inbox_service.dart' show MessageProcessingQueue;
+import 'space_control_queue.dart';
+import 'space_error.dart';
+import 'space_models.dart';
+
+/// Capabilities this build publishes, in full, at every start (A20): a
+/// device that lost one (downgrade, web rollback) withdraws it, so senders
+/// stop sending it control messages it cannot read. Later packages add
+/// theirs here.
+const appCapabilities = [capabilitySpaces];
+
+/// The objects one opened device needs for spaces.
+class SpaceRuntime {
+  SpaceRuntime({
+    required this.service,
+    required this.api,
+    required this.capabilities,
+  });
+
+  final SpaceService service;
+  final SpaceApi api;
+  final CapabilityDirectory capabilities;
+}
+
+/// Sends a space control message through the inbox's processing queue.
+///
+/// WHY: the send encrypts with the pairwise ratchet, and the inbox decrypts
+/// with the same ratchet. Both write the session row; running them
+/// concurrently could store a stale chain. Every ratchet use of the app goes
+/// through [MessageProcessingQueue] (MessageSender does too).
+class QueuedSpaceControlSender implements SpaceControlSender {
+  QueuedSpaceControlSender(this._db, this._inner);
+
+  final AppDatabase _db;
+  final SpaceControlSender _inner;
+
+  @override
+  Future<void> send({
+    required String deviceId,
+    required String toIdentity,
+    required String type,
+    required String body,
+  }) => MessageProcessingQueue.forDatabase(_db).run(
+    () => _inner.send(
+      deviceId: deviceId,
+      toIdentity: toIdentity,
+      type: type,
+      body: body,
+    ),
+  );
+}
+
+/// The app's wiring of [SpaceService]; the same function builds it in tests
+/// so flows run exactly the production composition.
+SpaceRuntime buildSpaceRuntime({
+  required AppDatabase database,
+  required SpaceApi api,
+  required ApiClient apiClient,
+  required DeviceDirectory directory,
+  required KeyManager keyManager,
+  required SessionManager sessionManager,
+  required core.SignalRClient hub,
+}) {
+  final capabilities = CapabilityDirectory(api: api);
+  final service = SpaceService(
+    api: api,
+    db: database,
+    keyStore: DriftSpaceKeyStore(database),
+    signers: SignerResolver(
+      api: api,
+      identities: DriftProtocolStore(database),
+      selfDeviceId: directory.selfDeviceId,
+      selfSigningKey: () async =>
+          (await (await keyManager.getSigningKeyPair()).extractPublicKey())
+              .bytes,
+    ),
+    capabilities: capabilities,
+    sender: QueuedSpaceControlSender(
+      database,
+      HubSpaceControlSender(
+        fanout: FanoutSender(
+          directory: directory,
+          sessions: sessionManager,
+          apiClient: apiClient,
+        ),
+        hub: hub,
+      ),
+    ),
+    selfDeviceId: directory.selfDeviceId,
+    selfIdentityId: () => directory.selfIdentityId,
+    signingKey: keyManager.getSigningKeyPair,
+    devicesOf: directory.devicesOf,
+  );
+  return SpaceRuntime(service: service, api: api, capabilities: capabilities);
+}
+
+class SpaceController extends ChangeNotifier {
+  SpaceController({
+    required AppDatabase database,
+    required SpaceRuntime? Function() runtime,
+    SpaceControlQueue? controls,
+    Stream<Map<String, dynamic>>? spaceChanged,
+    List<String> capabilities = appCapabilities,
+    DateTime Function()? now,
+  }) : _db = database,
+       _runtimeFactory = runtime,
+       _controls = controls,
+       _spaceChanged = spaceChanged,
+       _capabilities = capabilities,
+       _now = now ?? DateTime.now;
+
+  final AppDatabase _db;
+  final SpaceRuntime? Function() _runtimeFactory;
+  final SpaceControlQueue? _controls;
+  final Stream<Map<String, dynamic>>? _spaceChanged;
+  final List<String> _capabilities;
+  final DateTime Function() _now;
+
+  SpaceRuntime? _runtime;
+  final _subscriptions = <StreamSubscription<Object?>>[];
+  StreamSubscription<String>? _serviceChanges;
+  bool _disposed = false;
+  Future<void>? _loadRun;
+  bool _loadAgain = false;
+
+  /// Null until the first sync; false when the server has no spaces (old
+  /// server): the UI hides spaces and Home works as today.
+  bool? get supported => _supported;
+  bool? _supported;
+
+  /// Spaces this identity is a member of, in the user's order.
+  List<SpaceListItem> get spaces => List.unmodifiable(_spaces);
+  List<SpaceListItem> _spaces = const [];
+
+  /// Spaces that were deleted or that this identity left or was removed
+  /// from: their channels keep their history read only (flow 8).
+  List<SpaceListItem> get removedSpaces => List.unmodifiable(_removed);
+  List<SpaceListItem> _removed = const [];
+
+  /// The last [sync] refusal (null after a good one), for a Retry hint.
+  SpaceFailure? get lastSyncError => _lastSyncError;
+  SpaceFailure? _lastSyncError;
+
+  final _details = <String, SpaceDetail>{};
+  final _listings = <String, SpaceDto>{};
+
+  /// The detail last built by [loadDetail], if any.
+  SpaceDetail? detail(String spaceId) => _details[spaceId];
+
+  /// The service, built once the device is open (a fresh install gets its
+  /// identity during onboarding).
+  SpaceService? get service => _ensureRuntime()?.service;
+
+  /// Management is read only on a companion (arch section 2: companions
+  /// cannot manage groups; ui.md "Do this on your primary device").
+  bool get isCompanion => _ensureRuntime()?.service.isCompanion ?? false;
+
+  /// Home = every conversation outside a space: 1:1 chats, bot chats and
+  /// standalone groups, exactly as before spaces (README migration).
+  static bool isHomeConversation(Conversation c) => c.spaceId == null;
+
+  SpaceRuntime? _ensureRuntime() {
+    if (_runtime != null) return _runtime;
+    final runtime = _runtimeFactory();
+    if (runtime == null) return null;
+    _runtime = runtime;
+    final svc = runtime.service;
+    _serviceChanges = svc.changes.listen((_) => unawaited(load()));
+    _controls?.handler =
+        ({
+          required String type,
+          required String body,
+          required String senderDeviceId,
+          required String senderIdentityId,
+        }) async {
+          if (type == spaceKeyType) {
+            await svc.handleKeyMessage(
+              senderIdentityId: senderIdentityId,
+              body: body,
+            );
+          } else if (type == spaceKeyRequestType) {
+            await svc.handleKeyRequest(
+              senderDeviceId: senderDeviceId,
+              senderIdentityId: senderIdentityId,
+              body: body,
+            );
+          }
+        };
+    return runtime;
+  }
+
+  /// Subscribes to the hub's `SpaceChanged` and to local row changes (unread
+  /// counts, names) and loads the cached rows. Call once at app start.
+  Future<void> start() async {
+    final changed = _spaceChanged;
+    if (changed != null) {
+      _subscriptions.add(
+        changed.listen((event) => unawaited(_onSpaceChanged(event))),
+      );
+    }
+    _subscriptions.add(
+      _db.select(_db.spaces).watch().listen((_) => unawaited(load())),
+    );
+    _subscriptions.add(
+      (_db.select(_db.conversations)..where((c) => c.spaceId.isNotNull()))
+          .watch()
+          .listen((_) => unawaited(load())),
+    );
+    await load();
+  }
+
+  Future<void> _onSpaceChanged(Map<String, dynamic> event) async {
+    final svc = service;
+    if (svc == null) return;
+    try {
+      await svc.handleSpaceChanged(event);
+      final spaceId = (event['spaceId'] as String?)?.toLowerCase();
+      if (spaceId != null && _details.containsKey(spaceId)) {
+        await loadDetail(spaceId, refresh: false);
+      }
+    } on Object {
+      // The next connect refetches everything (flow 7).
+    }
+  }
+
+  /// Flow 7 at app start and on every (re)connect: publishes the full
+  /// capability list, refetches the spaces, resumes pending operations and
+  /// processes queued key messages.
+  Future<void> sync() async {
+    final runtime = _ensureRuntime();
+    if (runtime == null) return;
+    final svc = runtime.service;
+    try {
+      await runtime.capabilities.publish(svc.selfDeviceId, _capabilities);
+    } on SpaceApiException catch (e) {
+      if (e.status == 404) return _unsupported();
+      // Publishing again at the next connect is enough.
+    }
+    try {
+      await svc.refreshAll();
+      _supported = true;
+      _lastSyncError = null;
+    } on SpaceApiException catch (e) {
+      // Only `GET /spaces` itself can answer 404 out of refreshAll (a gone
+      // space is handled inside): the server predates spaces.
+      if (e.status == 404) return _unsupported();
+      _lastSyncError = spaceFailureOf(e);
+    } on Object catch (e) {
+      _lastSyncError = spaceFailureOf(e);
+    }
+    await _controls?.drain();
+    await load();
+  }
+
+  void _unsupported() {
+    _supported = false;
+    _notify();
+  }
+
+  /// Rebuilds [spaces] and [removedSpaces] from drift. A call while a
+  /// rebuild runs joins it and makes it read once more, so the returned
+  /// future always covers the rows as they were at the call.
+  Future<void> load() {
+    final running = _loadRun;
+    if (running != null) {
+      _loadAgain = true;
+      return running;
+    }
+    final run = _loadLoop().whenComplete(() => _loadRun = null);
+    _loadRun = run;
+    return run;
+  }
+
+  Future<void> _loadLoop() async {
+    do {
+      _loadAgain = false;
+      await _load();
+    } while (_loadAgain && !_disposed);
+    _notify();
+  }
+
+  Future<void> _load() async {
+    // Row order = the order this device learned of the spaces; the last
+    // tie-breaker of the list order.
+    final rows = await (_db.select(
+      _db.spaces,
+    )..orderBy([(s) => OrderingTerm.asc(s.rowId)])).get();
+    final arrival = {for (var i = 0; i < rows.length; i++) rows[i].id: i};
+    final convs = await (_db.select(
+      _db.conversations,
+    )..where((c) => c.spaceId.isNotNull())).get();
+    final unread = <String, int>{}, threadUnread = <String, int>{};
+    for (final c in convs) {
+      unread[c.spaceId!] = (unread[c.spaceId!] ?? 0) + c.unreadCount;
+      threadUnread[c.spaceId!] =
+          (threadUnread[c.spaceId!] ?? 0) + c.threadUnreadCount;
+    }
+    final svc = _runtime?.service;
+    final items = <SpaceListItem>[];
+    final removed = <SpaceListItem>[];
+    for (final r in rows) {
+      final item = SpaceListItem(
+        spaceId: r.id,
+        state: _stateOf(r),
+        role: r.role,
+        keyState: r.deleted
+            ? SpaceKeyState.removed
+            : svc == null
+            ? SpaceKeyState.listed
+            : await svc.keyState(r.id),
+        sortOrder: r.sortOrder,
+        memberCount: r.memberCount,
+        unread: unread[r.id] ?? 0,
+        threadUnread: threadUnread[r.id] ?? 0,
+        rekeyPending: r.rekeyPending,
+        joinedAt: r.joinedAt,
+      );
+      (r.deleted ? removed : items).add(item);
+    }
+    int byUserOrder(SpaceListItem a, SpaceListItem b) {
+      final r = _byUserOrder(a, b);
+      return r != 0 ? r : arrival[a.spaceId]!.compareTo(arrival[b.spaceId]!);
+    }
+
+    items.sort(byUserOrder);
+    removed.sort(byUserOrder);
+    _spaces = items;
+    _removed = removed;
+  }
+
+  /// The user's manual order; spaces never moved (sortOrder 0) follow, the
+  /// oldest membership first, so a new space appears at the end. Ties fall
+  /// to the arrival order on this device (see [_load]).
+  static int _byUserOrder(SpaceListItem a, SpaceListItem b) {
+    final ao = a.sortOrder == 0 ? 1 << 30 : a.sortOrder;
+    final bo = b.sortOrder == 0 ? 1 << 30 : b.sortOrder;
+    if (ao != bo) return ao.compareTo(bo);
+    final aj = a.joinedAt?.millisecondsSinceEpoch ?? 0;
+    final bj = b.joinedAt?.millisecondsSinceEpoch ?? 0;
+    return aj.compareTo(bj);
+  }
+
+  static SpaceState? _stateOf(Space row) {
+    final json = row.stateJson;
+    if (json == null) return null;
+    try {
+      return SpaceState.fromJson(_decodeMap(json));
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// Moves [spaceId] to [toIndex] of [spaces] (drag or Move up/down). Local
+  /// only; carried by backups and history transfer.
+  Future<void> moveSpace(String spaceId, int toIndex) async {
+    final order = [for (final s in _spaces) s.spaceId];
+    if (!order.remove(spaceId)) return;
+    order.insert(toIndex.clamp(0, order.length), spaceId);
+    await _db.transaction(() async {
+      for (var i = 0; i < order.length; i++) {
+        await (_db.update(_db.spaces)..where((s) => s.id.equals(order[i])))
+            .write(SpacesCompanion(sortOrder: Value(i + 1)));
+      }
+    });
+    await load();
+  }
+
+  // -------------------------------------------------------------------------
+  // Detail
+  // -------------------------------------------------------------------------
+
+  /// Builds the detail of [spaceId]. With [refresh] the server is asked
+  /// first (flow 7); offline the cached rows are used ([SpaceDetail.fresh]
+  /// false). Null when this device knows nothing about the space.
+  Future<SpaceDetail?> loadDetail(String spaceId, {bool refresh = true}) async {
+    final svc = service;
+    if (svc == null) return null;
+    var fresh = false;
+    if (refresh) {
+      try {
+        final dto = await svc.refresh(spaceId);
+        if (dto == null) {
+          _listings.remove(spaceId);
+        } else {
+          _listings[spaceId] = dto;
+          fresh = true;
+        }
+      } on Object {
+        // Offline or refused: cached rows below.
+      }
+    } else {
+      fresh = _listings.containsKey(spaceId);
+    }
+    final row = await svc.localSpace(spaceId);
+    if (row == null) {
+      _details.remove(spaceId);
+      _notify();
+      return null;
+    }
+    final detail = await _buildDetail(svc, row, _listings[spaceId], fresh);
+    _details[spaceId] = detail;
+    _notify();
+    return detail;
+  }
+
+  Future<SpaceDetail> _buildDetail(
+    SpaceService svc,
+    Space row,
+    SpaceDto? dto,
+    bool fresh,
+  ) async {
+    final state = _stateOf(row);
+    final convs = {
+      for (final c in await (_db.select(
+        _db.conversations,
+      )..where((c) => c.spaceId.equals(row.id))).get())
+        c.id: c,
+    };
+    final settings =
+        dto?.settings ??
+        SpaceSettings.fromJson(_decodeMap(row.settingsJson ?? '{}'));
+    final defaultChannel = dto?.defaultChannelId ?? row.defaultChannelId;
+    // Server listing order = creation order (A3), else the local rows.
+    final ids = dto != null
+        ? [for (final c in dto.channels) c.groupId]
+        : [for (final c in convs.values) c.id];
+    final arranged = (state ?? const SpaceState(name: '-')).arrange(ids);
+    final channels = <SpaceChannelRow>[];
+    for (final entry in arranged) {
+      final c = dto?.channel(entry.id);
+      final conv = convs[entry.id];
+      final isMember = c?.isMember ?? conv != null;
+      // Owners and admins see private channels they are not in: no name,
+      // no history (ui.md "Private channel" placeholder).
+      final named = isMember && conv != null && conv.channelStateVersion > 0;
+      channels.add(
+        SpaceChannelRow(
+          groupId: entry.id,
+          name: named ? conv.title : null,
+          visibility: c?.visibility ?? conv?.channelVisibility ?? 'open',
+          isMember: isMember,
+          category: entry.category,
+          archived: (c?.archived ?? false) || (conv?.channelArchived ?? false),
+          isDefault: entry.id == defaultChannel,
+          unread: conv?.unreadCount ?? 0,
+          threadUnread: conv?.threadUnreadCount ?? 0,
+          memberCount: c?.memberCount ?? 0,
+          deviceCount: c?.deviceCount ?? 0,
+          managers: c?.managers ?? const [],
+          botDeviceIds: c?.botDeviceIds ?? const [],
+          rekeyPending: c?.rekeyPending ?? false,
+          rekeyPendingSince: c?.rekeyPendingSince,
+        ),
+      );
+    }
+    final self = svc.selfIdentityId;
+    final members = await (_db.select(
+      _db.spaceMembers,
+    )..where((m) => m.spaceId.equals(row.id))).get();
+    final rows = [
+      for (final m in members)
+        SpaceMemberRow(
+          identityId: m.deviceId,
+          role: m.role,
+          userHandle: m.userHandle,
+          displayName: m.displayName,
+          isBot: m.isBot,
+          joinedAt: m.joinedAt,
+          isSelf: m.deviceId == self,
+        ),
+    ]..sort(_byRoleThenName);
+    return SpaceDetail(
+      spaceId: row.id,
+      state: state,
+      role: row.role,
+      keyState: await svc.keyState(row.id),
+      settings: settings,
+      defaultChannelId: defaultChannel,
+      channels: channels,
+      people: [
+        for (final m in rows)
+          if (!m.isBot) m,
+      ],
+      bots: [
+        for (final m in rows)
+          if (m.isBot) m,
+      ],
+      joinedAt: row.joinedAt,
+      rekeyPending: dto?.rekeyPending ?? row.rekeyPending,
+      rekeyPendingSince: dto?.rekeyPendingSince,
+      capacity: SpaceCapacity(
+        members: dto?.members.length ?? row.memberCount,
+        devices: dto?.deviceCount ?? 0,
+        channels: channels.where((c) => !c.archived).length,
+      ),
+      isCompanion: svc.isCompanion,
+      fresh: fresh,
+    );
+  }
+
+  static const _roleRank = {'owner': 0, 'admin': 1, 'member': 2};
+
+  static int _byRoleThenName(SpaceMemberRow a, SpaceMemberRow b) {
+    final r = (_roleRank[a.role] ?? 3).compareTo(_roleRank[b.role] ?? 3);
+    if (r != 0) return r;
+    final an = (a.displayName ?? a.userHandle).toLowerCase();
+    final bn = (b.displayName ?? b.userHandle).toLowerCase();
+    return an.compareTo(bn);
+  }
+
+  // -------------------------------------------------------------------------
+  // Actions (arch section 8). Each throws a [SpaceFailure].
+  // -------------------------------------------------------------------------
+
+  Future<T> _act<T>(
+    Future<T> Function(SpaceRuntime runtime) action, {
+    bool manage = true,
+    String? reload,
+  }) async {
+    final runtime = _ensureRuntime();
+    if (runtime == null) throw const SpaceFailure(SpaceError.unknown);
+    // A companion's management is refused locally: the server would answer
+    // 403 anyway, and the UI shows the reason without a round trip.
+    if (manage && runtime.service.isCompanion) {
+      throw const SpaceFailure(SpaceError.companion);
+    }
+    try {
+      return await action(runtime);
+    } on Object catch (e) {
+      throw spaceFailureOf(e);
+    } finally {
+      await load();
+      if (reload != null && _details.containsKey(reload)) {
+        await loadDetail(reload, refresh: false);
+      }
+    }
+  }
+
+  Future<void> _refreshed(SpaceRuntime r, String spaceId) async {
+    final dto = await r.service.refresh(spaceId);
+    if (dto == null) {
+      _listings.remove(spaceId);
+    } else {
+      _listings[spaceId] = dto;
+    }
+  }
+
+  /// Creates a space with its default channel; returns the space id.
+  Future<String> createSpace({
+    required String name,
+    required String defaultChannelName,
+    String description = '',
+    String? emoji,
+  }) => _act(
+    (r) => r.service.create(
+      name: name,
+      description: description,
+      emoji: emoji,
+      defaultChannelName: defaultChannelName,
+    ),
+  );
+
+  /// The join preview (allowed on a companion: it only reads).
+  Future<SpaceJoinPreviewData> previewInvite(String link) => _act((r) async {
+    final preview = await r.service.previewInvite(link);
+    final inviter = await (_db.select(
+      _db.contacts,
+    )..where((c) => c.deviceId.equals(preview.inviterId))).getSingleOrNull();
+    final local = await r.service.localSpace(preview.spaceId);
+    return SpaceJoinPreviewData(
+      spaceId: preview.spaceId,
+      state: preview.state,
+      memberCount: preview.memberCount,
+      inviterId: preview.inviterId,
+      inviterName: inviter?.displayName ?? inviter?.userHandle,
+      alreadyMember: local != null && !local.deleted,
+    );
+  }, manage: false);
+
+  /// Flow 3. Works with every other member offline; [SpaceJoinResult]
+  /// lists at least the default channel.
+  Future<SpaceJoinResult> joinByLink(String link) =>
+      _act((r) => r.service.joinByLink(link));
+
+  Future<void> leave(String spaceId) => _act((r) async {
+    await r.service.leave(spaceId);
+    _listings.remove(spaceId);
+  });
+
+  Future<void> deleteSpace(String spaceId) => _act((r) async {
+    await r.api.deleteSpace(spaceId);
+    await _refreshed(r, spaceId);
+  });
+
+  /// Rename, description and emoji; null keeps the value, [clearEmoji]
+  /// removes the emoji.
+  Future<void> updateSpace(
+    String spaceId, {
+    String? name,
+    String? description,
+    String? emoji,
+    bool clearEmoji = false,
+  }) => _act(
+    (r) => r.service.setState(
+      spaceId,
+      (s) => SpaceState(
+        name: name ?? s.name,
+        description: description ?? s.description,
+        emoji: clearEmoji ? null : (emoji ?? s.emoji),
+        categories: s.categories,
+        order: s.order,
+      ),
+    ),
+    reload: spaceId,
+  );
+
+  /// Reorders channels and categories (owner and admins).
+  Future<void> arrangeChannels(
+    String spaceId, {
+    required List<SpaceCategory> categories,
+    required List<SpaceOrderEntry> order,
+  }) => _act(
+    (r) => r.service.setState(
+      spaceId,
+      (s) => SpaceState(
+        name: s.name,
+        description: s.description,
+        emoji: s.emoji,
+        categories: categories,
+        order: order,
+      ),
+    ),
+    reload: spaceId,
+  );
+
+  Future<void> updateSettings(
+    String spaceId, {
+    bool? membersCanCreateChannels,
+    bool? membersCanInvite,
+    String? canvasEdit,
+    bool? botsEditCanvas,
+  }) => _act((r) async {
+    await r.api.patchSpace(
+      spaceId,
+      membersCanCreateChannels: membersCanCreateChannels,
+      membersCanInvite: membersCanInvite,
+      canvasEdit: canvasEdit,
+      botsEditCanvas: botsEditCanvas,
+    );
+    await _refreshed(r, spaceId);
+  }, reload: spaceId);
+
+  /// Returns the new channel's group id (= its conversation id).
+  Future<String> createChannel(
+    String spaceId, {
+    required String name,
+    String description = '',
+    String visibility = 'open',
+    List<String> memberIds = const [],
+    List<String> botIds = const [],
+  }) => _act(
+    (r) => r.service.createChannel(
+      spaceId,
+      name: name,
+      description: description,
+      visibility: visibility,
+      memberIds: memberIds,
+      botIds: botIds,
+    ),
+    reload: spaceId,
+  );
+
+  /// Channel name and description (a channel manager).
+  Future<void> updateChannel(
+    String spaceId,
+    String groupId, {
+    String? name,
+    String? description,
+  }) => _act(
+    (r) => r.service.setChannelState(
+      spaceId,
+      groupId,
+      (c) => ChannelState(
+        name: name ?? c.name,
+        description: description ?? c.description,
+      ),
+    ),
+    reload: spaceId,
+  );
+
+  Future<void> setChannelArchived(
+    String spaceId,
+    String groupId, {
+    required bool archived,
+  }) => _act((r) async {
+    await r.api.setChannelArchived(spaceId, groupId, archived: archived);
+    await _refreshed(r, spaceId);
+  }, reload: spaceId);
+
+  Future<void> deleteChannel(String spaceId, String groupId) => _act((r) async {
+    await r.api.deleteChannel(spaceId, groupId);
+    await _refreshed(r, spaceId);
+  }, reload: spaceId);
+
+  Future<void> setDefaultChannel(String spaceId, String groupId) =>
+      _act((r) async {
+        await r.api.setDefaultChannel(spaceId, groupId);
+        await _refreshed(r, spaceId);
+      }, reload: spaceId);
+
+  /// Flow 6 (`open` <-> `private`).
+  Future<RotationResult> setVisibility(
+    String spaceId,
+    String groupId,
+    String visibility,
+  ) => _act(
+    (r) => r.service.setVisibility(spaceId, groupId, visibility),
+    reload: spaceId,
+  );
+
+  /// Adds a person or a bot (identity id) to the space (A6).
+  Future<void> addMember(String spaceId, String identityId) =>
+      _act((r) => r.service.addMember(spaceId, identityId), reload: spaceId);
+
+  Future<void> removeMember(String spaceId, String identityId) =>
+      _act((r) => r.service.removeMember(spaceId, identityId), reload: spaceId);
+
+  /// `admin` or `member`; `owner` transfers ownership.
+  Future<void> setRole(String spaceId, String identityId, String role) =>
+      _act((r) async {
+        await r.api.setRole(spaceId, identityId.toLowerCase(), role);
+        await _refreshed(r, spaceId);
+      }, reload: spaceId);
+
+  Future<void> transferOwnership(String spaceId, String identityId) =>
+      setRole(spaceId, identityId, 'owner');
+
+  /// A new invite; returns its link. Defaults follow ui.md (7 days, 25
+  /// uses); pass null for no expiry or no use limit.
+  Future<String> createInvite(
+    String spaceId, {
+    Duration? expiresIn = const Duration(days: 7),
+    int? maxUses = 25,
+    bool allowBots = false,
+  }) => _act((r) async {
+    final link = await r.service.createInvite(
+      spaceId,
+      expiresAt: expiresIn == null ? null : _now().toUtc().add(expiresIn),
+      maxUses: maxUses,
+      allowBots: allowBots,
+    );
+    return link.toUri();
+  });
+
+  /// The invites this identity may see (owner/admin: all, others: own),
+  /// with `hasSecret` = THIS device can copy the link.
+  Future<List<SpaceInviteRow>> invites(String spaceId) => _act((r) async {
+    final listed = await r.api.listInvites(spaceId);
+    final local = {
+      for (final i in await (_db.select(
+        _db.spaceInvitesLocal,
+      )..where((i) => i.spaceId.equals(spaceId))).get())
+        i.inviteId: i,
+    };
+    final now = _now();
+    return [
+      for (final i in listed)
+        SpaceInviteRow(
+          inviteId: i.inviteId,
+          createdBy: i.createdBy,
+          createdAt: i.createdAt,
+          expiresAt: i.expiresAt,
+          maxUses: i.maxUses,
+          uses: i.uses,
+          allowBots: i.allowBots,
+          revoked: i.revoked,
+          stale: i.stale,
+          hasSecret: local.containsKey(i.inviteId),
+          link: local[i.inviteId] == null
+              ? null
+              : SpaceInviteLink(
+                  inviteId: i.inviteId,
+                  secret: local[i.inviteId]!.secret,
+                ).toUri(),
+          now: now,
+        ),
+    ];
+  }, manage: false);
+
+  Future<void> revokeInvite(String spaceId, String inviteId) => _act((r) async {
+    await r.api.revokeInvite(spaceId, inviteId);
+    await (_db.delete(
+      _db.spaceInvitesLocal,
+    )..where((i) => i.inviteId.equals(inviteId))).go();
+  }, manage: false);
+
+  /// "Retry sync" for missing keys or placeholder names: refetches and asks
+  /// members for the keys this device lacks.
+  Future<void> retrySync(String spaceId) =>
+      _act((r) => _refreshed(r, spaceId), manage: false, reload: spaceId);
+
+  /// Account deletion and linking reset: forget everything in memory (the
+  /// rows are deleted by the caller).
+  void reset() {
+    _serviceChanges?.cancel();
+    _serviceChanges = null;
+    _runtime?.service.dispose();
+    _runtime = null;
+    _controls?.handler = null;
+    _details.clear();
+    _listings.clear();
+    _spaces = const [];
+    _removed = const [];
+    _supported = null;
+    _lastSyncError = null;
+    _notify();
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    for (final s in _subscriptions) {
+      unawaited(s.cancel());
+    }
+    _serviceChanges?.cancel();
+    _runtime?.service.dispose();
+    super.dispose();
+  }
+}
+
+/// `jsonDecode` that yields a map or throws [FormatException].
+Map<String, dynamic> _decodeMap(String text) {
+  final value = jsonDecode(text);
+  if (value is Map<String, dynamic>) return value;
+  throw const FormatException('not a JSON object');
+}

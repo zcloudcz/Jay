@@ -52,7 +52,14 @@ class StaticChats extends ChatListController {
 }
 
 Conversation conv(String id, int unread, {String type = 'direct'}) =>
-    Conversation(id: id, type: type, unreadCount: unread);
+    Conversation(
+      id: id,
+      type: type,
+      unreadCount: unread,
+      channelArchived: false,
+      channelStateVersion: 0,
+      threadUnreadCount: 0,
+    );
 
 final now = DateTime.utc(2026, 11, 5, 12);
 
