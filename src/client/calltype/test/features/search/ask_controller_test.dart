@@ -1,0 +1,362 @@
+// `ask:` app state (package S19): AskController review and selection, the
+// default ask bot, exclusion of business and sensitive rows, the send-time
+// pass, and ChatController.sendAsk end to end over FakeMultiDeviceServer.
+// arch-canvas-search-ask.md 3.1-3.4; AC-F8, AC-F10, AC-F13.
+
+import 'dart:convert';
+
+import 'package:calltype/features/search/ask_controller.dart';
+import 'package:calltype_core/messaging/ask.dart';
+import 'package:calltype_core/messaging/form.dart';
+import 'package:calltype_core/network/api_client.dart';
+import 'package:calltype_core/network/bot_dtos.dart';
+import 'package:calltype_core/search/ask_builder.dart';
+import 'package:calltype_core/search/search_query.dart';
+import 'package:calltype_core/storage/database.dart';
+import 'package:drift/drift.dart' hide isNull, isNotNull;
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../helpers/fake_multi_device_server.dart';
+import '../spaces/space_node.dart';
+
+const me = 'a0000000-0000-4000-8000-000000000001';
+const jana = 'b0000000-0000-4000-8000-000000000001';
+const botId = 'd0000000-0000-4000-8000-000000000001';
+const otherBot = 'd0000000-0000-4000-8000-000000000002';
+const sales = '20000000-0000-4000-8000-000000000001';
+const hr = '20000000-0000-4000-8000-000000000002';
+const biz = '20000000-0000-4000-8000-000000000003';
+final joined = DateTime.utc(2026, 11, 10);
+
+class _Roster implements AskRoster {
+  @override
+  Future<AskMembership> botMembership(String conv, String bot) async =>
+      conv == sales && bot == botId
+      ? AskMembership(member: true, joinedAt: joined)
+      : AskMembership.none;
+}
+
+class _MembersApi extends ApiClient {
+  _MembersApi() : super(baseUrl: 'http://unused');
+  var calls = 0;
+
+  @override
+  Future<List<GroupMemberInfo>> getGroupMemberInfos(String groupId) async {
+    calls++;
+    return [
+      GroupMemberInfo(deviceId: me, joinedAt: DateTime.utc(2026)),
+      GroupMemberInfo(deviceId: botId, isBot: true, joinedAt: joined),
+    ];
+  }
+}
+
+Future<void> seed(AppDatabase db) async {
+  Future<void> contact(String id, String handle, String name, bool bot) => db
+      .into(db.contacts)
+      .insert(
+        ContactsCompanion.insert(
+          deviceId: id,
+          userHandle: handle,
+          displayName: Value(name),
+          identityKey: Uint8List(32),
+          addedAt: DateTime.utc(2026),
+          isBot: Value(bot),
+        ),
+        mode: InsertMode.insertOrIgnore,
+      );
+  await contact(jana, 'CT-JANA-0001', 'Jana', false);
+  await contact(botId, 'CT-B0T0-0001', 'Builder', true);
+  await contact(otherBot, 'CT-B0T0-0002', 'Helper', true);
+  for (final (id, title, org) in [
+    (sales, 'sales', null),
+    (hr, 'hr', null),
+    (biz, 'Acme', 'org-1'),
+  ]) {
+    await db
+        .into(db.conversations)
+        .insert(
+          ConversationsCompanion.insert(
+            id: id,
+            type: 'group',
+            title: Value(title),
+            organizationId: Value(org),
+          ),
+          mode: InsertMode.insertOrIgnore,
+        );
+  }
+}
+
+var _order = 0;
+Future<void> add(
+  AppDatabase db,
+  String id,
+  String body, {
+  String conv = sales,
+  String type = 'text',
+  DateTime? at,
+}) => db
+    .into(db.messages)
+    .insert(
+      MessagesCompanion.insert(
+        id: id,
+        conversationId: conv,
+        senderId: jana,
+        body: Value(body),
+        type: Value(type),
+        createdAt:
+            at ?? DateTime.utc(2026, 11, 20).add(Duration(minutes: _order++)),
+      ),
+    );
+
+void main() {
+  driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+
+  group('AskController', () {
+    late AppDatabase db;
+    late List<AskOutgoing> sent;
+
+    setUp(() async {
+      db = AppDatabase.forTesting(NativeDatabase.memory());
+      sent = [];
+      await seed(db);
+    });
+    tearDown(() => db.close());
+
+    AskController controller({Future<BotRunDataNote?> Function(String)? note}) {
+      final c = AskController(
+        database: db,
+        selfIdentityId: me,
+        selfNames: const ['Martin'],
+        roster: _Roster(),
+        send: (out) async => sent.add(out),
+        dataNoteOf: note,
+      );
+      addTearDown(c.dispose);
+      return c;
+    }
+
+    test('AC-F8: the review shows the lines, boundaries and default '
+        'selection; sources and lines can be toggled; nothing is sent before '
+        'confirm', () async {
+      await add(db, 'old', 'pricing old', at: DateTime.utc(2026, 11, 1));
+      await add(db, 'new', 'pricing new');
+      await add(db, 'hr1', 'pricing hr', conv: hr);
+      final c = controller();
+      await c.prepare('ask:@Builder pricing');
+      expect(c.status, AskStatus.review);
+      final p = c.preview!;
+      expect(p.bot.identityId, botId);
+      expect(p.dataUnknown, isTrue);
+      expect(
+        {for (final i in p.items) i.messageId: i.boundary},
+        {
+          'old': AskBoundary.beforeBotJoined,
+          'new': AskBoundary.botIsMember,
+          'hr1': AskBoundary.botNotMember,
+        },
+      );
+      expect(p.selectedItems.map((i) => i.messageId), ['new']);
+      expect(c.needsDisclosure, isTrue);
+      expect(sent, isEmpty);
+
+      final hrKey = p.sources.firstWhere((s) => s.conversationId == hr).key;
+      c.setSourceIncluded(hrKey, true);
+      c.setItemIncluded('new', false);
+      expect(c.preview!.selectedItems.map((i) => i.messageId), ['hr1']);
+      c.setItemIncluded('new', true);
+
+      final out = await c.confirm();
+      expect(c.status, AskStatus.sent);
+      expect(sent.single, same(out));
+      expect(out!.sent.map((i) => i.messageId), ['new', 'hr1']);
+      expect(out.body, isNot(contains('pricing old')));
+      expect(parseAskRequest(out.ask, body: out.body)!.count, 2);
+      expect(await c.confirm(), isNull, reason: 'no duplicate send');
+    });
+
+    test('the default ask bot, needsBot, pickBot and an unknown bot', () async {
+      await add(db, 'm', 'pricing');
+      final c = controller();
+      await c.prepare('ask: pricing');
+      expect(c.status, AskStatus.needsBot);
+      expect((await c.bots()).map((b) => b.label), ['Builder', 'Helper']);
+      await c.pickBot(otherBot, makeDefault: true);
+      expect(await c.defaultBot(), otherBot);
+      expect(c.preview!.bot.identityId, otherBot);
+      expect(
+        c.preview!.items.single.boundary,
+        AskBoundary.botNotMember,
+        reason: 'Helper is not in #sales',
+      );
+      await c.prepare('pricing');
+      expect(c.preview!.bot.identityId, otherBot, reason: 'default used');
+      await c.prepare('ask:@CT-B0T0-0001 pricing');
+      expect(c.preview!.bot.identityId, botId);
+      await c.prepare('ask:@Nobody pricing');
+      expect(c.status, AskStatus.invalid);
+      expect(c.problem, SearchProblemKind.unresolvedBot);
+      await c.setDefaultBot(null);
+      expect(await c.defaultBot(), isNull);
+    });
+
+    test('the data note: declared, or unknown when the lookup fails', () async {
+      final c = controller(
+        note: (_) async => const BotRunDataNote(
+          processing: BotDataProcessing.local,
+          retention: BotDataRetention.none,
+        ),
+      );
+      await c.prepare('ask:@Builder anything');
+      expect(c.preview!.dataUnknown, isFalse);
+      final d = controller(note: (_) async => throw StateError('old server'));
+      await d.prepare('ask:@Builder anything');
+      expect(d.preview!.dataUnknown, isTrue);
+      expect(d.needsDisclosure, isFalse, reason: 'empty excerpt');
+    });
+
+    test('AC-F10, AC-F13: business and sensitive rows never go out, also when '
+        'the user switches every source on; rows deleted after the review are '
+        'dropped at send', () async {
+      final secret = FormRequest(
+        id: 'f',
+        title: 'pricing key',
+        fields: const [
+          BotFormField(id: 'k', label: 'Key', type: FormFieldType.secret),
+        ],
+        expiresAt: DateTime.utc(2030),
+      );
+      await add(db, 'biz', 'pricing secret deal', conv: biz);
+      await add(db, 'form', secret.encode(), type: formMessageType);
+      await add(
+        db,
+        'sum',
+        jsonEncode({
+          'title': 'pricing',
+          'values': {'k': 'hunter2'},
+        }),
+        type: formSummaryMessageType,
+      );
+      await add(db, 'ok', 'pricing fine');
+      await add(db, 'del', 'pricing to delete');
+      final c = controller();
+      await c.prepare('ask:@Builder pricing in:"Acme" in:#sales');
+      for (final s in c.preview!.sources) {
+        c.setSourceIncluded(s.key, true);
+      }
+      expect(c.preview!.items.map((i) => i.messageId).toSet(), {'ok', 'del'});
+      await (db.update(db.messages)..where((m) => m.id.equals('del'))).write(
+        const MessagesCompanion(deleted: Value(true)),
+      );
+      final out = (await c.confirm())!;
+      expect(out.sent.map((i) => i.messageId), ['ok']);
+      expect(out.dropped.map((i) => i.messageId), ['del']);
+      for (final bad in ['secret deal', 'hunter2', 'to delete']) {
+        expect(out.body, isNot(contains(bad)));
+        expect(jsonEncode(out.ask), isNot(contains(bad)));
+      }
+      // The business chat is no source; only the typed filter names it.
+      expect(out.body, isNot(contains('[Acme')));
+      expect(parseAskRequest(out.ask)!.sources.map((s) => s.conversationId), [
+        sales,
+      ]);
+    });
+
+    test('ApiAskRoster reads the bot member row and its joinedAt once per '
+        'conversation', () async {
+      final api = _MembersApi();
+      final roster = ApiAskRoster(api);
+      final m = await roster.botMembership(sales, botId);
+      expect(m.member, isTrue);
+      expect(m.joinedAt, joined);
+      expect((await roster.botMembership(sales, otherBot)).member, isFalse);
+      expect(api.calls, 1);
+    });
+  });
+
+  group('ChatController.sendAsk end to end', () {
+    late FakeMultiDeviceServer server;
+    final nodes = <SpaceNode>[];
+
+    setUp(() => server = FakeMultiDeviceServer());
+    tearDown(() async {
+      for (final n in nodes) {
+        await n.close();
+      }
+      await server.close();
+      for (final n in nodes) {
+        await n.device.close();
+      }
+      nodes.clear();
+    });
+
+    test('the ask goes to the bot 1:1 chat as text with the excerpt in the '
+        'body and the ask key on the wire; another chat refuses it', () async {
+      final mine = await SpaceNode.create(server, me);
+      final bot = await SpaceNode.create(server, botId);
+      nodes.addAll([mine, bot]);
+      await mine.start();
+      // The bot's inbox stays off: the test reads the envelope itself.
+      final envelopes = <Map<String, dynamic>>[];
+      server.inboxes[botId]!.stream.listen(envelopes.add);
+      // The bot contact with its REAL identity key (seed() would insert a
+      // placeholder key, which the send refuses as a key change).
+      await mine.db
+          .into(mine.db.contacts)
+          .insert(
+            ContactsCompanion.insert(
+              deviceId: botId,
+              userHandle: 'CT-B0T0-0001',
+              displayName: const Value('Builder'),
+              identityKey: base64Decode(
+                await bot.device.keys.getPublicIdentityKey(),
+              ),
+              addedAt: DateTime.utc(2026),
+              isBot: const Value(true),
+            ),
+          );
+      await seed(mine.db);
+      await add(mine.db, 'm1', 'pricing stays at 9 EUR');
+
+      final chat = mine.chat(botId);
+      addTearDown(chat.dispose);
+      final c = AskController(
+        database: mine.db,
+        selfIdentityId: me,
+        roster: _Roster(),
+        send: chat.sendAsk,
+      );
+      addTearDown(c.dispose);
+      await c.prepare('ask:@Builder pricing in:#sales');
+      final out = (await c.confirm())!;
+      await Future<void>.delayed(Duration.zero);
+
+      final own = await (mine.db.select(
+        mine.db.messages,
+      )..where((m) => m.conversationId.equals(botId))).getSingle();
+      expect(own.body, out.body);
+      expect(own.type, 'text');
+      expect(own.status, 'sent');
+      final envelope = envelopes.single;
+      expect(envelope['groupId'], isNull);
+      final payload =
+          jsonDecode(
+                await bot.device.sessions.decryptMessage(
+                  me,
+                  utf8.decode(
+                    base64Decode(envelope['encryptedBody'] as String),
+                  ),
+                ),
+              )
+              as Map<String, dynamic>;
+      expect(payload['type'], 'text');
+      expect(payload['body'], startsWith('pricing\n---\n[History excerpt: 1'));
+      final ask = parseAskRequest(payload[askKey], body: payload['body']);
+      expect(ask!.question, 'pricing');
+      expect(ask.query, 'in:#sales');
+      expect(ask.sources.single.conversationId, sales);
+
+      expect(() => mine.chat(jana).sendAsk(out), throwsArgumentError);
+    });
+  });
+}

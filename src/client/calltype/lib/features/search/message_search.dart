@@ -1,8 +1,16 @@
-import 'package:drift/drift.dart';
+// The local search moved to calltype_core (arch-canvas-search-ask.md 2.2,
+// package S19) so the bots and the agent CLI run the same matcher. This
+// file keeps the app's original plain-text API for the current search
+// screen (its rework with filters is package S20) on top of the core.
 
+import 'package:calltype_core/search/message_search.dart' as core;
+import 'package:calltype_core/search/search_query.dart';
 import 'package:calltype_core/storage/database.dart';
-import '../chat/polls.dart';
-import '../media/media_message.dart';
+
+import '../chat/links.dart';
+
+export 'package:calltype_core/search/message_search.dart'
+    show foldForSearch, searchableTypes;
 
 /// One search hit: the [message], the searchable [text] it was found in,
 /// and where the match is in [text].
@@ -27,17 +35,13 @@ class SearchResults {
   final bool limited;
 }
 
-/// Message types whose text is searched (spec 2026-11-08-chat-extras).
-/// Inline files are not: their body is base64 data.
-const searchableTypes = ['text', pollMessageType, 'media'];
+/// The app's link detector (clickable-links spec) for `has:link`.
+bool appHasLink(String text) => detectLinks(text).isNotEmpty;
 
-/// Searches the local history (the server has no plaintext), newest first.
-///
-/// WHY a scan in Dart instead of SQL `LIKE` or FTS5: `LIKE` folds case for
-/// ASCII only and a leading `%` cannot use an index anyway, and FTS5 would
-/// need a migration, triggers for edit / delete and a web sqlite build that
-/// has it. Matching here ignores case and Latin diacritics. Pages of
-/// [pageSize] rows keep memory flat; it stops after [limit] hits.
+/// Searches the local history for [query] as ONE phrase (the screen of
+/// today), newest first, through the core matcher: same exclusions
+/// (deleted, control, form and thread-event rows; business conversations
+/// only inside that chat).
 Future<SearchResults> searchMessages(
   AppDatabase db,
   String query, {
@@ -45,112 +49,53 @@ Future<SearchResults> searchMessages(
   int limit = 200,
   int pageSize = 500,
 }) async {
-  final needle = foldForSearch(query.trim());
+  final needle = query.trim();
   if (needle.isEmpty) return const SearchResults([], limited: false);
-  final hits = <SearchHit>[];
-  for (var offset = 0; ; offset += pageSize) {
-    final query = db.select(db.messages)
-      ..where((m) => m.type.isIn(searchableTypes))
-      ..where((m) => m.deleted.equals(false))
-      ..where((m) => m.body.isNotNull())
-      ..orderBy([
-        (m) => OrderingTerm.desc(m.createdAt),
-        (m) => OrderingTerm.desc(m.rowId),
-      ])
-      ..limit(pageSize, offset: offset);
-    if (conversationId != null) {
-      query.where((m) => m.conversationId.equals(conversationId));
-    }
-    final rows = await query.get();
-    for (final message in rows) {
-      final text = searchableText(message);
-      if (text == null) continue;
-      final index = foldForSearch(text).indexOf(needle);
-      if (index < 0) continue;
-      hits.add(
+  final search = core.MessageSearch(
+    source: core.DriftMessageSource(db),
+    directory: await core.SearchDirectory.load(db, selfIdentityId: ''),
+    hasLink: appHasLink,
+  );
+  final result = await search.run(
+    SearchQuery(phrases: [needle]),
+    scope: conversationId == null
+        ? null
+        : SearchScope(conversationId: conversationId),
+    limit: limit,
+    pageSize: pageSize,
+  );
+  final ids = [for (final h in result.hits) h.messageId];
+  final rows = {
+    for (final m in await (db.select(
+      db.messages,
+    )..where((m) => m.id.isIn(ids))).get())
+      m.id: m,
+  };
+  return SearchResults([
+    for (final h in result.hits)
+      if (rows[h.messageId] case final message?)
         SearchHit(
           message: message,
-          text: text,
-          matchStart: index,
-          matchLength: needle.length,
+          text: h.text,
+          matchStart: h.matchRanges.isEmpty ? 0 : h.matchRanges.first.$1,
+          matchLength: h.matchRanges.isEmpty ? 0 : h.matchRanges.first.$2,
         ),
-      );
-      if (hits.length >= limit) return SearchResults(hits, limited: true);
-    }
-    if (rows.length < pageSize) return SearchResults(hits, limited: false);
-  }
+  ], limited: result.truncated);
 }
 
 /// The text of [message] that search looks at; null when nothing.
-String? searchableText(Message message) {
-  final body = message.body;
-  if (body == null || message.deleted) return null;
-  switch (message.type) {
-    case 'text':
-      return body;
-    case pollMessageType:
-      final poll = PollPayload.tryDecode(body);
-      return poll == null
-          ? null
-          : ['📊 ${poll.question}', ...poll.options].join('\n');
-    case 'media':
-      return MediaInfo.tryDecode(body)?.caption;
-  }
-  return null;
-}
+String? searchableText(Message message) =>
+    core.searchableText(message.type, message.body, deleted: message.deleted);
 
-/// Lower case without Latin diacritics, ONE code unit per code unit so a
-/// match index in the folded text is the same index in the original.
-String foldForSearch(String text) {
-  final out = StringBuffer();
-  for (final unit in text.codeUnits) {
-    final char = String.fromCharCode(unit);
-    final lower = char.toLowerCase();
-    final folded = _diacritics[lower] ?? lower;
-    out.write(folded.length == 1 ? folded : char);
-  }
-  return out.toString();
-}
-
-/// A snippet of [hit] around the match: about [context] characters before
-/// it, cut at a word start when possible. Returns the snippet and the match
-/// position inside it.
+/// A snippet of [hit] around the match (see the core's searchSnippet).
 ({String text, int start, int length}) searchSnippet(
   SearchHit hit, {
   int context = 32,
   int maxLength = 160,
-}) {
-  final flat = hit.text.replaceAll('\n', ' ');
-  var from = hit.matchStart - context;
-  if (from <= 0) {
-    from = 0;
-  } else {
-    final space = flat.indexOf(' ', from);
-    if (space >= 0 && space < hit.matchStart) from = space + 1;
-  }
-  var to = from + maxLength;
-  if (to < hit.matchStart + hit.matchLength) {
-    to = hit.matchStart + hit.matchLength;
-  }
-  if (to > flat.length) to = flat.length;
-  final prefix = from > 0 ? '…' : '';
-  final suffix = to < flat.length ? '…' : '';
-  return (
-    text: '$prefix${flat.substring(from, to)}$suffix',
-    start: prefix.length + hit.matchStart - from,
-    length: hit.matchLength,
-  );
-}
-
-/// Accented Latin letters (lower case) to their base letter.
-const _diacritics = {
-  'á': 'a', 'à': 'a', 'â': 'a', 'ä': 'a', 'ã': 'a', 'å': 'a', 'ā': 'a', //
-  'ă': 'a', 'ą': 'a', 'ç': 'c', 'ć': 'c', 'č': 'c', 'ď': 'd', 'đ': 'd', //
-  'é': 'e', 'è': 'e', 'ê': 'e', 'ë': 'e', 'ě': 'e', 'ē': 'e', 'ę': 'e', //
-  'í': 'i', 'ì': 'i', 'î': 'i', 'ï': 'i', 'ī': 'i', 'ı': 'i', 'ľ': 'l', //
-  'ĺ': 'l', 'ł': 'l', 'ñ': 'n', 'ń': 'n', 'ň': 'n', 'ó': 'o', 'ò': 'o', //
-  'ô': 'o', 'ö': 'o', 'õ': 'o', 'ő': 'o', 'ø': 'o', 'ō': 'o', 'ŕ': 'r', //
-  'ř': 'r', 'ś': 's', 'š': 's', 'ș': 's', 'ş': 's', 'ť': 't', 'ț': 't', //
-  'ţ': 't', 'ú': 'u', 'ù': 'u', 'û': 'u', 'ü': 'u', 'ů': 'u', 'ű': 'u', //
-  'ū': 'u', 'ý': 'y', 'ÿ': 'y', 'ź': 'z', 'ż': 'z', 'ž': 'z', 'ğ': 'g', //
-};
+}) => core.searchSnippet(
+  hit.text,
+  hit.matchStart,
+  hit.matchLength,
+  context: context,
+  maxLength: maxLength,
+);

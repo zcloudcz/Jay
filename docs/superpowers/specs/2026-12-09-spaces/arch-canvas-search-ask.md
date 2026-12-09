@@ -91,6 +91,19 @@ State machine of a canvas on a device:
 `conflict -> editing(merged draft, base v')`; `stale` when the server lists a higher version than stored
 (refresh), `locked` when the key for its epoch is missing.
 
+As built (S19): `CanvasService({db, spaces: SpaceService, api, reader: CanvasReader})` also offers
+`view`, `versions` (newest 10), `canEdit(spaceId, scopeId)`, `discardDraft`, `resolveConflict(text)` (draft
+based on the winning version), `restoreVersion(version)` and `clear()`; `CanvasView` carries `state`
+(`CanvasState`, plus `publishing`), `conflict` (`CanvasConflict {base?, ours, theirs, theirsVersion}`),
+`encodedBytes`, the byte limits, `rekeyPending` and `contextChars` (8000). The winning canvas of a
+`version_conflict` is read through the shared reader (same receiver checks as any received canvas), not
+opened from the 409 body. `stale` = the server's newer canvas failed a receiver check; `locked` = its key
+is missing. The merge is line based and conservative: edits on the same or ADJACENT lines (no unchanged
+line between them) are a conflict, as in `git merge`; an LCS table above 4M cells is a conflict too.
+`stale_key_epoch` refreshes the space and seals again within the 3 rounds. A 403/404 on refresh clears
+the cached text, draft and versions and lets `SpaceService` record the lost membership. Sealing uses the
+new `SpaceService.sealScopeBlob` (same key choice as every other blob write).
+
 ### 1.3 Bots
 
 `calltype_bot`:
@@ -211,6 +224,18 @@ phrase  = '"' ... '"'
 - Result: `SearchHit {messageId, conversationId, spaceId?, threadRootId?, senderId, createdAt, snippet,
   matchRanges}` newest first, plus `truncated` when the limit was hit.
 
+As built (S19): `MessageSource` has `page(SearchPreFilter, offset, limit)` and `byIds(ids)` (the `ask:`
+send-time pass); `DriftMessageSource` and `SearchDirectory.load(db, ...)` are the app's implementation.
+Problems from parsing (`badDate`, `unknownHas`, `badScope`, `emptyValue`) and from resolving
+(`unresolvedSender`, `unresolvedScope`) are reported together; every kind except `emptyValue` (a filter
+still being typed) empties the result. `@name` (in `from:` and `in:`) matches the whole display name, the
+name without spaces (the composer's mention token) or its first word, folded; quoted names match whole.
+Forms are never searched by text (decision F4 of the bot forms spec): `has:form` without words lists
+non-sensitive form rows only; `has:file` / `has:media` also list inline `file` rows. `has:audio` includes
+voice messages. `has:mention` matches `@<own handle or name>` with the composer's boundary rule.
+Business conversations are searched when named by `in:#`, `in:@` or `in:"title"` or from inside that chat,
+never through `in:space:` or `in:home`.
+
 Data for the UI: parsed query with problems, hits with conversation and thread titles, filter suggestions
 (`SearchSuggestions`: members for `from:`, conversations for `in:`, the fixed `has:` list). Actions: type
 a query, pick a suggestion, open a hit (in its thread when it has one).
@@ -262,6 +287,21 @@ enum AskBoundary { botIsMember, beforeBotJoined, botNotMember, otherPersonDirect
    conversation left or turned business since the preview is dropped). What is sent is exactly the
    confirmed set minus such drops, never more.
 6. Send to the bot's 1:1 conversation (normal fan-out, normal bubble in the own chat with the bot).
+
+As built (S19): `AskBuilder(search: MessageSearch, roster: AskRoster).preview(query, bot, data, scope)`
+and `AskBuilder.finalize(preview, current: SearchDirectory, source: MessageSource)`. A source is one
+conversation UNDER ONE boundary (`AskSource.key` = `<conversationId>/<boundary>`): a group whose hits
+straddle the bot's `joinedAt` gives a `botIsMember` source (on) and a `beforeBotJoined` source (off). The
+20-source cap counts conversations. Excerpt lines are listed oldest first (ties by message id) after the
+newest-first walk; hits with no text (an image without caption) are skipped. `data` is the bot's
+`BotRunDataNote` from `GET /devices/{id}/bot-commands` `run.data` (null = unknown). `AskRoster` in the
+app reads `GET /groups/{id}/members` (channels are groups), whose `joinedAt` is now kept in
+`GroupMemberInfo`. The send-time pass keeps the CONFIRMED line text (an edit after the review is not
+sent) and drops rows deleted, moved, in a business or left conversation; `AskOutgoing.dropped` lists them.
+A question that is empty, longer than 2000 characters or contains the separator throws
+`AskBuildException(badQuestion)`. App: `AskController` (review state, default bot in `BackupState`
+`ask-bot`, `ApiAskRoster`) sends through `ChatController.sendAsk`, which refuses any conversation but the
+bot's own 1:1 chat.
 
 Never included, whatever the user selects: business conversations (excluded even when named), sensitive
 form data, deleted messages, messages of conversations the user is no longer a member of, media bytes

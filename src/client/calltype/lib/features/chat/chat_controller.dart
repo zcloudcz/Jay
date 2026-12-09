@@ -5,6 +5,8 @@ import 'dart:convert';
 import 'dart:ui' show Locale;
 
 import 'package:calltype_core/messaging/group_topic.dart' show groupTopicType;
+import 'package:calltype_core/messaging/ask.dart' show askKey;
+import 'package:calltype_core/search/ask_builder.dart' show AskOutgoing;
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
@@ -658,6 +660,18 @@ class ChatController extends ChangeNotifier {
             'mentions': parseMentions(mentions),
         },
       );
+
+  /// Sends an `ask:` (arch-canvas-search-ask.md 3.1 step 6) built and
+  /// re-checked by `AskBuilder.finalize`: a normal `type: text` message to
+  /// the bot's 1:1 chat with the excerpt IN THE BODY (every bot can read
+  /// it) and the additive `ask` structure when it fits 8 KiB. Only the
+  /// bot's own direct conversation may carry it.
+  Future<void> sendAsk(AskOutgoing ask) {
+    if (ask.botId != conversationId) {
+      throw ArgumentError.value(ask.botId, 'ask', 'not this conversation');
+    }
+    return _send(ask.body, 'text', extra: {askKey: ?ask.ask});
+  }
 
   /// A tap on [button] under the bot message [botMessage] (contract section
   /// 1, `action`): a normal text message whose body is the label (an old bot

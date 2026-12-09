@@ -21,6 +21,8 @@ import 'package:calltype_core/messaging/space_key.dart';
 import 'package:calltype_core/messaging/space_state.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/network/signalr_client.dart' as core;
+import 'package:calltype_core/spaces/canvas_reader.dart';
+import 'package:calltype_core/spaces/canvas_service.dart';
 import 'package:calltype_core/spaces/capabilities.dart';
 import 'package:calltype_core/spaces/signer_resolver.dart';
 import 'package:calltype_core/spaces/space_api.dart';
@@ -49,11 +51,16 @@ class SpaceRuntime {
     required this.service,
     required this.api,
     required this.capabilities,
+    this.canvas,
   });
 
   final SpaceService service;
   final SpaceApi api;
   final CapabilityDirectory capabilities;
+
+  /// The canvas editor over the same service (S19); null only in tests
+  /// that build a runtime by hand.
+  final CanvasService? canvas;
 }
 
 /// Sends a space control message through the inbox's processing queue.
@@ -96,18 +103,18 @@ SpaceRuntime buildSpaceRuntime({
   required core.SignalRClient hub,
 }) {
   final capabilities = CapabilityDirectory(api: api);
+  final signers = SignerResolver(
+    api: api,
+    identities: DriftProtocolStore(database),
+    selfDeviceId: directory.selfDeviceId,
+    selfSigningKey: () async =>
+        (await (await keyManager.getSigningKeyPair()).extractPublicKey()).bytes,
+  );
   final service = SpaceService(
     api: api,
     db: database,
     keyStore: DriftSpaceKeyStore(database),
-    signers: SignerResolver(
-      api: api,
-      identities: DriftProtocolStore(database),
-      selfDeviceId: directory.selfDeviceId,
-      selfSigningKey: () async =>
-          (await (await keyManager.getSigningKeyPair()).extractPublicKey())
-              .bytes,
-    ),
+    signers: signers,
     capabilities: capabilities,
     sender: QueuedSpaceControlSender(
       database,
@@ -125,7 +132,27 @@ SpaceRuntime buildSpaceRuntime({
     signingKey: keyManager.getSigningKeyPair,
     devicesOf: directory.devicesOf,
   );
-  return SpaceRuntime(service: service, api: api, capabilities: capabilities);
+  // The editor reads through the SAME shared reader the bots use, so a
+  // canvas the app accepts is exactly one a bot would accept.
+  final canvas = CanvasService(
+    db: database,
+    spaces: service,
+    api: api,
+    reader: CanvasReader(
+      api: api,
+      keys: service.keys,
+      signers: signers,
+      cache: DriftCanvasCache(database),
+      onMissingKey: (spaceId) =>
+          unawaited(service.requestMissingKeys(spaceId).catchError((_) => 0)),
+    ),
+  );
+  return SpaceRuntime(
+    service: service,
+    api: api,
+    capabilities: capabilities,
+    canvas: canvas,
+  );
 }
 
 class SpaceController extends ChangeNotifier {
@@ -184,6 +211,9 @@ class SpaceController extends ChangeNotifier {
   /// The service, built once the device is open (a fresh install gets its
   /// identity during onboarding).
   SpaceService? get service => _ensureRuntime()?.service;
+
+  /// The canvas editor (S19), built with the service.
+  CanvasService? get canvas => _ensureRuntime()?.canvas;
 
   /// Management is read only on a companion (arch section 2: companions
   /// cannot manage groups; ui.md "Do this on your primary device").
@@ -249,6 +279,11 @@ class SpaceController extends ChangeNotifier {
     try {
       await svc.handleSpaceChanged(event);
       final spaceId = (event['spaceId'] as String?)?.toLowerCase();
+      final scopeId = (event['scopeId'] as String?)?.toLowerCase();
+      // Section 1.2: a canvas change refreshes the canvas of its scope.
+      if (event['reason'] == 'canvas' && spaceId != null) {
+        await canvas?.refresh(spaceId, scopeId ?? spaceId);
+      }
       if (spaceId != null && _details.containsKey(spaceId)) {
         await loadDetail(spaceId, refresh: false);
       }
@@ -839,6 +874,7 @@ class SpaceController extends ChangeNotifier {
     _serviceChanges?.cancel();
     _serviceChanges = null;
     _runtime?.service.dispose();
+    _runtime?.canvas?.dispose();
     _runtime = null;
     _controls?.handler = null;
     _details.clear();
@@ -862,6 +898,7 @@ class SpaceController extends ChangeNotifier {
     }
     _serviceChanges?.cancel();
     _runtime?.service.dispose();
+    _runtime?.canvas?.dispose();
     super.dispose();
   }
 }

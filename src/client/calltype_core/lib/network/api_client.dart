@@ -132,6 +132,9 @@ class ApiClient {
         displayName: m['displayName'] as String?,
         isBot: m['isBot'] == true,
         role: (m['role'] as String?) ?? 'member',
+        joinedAt: m['joinedAt'] is String
+            ? DateTime.tryParse(m['joinedAt'] as String)?.toUtc()
+            : null,
       );
     }).toList();
   }
@@ -934,9 +937,14 @@ class GroupMemberInfo {
     this.displayName,
     this.isBot = false,
     this.role = 'member',
+    this.joinedAt,
   });
 
   final String deviceId;
+
+  /// When the member joined the group (the `ask:` boundary "before the bot
+  /// joined", arch-canvas-search-ask.md 3.1); null when not sent.
+  final DateTime? joinedAt;
 
   /// `admin`, `member` or `auditor` (business groups). Old servers already
   /// sent it; `member` is only the fallback for a malformed row.

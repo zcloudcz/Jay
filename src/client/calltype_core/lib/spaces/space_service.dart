@@ -1097,6 +1097,42 @@ class SpaceService {
     throw const SpaceServiceException('conflict');
   }
 
+  /// Seals [content] as [version] of the [kind] blob of [scopeId] with the
+  /// key that seals new blobs of that scope now, signed by this device.
+  /// For the canvas editor (canvas_service.dart, S19); throws
+  /// [SpaceServiceException] `missing_key` or `not_allowed` (the channel is
+  /// not on this device).
+  Future<({Uint8List ciphertext, int keyEpoch})> sealScopeBlob({
+    required String spaceId,
+    required String scopeId,
+    required String kind,
+    required int version,
+    required Map<String, dynamic> content,
+  }) async {
+    String? visibility;
+    if (scopeId != spaceId) {
+      final conv = await (_db.select(
+        _db.conversations,
+      )..where((x) => x.id.equals(scopeId))).getSingleOrNull();
+      if (conv == null || conv.spaceId != spaceId) {
+        throw const SpaceServiceException('not_allowed');
+      }
+      visibility = conv.channelVisibility;
+    }
+    final k = await _sealingKey(spaceId, scopeId, visibility: visibility);
+    final ct = await _seal(
+      spaceId: spaceId,
+      scopeId: scopeId,
+      kind: kind,
+      keyKind: k.keyKind,
+      keyEpoch: k.epoch,
+      version: version,
+      scopeKey: k.key,
+      content: content,
+    );
+    return (ciphertext: ct, keyEpoch: k.epoch);
+  }
+
   /// Flow 6: open <-> private through the staged rekey.
   Future<RotationResult> setVisibility(
     String spaceId,
