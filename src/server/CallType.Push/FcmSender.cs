@@ -16,7 +16,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace CallType.Api.Services;
+namespace CallType.Push;
 
 /// <summary>What <see cref="FcmSender"/> needs from <see cref="FcmTokenProvider"/>.</summary>
 public interface IFcmAccessTokenSource
@@ -119,6 +119,13 @@ public sealed class FcmSender : IPushSender, IRingPushSender
     public Task<PushSendResult> SendRingAsync(string token, PushNotification notification, CancellationToken ct) =>
         SendCoreAsync(PushPayloads.FcmRing(token, notification), ct);
 
+    /// <summary>
+    /// Sends a complete HTTP v1 message built by the caller (the push
+    /// gateway's v2 payloads, private push spec section 5).
+    /// </summary>
+    public Task<PushSendResult> SendPreparedAsync(JsonObject payload, CancellationToken ct) =>
+        SendCoreAsync(payload, ct);
+
     private async Task<PushSendResult> SendCoreAsync(JsonObject payload, CancellationToken ct)
     {
         if (!_tokens.IsConfigured) return PushSendResult.Disabled;
@@ -147,7 +154,10 @@ public sealed class FcmSender : IPushSender, IRingPushSender
         {
             // Push is best-effort: the message is already queued and arrives
             // on the next connect.
-            _logger.LogWarning(ex, "FCM push failed with exception");
+            // Type only: exception text can carry request details, and the
+            // token exchange error embeds Google's answer (private push spec
+            // section 5: no token or URL in logs).
+            _logger.LogWarning("FCM push failed with exception {ExceptionType}", ex.GetType().Name);
             return PushSendResult.Failed;
         }
     }

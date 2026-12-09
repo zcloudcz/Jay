@@ -12,6 +12,12 @@
     <InternalsVisibleTo Include="CallType.Api.Tests" />
   </ItemGroup>
 
+  <!-- The push senders moved to the shared CallType.Push library (private push,
+       package S27); a global using keeps every caller unchanged. -->
+  <ItemGroup>
+    <Using Include="CallType.Push" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Azure.Storage.Blobs" Version="12.28.0" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.14" />
@@ -25,6 +31,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CallType.Audit\CallType.Audit.csproj" />
+    <ProjectReference Include="..\CallType.Push\CallType.Push.csproj" />
   </ItemGroup>
 
 </Project>

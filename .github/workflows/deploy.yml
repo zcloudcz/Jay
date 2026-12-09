@@ -105,6 +105,8 @@ jobs:
           restore-keys: nuget-${{ runner.os }}-
       - name: Backend tests
         run: dotnet test src/server/CallType.Api.Tests --configuration Release --logger trx --results-directory TestResults
+      - name: Push gateway tests
+        run: dotnet test src/server/CallType.PushGateway.Tests --configuration Release --logger trx --results-directory TestResults
       - uses: subosito/flutter-action@fd55f4c5af5b953cc57a2be44cb082c8f6635e8e # v2.21.0
         with:
           flutter-version: '3.41.x'

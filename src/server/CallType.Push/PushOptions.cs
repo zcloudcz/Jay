@@ -8,7 +8,7 @@
 // Contract: docs/superpowers/specs/2026-11-06-notifications.md section 1.2.
 // ---------------------------------------------------------------------------
 
-namespace CallType.Api.Configuration;
+namespace CallType.Push;
 
 public class ApnsOptions
 {

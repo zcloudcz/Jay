@@ -11,7 +11,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace CallType.Api.Services;
+namespace CallType.Push;
 
 public static class PushPayloads
 {

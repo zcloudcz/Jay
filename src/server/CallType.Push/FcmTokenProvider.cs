@@ -34,7 +34,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.IdentityModel.Tokens;
 
-namespace CallType.Api.Services;
+namespace CallType.Push;
 
 public class FcmTokenProvider : IFcmAccessTokenSource, IDisposable
 {

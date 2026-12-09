@@ -61,7 +61,10 @@ CallType/
 │   │   │   ├── Hubs/                           # SignalR hubs
 │   │   │   ├── Services/                       # Business logic services
 │   │   │   └── Migrations/                     # EF Core migrations
-│   │   └── CallType.Api.Tests/                 # Integration tests (Testcontainers)
+│   │   ├── CallType.Api.Tests/                 # Integration tests (Testcontainers)
+│   │   ├── CallType.Push/                      # Push senders + push seal, shared by API and gateway
+│   │   ├── CallType.PushGateway/               # Private push gateway (opens sealed tokens, no DB)
+│   │   └── CallType.PushGateway.Tests/         # Gateway tests (no Docker)
 │   ├── client/calltype_protocol/               # Pure Dart protocol: crypto + wire format, no network/DB/Flutter (docs/protocol/)
 │   ├── client/calltype_core/                   # Pure Dart client core: API client, SignalR, auth, devices, drift schema
 │   └── client/calltype/                        # Flutter app
@@ -113,7 +116,7 @@ signals `ringing` / `cancelled`, Android `call_cancelled` push. Contract:
 `docs/superpowers/specs/2026-11-06-call-ringing.md`. Dead tokens are cleared: FCM 404 `UNREGISTERED`,
 APNs 410 or 400 `BadDeviceToken`/`Unregistered`, Web Push 404/410.
 
-Code: `Services/Push/` (`IPushSender` per provider: `FcmSender`, `ApnsSender`,
+Code: shared library `src/server/CallType.Push/` (`IPushSender` per provider: `FcmSender`, `ApnsSender`,
 `WebPushSender`; payload builders in `PushPayloads`), dispatch and token
 clearing in `PushNotificationService`. Each provider uses its own named
 HttpClient (`fcm`, `apns`, `webpush`) so tests swap in a fake handler.

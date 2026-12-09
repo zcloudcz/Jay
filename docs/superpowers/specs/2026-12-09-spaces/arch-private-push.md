@@ -232,6 +232,27 @@ rm gw.pem
 
 The public key must also be pinned in the app build (3.1) before any client can use it.
 
+### 5.1 Implementation details (package S27)
+
+Fixed while building the gateway; they refine the tables above and do not change any wire shape that
+the API server or a device depends on.
+
+| Topic | Decision |
+|---|---|
+| Projects | `src/server/CallType.Push` (shared library: `FcmSender`, `ApnsSender`, `WebPushSender`, `PushPayloads`, `PushContent`, `WebPush`, `FcmTokenProvider`, `ApnsOptions`, `WebPushOptions`, `PushSeal`; namespace `CallType.Push`, the API imports it with a global using), `src/server/CallType.PushGateway`, `src/server/CallType.PushGateway.Tests` (no Docker). The gateway references only `CallType.Push`; a test asserts that no database, storage, `CallType.Api` or `CallType.Audit` assembly is reachable from it (AC-H8). |
+| Auth | The bearer is `Gateway:ApiKey` at the gateway and `Push:Gateway:ApiKey` at the API server (same value). Empty or shorter than 32 characters = every call 401. Compared as SHA-256 hashes with a fixed-time compare. |
+| Status codes besides 200 | 400 `{"error":"invalid_request"}` (body breaks the rules below or exceeds 16 KiB), 401 `{"error":"unauthorized"}`, 429 (rate limit), 503 `{"error":"not_configured"}` (no usable `Gateway:PrivateKey`). The API server treats every non-200 like `retry`. |
+| Body rules | `sealed` 1..4096; `kind` from the list; `d` 1..1024 base64url characters; `collapse` exactly 32 lower-case hex characters, required for alert kinds, ignored for ring kinds; `callId` required for ring kinds and only a UUID (`8-4-4-4-12`), so no other identifier can ride in the one clear field; forbidden for alert kinds; `locale` the loose BCP-47 shape of the registration, at most 16; `ttl` an integer >= 0. Unknown keys are ignored. The body is parsed by hand, never by model binding (binding failures are logged with exception text). |
+| Results | `rejected` = the token does not open, or the app tuple, kind/platform, token shape (APNs hex 64..200, a parseable `https` Web Push subscription) or Web Push host check fails; nothing is sent. `dead` = provider says the token is gone (unchanged rules). Everything else (5xx, timeout, other 4xx such as APNs `BadTopic`, a provider that is not configured at the gateway, a DNS failure) = `retry`: only the device's own token may ever be cleared, never because of the gateway's state. |
+| `Gateway:Apps` | Strings `platform/app/env`, exact and case-sensitive (`Gateway__Apps__0=apns/cz.zcloud.jay/prod`). Empty = everything `rejected`. |
+| `Gateway:WebPushHosts` | Suffixes matched on whole labels (`push.apple.com` matches `web.push.apple.com`, not `evilpush.apple.com`). Defaults in `appsettings.json`: `fcm.googleapis.com`, `push.services.mozilla.com`, `notify.windows.com`, `push.apple.com`. Private, loopback, link-local, CGNAT, multicast, unique-local, NAT64 and 6to4 addresses are refused before sending (all resolved addresses must be public), and again by the `webpush` HTTP handler on the address it connects to (DNS rebinding); redirects are not followed. |
+| APNs addressing | Topic = the sealed `app` (`app + ".voip"` for `apns-voip`); `env` picks `api.push.apple.com` or `api.sandbox.push.apple.com` per token, so one gateway serves production and sandbox builds when both tuples are allowed. `Push:Apns:BundleId` and `Push:Apns:UseSandbox` are not used by the gateway path. |
+| TTL | FCM alert: `android.ttl` = min(ttl, 28 days), omitted without `ttl`. APNs alert: `apns-expiration` = now + min(ttl, 28 days), omitted without `ttl`. Web Push: `TTL` = min(ttl, 1 day), 1 day without `ttl` (today's value). Rings ignore `ttl`: FCM `45s`, APNs VoIP `apns-expiration: 0`. |
+| Payload keys | FCM alert `data: {"v":"2","d"}`; APNs alert `{"aps":{...,"thread-id":collapse},"v":"2","d"}`; Web Push plaintext `{"title","body","v":"2","d","tag":collapse}`; ring data in the order `v`, `k`, `callId`, `d` (FCM data-only, APNs VoIP next to an empty `aps`). |
+| Rate limit | `Gateway:RateLimitPerMinute` (default 6000) for callers with the key; callers without it share a separate bucket of 60 per minute so they cannot starve the API server. |
+| Redaction | One log line per push: `Push {Kind} {Platform} {Result} in {LatencyMs} ms`. `IHttpClientFactory` loggers removed and `System.Net.Http` categories off; HttpClient activities (which carry `url.full`) switched off both in code and as a runtime option in the csproj; the shared senders log exception TYPES only (this also applies to the API server's direct sends, whose exception text could carry the APNs path or a Web Push endpoint); `PushSealedToken`, `GatewayRequest` and `PushSealException` never print a token. The test captures every logger at Trace, every Activity and metric tag and the responses. |
+| Seal in C# | `PushSeal.Open` (gateway) plus `PushSeal.Seal` for tests and tooling; both reproduce `push_seal_v1.json` byte for byte. X25519 comes from BouncyCastle (constant time; .NET has no X25519 API). `PushData.Encrypt` and `PushData.Collapse` belong to the API server package (S28). |
+
 ## 6. Client changes
 
 ### 6.1 Registration (Dart)

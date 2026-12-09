@@ -17,9 +17,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Options;
-using CallType.Api.Configuration;
 
-namespace CallType.Api.Services;
+namespace CallType.Push;
 
 /// <summary>
 /// A browser PushSubscription as stored in Device.PushToken: the JSON of
@@ -243,7 +242,24 @@ public sealed class WebPushSender : IPushSender, IDisposable
             ["sub"] = _options.Subject,
         });
 
-    public async Task<PushSendResult> SendAsync(string token, PushNotification notification, string? locale,
+    public Task<PushSendResult> SendAsync(string token, PushNotification notification, string? locale,
+        CancellationToken ct) =>
+        // A day: after that a "new message" is stale, the app syncs anyway.
+        // Topic replaces an undelivered push of the same chat at the push
+        // service (collapse while the browser is offline).
+        SendCoreAsync(token, PushPayloads.WebPush(notification, locale),
+            PushCollapse.WebPushTopic(notification.ConversationId), ttlSeconds: 86400, ct);
+
+    /// <summary>
+    /// Sends a plaintext built by the caller (the push gateway's v2 body,
+    /// private push spec section 5) with its own Topic and TTL. The body is
+    /// still RFC 8291 encrypted for the subscription here.
+    /// </summary>
+    public Task<PushSendResult> SendPreparedAsync(string subscriptionJson, JsonObject plaintext, string topic,
+        int ttlSeconds, CancellationToken ct) =>
+        SendCoreAsync(subscriptionJson, plaintext, topic, ttlSeconds, ct);
+
+    private async Task<PushSendResult> SendCoreAsync(string token, JsonObject payload, string topic, int ttlSeconds,
         CancellationToken ct)
     {
         if (_vapidKey is null) return PushSendResult.Disabled;
@@ -253,7 +269,7 @@ public sealed class WebPushSender : IPushSender, IDisposable
         if (subscription is null) return PushSendResult.TokenInvalid;
         try
         {
-            var plaintext = Encoding.UTF8.GetBytes(PushPayloads.Serialize(PushPayloads.WebPush(notification, locale)));
+            var plaintext = Encoding.UTF8.GetBytes(PushPayloads.Serialize(payload));
             var body = WebPushEncryption.Encrypt(plaintext, subscription.P256dh, subscription.Auth);
             var audience = new Uri(subscription.Endpoint).GetLeftPart(UriPartial.Authority);
 
@@ -263,12 +279,10 @@ public sealed class WebPushSender : IPushSender, IDisposable
             };
             request.Content.Headers.ContentType = new("application/octet-stream");
             request.Content.Headers.ContentEncoding.Add("aes128gcm");
-            // A day: after that a "new message" is stale, the app syncs anyway.
-            request.Headers.TryAddWithoutValidation("TTL", "86400");
+            request.Headers.TryAddWithoutValidation("TTL",
+                ttlSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
             request.Headers.TryAddWithoutValidation("Urgency", "high");
-            // Topic replaces an undelivered push of the same chat at the push
-            // service (collapse while the browser is offline).
-            request.Headers.TryAddWithoutValidation("Topic", PushCollapse.WebPushTopic(notification.ConversationId));
+            request.Headers.TryAddWithoutValidation("Topic", topic);
             request.Headers.TryAddWithoutValidation("Authorization",
                 $"vapid t={CreateVapidToken(audience)}, k={PublicKey}");
 
@@ -282,7 +296,9 @@ public sealed class WebPushSender : IPushSender, IDisposable
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            _logger.LogWarning(ex, "Web Push failed with exception");
+            // Type only: exception text can carry the endpoint URL, which
+            // identifies the subscription (private push spec section 5).
+            _logger.LogWarning("Web Push failed with exception {ExceptionType}", ex.GetType().Name);
             return PushSendResult.Failed;
         }
     }

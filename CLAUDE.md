@@ -60,7 +60,10 @@ CallType/
 │   │   │   ├── Services/                       # Business logic services
 │   │   │   └── Migrations/                     # EF Core migrations
 │   │   ├── CallType.Audit/                     # Business mode: separate Audit DB (own DbContext + migrations), org/roles, hash-chained archive, emergency kits
-│   │   └── CallType.Api.Tests/                 # Integration tests (Testcontainers)
+│   │   ├── CallType.Api.Tests/                 # Integration tests (Testcontainers)
+│   │   ├── CallType.Push/                      # Push senders + push seal, shared by API and gateway
+│   │   ├── CallType.PushGateway/               # Private push gateway (opens sealed tokens, no DB)
+│   │   └── CallType.PushGateway.Tests/         # Gateway tests (no Docker)
 │   ├── bots/                                   # Pure Dart, no Flutter SDK
 │   │   ├── calltype_bot/                       # Headless E2E device runtime
 │   │   ├── hermes_bridge/                      # First bot: bridge to Hermes Agent
@@ -170,7 +173,7 @@ An `offer` call signal to an offline device sends `incoming_call` (muted only by
 a 1:1 mute in mode `all`). Dead tokens are cleared: FCM 404 `UNREGISTERED`,
 APNs 410 or 400 `BadDeviceToken`/`Unregistered`, Web Push 404/410.
 
-Code: `Services/Push/` (`IPushSender` per provider: `FcmSender`, `ApnsSender`,
+Code: shared library `src/server/CallType.Push/` (`IPushSender` per provider: `FcmSender`, `ApnsSender`,
 `WebPushSender`; payload builders in `PushPayloads`), dispatch and token
 clearing in `PushNotificationService`. Each provider uses its own named
 HttpClient (`fcm`, `apns`, `webpush`) so tests swap in a fake handler.

@@ -17,9 +17,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
-using CallType.Api.Configuration;
 
-namespace CallType.Api.Services;
+namespace CallType.Push;
 
 /// <summary>Compact JWS with ES256 (used by APNs provider tokens and VAPID).</summary>
 internal static class Es256Jwt
@@ -36,6 +35,14 @@ internal static class Es256Jwt
         return signingInput + "." + Base64Url.EncodeToString(signature);
     }
 }
+
+/// <summary>
+/// How one APNs request is addressed. <paramref name="Expiration"/> null = no
+/// apns-expiration header (Apple stores and retries), the UNIX epoch = "now
+/// or never".
+/// </summary>
+public sealed record ApnsDelivery(string PushType, string Topic, string? CollapseId, DateTimeOffset? Expiration,
+    bool Sandbox);
 
 public sealed partial class ApnsSender : IPushSender, IRingPushSender, IDisposable
 {
@@ -82,8 +89,6 @@ public sealed partial class ApnsSender : IPushSender, IRingPushSender, IDisposab
 
     public bool IsConfigured => _key is not null;
 
-    private string Host => _options.UseSandbox ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com";
-
     /// <summary>The cached provider token, minted again after <see cref="TokenLifetime"/>.</summary>
     internal string GetProviderToken()
     {
@@ -106,8 +111,8 @@ public sealed partial class ApnsSender : IPushSender, IRingPushSender, IDisposab
 
     public Task<PushSendResult> SendAsync(string token, PushNotification notification, string? locale,
         CancellationToken ct) =>
-        SendCoreAsync(token, PushPayloads.Apns(notification, locale), pushType: "alert", topic: _options.BundleId,
-            collapseId: PushCollapse.ApnsCollapseId(notification.ConversationId), expirationZero: false, ct);
+        SendCoreAsync(token, PushPayloads.Apns(notification, locale), new ApnsDelivery("alert", _options.BundleId,
+            PushCollapse.ApnsCollapseId(notification.ConversationId), Expiration: null, _options.UseSandbox), ct);
 
     /// <summary>
     /// PushKit VoIP push to Device.VoipPushToken (call-ringing spec 1.3). The
@@ -117,19 +122,31 @@ public sealed partial class ApnsSender : IPushSender, IRingPushSender, IDisposab
     /// for a dead call. No collapse id, every call is its own ring.
     /// </summary>
     public Task<PushSendResult> SendRingAsync(string token, PushNotification notification, CancellationToken ct) =>
-        SendCoreAsync(token, PushPayloads.ApnsVoip(notification), pushType: "voip", topic: _options.BundleId + ".voip",
-            collapseId: null, expirationZero: true, ct);
+        SendCoreAsync(token, PushPayloads.ApnsVoip(notification), new ApnsDelivery("voip", _options.BundleId + ".voip",
+            CollapseId: null, Expiration: DateTimeOffset.UnixEpoch, _options.UseSandbox), ct);
 
-    private async Task<PushSendResult> SendCoreAsync(string token, JsonObject payload, string pushType, string topic,
-        string? collapseId, bool expirationZero, CancellationToken ct)
+    /// <summary>
+    /// Sends a payload built by the caller (the push gateway, private push
+    /// spec section 5). The gateway learns topic and environment from the
+    /// sealed token of each device instead of from this server's options, so
+    /// one gateway can serve production and sandbox builds side by side.
+    /// </summary>
+    public Task<PushSendResult> SendPreparedAsync(string token, JsonObject payload, ApnsDelivery delivery,
+        CancellationToken ct) =>
+        SendCoreAsync(token, payload, delivery, ct);
+
+    private async Task<PushSendResult> SendCoreAsync(string token, JsonObject payload, ApnsDelivery delivery,
+        CancellationToken ct)
     {
         if (_key is null) return PushSendResult.Disabled;
         // Registration already validates the hex form; this guards the URL
         // path against anything stored before validation existed.
         if (!HexToken().IsMatch(token)) return PushSendResult.TokenInvalid;
+        var host = delivery.Sandbox ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com";
+        var pushType = delivery.PushType;
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, $"{Host}/3/device/{token}")
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"{host}/3/device/{token}")
             {
                 // Set on the message, not only as client defaults: the client
                 // defaults apply to the convenience methods, SendAsync uses
@@ -140,12 +157,14 @@ public sealed partial class ApnsSender : IPushSender, IRingPushSender, IDisposab
             };
             request.Headers.TryAddWithoutValidation("authorization", "bearer " + GetProviderToken());
             request.Headers.TryAddWithoutValidation("apns-push-type", pushType);
-            request.Headers.TryAddWithoutValidation("apns-topic", topic);
+            request.Headers.TryAddWithoutValidation("apns-topic", delivery.Topic);
             request.Headers.TryAddWithoutValidation("apns-priority", "10");
-            if (expirationZero)
-                request.Headers.TryAddWithoutValidation("apns-expiration", "0");
-            if (collapseId is not null)
-                request.Headers.TryAddWithoutValidation("apns-collapse-id", collapseId);
+            // apns-expiration is a UNIX time; 0 (the epoch) = deliver now or never.
+            if (delivery.Expiration is { } expiration)
+                request.Headers.TryAddWithoutValidation("apns-expiration",
+                    expiration.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (delivery.CollapseId is not null)
+                request.Headers.TryAddWithoutValidation("apns-collapse-id", delivery.CollapseId);
 
             using var response = await _httpFactory.CreateClient(HttpClientName).SendAsync(request, ct);
             if (response.IsSuccessStatusCode) return PushSendResult.Sent;
@@ -164,7 +183,9 @@ public sealed partial class ApnsSender : IPushSender, IRingPushSender, IDisposab
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            _logger.LogWarning(ex, "APNs push failed with exception");
+            // Type only: exception text can carry the request URL, and the
+            // APNs URL path IS the device token (private push spec section 5).
+            _logger.LogWarning("APNs push failed with exception {ExceptionType}", ex.GetType().Name);
             return PushSendResult.Failed;
         }
     }

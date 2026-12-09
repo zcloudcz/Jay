@@ -32,6 +32,9 @@ jobs:
           restore-keys: nuget-${{ runner.os }}-
       - name: Build and test API with PostgreSQL and Azurite
         run: dotnet test src/server/CallType.Api.Tests --configuration Release --logger trx --results-directory TestResults
+      # Push gateway (private push): no Docker, fake providers only.
+      - name: Test push gateway
+        run: dotnet test src/server/CallType.PushGateway.Tests --configuration Release --logger trx --results-directory TestResults
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -44,7 +47,7 @@ jobs:
       - name: Fail on known vulnerable NuGet packages (N06)
         run: |
           chmod +x infra/ci/check-dotnet-vulnerable.sh
-          infra/ci/check-dotnet-vulnerable.sh src/server/CallType.Api src/server/CallType.Audit src/server/CallType.Api.Tests
+          infra/ci/check-dotnet-vulnerable.sh src/server/CallType.Api src/server/CallType.Audit src/server/CallType.Api.Tests src/server/CallType.Push src/server/CallType.PushGateway src/server/CallType.PushGateway.Tests
 
   flutter:
     runs-on: ubuntu-latest

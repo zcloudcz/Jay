@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="CallType.Push" />
   </ItemGroup>
 
   <ItemGroup>

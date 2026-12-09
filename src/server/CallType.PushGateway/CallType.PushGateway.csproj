@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    Push gateway (private push, spec docs/superpowers/specs/2026-12-09-spaces/arch-private-push.md
+    section 5): opens sealed provider tokens and talks to FCM, APNs and Web
+    Push. It must never know an identity, so it references only the shared
+    sender library: no CallType.Api, no database, no Blob storage
+    (GatewayIsolationTests asserts this).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="CallType.PushGateway.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- HttpClient creates an Activity (with the full request URL as a tag)
+         for every request once anything listens. Provider URLs contain the
+         device token (APNs path, Web Push endpoint), so a telemetry SDK added
+         later must never see them: switch the activity off at the runtime
+         level, where no code path can turn it on again. -->
+    <RuntimeHostConfigurationOption Include="System.Net.Http.EnableActivityPropagation" Value="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CallType.Push\CallType.Push.csproj" />
+  </ItemGroup>
+
+</Project>

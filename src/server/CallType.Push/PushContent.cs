@@ -11,7 +11,7 @@ using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace CallType.Api.Services;
+namespace CallType.Push;
 
 /// <summary>The push types of the contract (data key "type").</summary>
 public static class PushTypes
