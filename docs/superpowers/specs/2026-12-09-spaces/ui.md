@@ -249,6 +249,22 @@ The supported legacy floor is Jay 1.0.0 build 10. Legacy apps retain standalone 
 - S11 does not persist a first-upgrade tour marker. Home starts with the Spaces tab or rail
   entry once the server supports Spaces.
 
+### Thread navigation and notifications (S12)
+
+- The parent conversation route carries the selected thread as `?thread=<rootId>`. The
+  directory uses `?threads=1`. The chat and thread share the existing message renderer but use
+  separate timeline scopes and draft keys. When there is room for both timelines, the thread
+  uses the secondary pane. On phones and tablets it replaces the chat area.
+- An app-generated local notification keeps the existing group notification type and adds
+  `threadRoot` to its local-only tap data. Local notifications collapse by conversation and
+  thread root. An unresolved local tap keeps the conversation open and offers its Threads list.
+  A generic offline push contains only the conversation target. Jay opens that conversation
+  and displays thread unread indicators when sync decrypts the replies. This release does not
+  infer an exact destination from a generic push.
+- The thread view marks read when the newest timeline items are displayed in a foreground,
+  unlocked view. Mark as read in the thread menu is available when browsing older items.
+  This package adds no wire metadata or database migration.
+
 ## 9. Component reuse
 
 Paths below are relative to `src/client/calltype/lib`.

@@ -18,6 +18,7 @@ import 'package:drift/drift.dart';
 
 import '../chat/message_sender.dart';
 import '../devices/own_device_sender.dart';
+import 'thread_log.dart';
 import 'thread_notifications.dart';
 import 'thread_outbox.dart';
 import 'thread_roster.dart';
@@ -73,6 +74,7 @@ class ThreadSummary {
     required this.rootPreview,
     required this.rootSenderId,
     required this.rootDeleted,
+    this.rootMessage,
   });
 
   final Thread row;
@@ -82,6 +84,7 @@ class ThreadSummary {
   final String? rootPreview;
   final String? rootSenderId;
   final bool rootDeleted;
+  final Message? rootMessage;
 
   String get conversationId => row.conversationId;
   String get rootId => row.rootId;
@@ -348,50 +351,73 @@ class ThreadService {
     }
   }
 
-  Future<ThreadSummary> _summary(Thread row) async {
-    final root = await (_db.select(
-      _db.messages,
-    )..where((m) => m.id.equals(row.rootId))).getSingleOrNull();
-    final local = root != null && root.conversationId == row.conversationId;
+  JoinedSelectStatement<HasResultSet, dynamic> _summaries(
+    String conversationId,
+  ) =>
+      _db.select(_db.threads).join([
+          leftOuterJoin(
+            _db.messages,
+            _db.messages.id.equalsExp(_db.threads.rootId) &
+                _db.messages.conversationId.equalsExp(
+                  _db.threads.conversationId,
+                ),
+          ),
+        ])
+        ..where(_db.threads.conversationId.equals(conversationId))
+        ..orderBy([
+          OrderingTerm.desc(_db.threads.lastActivityAt),
+          OrderingTerm.desc(_db.threads.createdAt),
+          OrderingTerm.asc(_db.threads.rootId),
+        ]);
+
+  ThreadSummary _summary(TypedResult result) {
+    final row = result.readTable(_db.threads);
+    final root = result.readTableOrNull(_db.messages);
     return ThreadSummary(
       row: row,
-      rootPreview: local && root.type == 'text' && !root.deleted
+      rootPreview: root != null && root.type == 'text' && !root.deleted
           ? root.body
           : null,
-      rootSenderId: local ? root.senderId : null,
-      rootDeleted: local && root.deleted,
+      rootSenderId: root?.senderId,
+      rootDeleted: root?.deleted ?? false,
+      rootMessage: root,
     );
   }
 
   /// Threads of [conversationId], most recent activity first.
-  Future<List<ThreadSummary>> threads(String conversationId) async {
-    final rows =
-        await (_db.select(_db.threads)
-              ..where((t) => t.conversationId.equals(conversationId))
-              ..orderBy([
-                (t) => OrderingTerm.desc(t.lastActivityAt),
-                (t) => OrderingTerm.desc(t.createdAt),
-              ]))
-            .get();
-    return [for (final r in rows) await _summary(r)];
-  }
+  Future<List<ThreadSummary>> threads(String conversationId) async =>
+      (await _summaries(conversationId).get()).map(_summary).toList();
 
-  /// [threads], updated on every change.
-  Stream<List<ThreadSummary>> watchThreads(String conversationId) =>
-      (_db.select(_db.threads)
-            ..where((t) => t.conversationId.equals(conversationId))
-            ..orderBy([
-              (t) => OrderingTerm.desc(t.lastActivityAt),
-              (t) => OrderingTerm.desc(t.createdAt),
-            ]))
-          .watch()
-          .asyncMap((rows) async => [for (final r in rows) await _summary(r)]);
+  /// [threads], updated when a thread or its root changes.
+  Stream<List<ThreadSummary>> watchThreads(String conversationId) => _summaries(
+    conversationId,
+  ).watch().map((rows) => rows.map(_summary).toList());
 
   /// One thread (the summary under its root message), null when none.
   Future<ThreadSummary?> thread(String conversationId, String root) async {
-    final row = await threadRow(_db, conversationId, root);
-    return row == null ? null : _summary(row);
+    final result =
+        await (_summaries(conversationId)..where(
+              _db.threads.conversationId.equals(conversationId) &
+                  _db.threads.rootId.equals(root),
+            ))
+            .getSingleOrNull();
+    return result == null ? null : _summary(result);
   }
+
+  /// Structured system lines so each device can render them in its own locale.
+  Stream<Map<String, ThreadEventRecord>> watchEvents(
+    String conversationId,
+    String root,
+  ) =>
+      (_db.select(_db.backupState)
+            ..where((s) => s.key.equals(threadStateKey(conversationId, root))))
+          .watchSingleOrNull()
+          .map(
+            (row) => {
+              for (final event in ThreadLog.decode(row?.value).events)
+                event.id: event,
+            },
+          );
 
   /// The messages of a thread in order, `thread-event` lines included.
   Stream<List<Message>> watchMessages(String conversationId, String root) =>

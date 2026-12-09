@@ -32,6 +32,7 @@ class MessageInput extends StatefulWidget {
     this.onSendWithMentions,
     this.commandSuggestions,
     this.initialText,
+    this.autofocus = false,
     this.loadDraft,
     this.saveDraft,
     this.enterSends,
@@ -72,6 +73,7 @@ class MessageInput extends StatefulWidget {
   /// Pre-filled, NOT sent (bot deep link `/start <payload>`): the user
   /// reviews it and presses send.
   final String? initialText;
+  final bool autofocus;
 
   /// Reply bar above the field; shown while [replyText] is non-null.
   final String? replyAuthor;
@@ -397,6 +399,7 @@ class _MessageInputState extends State<MessageInput>
               : TextField(
                   controller: _controller,
                   focusNode: _focus,
+                  autofocus: widget.autofocus,
                   minLines: 1,
                   maxLines: MessageInput.maxComposerLines,
                   keyboardType: TextInputType.multiline,

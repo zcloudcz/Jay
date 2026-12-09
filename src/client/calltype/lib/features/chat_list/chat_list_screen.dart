@@ -280,6 +280,11 @@ class _ChatListScreenState extends State<ChatListScreen> {
                                         ? l10n.muteStateBots
                                         : l10n.muteStateAll,
                                   ),
+                                if (row.threadUnreadCount > 0)
+                                  Badge(
+                                    label: Text(l10n.threadUnreadCount(row.threadUnreadCount)),
+                                    child: const Icon(Icons.forum_outlined, size: 18),
+                                  ),
                                 if (row.unreadCount > 0)
                                   Badge(
                                     label: Text('${row.unreadCount}'),

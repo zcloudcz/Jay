@@ -26,7 +26,9 @@ function routeFor(data) {
   }
   return data.type === 'channel_post'
     ? '/channels/feed/' + data.conversationId
-    : '/chats/' + data.conversationId;
+    : '/chats/' + data.conversationId +
+      (data.type === 'group_message' && typeof data.threadRoot === 'string' && ID.test(data.threadRoot)
+        ? '?thread=' + data.threadRoot : '');
 }
 
 /** Only the three contract keys travel on: nothing else is trusted. */
@@ -81,7 +83,14 @@ async function openOrFocus(data) {
 
 function onNotificationClick(event) {
   event.notification.close();
-  event.waitUntil(openOrFocus(pickData(event.notification.data)));
+  const raw = event.notification.data;
+  const data = pickData(raw);
+  // Only local notifications carry a decrypted thread target. onPush
+  // strips all fields outside the server contract before showing anything.
+  if (raw && typeof raw.threadRoot === 'string' && ID.test(raw.threadRoot)) {
+    data.threadRoot = raw.threadRoot;
+  }
+  event.waitUntil(openOrFocus(data));
 }
 
 // A new version replaces the old one at once: it holds no state or cache.

@@ -367,7 +367,7 @@ Future<void> _start() async {
     ),
     currentPath: () {
       try {
-        return router.routerDelegate.currentConfiguration.uri.path;
+        return router.routerDelegate.currentConfiguration.uri.toString();
       } catch (_) {
         return null;
       }

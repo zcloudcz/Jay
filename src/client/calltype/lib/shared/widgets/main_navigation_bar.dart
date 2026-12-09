@@ -111,6 +111,6 @@ class MainNavigationBar extends StatelessWidget {
   final rows = chats?.homeConversations ?? const <Conversation>[];
   final home =
       mutes?.unreadTotal(rows) ??
-      rows.fold<int>(0, (sum, c) => sum + c.unreadCount);
+      rows.fold<int>(0, (sum, c) => sum + c.unreadCount + c.threadUnreadCount);
   return (home: home, updates: updates);
 }

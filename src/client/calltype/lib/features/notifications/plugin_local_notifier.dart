@@ -157,9 +157,9 @@ class PluginLocalNotifier implements LocalNotifier {
       _ => names?.messages,
     };
     final darwin = DarwinNotificationDetails(
-      // Groups the notifications of one chat (APNs `thread-id` does the same
-      // for server pushes).
-      threadIdentifier: target?.conversationId,
+      // A local thread can group independently. A server push only knows
+      // the conversation's identifier.
+      threadIdentifier: target?.tag,
     );
     await _plugin.show(
       id: notification.id,
@@ -177,9 +177,8 @@ class PluginLocalNotifier implements LocalNotifier {
           category: kind == NotificationKind.incomingCall
               ? AndroidNotificationCategory.call
               : AndroidNotificationCategory.message,
-          // Same tag as the server's FCM push for this conversation: a
-          // later notification replaces the earlier one (spec N4).
-          tag: target?.conversationId,
+          // A newer notification replaces the earlier one for this target.
+          tag: target?.tag,
           styleInformation: BigTextStyleInformation(notification.body),
         ),
         iOS: darwin,
@@ -192,15 +191,12 @@ class PluginLocalNotifier implements LocalNotifier {
 
   @override
   Future<void> cancel(NotificationTarget target) async {
-    await _plugin.cancel(
-      id: notificationIdFor(target.kind, target.conversationId),
-      tag: target.conversationId,
-    );
+    await _plugin.cancel(id: target.id, tag: target.tag);
     // Android: a server push the OS showed (FCM `notification` block) has
     // the conversation as tag and id 0, see PushPayloads.Fcm. iOS and macOS
     // keep APNs pushes: the plugin cannot remove a delivered notification
     // it did not create (no identifier to name).
-    if (_android != null) {
+    if (_android != null && target.threadRoot == null) {
       await _plugin.cancel(id: 0, tag: target.conversationId);
     }
   }

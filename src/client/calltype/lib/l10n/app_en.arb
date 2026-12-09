@@ -2972,5 +2972,64 @@
       }
     }
   },
-  "spacePendingCreate": "Creation may still be pending. Retry sync before starting another creation."
+  "spacePendingCreate": "Creation may still be pending. Retry sync before starting another creation.",
+  "threadUntitled": "Thread",
+  "threadList": "Threads",
+  "threadStart": "Start thread",
+  "threadOpen": "Open thread",
+  "threadRename": "Rename thread",
+  "threadArchive": "Archive thread",
+  "threadReopen": "Reopen thread",
+  "threadArchived": "Archived",
+  "threadActive": "Active",
+  "threadName": "Thread name",
+  "threadRootUnavailable": "Message unavailable",
+  "threadViewRoot": "View original message",
+  "threadEmpty": "Start a thread from a message menu.",
+  "threadNoArchived": "No archived threads.",
+  "threadReplyReopens": "Replying reopens this thread.",
+  "threadNotifications": "Thread notifications",
+  "threadNotifyDefault": "Participation",
+  "threadNotifyAll": "All replies",
+  "threadNotifyNone": "Muted",
+  "threadMarkRead": "Mark as read",
+  "threadActionFailed": "Could not update the thread. Try again.",
+  "threadNotificationReply": "New reply in a thread",
+  "threadOfflineLimits": "While offline, participants may still receive a generic notification when muted, and All replies cannot notify someone who has not participated. Threads in the same conversation share an offline notification.",
+  "threadBotFollowUp": "If the original message addressed a bot that supports threads, you can follow up without mentioning it again.",
+  "threadLegacyBot": "Bots without thread support reply in the main conversation.",
+  "threadUnreadCount": "{count} unread",
+  "threadReplyCount": "{count, plural, one {1 reply} other {{count} replies}}",
+  "@threadUnreadCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "@threadReplyCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "threadStartedLine": "Thread started: {title}",
+  "threadRenamedLine": "Thread renamed: {title}",
+  "threadArchivedLine": "Thread archived",
+  "threadReopenedLine": "Thread reopened",
+  "@threadStartedLine": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "@threadRenamedLine": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  }
 }

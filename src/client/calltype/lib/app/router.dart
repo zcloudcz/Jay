@@ -62,6 +62,7 @@ import '../features/spaces/space_management.dart';
 import '../features/spaces/space_models.dart';
 import '../l10n/l10n.dart';
 import '../features/spaces/space_ui.dart';
+import '../features/threads/thread_chat_host.dart';
 import '../features/onboarding/onboarding_controller.dart';
 import '../features/onboarding/onboarding_screen.dart';
 import '../features/notifications/notifications_screen.dart';
@@ -157,7 +158,9 @@ GoRouter createAppRouter({
           .where((c) => c.id == segments[1])
           .firstOrNull;
       if (row?.spaceId case final spaceId?) {
-        return spaceChannelPath(spaceId, segments[1]);
+        return state.uri
+            .replace(path: spaceChannelPath(spaceId, segments[1]))
+            .toString();
       }
     }
     return null;
@@ -206,8 +209,11 @@ GoRouter createAppRouter({
           routes: [
             GoRoute(
               path: ':id',
-              builder: (context, state) =>
-                  _buildChat(state.pathParameters['id']!, state.extra),
+              builder: (context, state) => _buildChat(
+                state.pathParameters['id']!,
+                state.extra,
+                uri: state.uri,
+              ),
               routes: [
                 // Search in this chat: the chat screen awaits the tapped hit's
                 // message id and jumps there itself (its controller is not
@@ -319,6 +325,7 @@ GoRouter createAppRouter({
                     spaceId: state.pathParameters['spaceId']!,
                     groupId: state.pathParameters['groupId']!,
                     draft: state.extra,
+                    uri: state.uri,
                   ),
                 ),
               ],
@@ -345,10 +352,21 @@ GoRouter createAppRouter({
       path: '/search',
       builder: (context, state) => _searchScreen(
         context,
-        onOpen: (hit) => context.push(
-          '/chats/${hit.message.conversationId}',
-          extra: JumpToMessage(hit.message.id),
-        ),
+        onOpen: (hit) {
+          final message = hit.message;
+          final path = '/chats/${message.conversationId}';
+          final root = message.threadRootId;
+          if (root == null) {
+            context.push(path, extra: JumpToMessage(message.id));
+          } else {
+            context.push(
+              Uri(
+                path: path,
+                queryParameters: {'thread': root, 'message': message.id},
+              ).toString(),
+            );
+          }
+        },
       ),
     ),
     GoRoute(
@@ -646,6 +664,7 @@ Widget _searchScreen(
 Widget _buildChat(
   String id,
   Object? draft, {
+  required Uri uri,
   String? channelTitle,
   String? readOnlyMessage,
   String? detailsRoute,
@@ -654,53 +673,85 @@ Widget _buildChat(
   // SignalR message stream for ONE conversation and must cancel
   // that subscription when the user navigates away (auto-dispose
   // via ChangeNotifierProvider).
-  return ChangeNotifierProvider(
-    create: (ctx) {
-      final devices = ctx.read<DeviceService>();
-      final contacts = ctx.read<ContactsController>();
-      final controller = ChatController(
-        database: ctx.read<AppDatabase>(),
-        signalRClient: ctx.read<SignalRClient>(),
-        sessionManager: ctx.read<SessionManager>(),
-        inbox: ctx.read<MessageInboxService>(),
-        apiClient: ctx.read<ApiClient>(),
-        conversationId: id,
-        directory: devices.directory,
-        // Replying in a 1:1 chat adds the peer as a contact (spec
-        // 2026-11-09-contacts-from-replies). Fire-and-forget from
-        // the root zone: it must never delay or fail the send.
-        onOwnSend: (messageId) =>
-            Zone.root.run(() => unawaited(contacts.addPeerOnReply(messageId))),
-        // Never takes the processing queue, so fire-and-forget is
-        // safe from inside a send.
-        onMissingOwnDevice: (d) =>
-            unawaited(devices.reportVanishedCompanions([d])),
-        onStale: devices.reportStaleFanout,
-        // Absent in widget tests that build the router alone.
-        resend: ctx.read<ResendService?>(),
-        readSync: ctx.read<ReadStateService?>(),
-      );
-      // Forward: the message to forward arrives as route `extra`.
-      // `create` runs once per route, so it is sent exactly once,
-      // by the controller of the chat the user is now looking at.
-      if (draft is ForwardDraft) {
-        controller
-            .sendForwarded(body: draft.body, type: draft.type)
-            .catchError((_) {});
+  ChatController create(BuildContext ctx, {String? root}) {
+    final devices = ctx.read<DeviceService>();
+    final contacts = ctx.read<ContactsController>();
+    final controller = ChatController(
+      database: ctx.read<AppDatabase>(),
+      signalRClient: ctx.read<SignalRClient>(),
+      sessionManager: ctx.read<SessionManager>(),
+      inbox: ctx.read<MessageInboxService>(),
+      apiClient: ctx.read<ApiClient>(),
+      conversationId: id,
+      threadRootId: root,
+      autoMarkRead: false,
+      directory: devices.directory,
+      // Replying in a 1:1 chat adds the peer as a contact (spec
+      // 2026-11-09-contacts-from-replies). Fire-and-forget from
+      // the root zone: it must never delay or fail the send.
+      onOwnSend: (messageId) =>
+          Zone.root.run(() => unawaited(contacts.addPeerOnReply(messageId))),
+      // Never takes the processing queue, so fire-and-forget is
+      // safe from inside a send.
+      onMissingOwnDevice: (d) =>
+          unawaited(devices.reportVanishedCompanions([d])),
+      onStale: devices.reportStaleFanout,
+      // Absent in widget tests that build the router alone.
+      resend: ctx.read<ResendService?>(),
+      readSync: ctx.read<ReadStateService?>(),
+    );
+    if (root != null) {
+      if (uri.queryParameters['message'] case final message?) {
+        controller.jumpTo(message);
       }
-      // Bot deep link: only pre-filled, the user sends it.
-      if (draft is ComposerDraft) {
-        controller.initialDraft = draft.text;
-      }
-      // Search result: open scrolled to that message.
-      if (draft is JumpToMessage) controller.jumpTo(draft.messageId);
       return controller;
-    },
-    child: ChatScreen(
-      contactId: id,
-      spaceChannelTitle: channelTitle,
-      spaceReadOnlyMessage: readOnlyMessage,
-      spaceDetailsRoute: detailsRoute,
+    }
+    // Forward: the message to forward arrives as route `extra`.
+    // `create` runs once per route, so it is sent exactly once,
+    // by the controller of the chat the user is now looking at.
+    if (draft is ForwardDraft) {
+      controller
+          .sendForwarded(body: draft.body, type: draft.type)
+          .catchError((_) {});
+    }
+    // Bot deep link: only pre-filled, the user sends it.
+    if (draft is ComposerDraft) {
+      controller.initialDraft = draft.text;
+    }
+    // Search result: open scrolled to that message.
+    if (draft is JumpToMessage) controller.jumpTo(draft.messageId);
+    return controller;
+  }
+
+  return ChangeNotifierProvider(
+    key: ValueKey(id),
+    create: (context) => create(context),
+    child: ThreadChatHost(
+      conversationId: id,
+      uri: uri,
+      channel: (threads) => ChatScreen(
+        contactId: id,
+        spaceChannelTitle: channelTitle,
+        spaceReadOnlyMessage: readOnlyMessage,
+        spaceDetailsRoute: detailsRoute,
+        threadSummaries: threads,
+        observeMainRead: true,
+        showUnreadThreads:
+            uri.queryParameters.containsKey('thread') &&
+            !threads.containsKey(uri.queryParameters['thread']),
+      ),
+      threadBuilder: (thread, close, openRoot) => ChangeNotifierProvider(
+        create: (context) => create(context, root: thread.rootId),
+        child: ChatScreen(
+          contactId: id,
+          spaceChannelTitle: channelTitle,
+          spaceReadOnlyMessage: readOnlyMessage,
+          thread: thread,
+          closeThread: close,
+          openThreadRoot: openRoot,
+          focusComposer: uri.queryParameters['compose'] == '1',
+        ),
+      ),
     ),
   );
 }
@@ -732,10 +783,12 @@ class _SpaceChatRoute extends StatefulWidget {
     required this.spaceId,
     required this.groupId,
     this.draft,
+    required this.uri,
   });
   final String spaceId;
   final String groupId;
   final Object? draft;
+  final Uri uri;
 
   @override
   State<_SpaceChatRoute> createState() => _SpaceChatRouteState();
@@ -775,6 +828,7 @@ class _SpaceChatRouteState extends State<_SpaceChatRoute> {
           return _buildChat(
             widget.groupId,
             widget.draft,
+            uri: widget.uri,
             channelTitle: row?.isMember == true
                 ? channelTitle(l, row!)
                 : history?.title ?? l.spaceChannel,

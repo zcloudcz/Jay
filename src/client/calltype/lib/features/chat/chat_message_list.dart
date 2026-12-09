@@ -38,10 +38,14 @@ class ChatMessageList<T> extends StatefulWidget {
     required this.itemBuilder,
     this.padding = const EdgeInsets.symmetric(vertical: 8),
     this.jumpRequest,
+    this.onLatestVisible,
   });
 
   /// Scroll to this message and highlight it (once per instance).
   final JumpRequest? jumpRequest;
+
+  /// Reports whether the conversation is displaying its newest items.
+  final ValueChanged<bool>? onLatestVisible;
 
   /// Newest first, the same order the chat controller keeps.
   final List<T> items;
@@ -114,11 +118,13 @@ class _ChatMessageListState<T> extends State<ChatMessageList<T>> {
   void initState() {
     super.initState();
     _maybeJump();
+    _reportAfterLayout();
   }
 
   @override
   void didUpdateWidget(ChatMessageList<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _reportAfterLayout();
     if (_maybeJump()) return;
     if (_anchorId == null) return;
     final newer = widget.items.take(_seenIndex);
@@ -142,11 +148,11 @@ class _ChatMessageListState<T> extends State<ChatMessageList<T>> {
   bool _maybeJump() {
     final request = widget.jumpRequest;
     if (request == null || identical(request, _handledJump)) return false;
-    _handledJump = request;
     final index = widget.items.indexWhere(
       (i) => widget.idOf(i) == request.messageId,
     );
     if (index < 0) return false;
+    _handledJump = request;
     _anchorId = request.messageId;
     _seenId = widget.idOf(widget.items.first);
     _highlightId = request.messageId;
@@ -184,8 +190,22 @@ class _ChatMessageListState<T> extends State<ChatMessageList<T>> {
   bool _atBottom(ScrollMetrics m) =>
       m.pixels - m.minScrollExtent <= _bottomSlack;
 
+  void _reportAfterLayout() {
+    if (widget.onLatestVisible == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      final position = _scroll.position;
+      if (position.hasContentDimensions) _reportLatest(position);
+    });
+  }
+
+  void _reportLatest(ScrollMetrics metrics) => widget.onLatestVisible?.call(
+    metrics.viewportDimension > 0 && _atBottom(metrics),
+  );
+
   void _handleMetrics(ScrollMetrics m) {
     if (m.axis != Axis.vertical) return;
+    _reportLatest(m);
     final distance = m.pixels - m.minScrollExtent;
     if (_anchorId == null &&
         distance > _bottomSlack &&

@@ -43,6 +43,7 @@ class MessageBubble extends StatelessWidget {
     this.caption,
     this.quoteAuthor,
     this.quoteText,
+    this.onQuoteTap,
     this.forwarded = false,
     this.deleted = false,
     this.edited = false,
@@ -117,6 +118,7 @@ class MessageBubble extends StatelessWidget {
   /// Quoted message shown above the content (reply).
   final String? quoteAuthor;
   final String? quoteText;
+  final VoidCallback? onQuoteTap;
 
   /// Shows the small "Forwarded" line.
   final bool forwarded;
@@ -343,11 +345,14 @@ class MessageBubble extends StatelessWidget {
                               ),
                             ),
                           if (quoteText != null && !deleted)
-                            _Quote(
-                              author: quoteAuthor,
-                              text: quoteText!,
-                              textColor: textColor,
-                              accent: quoteAccent ?? colorScheme.primary,
+                            InkWell(
+                              onTap: onQuoteTap,
+                              child: _Quote(
+                                author: quoteAuthor,
+                                text: quoteText!,
+                                textColor: textColor,
+                                accent: quoteAccent ?? colorScheme.primary,
+                              ),
                             ),
                           if (deleted)
                             Text(

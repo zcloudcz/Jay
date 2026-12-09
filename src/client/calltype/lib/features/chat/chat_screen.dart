@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:calltype_core/messaging/agent_payload.dart';
+import 'package:calltype_core/messaging/thread.dart'
+    show ThreadEvent, threadEventMessageType;
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
@@ -48,6 +50,11 @@ import '../media/media_thumbnail.dart';
 import '../media/voice_composer.dart';
 import '../mute/mute_dialog.dart';
 import '../organization/business_banner.dart';
+import '../notifications/notification_service.dart';
+import '../threads/thread_chat_host.dart';
+import '../threads/thread_log.dart';
+import '../threads/thread_service.dart';
+import '../threads/thread_widgets.dart';
 
 /// One-time notice shown the first time a chat with a bot is opened: the
 /// conversation is end-to-end encrypted, but the other end is an automated
@@ -181,11 +188,71 @@ class ChatScreen extends StatelessWidget {
     this.spaceChannelTitle,
     this.spaceReadOnlyMessage,
     this.spaceDetailsRoute,
+    this.threadSummaries = const {},
+    this.thread,
+    this.closeThread,
+    this.openThreadRoot,
+    this.focusComposer = false,
+    this.showUnreadThreads = false,
+    this.observeMainRead = false,
   });
   final String? spaceChannelTitle;
   final String? spaceReadOnlyMessage;
   final String? spaceDetailsRoute;
   final String contactId;
+  final Map<String, ThreadSummary> threadSummaries;
+  final ThreadSummary? thread;
+  final VoidCallback? closeThread;
+  final VoidCallback? openThreadRoot;
+  final bool focusComposer;
+  final bool showUnreadThreads;
+  final bool observeMainRead;
+
+  Future<void> _startThread(BuildContext context, Message message) async {
+    final service = context.read<ThreadService?>()!;
+    final existing = message.threadRootId ?? threadSummaries[message.id]?.rootId;
+    if (existing != null) {
+      openThread(context, existing, compose: true);
+      return;
+    }
+    final l10n = context.l10n;
+    final title = await promptThreadTitle(
+      context,
+      heading: l10n.threadStart,
+      preview: ChatController.replyPreviewOf(message, l10n),
+    );
+    if (title == null || !context.mounted) return;
+    try {
+      final result = await service.start(contactId, message.id, title);
+      if (!context.mounted) return;
+      if (result.ok || result.error == ThreadError.alreadyStarted) {
+        openThread(context, message.id, compose: true);
+      } else {
+        showThreadActionError(context);
+      }
+    } catch (_) {
+      if (context.mounted) showThreadActionError(context);
+    }
+  }
+
+  Future<void> _openQuote(
+    BuildContext context,
+    ChatController controller,
+    String id,
+  ) async {
+    final target = await controller.findMessage(id);
+    if (!context.mounted || target == null) return;
+    if (target.threadRootId case final root?) {
+      if (root != controller.threadRootId) {
+        openThread(context, root, message: id);
+        return;
+      }
+    } else if (thread != null && id == thread!.rootId) {
+      openThreadRoot?.call();
+      return;
+    }
+    controller.jumpTo(id);
+  }
 
   bool _business(BuildContext context) => context
       .read<ChatListController>()
@@ -740,7 +807,7 @@ class ChatScreen extends StatelessWidget {
     ChatController controller,
   ) async {
     final messageId = await context.push<String>('/chats/$contactId/search');
-    if (messageId != null) controller.jumpTo(messageId);
+    if (messageId != null && context.mounted) await _openQuote(context, controller, messageId);
   }
 
   /// Lists the other chats; picking one opens it and the route sends the
@@ -848,6 +915,13 @@ class ChatScreen extends StatelessWidget {
     );
     if (pending) return [if (!isFile) copy, delete];
     return [
+      if (group && !business && thread == null && canStartThreadFrom(message) &&
+          context.read<ThreadService?>() != null)
+        MessageAction(
+          icon: Icons.forum_outlined,
+          label: threadSummaries.containsKey(message.id) ? l10n.threadOpen : l10n.threadStart,
+          onSelected: () => _startThread(context, message),
+        ),
       if (controller.canEdit(message, business: business))
         MessageAction(
           icon: Icons.edit_outlined,
@@ -1071,6 +1145,32 @@ class ChatScreen extends StatelessWidget {
   }) {
     final l10n = context.l10n;
     final mine = message.senderId == controller.myIdentityId;
+    if (message.type == threadEventMessageType) {
+      final event = context.watch<Map<String, ThreadEventRecord>?>()?[message.id];
+      final line = switch (event?.event) {
+        ThreadEvent.start => l10n.threadStartedLine(event!.title ?? ''),
+        ThreadEvent.rename => l10n.threadRenamedLine(event!.title ?? ''),
+        ThreadEvent.archive => l10n.threadArchivedLine,
+        ThreadEvent.unarchive => l10n.threadReopenedLine,
+        null => message.body ?? '',
+      };
+      return Padding(
+        padding: const EdgeInsets.all(8),
+        child: Column(
+          children: [
+            Text(line, textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodySmall),
+            if (mine && spaceReadOnlyMessage == null &&
+                (message.status == 'failed' || message.status == 'sending'))
+              TextButton(
+                onPressed: () => controller.retryMessage(message.id),
+                child: Text(message.status == 'failed' && !controller.retryPending(message)
+                    ? l10n.chatStatusFailedRetry : l10n.chatStatusSendingRetry),
+              ),
+          ],
+        ),
+      );
+    }
     if (message.type == 'call-event') {
       return _CallEventLine(body: message.body ?? '');
     }
@@ -1192,6 +1292,10 @@ class ChatScreen extends StatelessWidget {
                   allContacts,
                 ),
           quoteText: message.replyPreview,
+          onQuoteTap: message.replyToId == null
+              ? null
+              : () => _openQuote(context, controller, message.replyToId!),
+
           content: formContent ??
               (pollResults != null
               ? PollCard(
@@ -1266,6 +1370,12 @@ class ChatScreen extends StatelessWidget {
             colors: participantColors,
           ),
         ),
+        if (threadSummaries[message.id] case final summary?)
+          ThreadSummaryTile(
+            key: ValueKey('thread-summary:${message.id}'),
+            thread: summary,
+            onOpen: () => openThread(context, summary.rootId),
+          ),
         if (mine && spaceReadOnlyMessage == null)
           Padding(
             padding: const EdgeInsets.symmetric(
@@ -1294,6 +1404,41 @@ class ChatScreen extends StatelessWidget {
                   ),
           ),
       ],
+    );
+  }
+
+  Widget _timeline(
+    BuildContext context,
+    ChatController controller,
+    bool group,
+    bool business,
+    List<Contact> contacts,
+    int mainUnread,
+  ) {
+    if (controller.messages.isEmpty) return Center(child: Text(context.l10n.chatEmpty));
+    Widget buildList([ValueChanged<bool>? onLatestVisible]) => ChatMessageList<Message>(
+      key: PageStorageKey('timeline:$contactId:${thread?.rootId}'),
+      items: controller.messages,
+      jumpRequest: controller.jumpRequest,
+      onLatestVisible: onLatestVisible,
+      idOf: (message) => message.id,
+      isMine: (message) => message.senderId == controller.myIdentityId,
+      itemBuilder: (context, message) => _messageRow(
+        context, controller, message, group: group, business: business, allContacts: contacts,
+      ),
+    );
+    final current = thread;
+    if (current == null && !observeMainRead) return buildList();
+    return TimelineReadObserver(
+      unread: current?.unreadCount ?? mainUnread,
+      markRead: current == null
+          ? controller.markRead
+          : () async {
+              final notifications = context.read<NotificationService?>();
+              await context.read<ThreadService?>()!.markRead(contactId, current.rootId);
+              await notifications?.onThreadRead(contactId, current.rootId);
+            },
+      builder: buildList,
     );
   }
 
@@ -1420,8 +1565,29 @@ class ChatScreen extends StatelessWidget {
         );
       });
     }
+    final currentThread = thread;
+    final threadAvailable = group && conversation?.organizationId == null &&
+        context.read<ThreadService?>() != null;
+    final canWriteThread = spaceReadOnlyMessage == null && threadAvailable;
     return Scaffold(
-      appBar: AppBar(
+      appBar: currentThread != null
+        ? AppBar(
+            automaticallyImplyLeading: false,
+            leading: CloseButton(onPressed: closeThread),
+            title: Focus(
+              autofocus: !focusComposer,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(threadTitle(l10n, currentThread), maxLines: 1, overflow: TextOverflow.ellipsis),
+                  Text(spaceChannelTitle ?? name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelMedium),
+                ],
+              ),
+            ),
+            actions: [ThreadToolbar(thread: currentThread, writable: canWriteThread)],
+          )
+        : AppBar(
         title: group || spaceChannelTitle != null
             ? GroupHeaderTitle(
                 conversationId: contactId,
@@ -1487,6 +1653,17 @@ class ChatScreen extends StatelessWidget {
             tooltip: l10n.searchInChatTooltip,
             onPressed: () => _searchInChat(context, controller),
           ),
+          if (threadAvailable)
+            IconButton(
+              key: const ValueKey('chat-threads'),
+              tooltip: l10n.threadList,
+              onPressed: () => openThreadDirectory(context),
+              icon: Badge(
+                isLabelVisible: (conversation?.threadUnreadCount ?? 0) > 0,
+                label: Text(l10n.threadUnreadCount(conversation?.threadUnreadCount ?? 0)),
+                child: const Icon(Icons.forum_outlined),
+              ),
+            ),
           // Group ids and 1:1 ids (the peer's identity) are both the
           // conversation id, so one button serves both kinds of chat.
           MuteButton(conversationId: contactId, group: group),
@@ -1580,6 +1757,34 @@ class ChatScreen extends StatelessWidget {
               padding: const EdgeInsets.all(8),
               child: Text(l10n.chatOffline),
             ),
+          if (currentThread != null) ...[
+            ListTile(
+              title: Text(
+                threadRootPreview(l10n, currentThread) ??
+                    (currentThread.rootDeleted || currentThread.rootSenderId == null
+                        ? l10n.threadRootUnavailable : l10n.threadViewRoot),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+              ),
+              leading: const Icon(Icons.subdirectory_arrow_right),
+              subtitle: currentThread.archived ? Text(l10n.threadArchived) : null,
+              onTap: currentThread.rootDeleted || currentThread.rootSenderId == null
+                  ? null : openThreadRoot,
+            ),
+            if (currentThread.archived && canWriteThread)
+              Text(l10n.threadReplyReopens, textAlign: TextAlign.center),
+            if (commandBots.isNotEmpty)
+              ThreadBotNotice(
+                botIds: commandBots.map((bot) => bot.deviceId).toList(),
+              ),
+          ] else if (showUnreadThreads)
+            ListTile(
+              title: Text(l10n.threadRootUnavailable),
+              trailing: TextButton(
+                onPressed: () => openThreadDirectory(context),
+                child: Text(l10n.threadList),
+              ),
+            ),
           if (isBot) _BotNotice(contactId: contactId),
           if (!group) BlockedChatBanner(peerId: contactId, name: name),
           // Business mode (Jay, KB1): permanent, non-dismissable — see
@@ -1612,23 +1817,10 @@ class ChatScreen extends StatelessWidget {
             ),
           ),
           Expanded(
-            child: controller.messages.isEmpty
-                ? Center(child: Text(l10n.chatEmpty))
-                : ChatMessageList<Message>(
-                    items: controller.messages,
-                    jumpRequest: controller.jumpRequest,
-                    idOf: (message) => message.id,
-                    isMine: (message) =>
-                        message.senderId == controller.myIdentityId,
-                    itemBuilder: (context, message) => _messageRow(
-                      context,
-                      controller,
-                      message,
-                      group: group,
-                      business: conversation?.organizationId != null,
-                      allContacts: allContacts,
-                    ),
-                  ),
+            child: _timeline(
+              context, controller, group, conversation?.organizationId != null,
+              allContacts, conversation?.unreadCount ?? 0,
+            ),
           ),
           // v1: business conversations stay on the primary (KB2 auditor rules
           // are defined over member devices). A companion says why it cannot
@@ -1646,10 +1838,11 @@ class ChatScreen extends StatelessWidget {
                 textAlign: TextAlign.center,
               ),
             )
-          else
+          else if (currentThread == null || canWriteThread)
             MessageInput(
               // A new conversation is a new composer with its own draft.
-              key: ValueKey('composer:$contactId'),
+              key: ValueKey('composer:$contactId:${currentThread?.rootId}'),
+              autofocus: focusComposer,
               loadDraft: controller.loadDraft,
               saveDraft: controller.saveDraft,
               onSend: controller.sendMessage,

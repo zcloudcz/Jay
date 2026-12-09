@@ -3,6 +3,16 @@
 // and ThreadService on every device; only the hub is the fake server.
 // Alice has a phone and a linked web device; Bob, Carol and Dave are
 // single-device members of one group.
+import 'package:calltype/core/network/signalr_client.dart';
+import 'package:calltype/features/chat/chat_screen.dart';
+import 'package:calltype/features/chat/message_input.dart';
+import 'package:calltype/features/chat_list/chat_list_controller.dart';
+import 'package:calltype/features/contacts/contacts_controller.dart';
+import 'package:calltype/features/notifications/notification_content.dart';
+import 'package:calltype/features/threads/thread_chat_host.dart';
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import 'package:provider/provider.dart';
 import 'package:calltype/features/chat/chat_controller.dart';
 import 'package:calltype/features/chat/message_inbox_service.dart';
 import 'package:calltype/features/chat/message_sender.dart';
@@ -18,6 +28,7 @@ import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/fake_multi_device_server.dart';
+import '../../helpers/localized_app.dart';
 import '../../helpers/test_device.dart';
 import '../notifications/fake_notifications.dart';
 
@@ -93,17 +104,19 @@ class _Node {
 
   AppDatabase get db => device.db;
 
-  ChatController chat({String? thread}) => ChatController(
-    database: db,
-    signalRClient: hub,
-    sessionManager: device.sessions,
-    inbox: inbox,
-    apiClient: FakeDeviceApi(server),
-    conversationId: groupId,
-    directory: directory,
-    threadRootId: thread,
-    threads: threads,
-  );
+  ChatController chat({String? thread, bool autoMarkRead = true}) =>
+      ChatController(
+        database: db,
+        signalRClient: hub,
+        sessionManager: device.sessions,
+        inbox: inbox,
+        apiClient: FakeDeviceApi(server),
+        conversationId: groupId,
+        directory: directory,
+        threadRootId: thread,
+        threads: threads,
+        autoMarkRead: autoMarkRead,
+      );
 
   Future<Thread?> thread(String root) => threadRow(db, groupId, root);
 
@@ -228,6 +241,7 @@ void main() {
     }
     final daveShown = dave.notifications.notifier.shown.length;
     final webShown = aWeb.notifications.notifier.shown.length;
+    await aWeb.notifications.service.setPreviews(false);
     final reply = await replyIn(carol, root, 'I take Android');
     for (final n in nodes) {
       final m = await (n.db.select(
@@ -241,6 +255,32 @@ void main() {
     expect((await aWeb.thread(root))!.participating, isTrue);
     expect((await aWeb.conversation()).threadUnreadCount, 1);
     expect(aWeb.notifications.notifier.shown.length, webShown + 1);
+    final local = aWeb.notifications.notifier.shown.last;
+    expect(local.body, l10nEn.threadNotificationReply);
+    expect(local.target?.tag, threadNotificationTag(groupId, root));
+    expect(
+      local.id,
+      isNot(NotificationTarget(NotificationKind.groupMessage, groupId).id),
+    );
+    aWeb.notifications.service.openFromData(local.data);
+    expect(aWeb.notifications.routes.last, '/chats/$groupId?thread=$root');
+    final beforeRetry = aWeb.notifications.notifier.shown.length;
+    final received = (await aWeb.db.select(aWeb.db.messages).get()).singleWhere(
+      (message) => message.id == reply,
+    );
+    aWeb.notifications.focused = true;
+    aWeb.notifications.path = '/chats/$groupId';
+    await aWeb.notifications.service.onMessage(
+      received,
+      thread: aWeb.inbox.threadDecisionOf(reply),
+    );
+    expect(aWeb.notifications.notifier.shown.length, beforeRetry + 1);
+    aWeb.notifications.path = local.target!.route;
+    await aWeb.notifications.service.onMessage(
+      received,
+      thread: aWeb.inbox.threadDecisionOf(reply),
+    );
+    expect(aWeb.notifications.notifier.shown.length, beforeRetry + 1);
     expect((await dave.thread(root))!.participating, isFalse);
     expect((await dave.conversation()).threadUnreadCount, 0);
     expect(
@@ -451,5 +491,147 @@ void main() {
     expect((await dave.conversation()).threadUnreadCount, 1);
     final summary = (await bob.threads.thread(groupId, root))!;
     expect(summary.offlineLimit, ThreadPushLimit.pushedDespiteNone);
+  });
+  test('thread drafts are scoped and removed with the thread rows', () async {
+    final root = await rootWithThread();
+    final channel = dave.chat();
+    final scoped = dave.chat(thread: root, autoMarkRead: false);
+    addTearDown(channel.dispose);
+    addTearDown(scoped.dispose);
+    await channel.saveDraft('Channel draft');
+    await scoped.saveDraft('Thread draft');
+    expect(await channel.loadDraft(), 'Channel draft');
+    expect(await scoped.loadDraft(), 'Thread draft');
+    await deleteThreadsOf(dave.db, groupId);
+    await scoped.saveDraft('Late composer flush');
+    expect(await scoped.loadDraft(), isNull);
+    expect(await channel.loadDraft(), 'Channel draft');
+  });
+
+  testWidgets('thread view keeps replies scoped, hides rename for a member, '
+      'and reopens when that member sends from the narrow composer', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    late String root;
+    late ChatController mainChat;
+    late ChatController threadChat;
+    final contacts = ContactsController(database: dave.db);
+    final chats = ChatListController(database: dave.db);
+    await tester.runAsync(() async {
+      root = await rootWithThread();
+      await replyIn(carol, root, 'Existing reply');
+      await bob.threads.setArchived(groupId, root, true);
+      await settle();
+      await chats.loadConversations();
+      mainChat = dave.chat();
+      threadChat = dave.chat(thread: root, autoMarkRead: false);
+    });
+    final router = GoRouter(
+      initialLocation: '/chats/$groupId',
+      routes: [
+        GoRoute(
+          path: '/chats/:id',
+          builder: (_, state) => ThreadChatHost(
+            conversationId: groupId,
+            uri: state.uri,
+            channel: (threads) =>
+                ChatScreen(contactId: groupId, threadSummaries: threads),
+            threadBuilder: (thread, close, openRoot) =>
+                ChangeNotifierProvider.value(
+                  value: threadChat,
+                  child: ChatScreen(
+                    contactId: groupId,
+                    thread: thread,
+                    closeThread: close,
+                    openThreadRoot: openRoot,
+                  ),
+                ),
+          ),
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider.value(value: dave.db),
+          Provider<ThreadService?>.value(value: dave.threads),
+          ChangeNotifierProvider<SignalRClient>.value(value: dave.hub),
+          ChangeNotifierProvider.value(value: contacts),
+          ChangeNotifierProvider.value(value: chats),
+          ChangeNotifierProvider.value(value: mainChat),
+        ],
+        child: localizedApp(router: router),
+      ),
+    );
+    Future<void> update() async {
+      await tester.pumpAndSettle();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+    }
+
+    try {
+      await update();
+      expect(find.text('Existing reply'), findsNothing);
+      expect(find.text(l10nEn.threadReplyCount(1)), findsOneWidget);
+      final rootSummary = find.byKey(ValueKey('thread-summary:$root'));
+      await tester.tap(rootSummary);
+      await update();
+      expect(find.byType(MessageInput), findsOneWidget);
+      expect(find.text('Existing reply'), findsOneWidget);
+      expect(find.text(l10nEn.threadReplyReopens), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('thread-menu')));
+      await update();
+      expect(find.text(l10nEn.threadRename), findsNothing);
+      expect(find.text(l10nEn.threadArchive), findsNothing);
+      await tester.tap(find.text(l10nEn.threadNotifications));
+      await update();
+      expect(find.text(l10nEn.threadOfflineLimits), findsOneWidget);
+      await tester.tap(find.text(l10nEn.threadNotifyAll));
+      await update();
+
+      final composer = find.descendant(
+        of: find.byType(MessageInput),
+        matching: find.byType(TextField),
+      );
+      const followUp = 'Follow-up from the thread';
+      await tester.enterText(composer, followUp);
+      await tester.pump();
+      await tester.tap(find.byTooltip(l10nEn.chatInputSend));
+      bool sent() => threadChat.messages.any(
+        (message) => message.body == followUp && message.status == 'sent',
+      );
+      for (var attempt = 0; attempt < 100 && !sent(); attempt++) {
+        await update();
+      }
+      expect(sent(), isTrue);
+      final replyBubble = find.byWidgetPredicate(
+        (widget) => widget is Text && widget.data == followUp,
+      );
+      expect(replyBubble, findsOneWidget);
+      expect(find.text(l10nEn.threadReplyReopens), findsNothing);
+      expect(find.text(l10nEn.threadReopenedLine), findsOneWidget);
+
+      tester.view.physicalSize = const Size(1440, 900);
+      await update();
+      expect(find.byType(MessageInput), findsNWidgets(2));
+      expect(replyBubble, findsOneWidget);
+      expect(rootSummary, findsOneWidget);
+      expect(find.text(l10nEn.threadReplyCount(2)), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      router.dispose();
+      mainChat.dispose();
+      threadChat.dispose();
+      chats.dispose();
+      contacts.dispose();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    }
   });
 }

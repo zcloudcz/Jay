@@ -486,6 +486,9 @@ Future<Map<String, int>> pendingThreadReads(
   String conversationId,
 ) => _pendingReads(db, conversationId);
 
+/// Thread composers share the chat's local draft namespace.
+String threadDraftPrefix(String conversationId) => 'draft:$conversationId:';
+
 /// Everything thread-related of [conversationId] goes (deleting a chat
 /// locally deletes its threads, section 2). The messages are deleted by the
 /// caller.
@@ -496,6 +499,7 @@ Future<void> deleteThreadsOf(AppDatabase db, String conversationId) async {
   await (db.delete(db.backupState)..where(
         (s) =>
             s.key.like('$threadStatePrefix$conversationId:%') |
+            s.key.like('${threadDraftPrefix(conversationId)}%') |
             s.key.equals('$pendingThreadReadPrefix$conversationId'),
       ))
       .go();

@@ -114,9 +114,8 @@ class WebPlatform {
     final data = notification.data;
     final options = web.NotificationOptions(
       body: notification.body,
-      // Same tag as the server's Web Push for this conversation: the newer
-      // notification replaces the older one (spec N4).
-      tag: notification.target?.conversationId ?? 'jay',
+      // A newer notification replaces the older one for this target.
+      tag: notification.target?.tag ?? 'jay',
       icon: 'icons/Icon-192.png',
       data: data.jsify(),
     );
@@ -137,9 +136,7 @@ class WebPlatform {
     final registration = await this.registration();
     if (registration == null) return;
     final open = await registration
-        .getNotifications(
-          web.GetNotificationOptions(tag: target.conversationId),
-        )
+        .getNotifications(web.GetNotificationOptions(tag: target.tag))
         .toDart;
     for (final n in open.toDart) {
       n.close();

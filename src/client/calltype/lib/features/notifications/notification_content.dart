@@ -2,6 +2,7 @@ import 'package:calltype_core/network/group_dtos.dart' show MuteMode;
 import 'package:flutter/widgets.dart' show StringCharacters;
 
 import '../../l10n/l10n.dart';
+import '../threads/thread_notifications.dart' show threadNotificationTag;
 
 /// What a notification is about. The wire names and Android channel ids are
 /// fixed by the notifications contract (spec 2026-11-06, section 1.3): a
@@ -29,14 +30,20 @@ enum NotificationKind {
   }
 }
 
-/// Where tapping a notification leads: the conversation (or channel feed)
-/// named by `conversationId` in the push data, for server pushes and local
-/// notifications alike (spec N6).
+/// The conversation or feed named by a notification. A decrypted local
+/// notification can also name its thread (arch-threads.md section 4).
 class NotificationTarget {
-  const NotificationTarget(this.kind, this.conversationId);
+  const NotificationTarget(this.kind, this.conversationId, {this.threadRoot});
 
   final NotificationKind kind;
   final String conversationId;
+  final String? threadRoot;
+
+  String get tag => threadRoot == null
+      ? conversationId
+      : threadNotificationTag(conversationId, threadRoot!);
+
+  int get id => notificationIdFor(kind, tag);
 
   /// WHY strict: the id comes from a push payload (or a web URL / service
   /// worker message) and is pasted into a route. Anything that is not a plain
@@ -49,22 +56,36 @@ class NotificationTarget {
     final kind = NotificationKind.parse(data['type']);
     final id = data['conversationId'];
     if (kind == null || id is! String || !_id.hasMatch(id)) return null;
-    return NotificationTarget(kind, id);
+    final root = data['threadRoot'];
+    return NotificationTarget(
+      kind,
+      id,
+      threadRoot:
+          kind == NotificationKind.groupMessage &&
+              root is String &&
+              _id.hasMatch(root)
+          ? root
+          : null,
+    );
   }
 
-  /// The data a local notification carries, same keys as a server push so
-  /// one tap handler serves both.
+  /// Local tap data uses the push keys plus an optional thread root.
+  /// The server push contract stays conversation-scoped.
   Map<String, String> toData() => {
     'type': kind.wireType,
     'conversationId': conversationId,
     'v': '1',
+    'threadRoot': ?threadRoot,
   };
 
   /// The app route to open. A call opens its chat: the call itself is long
   /// gone (or rings in the call screen the overlay already shows).
   String get route => switch (kind) {
     NotificationKind.channelPost => '/channels/feed/$conversationId',
-    _ => '/chats/$conversationId',
+    _ => Uri(
+      path: '/chats/$conversationId',
+      queryParameters: threadRoot == null ? null : {'thread': threadRoot},
+    ).toString(),
   };
 
   /// Route for a tap: the target's, or the chat list when the data is not
@@ -76,10 +97,11 @@ class NotificationTarget {
   bool operator ==(Object other) =>
       other is NotificationTarget &&
       other.kind == kind &&
-      other.conversationId == conversationId;
+      other.conversationId == conversationId &&
+      other.threadRoot == threadRoot;
 
   @override
-  int get hashCode => Object.hash(kind, conversationId);
+  int get hashCode => Object.hash(kind, conversationId, threadRoot);
 }
 
 /// Why an event does NOT produce a local notification. Null = show it.
@@ -187,9 +209,12 @@ NotificationText notificationText({
   required bool previews,
   MessagePreview? preview,
   String? senderName,
+  bool isThread = false,
 }) {
   final heading = (title == null || title.trim().isEmpty) ? 'Jay' : title;
-  final generic = genericNotificationBody(l10n, kind);
+  final generic = isThread
+      ? l10n.threadNotificationReply
+      : genericNotificationBody(l10n, kind);
   if (!previews || preview == null || kind == NotificationKind.incomingCall) {
     return NotificationText(heading, generic);
   }

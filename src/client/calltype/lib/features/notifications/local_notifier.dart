@@ -32,10 +32,8 @@ class LocalNotification {
 
   NotificationKind get effectiveKind => target?.kind ?? kind;
 
-  /// Stable per conversation: a newer one replaces the older (spec N4).
-  int get id => target == null
-      ? 0
-      : notificationIdFor(target!.kind, target!.conversationId);
+  /// Stable within the target timeline so newer notifications replace older ones.
+  int get id => target?.id ?? 0;
 
   /// Tap data, same keys as a server push.
   Map<String, String> get data => target?.toData() ?? const {};

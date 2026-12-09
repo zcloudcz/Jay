@@ -20,9 +20,11 @@ import 'package:calltype_core/network/organization_dtos.dart';
 import 'package:calltype_core/crypto/session_manager.dart';
 import 'package:calltype_core/network/api_client.dart';
 import '../../core/network/signalr_client.dart';
+import 'package:calltype_core/messaging/thread.dart' show threadEventMessageType;
 import 'package:calltype_core/storage/database.dart';
 import 'message_inbox_service.dart';
 import '../threads/thread_service.dart';
+import '../threads/thread_store.dart' show threadDraftPrefix, threadRow;
 import 'message_sender.dart';
 import 'read_sync.dart';
 import 'resend_service.dart';
@@ -88,6 +90,7 @@ class ChatController extends ChangeNotifier {
     this.onOwnSend,
     this.threadRootId,
     ThreadService? threads,
+    bool autoMarkRead = true,
   }) : _db = database,
        _threads = threads,
        _readSync = readSync,
@@ -206,9 +209,12 @@ class ChatController extends ChangeNotifier {
       if (!_disposed) notifyListeners();
     });
     _incoming = inbox.persistedMessages.listen((message) {
-      if (message.conversationId == conversationId) _markRead();
+      if (autoMarkRead && message.conversationId == conversationId &&
+          message.threadRootId == threadRootId && message.type != threadEventMessageType) {
+        markRead();
+      }
     });
-    _markRead();
+    if (autoMarkRead) markRead();
     _syncBusinessInfo();
     _loadGroupMembers();
   }
@@ -419,6 +425,10 @@ class ChatController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  Future<Message?> findMessage(String id) => (_db.select(_db.messages)
+    ..where((m) => m.id.equals(id) & m.conversationId.equals(conversationId)))
+    .getSingleOrNull();
+
   late StreamSubscription<Message> _incoming;
   bool _disposed = false;
   List<Message> _messages = [];
@@ -508,7 +518,7 @@ class ChatController extends ChangeNotifier {
     return null;
   }
 
-  Future<void> _markRead() async {
+  Future<void> markRead() async {
     final root = threadRootId;
     if (root != null) {
       // A thread scope reads the thread, never the main timeline.
@@ -551,7 +561,9 @@ class ChatController extends ChangeNotifier {
   /// a stored [loadDraft] because the user just asked for it explicitly.
   String? initialDraft;
 
-  String get _draftKey => 'draft:$conversationId';
+  String get _draftKey => threadRootId == null
+      ? 'draft:$conversationId'
+      : '${threadDraftPrefix(conversationId)}$threadRootId';
 
   /// The unsent composer text of this conversation, or null. Kept in the
   /// local key-value table (never backed up, never sent) so it survives the
@@ -572,11 +584,18 @@ class ChatController extends ChangeNotifier {
       )..where((s) => s.key.equals(_draftKey))).go();
       return;
     }
-    await _db
-        .into(_db.backupState)
-        .insertOnConflictUpdate(
-          BackupStateCompanion.insert(key: _draftKey, value: text),
-        );
+    Future<void> persist() => _db.into(_db.backupState).insertOnConflictUpdate(
+      BackupStateCompanion.insert(key: _draftKey, value: text),
+    );
+    final root = threadRootId;
+    if (root == null) {
+      await persist();
+    } else {
+      await _db.transaction(() async {
+        // A composer can flush during disposal after its chat was deleted.
+        if (await threadRow(_db, conversationId, root) != null) await persist();
+      });
+    }
   }
 
   Message? _replyingTo;

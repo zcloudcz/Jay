@@ -311,9 +311,8 @@ class NotificationService extends ChangeNotifier {
   ///
   /// [thread] is the inbox's decision for a thread message
   /// (arch-threads.md section 4): a thread message shows only when the
-  /// decision says so (participation, `notify`); its text and tag are the
-  /// thread UI's (package S12). A thread message without a decision does
-  /// not show (fail quiet).
+  /// decision says so (participation, `notify`). A thread message without
+  /// a decision stays quiet.
   Future<void> onMessage(
     Message message, {
     ThreadNotificationDecision? thread,
@@ -326,12 +325,14 @@ class NotificationService extends ChangeNotifier {
       final conversation = await _directory.conversation(
         message.conversationId,
       );
-      final kind = conversation.group
+      final kind = conversation.group || message.threadRootId != null
           ? NotificationKind.groupMessage
           : NotificationKind.message;
       final self = _directory.selfIdentityId;
       final sender = await _directory.contact(message.senderId);
-      final target = NotificationTarget(kind, message.conversationId);
+      final target = NotificationTarget(
+        kind, message.conversationId, threadRoot: message.threadRootId,
+      );
       if (_skip(
         target,
         fromSelf:
@@ -348,6 +349,7 @@ class NotificationService extends ChangeNotifier {
         previews: _previews,
         preview: _previewOf(message),
         senderName: sender.name,
+        isThread: target.threadRoot != null,
       );
       await _show(target, text);
     } catch (_) {
@@ -481,6 +483,17 @@ class NotificationService extends ChangeNotifier {
     }
   }
 
+  Future<void> onThreadRead(String conversationId, String root) async {
+    if (!_supported) return;
+    try {
+      await _notifier.cancel(NotificationTarget(
+        NotificationKind.groupMessage, conversationId, threadRoot: root,
+      ));
+    } catch (_) {
+      // The notification may already have been dismissed by the system.
+    }
+  }
+
   /// A call that rang this device was not answered: the caller hung up
   /// (`cancelled`, call ringing spec R6) or the ringing timed out.
   /// [callerDeviceId] is null when the caller is unknown (a ring push carries
@@ -516,13 +529,15 @@ class NotificationService extends ChangeNotifier {
     bool senderIsBot = false,
   }) {
     if (!_supported || _permission != NotifierPermission.granted) return true;
+    final path = _currentPath();
+    final openRoot = path == null ? null : Uri.tryParse(path)?.queryParameters['thread'];
     final reason = notificationSkip(
       enabled: _enabled,
       kind: target.kind,
       conversationId: target.conversationId,
       fromSelf: fromSelf,
       appFocused: _appFocused(),
-      openConversationId: openConversationOf(_currentPath()),
+      openConversationId: target.threadRoot == openRoot ? openConversationOf(path) : null,
       mute: target.kind == NotificationKind.channelPost
           ? MuteMode.off
           : _muteOf(target.conversationId),
@@ -641,6 +656,11 @@ String? openConversationOf(String? path) {
   if (path == null) return null;
   final segments = Uri.parse(path).pathSegments;
   if (segments.length == 2 && segments[0] == 'chats') return segments[1];
+  if (segments.length == 4 &&
+      segments[0] == 'spaces' &&
+      segments[2] == 'channels') {
+    return segments[3];
+  }
   if (segments.length == 3 &&
       segments[0] == 'channels' &&
       segments[1] == 'feed') {

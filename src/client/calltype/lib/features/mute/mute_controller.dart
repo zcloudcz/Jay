@@ -112,7 +112,7 @@ class MuteController extends ChangeNotifier {
   /// counting them would bring back exactly the noise the user turned off.
   int unreadTotal(Iterable<Conversation> conversations) => conversations
       .where((c) => !isMuted(c.id))
-      .fold(0, (sum, c) => sum + c.unreadCount);
+      .fold(0, (sum, c) => sum + c.unreadCount + c.threadUnreadCount);
 
   void _put(String conversationId, MuteSetting setting) {
     final key = conversationId.toLowerCase();
