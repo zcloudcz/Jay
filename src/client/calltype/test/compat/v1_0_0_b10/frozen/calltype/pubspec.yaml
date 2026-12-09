@@ -1,0 +1,43 @@
+# NOT from the release commit: the harness package around the frozen
+# 1.0.0 build 10 files (see ../../README.md). It is named `calltype` so the
+# vendored files' `package:calltype/...` imports resolve to the frozen copies,
+# and it depends on the frozen calltype_core / calltype_protocol by path. The
+# third-party constraints are the release's; pubspec.lock started from the
+# release's lock so the frozen code runs on the library versions it shipped
+# with.
+name: calltype
+description: "Frozen Jay 1.0.0 build 10 receiver for compatibility tests."
+publish_to: 'none'
+version: 1.0.0+10
+
+environment:
+  sdk: ^3.11.0
+
+dependencies:
+  calltype_core:
+    path: ../calltype_core
+  calltype_protocol:
+    path: ../calltype_protocol
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  provider: ^6.1.5+1
+  dio: ^5.9.2
+  signalr_netcore: ^1.4.4
+  flutter_secure_storage: ^10.3.1
+  drift: ^2.33.0
+  path_provider: ^2.1.5
+  intl: ^0.20.2
+  uuid: ^4.5.3
+  crypto: ^3.0.7
+  cryptography: ^2.9.0
+  web: ^1.1.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  # gen-l10n from the release's l10n.yaml and app_en.arb.
+  generate: true

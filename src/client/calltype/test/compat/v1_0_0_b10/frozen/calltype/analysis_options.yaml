@@ -1,0 +1,7 @@
+# NOT from the release commit. Analysis of the harness package itself
+# (`flutter analyze harness` in this directory). The vendored release files
+# are excluded: they are frozen, lint findings there are not fixed.
+analyzer:
+  exclude:
+    - lib/**
+    - test/**

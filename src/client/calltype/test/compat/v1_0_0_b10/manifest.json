@@ -1,0 +1,401 @@
+{
+  "files": {
+    "frozen/calltype/l10n.yaml": {
+      "sha256": "957e3531b285783a97d481ba2ab510f666b1620381a1fd54df1ee6c6aa131b83",
+      "source": "src/client/calltype/l10n.yaml"
+    },
+    "frozen/calltype/lib/core/network/signalr_client.dart": {
+      "sha256": "c63801778849949aa53c31d782101daa9658a36d97bdae9404c36696c71101a6",
+      "source": "src/client/calltype/lib/core/network/signalr_client.dart"
+    },
+    "frozen/calltype/lib/core/storage/secure_storage.dart": {
+      "sha256": "370d6e46ea3beb24ac46bf5acf580ffdb59555e4c16f47cbcc5d424f8b71bc06",
+      "source": "src/client/calltype/lib/core/storage/secure_storage.dart"
+    },
+    "frozen/calltype/lib/features/backup/backup_import.dart": {
+      "sha256": "67c359855dd6b915df5852a31a41b0e5b68bc757adff7a4a73904c414764b980",
+      "source": "src/client/calltype/lib/features/backup/backup_import.dart"
+    },
+    "frozen/calltype/lib/features/chat/attachment.dart": {
+      "sha256": "013c41038de1f891bd77fbe785bf3e4b4aaf97b0771adbfa5ffa7d62397b1c52",
+      "source": "src/client/calltype/lib/features/chat/attachment.dart"
+    },
+    "frozen/calltype/lib/features/chat/chat_deletion.dart": {
+      "sha256": "a54124edd64725c1bedcff8a6ca3ad1a5ea83a27560eebfc9d5cce1f7606e59f",
+      "source": "src/client/calltype/lib/features/chat/chat_deletion.dart"
+    },
+    "frozen/calltype/lib/features/chat/message_inbox_service.dart": {
+      "sha256": "7bb675c4672dd49fe5a7804c7f8a16767fb937263e3984f6b8dd9c8261c575ec",
+      "source": "src/client/calltype/lib/features/chat/message_inbox_service.dart"
+    },
+    "frozen/calltype/lib/features/chat/message_sender.dart": {
+      "sha256": "e97d13e31770076e7a5fdffdd7ca57e7ce3b216db4f1c70d143abbe96a12fc2c",
+      "source": "src/client/calltype/lib/features/chat/message_sender.dart"
+    },
+    "frozen/calltype/lib/features/chat/participant_colors.dart": {
+      "sha256": "dcce1b46afaa5282afd62477acf70b33549be811d54fc08fd8ea7844c8acef96",
+      "source": "src/client/calltype/lib/features/chat/participant_colors.dart"
+    },
+    "frozen/calltype/lib/features/chat/pins.dart": {
+      "sha256": "618d653d433616f6906c90c813ced989bd6e591dbb4f4d5e71a75388464624f1",
+      "source": "src/client/calltype/lib/features/chat/pins.dart"
+    },
+    "frozen/calltype/lib/features/chat/polls.dart": {
+      "sha256": "875dc56ff7893b4e21af8829523d5b75a9e1e3631ff670677b4b143f6afa44a3",
+      "source": "src/client/calltype/lib/features/chat/polls.dart"
+    },
+    "frozen/calltype/lib/features/chat/reactions.dart": {
+      "sha256": "d9c0aef624a8911b085cc8098b778a3c768ca59bb3c41c44f941425d399ab0c2",
+      "source": "src/client/calltype/lib/features/chat/reactions.dart"
+    },
+    "frozen/calltype/lib/features/chat/read_sync.dart": {
+      "sha256": "0e44c0c8ff6794082e58e06946ee9208f4f2c82a8dec7342a72b3da012394615",
+      "source": "src/client/calltype/lib/features/chat/read_sync.dart"
+    },
+    "frozen/calltype/lib/features/contacts/contact_sync.dart": {
+      "sha256": "0682258d8836221750be3332a3c35016c05542879673645fa2d492976641e76d",
+      "source": "src/client/calltype/lib/features/contacts/contact_sync.dart"
+    },
+    "frozen/calltype/lib/features/devices/device_service.dart": {
+      "sha256": "e6b5d47346a718d145705056b60d43d32aa183e4127e834d9979948a7b22ed4c",
+      "source": "src/client/calltype/lib/features/devices/device_service.dart"
+    },
+    "frozen/calltype/lib/features/devices/own_device_sender.dart": {
+      "sha256": "3f9f6b3d215d327dfb53e7e163587987037382aa3ac619922748e265024af1f1",
+      "source": "src/client/calltype/lib/features/devices/own_device_sender.dart"
+    },
+    "frozen/calltype/lib/features/groups/group_topic_inbox.dart": {
+      "sha256": "913a473cd203b302e492a4bd9d35382834a076465ad58847f3a623e79d25507e",
+      "source": "src/client/calltype/lib/features/groups/group_topic_inbox.dart"
+    },
+    "frozen/calltype/lib/features/groups/group_topic_store.dart": {
+      "sha256": "c7963fbbfa03f5a0b44b0b146c49f87618a9867d1e51fc51b49724f596761476",
+      "source": "src/client/calltype/lib/features/groups/group_topic_store.dart"
+    },
+    "frozen/calltype/lib/features/media/media_cleanup.dart": {
+      "sha256": "7c8400b8786bdd4c2239b83da417b4b282e7e0399aaa8f5de254253c2a4cf461",
+      "source": "src/client/calltype/lib/features/media/media_cleanup.dart"
+    },
+    "frozen/calltype/lib/features/media/media_crypto.dart": {
+      "sha256": "346bf01df83379c2b09d8e1fd655d98c1f1209a46190ba78a89025d333963515",
+      "source": "src/client/calltype/lib/features/media/media_crypto.dart"
+    },
+    "frozen/calltype/lib/features/media/media_message.dart": {
+      "sha256": "8cf034d3c889d7f3effc556c05623094e2a69dd2680a924c5288d06cde6e3604",
+      "source": "src/client/calltype/lib/features/media/media_message.dart"
+    },
+    "frozen/calltype/lib/features/media/media_service.dart": {
+      "sha256": "855e7a99b8f14d2992dac3d78bc0033b39400f140ff70f19e5ed8d4e21fd749a",
+      "source": "src/client/calltype/lib/features/media/media_service.dart"
+    },
+    "frozen/calltype/lib/features/media/media_store.dart": {
+      "sha256": "f2432a65eb316b7fd7ce6631391edb580230586c1f2193f93758ba7bc6495923",
+      "source": "src/client/calltype/lib/features/media/media_store.dart"
+    },
+    "frozen/calltype/lib/features/media/media_store_io.dart": {
+      "sha256": "ee2c55915ec36213042d8099030486f7fcb4c23840b68337c09e33e32d39c974",
+      "source": "src/client/calltype/lib/features/media/media_store_io.dart"
+    },
+    "frozen/calltype/lib/features/media/media_store_memory.dart": {
+      "sha256": "a694652549d62541dbd342585e83e654f4eed7907fc2e86c5bd7c293ff66068f",
+      "source": "src/client/calltype/lib/features/media/media_store_memory.dart"
+    },
+    "frozen/calltype/lib/features/media/media_store_stub.dart": {
+      "sha256": "0ad70ea6ca30b0c3243f358d2d57a1a7d19a709a30289cdd14d7394bc681971d",
+      "source": "src/client/calltype/lib/features/media/media_store_stub.dart"
+    },
+    "frozen/calltype/lib/features/media/media_store_web.dart": {
+      "sha256": "ece766afece3d5f725af57d3179390a7d668dbe12ca9a9cfa9e666ef8ae49093",
+      "source": "src/client/calltype/lib/features/media/media_store_web.dart"
+    },
+    "frozen/calltype/lib/l10n/app_en.arb": {
+      "sha256": "2bca7a2c05da7bb0008c189c44d9e8db59c102f4b33a47b93b1ce378abc52ebe",
+      "source": "src/client/calltype/lib/l10n/app_en.arb"
+    },
+    "frozen/calltype/lib/l10n/l10n.dart": {
+      "sha256": "33d5a2d5cf872a39efa895c38ffa8123632a9bc9a6fc536d9f4866ae5cb52cd9",
+      "source": "src/client/calltype/lib/l10n/l10n.dart"
+    },
+    "frozen/calltype/test/helpers/fake_multi_device_server.dart": {
+      "sha256": "5b119026df1e862989e731554edb2e6ecd7b9d64aea112ec3f173cdd10ac3d5a",
+      "source": "src/client/calltype/test/helpers/fake_multi_device_server.dart"
+    },
+    "frozen/calltype/test/helpers/test_device.dart": {
+      "sha256": "98814ee16dfeffc1002d502d8f0d5ed001beedb658c994657c14ad8d59cdb2c7",
+      "source": "src/client/calltype/test/helpers/test_device.dart"
+    },
+    "frozen/calltype_core/lib/auth/auth_service.dart": {
+      "sha256": "f32c2127314d237e48e3bb5a1f7c369e217a20210a1b3b121144b3dad9ad8650",
+      "source": "src/client/calltype_core/lib/auth/auth_service.dart"
+    },
+    "frozen/calltype_core/lib/crypto/backup_crypto.dart": {
+      "sha256": "3fd8dae0d76f95aa48445afa40f2a5b9e8954e8d02c97fbf8aed40c8687f4106",
+      "source": "src/client/calltype_core/lib/crypto/backup_crypto.dart"
+    },
+    "frozen/calltype_core/lib/crypto/device_list.dart": {
+      "sha256": "6329528c186adc3bb3f4a72fb6bc93518e320a9ff15cba5393af8faabedda131",
+      "source": "src/client/calltype_core/lib/crypto/device_list.dart"
+    },
+    "frozen/calltype_core/lib/crypto/group_cipher.dart": {
+      "sha256": "350199c3183f74c6c633358fa470d578208ecc03c44418d2f76545882c25be33",
+      "source": "src/client/calltype_core/lib/crypto/group_cipher.dart"
+    },
+    "frozen/calltype_core/lib/crypto/key_manager.dart": {
+      "sha256": "5e49238fe085ab7e9d9dc20f90b7b4bab68a4d22fd8cfc6f9b5442af0e3da99b",
+      "source": "src/client/calltype_core/lib/crypto/key_manager.dart"
+    },
+    "frozen/calltype_core/lib/crypto/memory_protocol_store.dart": {
+      "sha256": "e2547264687380372253207bbeb834c489aaae46426295c55723faafebb8dfbc",
+      "source": "src/client/calltype_core/lib/crypto/memory_protocol_store.dart"
+    },
+    "frozen/calltype_core/lib/crypto/protocol_store.dart": {
+      "sha256": "cfbcb9db41b7aa3224c656f6f33b0c6e3ed59ef4da40f4a75f033714850f08d8",
+      "source": "src/client/calltype_core/lib/crypto/protocol_store.dart"
+    },
+    "frozen/calltype_core/lib/crypto/secret_store.dart": {
+      "sha256": "f76340dda71601d436865c3c87b69c8f29cfc204500f4fc357f4474632bfbf55",
+      "source": "src/client/calltype_core/lib/crypto/secret_store.dart"
+    },
+    "frozen/calltype_core/lib/crypto/session_manager.dart": {
+      "sha256": "b4cd93915386a8ed1997e696d79b07263d469b9b4beed31a3fec63d4ad1f1151",
+      "source": "src/client/calltype_core/lib/crypto/session_manager.dart"
+    },
+    "frozen/calltype_core/lib/crypto/signal_protocol.dart": {
+      "sha256": "e6df23fda3ea18c553b709db5f1913a8f1a9373c8152ca50bc7db0878f19da10",
+      "source": "src/client/calltype_core/lib/crypto/signal_protocol.dart"
+    },
+    "frozen/calltype_core/lib/devices/device_directory.dart": {
+      "sha256": "476fb08acf6cd7c78098abb85e6d92e8010b09e83aabad02a2eafc7175709153",
+      "source": "src/client/calltype_core/lib/devices/device_directory.dart"
+    },
+    "frozen/calltype_core/lib/devices/fanout_sender.dart": {
+      "sha256": "40b321e023438646b272a7f390acfc71a5c4d9d9482d383069c7010d6b7ea122",
+      "source": "src/client/calltype_core/lib/devices/fanout_sender.dart"
+    },
+    "frozen/calltype_core/lib/media/media_crypto.dart": {
+      "sha256": "e6a19b8669f4b7a737e19a5c473bfb729caf88c71ff63be4d54b6e97959cf9d8",
+      "source": "src/client/calltype_core/lib/media/media_crypto.dart"
+    },
+    "frozen/calltype_core/lib/media/media_info.dart": {
+      "sha256": "941503e6106b9da3d710feaac96f3f476855bda0dd5a8cee67b0c3c80d4767d9",
+      "source": "src/client/calltype_core/lib/media/media_info.dart"
+    },
+    "frozen/calltype_core/lib/messaging/agent_payload.dart": {
+      "sha256": "ad097a1be11e56d745db176069cda3d6b5f7437d36711b74a1b265b399081732",
+      "source": "src/client/calltype_core/lib/messaging/agent_payload.dart"
+    },
+    "frozen/calltype_core/lib/messaging/chat_deleted.dart": {
+      "sha256": "8bfbd0518417aa902ab50f2563c25cb52ea722749eb3bd0a5fddf5cd07266193",
+      "source": "src/client/calltype_core/lib/messaging/chat_deleted.dart"
+    },
+    "frozen/calltype_core/lib/messaging/contact_sync.dart": {
+      "sha256": "c888ac9a27ad55688fe80a90e6bbc94a25ac3f2f8f7adc2602b347c230fd1710",
+      "source": "src/client/calltype_core/lib/messaging/contact_sync.dart"
+    },
+    "frozen/calltype_core/lib/messaging/group_topic.dart": {
+      "sha256": "275616f32341bd790d78a515aa25be5b79cd2806949a2a45185b80ac9f529b6d",
+      "source": "src/client/calltype_core/lib/messaging/group_topic.dart"
+    },
+    "frozen/calltype_core/lib/messaging/history_transfer.dart": {
+      "sha256": "54602d4f0d8ab479d1f0bde3375a9fa442a130b49744adc0e94ea24549807159",
+      "source": "src/client/calltype_core/lib/messaging/history_transfer.dart"
+    },
+    "frozen/calltype_core/lib/messaging/pin.dart": {
+      "sha256": "85290e50bb5840bd4032373f31badc2e96adafcfb26fb3a8a968f7bcf0412942",
+      "source": "src/client/calltype_core/lib/messaging/pin.dart"
+    },
+    "frozen/calltype_core/lib/messaging/poll.dart": {
+      "sha256": "f0b812abea13843dbf8c851bafb3468f98d9ea9cf81945a1e0fd9022f3605fbd",
+      "source": "src/client/calltype_core/lib/messaging/poll.dart"
+    },
+    "frozen/calltype_core/lib/messaging/reaction.dart": {
+      "sha256": "d3889200cede9db26dd72081babd8668a0962ec583a7cbefa2734ad1ce9a1170",
+      "source": "src/client/calltype_core/lib/messaging/reaction.dart"
+    },
+    "frozen/calltype_core/lib/messaging/read_state.dart": {
+      "sha256": "1cf77fb61d87bb7336a2e9cc29019bce1a5bd643b8ee1dc5913da3cc3496a8df",
+      "source": "src/client/calltype_core/lib/messaging/read_state.dart"
+    },
+    "frozen/calltype_core/lib/network/api_client.dart": {
+      "sha256": "ed074355007d3cb427f6ce6bc0cc1c8ad228eb153c7f21860b23ec8828b5b56d",
+      "source": "src/client/calltype_core/lib/network/api_client.dart"
+    },
+    "frozen/calltype_core/lib/network/backup_api.dart": {
+      "sha256": "db5f54491c5ee4bcb037639e0eb8e25130ca6bd1d35174db72e7bc2ca4ee7d0d",
+      "source": "src/client/calltype_core/lib/network/backup_api.dart"
+    },
+    "frozen/calltype_core/lib/network/bot_dtos.dart": {
+      "sha256": "c5dad00fc8bf0fc6c8edabc08f941636b8cf47fa25ad21049cd0df436fc2c6c1",
+      "source": "src/client/calltype_core/lib/network/bot_dtos.dart"
+    },
+    "frozen/calltype_core/lib/network/channel_dtos.dart": {
+      "sha256": "cef0eb8fd095e8dc0465d3d2f192fe1c1f4d64de48d2596f2fcbefa81dedee84",
+      "source": "src/client/calltype_core/lib/network/channel_dtos.dart"
+    },
+    "frozen/calltype_core/lib/network/emergency_api.dart": {
+      "sha256": "29547d38c5609ba23c31afeb5b9a223539030851b451fa1abf178a7e12f605a9",
+      "source": "src/client/calltype_core/lib/network/emergency_api.dart"
+    },
+    "frozen/calltype_core/lib/network/emergency_dtos.dart": {
+      "sha256": "7f555b2b25b034b3ca1da06151c80f4745bd7e59d17d74e2937df3e17c8ae241",
+      "source": "src/client/calltype_core/lib/network/emergency_dtos.dart"
+    },
+    "frozen/calltype_core/lib/network/group_dtos.dart": {
+      "sha256": "b4daea863660484cebdb75ce005fed4d61a52fcc90721bcdc9659aa0300b4c18",
+      "source": "src/client/calltype_core/lib/network/group_dtos.dart"
+    },
+    "frozen/calltype_core/lib/network/hub_transport.dart": {
+      "sha256": "74501ca295ce25c3f941516ed33452f446b9cdb8cb9050095e9f88044663b183",
+      "source": "src/client/calltype_core/lib/network/hub_transport.dart"
+    },
+    "frozen/calltype_core/lib/network/media_api.dart": {
+      "sha256": "5d0bc968eb6c09bc3435a17292beff85f3cc98f45ddf89ee84896deb3ab5f1aa",
+      "source": "src/client/calltype_core/lib/network/media_api.dart"
+    },
+    "frozen/calltype_core/lib/network/mfa_api.dart": {
+      "sha256": "89e8d2ec11187c0f18d32236eba9874015dc385f84dc52ef35fe935232d841f0",
+      "source": "src/client/calltype_core/lib/network/mfa_api.dart"
+    },
+    "frozen/calltype_core/lib/network/mfa_dtos.dart": {
+      "sha256": "e72d937c1142ed3b2666efc9811add373024a5f0104c49196a2df4d1752101e4",
+      "source": "src/client/calltype_core/lib/network/mfa_dtos.dart"
+    },
+    "frozen/calltype_core/lib/network/organization_api.dart": {
+      "sha256": "0ca7c3759d15071c62f45ad294a6c0947c00d939edfa82e8483f41ea7804d888",
+      "source": "src/client/calltype_core/lib/network/organization_api.dart"
+    },
+    "frozen/calltype_core/lib/network/organization_dtos.dart": {
+      "sha256": "d31a1d72e8624b0320af3bd3134e0bd96f6e3bf26cc84787ccd65239af2c40e0",
+      "source": "src/client/calltype_core/lib/network/organization_dtos.dart"
+    },
+    "frozen/calltype_core/lib/network/signalr_client.dart": {
+      "sha256": "4b468b6e92e09075ba33a3c085045cfd3b1c402abb7a3908cfae22b89ac20c9b",
+      "source": "src/client/calltype_core/lib/network/signalr_client.dart"
+    },
+    "frozen/calltype_core/lib/network/user_safety_api.dart": {
+      "sha256": "4fa0c3982653616077adf1bf721ac65dbd07ddedbc83767a7852755cbc7cc9ef",
+      "source": "src/client/calltype_core/lib/network/user_safety_api.dart"
+    },
+    "frozen/calltype_core/lib/storage/database.dart": {
+      "sha256": "567417ccb28aaf32f8629c2cdd74bd1caf1e8afef300ad3c348135e110922f70",
+      "source": "src/client/calltype_core/lib/storage/database.dart"
+    },
+    "frozen/calltype_core/lib/storage/drift_protocol_store.dart": {
+      "sha256": "6227400b71f7f7f318caa9acb6df1cf87a133931e63c60680c14243ff005249c",
+      "source": "src/client/calltype_core/lib/storage/drift_protocol_store.dart"
+    },
+    "frozen/calltype_core/lib/storage/secret_store.dart": {
+      "sha256": "f76340dda71601d436865c3c87b69c8f29cfc204500f4fc357f4474632bfbf55",
+      "source": "src/client/calltype_core/lib/storage/secret_store.dart"
+    },
+    "frozen/calltype_core/lib/storage/tables.dart": {
+      "sha256": "d6f3656dbd961fa8ba5157f5167611460366de9be69cba298bd492e06aef02b0",
+      "source": "src/client/calltype_core/lib/storage/tables.dart"
+    },
+    "frozen/calltype_core/pubspec.lock": {
+      "sha256": "f8ffce669700ed536e6249e47e1b98e14111db8117496b16e5893a0766fbf149",
+      "source": "src/client/calltype_core/pubspec.lock"
+    },
+    "frozen/calltype_core/pubspec.yaml": {
+      "sha256": "28169b5123c704c95cb4053e4f133d12453aceabeba85f1b80a688d6228d9f08",
+      "source": "src/client/calltype_core/pubspec.yaml"
+    },
+    "frozen/calltype_protocol/lib/crypto/backup_crypto.dart": {
+      "sha256": "1dcf6d61905c52e55b4e3b190d6efe770ad7221aea0ccc549b84524b886f3b23",
+      "source": "src/client/calltype_protocol/lib/crypto/backup_crypto.dart"
+    },
+    "frozen/calltype_protocol/lib/crypto/device_list.dart": {
+      "sha256": "d6876670ecc025d5709dce9a3559ab82236c58505ff946e4f9b88f69423d7168",
+      "source": "src/client/calltype_protocol/lib/crypto/device_list.dart"
+    },
+    "frozen/calltype_protocol/lib/crypto/group_cipher.dart": {
+      "sha256": "6523c18298846e713bdf8cfee47220540f19a74eb713ec2107bccc356e28cba2",
+      "source": "src/client/calltype_protocol/lib/crypto/group_cipher.dart"
+    },
+    "frozen/calltype_protocol/lib/crypto/key_manager.dart": {
+      "sha256": "93a6900b95cb2ad56eaa3da285ef7844a1b7b4a420ebac1c03e8c7a3f4d89ae1",
+      "source": "src/client/calltype_protocol/lib/crypto/key_manager.dart"
+    },
+    "frozen/calltype_protocol/lib/crypto/session_manager.dart": {
+      "sha256": "a2bc7c238386415fca9e2fa45bf7e2227d43b8c449ee63a0f8cfc4ecece1bbd2",
+      "source": "src/client/calltype_protocol/lib/crypto/session_manager.dart"
+    },
+    "frozen/calltype_protocol/lib/crypto/signal_protocol.dart": {
+      "sha256": "b09d8b46a6b676aa90ccfe6a617d22cca7ac476aa204ab1d4aaac1cdc749116c",
+      "source": "src/client/calltype_protocol/lib/crypto/signal_protocol.dart"
+    },
+    "frozen/calltype_protocol/lib/media/media_crypto.dart": {
+      "sha256": "bfcadb62eb384558af11338563a0290c537b4c3cff6a0c90b76e910783341c50",
+      "source": "src/client/calltype_protocol/lib/media/media_crypto.dart"
+    },
+    "frozen/calltype_protocol/lib/media/media_info.dart": {
+      "sha256": "5a944e3fb48e911afccc8144a3187f31eeaed6e97370f71f645b75346c1bf661",
+      "source": "src/client/calltype_protocol/lib/media/media_info.dart"
+    },
+    "frozen/calltype_protocol/lib/messaging/agent_payload.dart": {
+      "sha256": "8d852458ea3e9a2aad9cae6b2e839bdae781465933a81380613633a6057f2a7c",
+      "source": "src/client/calltype_protocol/lib/messaging/agent_payload.dart"
+    },
+    "frozen/calltype_protocol/lib/messaging/chat_deleted.dart": {
+      "sha256": "408a0c57c6d4d9dd4d57dad30a556680cd07d02c3c531e93230a57e154571409",
+      "source": "src/client/calltype_protocol/lib/messaging/chat_deleted.dart"
+    },
+    "frozen/calltype_protocol/lib/messaging/contact_sync.dart": {
+      "sha256": "d5067ddcfd29303c747a3b9640bf57d8232f66f929de5575b756995f9d985a04",
+      "source": "src/client/calltype_protocol/lib/messaging/contact_sync.dart"
+    },
+    "frozen/calltype_protocol/lib/messaging/group_topic.dart": {
+      "sha256": "688b7a47351a077eda8c13841834071008ed73716f2ccddc8217a964dbac4d70",
+      "source": "src/client/calltype_protocol/lib/messaging/group_topic.dart"
+    },
+    "frozen/calltype_protocol/lib/messaging/history_transfer.dart": {
+      "sha256": "582e6daffd836617d6aa6f48db14a83d74cfbf1155d4d5394dcddb5ef540e3e5",
+      "source": "src/client/calltype_protocol/lib/messaging/history_transfer.dart"
+    },
+    "frozen/calltype_protocol/lib/messaging/pin.dart": {
+      "sha256": "49ec991a4dcd91c29664f6cab4ea5548574cf9106ff89fec78e7ee387abe73a9",
+      "source": "src/client/calltype_protocol/lib/messaging/pin.dart"
+    },
+    "frozen/calltype_protocol/lib/messaging/poll.dart": {
+      "sha256": "a5d5bc157c1d0229ac7662f5bac725d24e410298a3fbb615fa677beecfc07f11",
+      "source": "src/client/calltype_protocol/lib/messaging/poll.dart"
+    },
+    "frozen/calltype_protocol/lib/messaging/reaction.dart": {
+      "sha256": "ff829c395808bcaacbb7fa88d5294abd7128b89fa577e0499a8a6fca3aba69bc",
+      "source": "src/client/calltype_protocol/lib/messaging/reaction.dart"
+    },
+    "frozen/calltype_protocol/lib/messaging/read_state.dart": {
+      "sha256": "8190ab5e14ff9a8f0e9017a98362661fb15689f62abf14d1f087612b1e0c56a4",
+      "source": "src/client/calltype_protocol/lib/messaging/read_state.dart"
+    },
+    "frozen/calltype_protocol/lib/store/memory_protocol_store.dart": {
+      "sha256": "e33b16e0d63f904f0a40cc8535b41be2a17e93986020d576cc696e77be68d715",
+      "source": "src/client/calltype_protocol/lib/store/memory_protocol_store.dart"
+    },
+    "frozen/calltype_protocol/lib/store/protocol_store.dart": {
+      "sha256": "5eff63f76ac4cb872422b90ccc7c03d6a7cdb1553c23773d13d594b8ed7f0bc7",
+      "source": "src/client/calltype_protocol/lib/store/protocol_store.dart"
+    },
+    "frozen/calltype_protocol/lib/store/secret_store.dart": {
+      "sha256": "e435ef7b27e85c5765781e1506fbdfcc94c0fc2b33cf16a196d0ad72b8fc1c98",
+      "source": "src/client/calltype_protocol/lib/store/secret_store.dart"
+    },
+    "frozen/calltype_protocol/lib/testing/device_list_vector_scenario.dart": {
+      "sha256": "38b9addd11046a9aaee0d6142d2d47889de099ce74a4b25e26ed4d83bf914d93",
+      "source": "src/client/calltype_protocol/lib/testing/device_list_vector_scenario.dart"
+    },
+    "frozen/calltype_protocol/lib/testing/memory_vector_device.dart": {
+      "sha256": "9bdc1eee8d641631e68e89e89146dd0d6a1be9ff23abc33d51905efec75186a2",
+      "source": "src/client/calltype_protocol/lib/testing/memory_vector_device.dart"
+    },
+    "frozen/calltype_protocol/lib/testing/session_vector_scenario.dart": {
+      "sha256": "2fd71545b4bf6137d4403d174db24176e71f13602601bbd27ad6466fdeae92eb",
+      "source": "src/client/calltype_protocol/lib/testing/session_vector_scenario.dart"
+    },
+    "frozen/calltype_protocol/pubspec.yaml": {
+      "sha256": "1f9aec68d8bff69e9d5393c773ead4a0cf1f3654c1f538d61a6c29efd44d3bc1",
+      "source": "src/client/calltype_protocol/pubspec.yaml"
+    }
+  },
+  "releaseCommit": "ae3e43ae8cce9d18ea153b36b47526072a2a3ea1"
+}

@@ -9,6 +9,14 @@
 # packages, and plugins designed to encourage good coding practices.
 include: package:flutter_lints/flutter.yaml
 
+analyzer:
+  exclude:
+    # Frozen Jay 1.0.0 build 10 code and its harness package (S03): it is
+    # its own package with its own dependencies (frozen calltype_core), so
+    # analysing it against today's packages reports false errors. It is
+    # compiled and run by test/compat/v1_0_0_b10/baseline_test.dart.
+    - test/compat/v1_0_0_b10/frozen/**
+
 linter:
   # The lint rules applied to this project can be customized in the
   # section below to disable rules from the `package:flutter_lints/flutter.yaml`

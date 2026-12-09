@@ -172,6 +172,12 @@ importer; mixed primary and companion versions over `FakeMultiDeviceServer`; cap
 queued unknown control message; the old-server behaviours of the table above; legacy push and ring
 registration after a rollback.
 
+As built (S03): the floor release is Google Play production 1.0.0 (10), commit `ae3e43a` (also iOS
+TestFlight 24, Windows `windows-v1.0.0-9`), schema 10. The frozen receiver and importer are vendored byte
+for byte with a hash manifest in `src/client/calltype/test/compat/v1_0_0_b10/` and run as their own
+package in a child `flutter test` (the old files import `package:calltype_core`, so they cannot share an
+isolate with today's code). Schema fixtures 1 to 10 are in `src/client/calltype_core/test/fixtures/schema/`.
+
 ## Migration of existing data
 
 - Server: additive migrations only (new tables, nullable columns). Existing groups keep `SpaceId = NULL`.
