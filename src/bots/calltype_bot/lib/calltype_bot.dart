@@ -26,8 +26,12 @@ import 'package:calltype_core/network/bot_dtos.dart';
 import 'package:calltype_core/network/channel_dtos.dart' show parseErrorCode;
 import 'package:calltype_core/network/hub_transport.dart';
 import 'package:calltype_core/network/signalr_client.dart';
+import 'package:calltype_core/messaging/pin.dart' show PinPayload, pinType;
+import 'package:calltype_core/network/group_dtos.dart' show MuteSetting;
+import 'package:calltype_core/spaces/canvas_reader.dart' show CanvasReader;
 import 'package:calltype_core/spaces/space_api.dart'
-    show DioSpaceApi, SpaceApiException;
+    show DioSpaceApi, SpaceApi, SpaceApiException;
+import 'package:calltype_core/spaces/space_service.dart' show SpaceService;
 import 'package:calltype_core/spaces/capabilities.dart'
     show capabilityDelegation, capabilityRuns;
 import 'package:calltype_core/spaces/space_control_sender.dart'
@@ -1625,6 +1629,25 @@ class CallTypeBot {
     return info;
   }
 
+  /// [group], or null when the server answers 404 or 403 (no such group, or
+  /// the bot is not a member): the id may then name a 1:1 peer. Other
+  /// errors (network) are rethrown.
+  Future<GroupInfo?> groupOrNull(String groupId) async {
+    try {
+      return await group(groupId);
+    } catch (e) {
+      final errors = e is ParallelWaitError<Object?, (AsyncError?, AsyncError?)>
+          ? [e.errors.$1?.error, e.errors.$2?.error]
+          : [e];
+      final missing = errors.any((x) {
+        final status = x is DioException ? x.response?.statusCode : null;
+        return status == 404 || status == 403;
+      });
+      if (missing) return null;
+      rethrow;
+    }
+  }
+
   /// The public profile of [identityId] (handle, name, bot flag), cached for
   /// the process; null when the server does not know it or cannot be asked.
   ///
@@ -1863,6 +1886,327 @@ class CallTypeBot {
       groupId: target,
       groupName: _groupNames[target.toLowerCase()],
     );
+  }
+
+  // -- Agent parity (arch-agent-api.md 3.1) -----------------------------------
+  //
+  // What the agent daemon (src/bots/jay_agent) needs beyond replies: the
+  // same groups, pins, polls, mutes, deletes and thread events the app
+  // sends, for the bot's OWN identity. WHO may cause them is the daemon's
+  // run-scope check; the runtime only refuses what it cannot address.
+
+  /// The space service of this bot (keys, members, channels, invites).
+  SpaceService get spaceService => _spaces.service;
+
+  /// The raw space endpoints (invites list, rekey state) for the daemon.
+  SpaceApi get spaceApi => DioSpaceApi(_api);
+
+  /// Verified canvases (fetch, verify, cache in the encrypted store).
+  CanvasReader get canvasReader => _spaces.canvases;
+
+  /// Changes the bot's public display name (`PUT /devices/{id}/profile`).
+  Future<void> setDisplayName(String? displayName) =>
+      _api.updateDisplayName(deviceId: deviceId, displayName: displayName);
+
+  /// Creates a standalone group with [memberIds] (identity ids) and returns
+  /// its id. The bot is its creator.
+  Future<String> createGroup({
+    required String name,
+    required List<String> memberIds,
+  }) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError.value(name, 'name', 'must not be empty');
+    }
+    final data = await _api.createGroup(trimmed, [
+      for (final id in memberIds) id.toLowerCase(),
+    ]);
+    final id = (data['groupId'] as String).toLowerCase();
+    _groupNames[id] = trimmed;
+    invalidateGroups(id);
+    return id;
+  }
+
+  /// Adds [identityId] to [groupId] (a standalone group or a space channel;
+  /// the server applies the role rules).
+  Future<void> addGroupMember(String groupId, String identityId) async {
+    await _api.addGroupMember(groupId, identityId.toLowerCase());
+    invalidateGroups(groupId);
+  }
+
+  /// Removes [identityId] from [groupId].
+  Future<void> removeGroupMember(String groupId, String identityId) async {
+    await _api.removeGroupMember(groupId, identityId.toLowerCase());
+    invalidateGroups(groupId);
+  }
+
+  /// The bot leaves [groupId].
+  Future<void> leaveGroup(String groupId) =>
+      removeGroupMember(groupId, deviceId);
+
+  /// Whether [groupId] is a Jay Business group (its messages are archived
+  /// by the organization; the agent never keeps their history).
+  Future<bool> isBusinessGroup(String groupId) async =>
+      (await _api.getGroup(groupId)).raw['organizationId'] != null;
+
+  /// Mutes [to] (a handle or a group id, as [send]) for push.
+  Future<void> setMute({required String to, required MuteSetting mute}) async {
+    final target = await _resolveTarget(to);
+    if (target.groupId != null) {
+      await _api.setGroupMute(target.groupId!, mute);
+      invalidateGroups(target.groupId);
+    } else {
+      await _api.setDirectMute(target.conversationId, mute);
+    }
+  }
+
+  /// Pins or unpins [messageId] in [to] (`type: pin`, chat-extras).
+  Future<void> pin({
+    required String to,
+    required String messageId,
+    required bool pinned,
+  }) async {
+    final body = PinPayload(targetId: messageId, pinned: pinned).encode();
+    final target = await _resolveTarget(to);
+    await _send(
+      target.conversationId,
+      _uuidV4(),
+      {'type': pinType, 'body': body},
+      groupId: target.groupId,
+      groupName: target.groupName,
+      silent: true,
+    );
+  }
+
+  /// Deletes the bot's own message [messageId] for everybody (`type:
+  /// delete`, the body names the message).
+  Future<void> deleteMessage({
+    required String to,
+    required String messageId,
+  }) async {
+    if (messageId.trim().isEmpty || messageId.length > 64) {
+      throw ArgumentError.value(messageId, 'messageId', 'invalid message id');
+    }
+    final target = await _resolveTarget(to);
+    await _send(
+      target.conversationId,
+      _uuidV4(),
+      {'type': 'delete', 'body': messageId},
+      groupId: target.groupId,
+      groupName: target.groupName,
+      silent: true,
+    );
+  }
+
+  /// Replaces the text of the bot's own message [messageId] in [to].
+  Future<void> editMessage({
+    required String to,
+    required String messageId,
+    required String text,
+  }) async {
+    if (text.trim().isEmpty) {
+      throw ArgumentError.value(text, 'text', 'must not be empty');
+    }
+    final target = await _resolveTarget(to);
+    await _sendEdit(
+      BotSentMessage._(
+        this,
+        id: messageId,
+        conversationId: target.conversationId,
+        groupId: target.groupId,
+        groupName: target.groupName,
+      ),
+      text,
+    );
+  }
+
+  /// Sends a poll to [to] (`type: text` + English fallback + `poll`).
+  Future<BotSentMessage> sendPoll({
+    required String to,
+    required String question,
+    required List<String> options,
+    bool multiple = false,
+  }) async {
+    final poll = PollPayload.create(
+      question: question,
+      options: options,
+      multiple: multiple,
+    );
+    final target = await _resolveTarget(to);
+    final messageId = _uuidV4();
+    await _send(
+      target.conversationId,
+      messageId,
+      {
+        'type': 'text',
+        'body': poll.fallbackText('Update Jay to vote.'),
+        pollKey: poll.toJson(),
+      },
+      groupId: target.groupId,
+      groupName: target.groupName,
+    );
+    return BotSentMessage._(
+      this,
+      id: messageId,
+      conversationId: target.conversationId,
+      groupId: target.groupId,
+      groupName: target.groupName,
+    );
+  }
+
+  /// Votes [options] (indexes; empty withdraws) in the poll [pollMessageId].
+  Future<void> votePoll({
+    required String to,
+    required String pollMessageId,
+    required List<int> options,
+  }) async {
+    final body = PollVotePayload(
+      pollId: pollMessageId,
+      options: options,
+    ).encode();
+    final target = await _resolveTarget(to);
+    await _send(
+      target.conversationId,
+      _uuidV4(),
+      {'type': pollVoteType, 'body': body},
+      groupId: target.groupId,
+      groupName: target.groupName,
+      silent: true,
+    );
+  }
+
+  /// Renames, archives or reopens the thread of [rootId] in [groupId]
+  /// (arch-threads.md section 4): a thread event with the next Lamport
+  /// number the bot knows, sent silent like [startThread].
+  Future<void> threadEvent({
+    required String groupId,
+    required String rootId,
+    required ThreadEvent event,
+    String? title,
+    String language = 'en',
+  }) async {
+    if (event == ThreadEvent.start) {
+      throw ArgumentError.value(event, 'event', 'use startThread');
+    }
+    final trimmed = title?.trim();
+    if (event.hasTitle &&
+        (trimmed == null ||
+            trimmed.isEmpty ||
+            trimmed.length > maxThreadTitleLength)) {
+      throw ArgumentError.value(title, 'title', 'invalid thread title');
+    }
+    final target = await _resolveTarget(groupId);
+    if (target.groupId == null) {
+      throw BotSendException('Threads exist only in groups, not in $groupId.');
+    }
+    final stored = await _threadRootRow(target.conversationId, rootId);
+    final seq = ((stored?['seq'] as int?) ?? threadStartSeq) + 1;
+    final ref = ThreadRef(
+      root: rootId,
+      event: event,
+      title: event.hasTitle ? trimmed : null,
+      seq: seq,
+    ).toJson();
+    await _writeThreadRoot(target.conversationId, rootId, {
+      ...?stored,
+      'seq': seq,
+      if (event.hasTitle) 'title': trimmed,
+      if (event == ThreadEvent.archive) 'archived': true,
+      if (event == ThreadEvent.unarchive) 'archived': false,
+    });
+    await _send(
+      target.conversationId,
+      _uuidV4(),
+      {
+        'body': threadEventFallback(
+          event,
+          trimmed ?? (stored?['title'] as String? ?? ''),
+          language: language,
+        ),
+        'type': 'text',
+        threadKey: ref,
+      },
+      groupId: target.groupId,
+      groupName: target.groupName,
+      silent: true,
+    );
+  }
+
+  /// The attachment of a stored `media` object (the agent history keeps it
+  /// encrypted) or an inline file body, to download again
+  /// (`messages.fetchFile`); null when neither parses.
+  BotAttachment? attachmentOf({Object? media, String? inlineBody}) =>
+      media != null
+      ? BotAttachment.fromMedia(media, _fetchMedia)
+      : BotAttachment.fromInlineBody(inlineBody);
+
+  /// Sends an `ask:` message (arch-canvas-search-ask.md 3) to the bot [to]:
+  /// [body] is the readable text, [ask] the additive `ask` object (null when
+  /// it would not fit).
+  Future<BotSentMessage> sendAsk({
+    required String to,
+    required String body,
+    Map<String, dynamic>? ask,
+  }) async {
+    final target = await _resolveTarget(to);
+    final messageId = _uuidV4();
+    await _send(
+      target.conversationId,
+      messageId,
+      {'type': 'text', 'body': body, askKey: ?ask},
+      groupId: target.groupId,
+      groupName: target.groupName,
+    );
+    return BotSentMessage._(
+      this,
+      id: messageId,
+      conversationId: target.conversationId,
+      groupId: target.groupId,
+      groupName: target.groupName,
+    );
+  }
+
+  /// The space of channel [groupId] from the local roster, or null for a
+  /// standalone group (or a channel not learned yet).
+  Future<String?> spaceOfGroup(String groupId) => _spaces.spaceOf(groupId);
+
+  /// Sets the encrypted topic of [groupId] (spec 2026-11-13-group-topics):
+  /// the server hands out the next version (admins only), the text goes to
+  /// the members end to end as a silent `group-topic` message.
+  Future<BotGroupTopic> setGroupTopic(String groupId, String topic) async {
+    final target = await _resolveTarget(groupId);
+    if (target.groupId == null) {
+      throw BotSendException('Topics exist only in groups, not in $groupId.');
+    }
+    final record = await _api.recordGroupTopic(target.groupId!);
+    final payload = GroupTopicPayload(topic: topic, version: record.version);
+    await _send(
+      target.conversationId,
+      _uuidV4(),
+      {'type': groupTopicType, 'body': payload.encode()},
+      groupId: target.groupId,
+      groupName: target.groupName,
+      silent: true,
+    );
+    final stored = BotGroupTopic(
+      topic: topic.trim(),
+      version: record.version,
+      setBy: deviceId.toLowerCase(),
+    );
+    await _db
+        .into(_db.backupState)
+        .insertOnConflictUpdate(
+          BackupStateCompanion.insert(
+            key: _topicKey(target.groupId!),
+            value: jsonEncode({
+              'topic': stored.topic,
+              'version': stored.version,
+              'setBy': stored.setBy,
+            }),
+          ),
+        );
+    _topics[target.groupId!.toLowerCase()] = stored;
+    return stored;
   }
 
   // -- Channels ---------------------------------------------------------------

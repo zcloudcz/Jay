@@ -157,6 +157,19 @@ class BotAttachment {
   /// Server media id, null for inline files.
   String? get mediaId => _media?.id;
 
+  /// What the agent history keeps to fetch the file again (encrypted at
+  /// rest there): the `media` object (with its key) or the inline body.
+  /// Pass it back to `CallTypeBot.attachmentOf`.
+  Map<String, Object?> get storable => _media != null
+      ? {'media': _media.toJson()}
+      : {
+          'inline': jsonEncode({
+            'name': name,
+            'data': base64Encode(_inline!),
+            'caption': ?caption,
+          }),
+        };
+
   bool isExpired(DateTime now) => _media?.isExpired(now) ?? false;
 
   /// Downloads (if needed), decrypts and verifies the file into [path].

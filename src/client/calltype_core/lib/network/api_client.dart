@@ -150,6 +150,12 @@ class ApiClient {
   Future<void> removeGroupMember(String groupId, String deviceId) =>
       _dio.delete<void>('/groups/$groupId/members/$deviceId');
 
+  /// PUT /groups/{id}/members (admin only; in a space channel the server
+  /// applies the channel rules instead). The agent API (arch-agent-api.md
+  /// 3.1, `channels.members.add`) uses it for the bot's own identity.
+  Future<void> addGroupMember(String groupId, String deviceId) =>
+      _dio.put<void>('/groups/$groupId/members', data: {'deviceId': deviceId});
+
   /// GET /groups/{id}: the bot-talk setting and the caller's mute of the
   /// group. An old server omits both fields; they then read as "off".
   Future<GroupDetails> getGroup(String groupId) async {

@@ -337,6 +337,7 @@ class FakeApi {
       final handled = await _serveMediaUpload(request, segments);
       if (handled) return;
     }
+    if (await _serveAgentRoutes(request, segments)) return;
     if (request.method == 'POST' && path == '/devices') {
       registrations.add(
         jsonDecode(await utf8.decodeStream(request)) as Map<String, dynamic>,
@@ -483,6 +484,111 @@ class FakeApi {
     request.response.headers.contentType = ContentType.json;
     request.response.write(jsonEncode(body));
     await request.response.close();
+  }
+
+  /// Groups the bot created (`POST /groups`): id -> name.
+  final createdGroups = <String, String>{};
+
+  /// `PUT /groups/{id}/mute` and `PUT /mutes/direct/{id}` bodies by id.
+  final mutes = <String, Map<String, dynamic>>{};
+
+  /// `PUT /devices/{id}/profile` bodies by device id.
+  final profileUpdates = <String, Map<String, dynamic>>{};
+
+  /// `PUT /groups/{id}/topic`: the last version handed out per group.
+  final topicVersions = <String, int>{};
+
+  /// Scripted status of the next `PUT /groups/{id}/members` (e.g. 403).
+  int? addMemberStatus;
+  int _nextGroup = 1;
+
+  /// Routes the agent daemon's parity methods use (arch-agent-api.md 3.1):
+  /// group create, member add/remove, mutes, profile. Returns false for
+  /// routes it does not own.
+  Future<bool> _serveAgentRoutes(
+    HttpRequest request,
+    List<String> segments,
+  ) async {
+    Future<bool> answer(int status, [Object? body]) async {
+      request.response.statusCode = status;
+      request.response.headers.contentType = ContentType.json;
+      if (body != null) request.response.write(jsonEncode(body));
+      await request.response.close();
+      return true;
+    }
+
+    Future<Map<String, dynamic>> json() async =>
+        jsonDecode(await utf8.decodeStream(request)) as Map<String, dynamic>;
+    final method = request.method;
+    if (method == 'POST' && segments.length == 1 && segments[0] == 'groups') {
+      final sent = await json();
+      final id =
+          '9a000000-0000-4000-8000-${(_nextGroup++).toString().padLeft(12, '0')}';
+      createdGroups[id] = sent['name'] as String;
+      groups[id] = [
+        botId,
+        for (final m in sent['memberDeviceIds'] as List) m as String,
+      ];
+      memberFields[botId] = {...?memberFields[botId], 'role': 'admin'};
+      return answer(200, {'groupId': id});
+    }
+    if (segments.length == 3 &&
+        segments[0] == 'groups' &&
+        segments[2] == 'members' &&
+        method == 'PUT') {
+      final sent = await json();
+      final status = addMemberStatus;
+      if (status != null) {
+        addMemberStatus = null;
+        return answer(status, {'code': 'not_admin'});
+      }
+      final list = groups.putIfAbsent(segments[1], () => []);
+      final id = sent['deviceId'] as String;
+      if (!list.contains(id)) list.add(id);
+      return answer(204);
+    }
+    if (segments.length == 4 &&
+        segments[0] == 'groups' &&
+        segments[2] == 'members' &&
+        method == 'DELETE') {
+      groups[segments[1]]?.remove(segments[3]);
+      return answer(204);
+    }
+    if (segments.length == 3 &&
+        segments[0] == 'groups' &&
+        segments[2] == 'mute' &&
+        method == 'PUT') {
+      mutes[segments[1]] = await json();
+      return answer(204);
+    }
+    if (segments.length == 3 &&
+        segments[0] == 'mutes' &&
+        segments[1] == 'direct' &&
+        method == 'PUT') {
+      mutes[segments[2]] = await json();
+      return answer(204);
+    }
+    if (segments.length == 3 &&
+        segments[0] == 'groups' &&
+        segments[2] == 'topic' &&
+        method == 'PUT') {
+      await utf8.decodeStream(request);
+      final next = (topicVersions[segments[1]] ?? 0) + 1;
+      topicVersions[segments[1]] = next;
+      return answer(200, {
+        'version': next,
+        'updatedBy': botId,
+        'updatedAt': DateTime.now().toUtc().toIso8601String(),
+      });
+    }
+    if (segments.length == 3 &&
+        segments[0] == 'devices' &&
+        segments[2] == 'profile' &&
+        method == 'PUT') {
+      profileUpdates[segments[1]] = await json();
+      return answer(204);
+    }
+    return false;
   }
 
   /// The upload half of the media relay (contract section 2), strict about

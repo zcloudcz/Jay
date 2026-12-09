@@ -1,0 +1,23 @@
+name: jay_agent
+description: "Jay agent daemon: the bot identity's local JSON-RPC API (socket, tokens, run scopes, history) for agents. Pure Dart."
+publish_to: 'none'
+version: 0.1.0
+
+environment:
+  sdk: ^3.11.0
+
+dependencies:
+  calltype_bot:
+    path: ../calltype_bot
+  calltype_core:
+    path: ../../client/calltype_core
+  crypto: ^3.0.7
+  dio: ^5.9.2
+  ffi: ^2.1.0
+
+dev_dependencies:
+  test: ^1.25.0
+  lints: ^6.0.0
+  # The calltype_bot test helpers (FakeApi, FakeHub, FakeUser) are reused
+  # through a relative import; they need these at test time.
+  drift: ^2.33.0

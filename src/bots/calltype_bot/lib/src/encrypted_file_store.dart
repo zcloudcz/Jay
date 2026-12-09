@@ -74,6 +74,9 @@ class EncryptedFileStore extends SecretStore {
   @override
   Future<String?> read(String key) async => _values[key];
 
+  /// The keys held now (the agent history lists a chunk's messages).
+  Iterable<String> get keys => List.unmodifiable(_values.keys);
+
   @override
   Future<void> write(String key, String value) {
     _values[key] = value;
