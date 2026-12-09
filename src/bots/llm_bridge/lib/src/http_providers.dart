@@ -57,7 +57,8 @@ class AnthropicProvider extends HttpLlmProvider {
     List<ChatTurn> conversation,
     String system,
   ) => {
-    'model': model,
+    // A per-message choice (arch-steering-model.md 3.5) wins for this call.
+    'model': currentRunChoice?.model ?? model,
     'max_tokens': maxTokens,
     'system': system,
     'messages': [
@@ -65,7 +66,8 @@ class AnthropicProvider extends HttpLlmProvider {
         {'role': t.role, 'content': _content(t)},
     ],
     'stream': true,
-    if (effort != null) 'output_config': {'effort': effort},
+    if ((currentRunChoice?.effort ?? effort) case final e?)
+      'output_config': {'effort': e},
   };
 
   /// A plain string, or image blocks (base64 source) followed by the text
@@ -164,7 +166,8 @@ class OpenAiProvider extends HttpLlmProvider {
     List<ChatTurn> conversation,
     String system,
   ) => {
-    'model': model,
+    // A per-message choice (arch-steering-model.md 3.5) wins for this call.
+    'model': currentRunChoice?.model ?? model,
     'messages': [
       {'role': 'system', 'content': system},
       for (final t in normalizeTurns(conversation))
@@ -178,7 +181,7 @@ class OpenAiProvider extends HttpLlmProvider {
       'max_completion_tokens': maxTokens
     else
       'max_tokens': maxTokens,
-    if (effort != null) 'reasoning_effort': effort,
+    'reasoning_effort': ?(currentRunChoice?.effort ?? effort),
   };
 
   /// A plain string, or content parts: the text, then each image as an

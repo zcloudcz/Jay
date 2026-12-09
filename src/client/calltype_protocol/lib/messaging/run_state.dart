@@ -60,6 +60,9 @@ abstract final class BotRunReason {
   static const modelNotAllowed = 'model_not_allowed';
   static const unknownModel = 'unknown_model';
 
+  /// Dropped from the queue by `/stop all` (added by package S23).
+  static const stopAll = 'stop_all';
+
   static const all = {
     queueFull,
     notAllowed,
@@ -68,6 +71,7 @@ abstract final class BotRunReason {
     alreadyEnded,
     modelNotAllowed,
     unknownModel,
+    stopAll,
   };
 }
 

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:calltype_bot/calltype_bot.dart' show SteerSupport;
+
 import 'provider.dart';
 
 /// Gives [inner] [limit] to emit its first text piece (spec F11): on expiry
@@ -8,7 +10,7 @@ import 'provider.dart';
 ///
 /// Note for CLI providers: they emit the whole answer at once when the
 /// process ends, so for them [limit] bounds the whole run.
-class FirstOutputGuard implements LlmProvider {
+class FirstOutputGuard implements LlmProvider, SteerCapable {
   FirstOutputGuard(this.inner, this.limit);
 
   final LlmProvider inner;
@@ -16,6 +18,9 @@ class FirstOutputGuard implements LlmProvider {
 
   @override
   String get label => inner.label;
+
+  @override
+  SteerSupport get steerSupport => steerSupportOf(inner);
 
   @override
   Stream<String> reply(List<ChatTurn> conversation, {required String system}) {
@@ -46,7 +51,7 @@ class FirstOutputGuard implements LlmProvider {
             );
         timer = Timer(limit, () {
           if (controller.isClosed) return;
-          unawaited(sub?.cancel());
+          unawaited(sub?.cancel().catchError((Object _) {}));
           controller.addError(
             LlmException(
               '${inner.label} sent no answer within ${limit.inSeconds} s',
@@ -71,9 +76,14 @@ class FirstOutputGuard implements LlmProvider {
 /// F4-F7): the next one runs when the current one fails BEFORE it emitted
 /// any text. After the first piece there is no switch (two answers would be
 /// glued together); a later error goes to the caller as it is.
-class FallbackProvider implements LlmProvider {
+class FallbackProvider implements LlmProvider, SteerCapable {
   FallbackProvider(this.providers, {this.log = _noLog})
     : assert(providers.length > 1);
+
+  /// The primary's level: a native injection into a fallback that cannot
+  /// take it simply fails and the message is queued (always correct).
+  @override
+  SteerSupport get steerSupport => steerSupportOf(providers.first);
 
   static void _noLog(String _) {}
 
@@ -95,7 +105,9 @@ class FallbackProvider implements LlmProvider {
       if (cancelled) return;
       final provider = providers[i];
       var emitted = false;
-      current = provider
+      // A per-message model choice is for the primary only (3.5): the
+      // fallbacks run with their configured defaults and no steering.
+      StreamSubscription<String> listen() => provider
           .reply(conversation, system: system)
           .listen(
             (piece) {
@@ -134,6 +146,7 @@ class FallbackProvider implements LlmProvider {
             onDone: () => unawaited(controller.close()),
             cancelOnError: true,
           );
+      current = i == 0 ? listen() : withTurnValues(listen);
     }
 
     controller = StreamController<String>(

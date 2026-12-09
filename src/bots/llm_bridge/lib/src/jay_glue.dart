@@ -6,23 +6,33 @@ import 'access.dart';
 import 'bridge.dart';
 import 'history_store.dart';
 import 'images.dart';
+import 'provider.dart';
 import 'public_dm.dart';
 
 /// [ChatSink] over one incoming Jay message: replies go back into the
 /// conversation it came from (the runtime quotes it in groups).
 class _MessageSink implements ChatSink {
-  _MessageSink(this._message, this._language);
+  _MessageSink(this._message, this._language, [this._control]);
   final BotMessage _message;
   final String _language;
+  final TurnControl? _control;
 
   @override
   Future<void> sendForm(FormRequest form) async {
     await _message.sendForm(form, language: _language);
   }
 
+  /// The progress message carries the run's Stop button (3.4) and is no
+  /// side effect of the run (a restart stays possible).
   @override
-  Future<ProgressHandle> progress(String text) async =>
-      _SentProgress(await _message.reply(text));
+  Future<ProgressHandle> progress(String text) async => _SentProgress(
+    await _message.reply(
+      text,
+      actions: _control?.progressButtons ?? const [],
+      progress: true,
+    ),
+    _control,
+  );
 
   @override
   Future<void> reply(String text) async {
@@ -81,12 +91,71 @@ IncomingFile incomingFileOf(BotAttachment a) => IncomingFile(
 );
 
 class _SentProgress implements ProgressHandle {
-  _SentProgress(this._sent);
+  _SentProgress(this._sent, [this._control]);
   final BotSentMessage _sent;
+  final TurnControl? _control;
 
+  /// The last edit of a turn removes the Stop button (3.4).
   @override
-  Future<void> update(String text) => _sent.edit(text);
+  Future<void> update(String text) => _sent.edit(
+    text,
+    actions:
+        (_control?.finishing ?? false) &&
+            (_control?.progressButtons?.isNotEmpty ?? false)
+        ? const []
+        : null,
+  );
 }
+
+/// Steering of one turn (arch-steering-model.md 3): registers the run with
+/// the runtime and wires stop, steer and the Stop button into [control].
+TurnControl beginTurn(BotMessage message, LlmProvider provider) {
+  late final RunHandle run;
+  Future<T> mutating<T>(String method, Future<T> Function() call) =>
+      run.mutating(method, call);
+  final control = TurnControl(
+    mutating: mutating,
+    sideEffectNote: () => switch (run.sideEffects) {
+      BotRunSideEffects.unknown => RunTexts.ambiguous(
+        run.ambiguousMethod ?? 'an action',
+      ),
+      BotRunSideEffects.some => RunTexts.sideEffects,
+      BotRunSideEffects.none => null,
+    },
+  );
+  run = message.beginRun(
+    RunControl(
+      support: steerSupportOf(provider),
+      inject: (s) {
+        // In groups the steered line is labelled with its speaker like a
+        // turn (handle when the runtime knows it).
+        final from = s.ref is BotMessage ? s.ref as BotMessage : null;
+        final who = message.isGroup
+            ? (from?.senderHandle ?? from?.senderDisplayName ?? s.senderId)
+            : null;
+        return control.inject(s.text, senderLabel: who);
+      },
+      cancel: () async =>
+          control.cancel(restart: run.cancelReason == CancelReason.restart),
+    ),
+  );
+  control.progressButtons = [
+    MessageButton(id: '$runStopButtonPrefix${run.id}', label: 'Stop'),
+  ];
+  return control;
+}
+
+/// The per-message model and effort of [message] for the provider (3.5).
+RunChoice? runChoiceOf(BotMessage message) =>
+    message.runModel == null && message.runEffort == null
+    ? null
+    : RunChoice(model: message.runModel, effort: message.runEffort);
+
+/// The line in front of the answer when the choice was ignored (3.5).
+String? modelNoteOf(BotMessage message) => switch (message.modelChoiceIgnored) {
+  final reason? => RunTexts.modelIgnored(reason),
+  null => null,
+};
 
 /// Sends the one-time greeting (spec B4) to every owner that has not had
 /// it yet, so the bot shows up in the owner's chat list without anyone
@@ -140,6 +209,9 @@ Future<void> runJayGlue(
   String formLanguage = 'en',
   PublicDmLimiter? publicDm,
   NotAllowedNotices? notAllowedNotices,
+  BotRunOptions? runOptions,
+  BusyPolicy busy = const BusyPolicy(),
+  RunTimings runTimings = const RunTimings(),
   required void Function(String) log,
 }) async {
   try {
@@ -151,6 +223,9 @@ Future<void> runJayGlue(
     // The menu is a convenience; the bot works without it (old server).
     log('Publishing bot commands failed: $e');
   }
+  // arch-steering-model.md 2.2: models, efforts, steering level and /stop
+  // for the app's picker (an old server answers 404: logged, ignored).
+  if (runOptions != null) await bot.setRunOptions(runOptions);
   // A3: the server keeps strangers and owner-less groups away too.
   await publishInboundPolicy(
     bot,
@@ -325,6 +400,11 @@ Future<void> runJayGlue(
         // Accepted: 👀 before the turn (spec 2026-11-11-bot-ack-reactions).
         // Ignored messages and the bot-limit notice above get nothing.
         await message.accept();
+        // Steering (arch-steering-model.md 3): from here on a further
+        // message for this key is steered, queued or refused by the
+        // runtime, and `/stop` reaches this turn.
+        final control = beginTurn(message, bridge.provider);
+        final earlier = [for (final m in message.mergedMessages) m.text];
         // Files are looked at only now, after the access rules: nothing is
         // downloaded for a sender the bot would not answer (spec M4).
         final attachment = message.attachment;
@@ -334,7 +414,11 @@ Future<void> runJayGlue(
             await bridge.handle(
               conversationId: message.conversationKey,
               text: ask?.question ?? message.text,
-              sink: _MessageSink(message, formLanguage),
+              sink: _MessageSink(message, formLanguage, control),
+              choice: runChoiceOf(message),
+              control: control,
+              earlier: earlier,
+              note: modelNoteOf(message),
               senderLabel: label,
               actionsAllowed: actionsAllowed,
               imageGenerationAllowed: !stranger,
@@ -366,7 +450,11 @@ Future<void> runJayGlue(
                 // The caption, never the media fallback body ("Image (12
                 // KB). Update Jay..."), which is for old clients.
                 text: attachment.caption ?? '',
-                sink: _MessageSink(message, formLanguage),
+                sink: _MessageSink(message, formLanguage, control),
+                choice: runChoiceOf(message),
+                control: control,
+                earlier: earlier,
+                note: modelNoteOf(message),
                 senderLabel: label,
                 images: [image],
                 actionsAllowed: actionsAllowed,
@@ -466,5 +554,8 @@ Future<void> runJayGlue(
     // Manual: [LlmAccess] decides above, and only an answered message
     // gets 👀 then ✅ / 👍 / ❌ or the model's [react:EMOJI].
     ackReactions: ackReactions ? const AckReactions(manual: true) : null,
+    // Steering, queue, /stop and the run state (arch-steering-model.md).
+    busy: busy,
+    runTimings: runTimings,
   );
 }

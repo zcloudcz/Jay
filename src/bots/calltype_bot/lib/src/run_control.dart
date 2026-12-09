@@ -1,0 +1,1321 @@
+/// Steering, queue, stop and run state of a bot (spec
+/// docs/superpowers/specs/2026-12-09-spaces/arch-steering-model.md sections
+/// 2.3, 3 and 5).
+///
+/// [RunCoordinator] is the state machine of section 3.2, one per bot, keyed
+/// by conversation key (thread-aware). It never sends anything itself: the
+/// runtime ([RunHost], implemented by `CallTypeBot`) reacts, replies, sends
+/// run states and starts turns. That keeps the rules testable without
+/// crypto and keeps the hot runtime file small.
+///
+/// WHY state transitions are synchronous: cancel, completion and every
+/// reply effect must be serialized per key (section 3.6). Dart runs one
+/// event at a time, so a transition that does not await in between is
+/// atomic; that is the "lock". Waiting (kill timeout, provider cancel)
+/// happens outside the transitions.
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:calltype_core/crypto/bot_delegation.dart' show BotScope;
+import 'package:calltype_core/messaging/run_options.dart';
+import 'package:calltype_core/messaging/run_state.dart';
+
+import 'encrypted_file_store.dart';
+
+export 'package:calltype_core/messaging/run_options.dart'
+    show
+        RunMode,
+        RunRequest,
+        parseRunRequest,
+        runEffortPattern,
+        runIdPattern,
+        runKey,
+        runModelIdPattern;
+export 'package:calltype_core/messaging/run_state.dart'
+    show
+        BotMessageOutcome,
+        BotRunInfo,
+        BotRunQuery,
+        BotRunResult,
+        BotRunOutcome,
+        BotRunPhase,
+        BotRunReason,
+        BotRunRights,
+        BotRunSideEffects,
+        BotRunState,
+        SteerSupport,
+        botRunQueryType,
+        botRunStateType,
+        maxBotRunModels;
+
+/// What happened to a message that arrived while its key was busy.
+enum BusyOutcome { steered, restarted, queued, interrupted, refused }
+
+/// Busy handling of [CallTypeBot.onMessage] (section 3.1).
+class BusyPolicy {
+  const BusyPolicy({
+    this.maxQueued = 10,
+    this.enabled = true,
+    this.stopCommand = true,
+  });
+
+  /// Messages waiting per conversation key; more are refused.
+  final int maxQueued;
+
+  /// False = the behaviour before this epic: a message during a turn waits
+  /// silently in the handler queue, no run state, no `/stop`.
+  final bool enabled;
+
+  /// The runtime handles `/stop` and `/stop all` itself (section 3.4). A
+  /// bridge whose operator defined its own `stop` command turns this off.
+  final bool stopCommand;
+}
+
+/// Timings of the stop path (section 3.4); tests shorten them.
+class RunTimings {
+  const RunTimings({
+    this.killTimeout = const Duration(seconds: 10),
+    this.detachAfter = const Duration(seconds: 60),
+    this.coalesce = const Duration(seconds: 1),
+  });
+
+  /// A cancelled backend that ends within this was `stopped`.
+  final Duration killTimeout;
+
+  /// After `stop_failed` the key stays busy at most this long (`detached`).
+  final Duration detachAfter;
+
+  /// At most one run state per recipient and key per this.
+  final Duration coalesce;
+}
+
+/// The rights a run acts with: its initiator's effective scopes in that
+/// conversation when the run started (section 3.6).
+class RunAuthority {
+  const RunAuthority({
+    required this.initiatorId,
+    required this.scopes,
+    required this.conversationKey,
+  });
+
+  final String initiatorId;
+  final Set<BotScope> scopes;
+  final String conversationKey;
+
+  /// The privileged scopes this run holds: a steer from somebody else must
+  /// cover all of them (otherwise it would ride on more authority than its
+  /// sender has).
+  Set<BotScope> get privileged => scopes.intersection(BotScope.privileged);
+
+  /// [other] covers every privileged scope of this run.
+  bool coveredBy(Set<BotScope> other) => other.containsAll(privileged);
+}
+
+/// The provider cannot be stopped (e.g. an A2A agent that answers "not
+/// cancelable"): the stop result is `stop_failed`.
+class RunNotCancelable implements Exception {
+  const RunNotCancelable([this.detail]);
+  final String? detail;
+  @override
+  String toString() => 'RunNotCancelable(${detail ?? ''})';
+}
+
+/// Thrown by a reply of a run that is stopping or ended: its output is
+/// dropped by run id (section 3.6).
+class BotRunStopped implements Exception {
+  const BotRunStopped(this.runId);
+  final String runId;
+  @override
+  String toString() => 'BotRunStopped($runId)';
+}
+
+/// How a bridge's turn can be steered and cancelled (section 3.1).
+class RunControl {
+  RunControl({
+    required this.support,
+    this.inject,
+    required this.cancel,
+    this.detachOnCancel = false,
+  }) : assert(support != SteerSupport.native || inject != null);
+
+  /// What a steer does for this provider.
+  final SteerSupport support;
+
+  /// `native`: hands [RunSubject.text] to the running provider; true =
+  /// accepted. False (the run is ending) sends the message to the queue.
+  final Future<bool> Function(RunSubject message)? inject;
+
+  /// Stops the provider (kill, abort, `tasks/cancel`). May throw
+  /// [RunNotCancelable].
+  final Future<void> Function() cancel;
+
+  /// The backend cannot really be stopped; cancel only stops listening, so
+  /// a stop is reported `detached` (Hermes without a stop endpoint).
+  final bool detachOnCancel;
+}
+
+/// Why a run is being cancelled.
+enum CancelReason { stop, interrupt, restart, revoked }
+
+/// One message as the coordinator sees it. [ref] is the runtime's own
+/// object (a `BotMessage`), never inspected here.
+class RunSubject {
+  RunSubject({
+    required this.id,
+    required this.senderId,
+    required this.conversationKey,
+    required this.conversationId,
+    this.groupId,
+    this.threadRoot,
+    this.request,
+    this.createdAt,
+    this.text = '',
+    this.ref,
+  });
+
+  final String id;
+
+  /// The sender's identity (lower-case).
+  final String senderId;
+  final String conversationKey;
+  final String conversationId;
+  final String? groupId;
+  final String? threadRoot;
+
+  /// The `run` object addressed to THIS bot, or null.
+  final RunRequest? request;
+
+  /// The sender's `createdAt` (only the typed `/stop` rule reads it).
+  final DateTime? createdAt;
+  final String text;
+  final Object? ref;
+}
+
+/// A turn in progress for one conversation key (section 3.1).
+class RunHandle {
+  RunHandle._({
+    required this.id,
+    required this.subject,
+    required this.authority,
+    required this.control,
+    required this.startedAt,
+    this.merged = const [],
+  });
+
+  /// Random, `^[a-z0-9]{12}$`: in button ids, the run state and controls.
+  final String id;
+
+  /// The message that started the run (M1).
+  final RunSubject subject;
+
+  /// Earlier messages merged into this run by a restart (M1 when this run
+  /// answers M1 + M2), oldest first.
+  final List<RunSubject> merged;
+  final RunAuthority authority;
+  final RunControl control;
+  final DateTime startedAt;
+
+  String get conversationKey => subject.conversationKey;
+  String get initiatorId => authority.initiatorId;
+
+  /// Messages steered into this run (they share its final reaction).
+  final steered = <RunSubject>[];
+
+  BotRunPhase get phase => _phase;
+  var _phase = BotRunPhase.running;
+
+  /// Set when [phase] is `ended`.
+  BotRunOutcome? get outcome => _outcome;
+  BotRunOutcome? _outcome;
+
+  /// Why it is being cancelled, or null.
+  CancelReason? get cancelReason => _cancelReason;
+  CancelReason? _cancelReason;
+
+  /// A reply was sent or an action completed.
+  bool get hasSideEffects => _sideEffects;
+  var _sideEffects = false;
+
+  /// The mutating call or action in flight, or null.
+  String? get inFlight => _inFlight;
+  String? _inFlight;
+
+  /// Name of the call that was in flight when the run was cancelled.
+  String? get ambiguousMethod => _ambiguous;
+  String? _ambiguous;
+
+  BotRunSideEffects get sideEffects => _ambiguous != null
+      ? BotRunSideEffects.unknown
+      : _sideEffects
+      ? BotRunSideEffects.some
+      : BotRunSideEffects.none;
+
+  /// Output of this run is still wanted (it is not stopping or ended).
+  bool get acceptsOutput => _phase == BotRunPhase.running;
+
+  final _ended = Completer<void>();
+
+  /// Completes when the run ended (also when it was detached).
+  Future<void> get ended => _ended.future;
+
+  final _detached = Completer<void>();
+
+  /// Completes when the runtime gave up waiting for the backend; the turn's
+  /// handler may still run but nothing of it is sent.
+  Future<void> get detached => _detached.future;
+
+  /// Records a completed reply (the runtime calls it after a send).
+  void markSideEffect() {
+    if (!_sideEffects) {
+      _sideEffects = true;
+      _onSideEffect?.call(this);
+    }
+  }
+
+  void Function(RunHandle)? _onSideEffect;
+
+  /// Runs a mutating call or action of this run. Refused once the run is
+  /// stopping (no new tool call after a stop). A cancel while it is in
+  /// flight makes [sideEffects] `unknown` with [method] named.
+  Future<T> mutating<T>(String method, Future<T> Function() call) async {
+    if (!acceptsOutput) throw BotRunStopped(id);
+    _inFlight = method;
+    try {
+      final result = await call();
+      markSideEffect();
+      return result;
+    } finally {
+      if (_inFlight == method) _inFlight = null;
+    }
+  }
+
+  BotRunInfo info() => BotRunInfo(
+    id: id,
+    phase: _phase,
+    initiator: initiatorId,
+    startedAt: startedAt.millisecondsSinceEpoch,
+    steer: control.support,
+    outcome: _phase == BotRunPhase.ended ? _outcome : null,
+    sideEffects: _phase == BotRunPhase.ended ? sideEffects : null,
+  );
+
+  @override
+  String toString() => 'RunHandle($id, $conversationKey, $_phase)';
+}
+
+/// Result of a `/stop` or a Stop button press.
+enum StopResult { stopped, stopFailed, detached, alreadyEnded, notAllowed }
+
+/// What the coordinator says about a message for a key.
+enum AdmitDecision {
+  /// The key is idle: run the message now (the normal queue path).
+  start,
+
+  /// Handled (steered, queued, refused, or waiting for an interrupt).
+  handled,
+}
+
+/// The runtime side of the coordinator. Every method must not throw (log
+/// and carry on); the coordinator does not catch for it.
+abstract class RunHost {
+  /// The bot's identity id (lower-case).
+  String get botId;
+
+  /// The effective scopes of [identity] in the conversation of [s] now.
+  Future<Set<BotScope>> scopesOf(String identity, RunSubject s);
+
+  /// Re-authorization at dequeue (section 3.6): null = may start, else a
+  /// [BotRunReason] (`left_conversation`, `not_allowed`, model reasons).
+  Future<String?> reauthorize(RunSubject s);
+
+  /// Puts [s] into the conversation's handler queue as a new turn; [merged]
+  /// are earlier messages a restart merges into it.
+  void dispatch(RunSubject s, {List<RunSubject> merged = const []});
+
+  /// A reaction of the bot on [s] (no-op with reactions off).
+  Future<void> react(RunSubject s, String emoji);
+
+  /// A short text answer to [s] in its conversation.
+  Future<void> notice(RunSubject s, String text);
+
+  /// Acknowledges [s] to the server (it is now kept by the coordinator).
+  Future<void> ack(RunSubject s);
+
+  /// Sends [state] to the `runs1` devices of [identity]; [device] limits it
+  /// to the device that asked (a query answer).
+  Future<void> sendState(String identity, BotRunState state, {String? device});
+
+  /// Rights of [identity] for the key of [s] while [run] is current.
+  Future<BotRunRights> rightsOf(String identity, RunSubject s, RunHandle? run);
+
+  /// The stored form of [s] (durable queue) and back; null = cannot be
+  /// stored or restored (it is then not kept across a restart).
+  Map<String, dynamic>? serialize(RunSubject s);
+  Future<RunSubject?> restore(Map<String, dynamic> json);
+
+  void log(String line);
+}
+
+/// Texts of the runtime (English; the app shows the run state in its own
+/// language).
+abstract final class RunTexts {
+  static const queueFull =
+      'The bot is busy and its queue is full. Try again later.';
+  static const alreadyEnded = 'That task has already ended.';
+  static const stopped = 'Stopped.';
+  static const stopFailed =
+      'The task did not stop in time. It may still finish; nothing more of '
+      'it will be sent.';
+  static const detached =
+      'Stopped listening. The task may continue in the background; nothing '
+      'more of it will be sent.';
+  static const notAllowed = 'You may not stop this task.';
+  static const restartFailed =
+      'Your earlier request was interrupted by a restart of the bot.';
+  static const sideEffects = 'An action may have completed.';
+  static String ambiguous(String method) =>
+      'An action may have completed ($method was in progress).';
+
+  /// The notice of a message dropped at dequeue (epic C wording).
+  static const dropped =
+      'Your message was not run: you no longer have access to this bot '
+      'here.';
+
+  /// The first line of an answer whose model choice was ignored.
+  static String modelIgnored(String reason) => switch (reason) {
+    BotRunReason.unknownModel => '(Model choice ignored: unknown model)',
+    _ => '(Model choice ignored: not allowed)',
+  };
+
+  /// The marker of a progress message whose run was stopped.
+  static const stoppedMark = '(stopped)';
+}
+
+/// Run state is sent to at most this many identities per key.
+const maxRunStateRecipients = 20;
+
+/// A query keeps its sender a recipient for this long.
+const runQueryInterest = Duration(minutes: 15);
+
+/// Answers to queries per identity per minute.
+const maxRunQueriesPerMinute = 6;
+
+/// A typed `/stop` older than the run's start minus this is late.
+const lateStopSlack = Duration(minutes: 2);
+
+class _Queued {
+  _Queued(this.subject, this.stored, {this.interrupt = false, this.merge});
+  final RunSubject subject;
+
+  /// Completes when the queue's own effects (ack, ⏳ or 🧭) were sent: a
+  /// dequeued turn must never put its 👀 and final emoji before them.
+  final ready = Completer<void>();
+  final Map<String, dynamic>? stored;
+  final bool interrupt;
+
+  /// A restart: these merged messages are answered together with [subject].
+  final List<RunSubject>? merge;
+}
+
+class _Key {
+  _Key(this.key);
+  final String key;
+  RunHandle? run;
+
+  /// Set from dispatch to the end of that turn: the key is occupied by a
+  /// turn the coordinator started, even before its bridge began a run.
+  RunSubject? dispatched;
+  final queue = <_Queued>[];
+  int seq = 0;
+
+  /// Per identity: the newest results of its own messages (max 10).
+  final results = <String, List<BotRunResult>>{};
+
+  /// Query senders and when they asked.
+  final interest = <String, DateTime>{};
+
+  /// The last subject seen for this key (for `conversation`/`threadRoot`
+  /// of a state when idle).
+  RunSubject? last;
+
+  /// Ended run shown in the next state, then cleared.
+  RunHandle? endedRun;
+
+  bool get busy => run != null || dispatched != null || queue.isNotEmpty;
+}
+
+/// Durable queue of a bot (section 5): `<store>.queue`, an
+/// [EncryptedFileStore] whose key is derived from the store key, never the
+/// plaintext SQLite.
+class RunQueueFile {
+  RunQueueFile(this._store);
+
+  final EncryptedFileStore _store;
+  static const _key = 'runs';
+
+  Future<Map<String, dynamic>> read() async {
+    final raw = await _store.read(_key);
+    if (raw == null) return {};
+    try {
+      return (jsonDecode(raw) as Map).cast<String, dynamic>();
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> write(Map<String, dynamic> value) => value.isEmpty
+      ? _store.delete(_key)
+      : _store.write(_key, jsonEncode(value));
+}
+
+/// The steering state machine of one bot (sections 3.2, 3.4, 3.6).
+class RunCoordinator {
+  RunCoordinator({
+    required this.host,
+    this.policy = const BusyPolicy(),
+    this.killTimeout = const Duration(seconds: 10),
+    this.detachAfter = const Duration(seconds: 60),
+    this.coalesce = const Duration(seconds: 1),
+    this.file,
+    DateTime Function()? now,
+    Random? random,
+  }) : _now = now ?? DateTime.now,
+       _random = random ?? Random.secure();
+
+  final RunHost host;
+  final BusyPolicy policy;
+
+  /// How long a cancelled backend may take to end (`stopped`), section 3.4.
+  final Duration killTimeout;
+
+  /// After a `stop_failed`, the key stays busy at most this long, then the
+  /// run is `detached`.
+  final Duration detachAfter;
+
+  /// At most one state per identity and key per [coalesce].
+  final Duration coalesce;
+
+  /// The durable queue; null = in memory only (tests, a store without key).
+  final RunQueueFile? file;
+  final DateTime Function() _now;
+  final Random _random;
+
+  final _keys = <String, _Key>{};
+  final _queries = <String, List<DateTime>>{};
+  final _lastSent = <String, DateTime>{};
+  final _pending = <String, Timer>{};
+  final _sending = <Future<void>>{};
+
+  /// The durable entries: key -> {queue: [...], running: {...}?}.
+  final _durable = <String, Map<String, dynamic>>{};
+  Future<void> _fileTail = Future.value();
+
+  _Key _k(String key) => _keys.putIfAbsent(key, () => _Key(key));
+
+  /// The run of [key], or null.
+  RunHandle? current(String key) => _keys[key]?.run;
+
+  /// Waiting messages of [key].
+  int queued(String key) => _keys[key]?.queue.length ?? 0;
+
+  /// Every key with a run or a queue (diagnostics, tests).
+  Iterable<RunHandle> get runs => [
+    for (final k in _keys.values)
+      if (k.run != null) k.run!,
+  ];
+
+  String _newRunId() {
+    const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    return List.generate(
+      12,
+      (_) => alphabet[_random.nextInt(alphabet.length)],
+    ).join();
+  }
+
+  // -- Admission (section 3.2) ----------------------------------------------
+
+  /// An admitted, addressed message [s]: [AdmitDecision.start] when its key
+  /// is idle (run it now), else the busy rules decide.
+  Future<AdmitDecision> admit(RunSubject s) async {
+    final k = _k(s.conversationKey);
+    k.last = s;
+    if (!policy.enabled || !k.busy) return AdmitDecision.start;
+    final run = k.run;
+    if (run == null || run.phase != BotRunPhase.running) {
+      // Occupied by a dispatched turn, or the run is ending: wait in order.
+      await _enqueue(k, s);
+      return AdmitDecision.handled;
+    }
+    final request = s.request;
+    if (request?.runId != null && request!.runId != run.id) {
+      // A control for a run that ended: an ordinary message (stale_run).
+      await _enqueue(k, s, reason: BotRunReason.staleRun);
+      return AdmitDecision.handled;
+    }
+    final mode = request?.effectiveMode ?? RunMode.steer;
+    if (mode == RunMode.queue) {
+      await _enqueue(k, s);
+      return AdmitDecision.handled;
+    }
+    final scopes = s.senderId == run.initiatorId
+        ? const <BotScope>{}
+        : await host.scopesOf(s.senderId, s);
+    final mayControl =
+        s.senderId == run.initiatorId ||
+        (scopes.contains(BotScope.steer) && run.authority.coveredBy(scopes));
+    // The run may have ended while the scopes were read.
+    if (!identical(k.run, run) || run.phase != BotRunPhase.running) {
+      await _enqueue(k, s);
+      return AdmitDecision.handled;
+    }
+    if (!mayControl) {
+      // Without permission (or with fewer privileged scopes than the run):
+      // its own turn later, never injected (AC-E3, AC-E12).
+      await _enqueue(k, s);
+      return AdmitDecision.handled;
+    }
+    if (mode == RunMode.interrupt) {
+      await _interrupt(k, run, s);
+      return AdmitDecision.handled;
+    }
+    switch (run.control.support) {
+      case SteerSupport.native:
+        var accepted = false;
+        try {
+          accepted = await run.control.inject!(s);
+        } catch (e) {
+          host.log('Steer into run ${run.id} failed: ${e.runtimeType}');
+        }
+        if (accepted && run.phase == BotRunPhase.running) {
+          run.steered.add(s);
+          _result(k, s, BotMessageOutcome.steered);
+          _touch(k);
+          await host.ack(s);
+          await host.react(s, AckEmoji.steered);
+          return AdmitDecision.handled;
+        }
+        await _enqueue(k, s);
+        return AdmitDecision.handled;
+      case SteerSupport.restart:
+        if (s.senderId == run.initiatorId && !run.hasSideEffects) {
+          await _restart(k, run, s);
+          return AdmitDecision.handled;
+        }
+        await _enqueue(k, s);
+        return AdmitDecision.handled;
+      case SteerSupport.queue:
+        await _enqueue(k, s);
+        return AdmitDecision.handled;
+    }
+  }
+
+  Future<void> _enqueue(_Key k, RunSubject s, {String? reason}) async {
+    if (k.queue.length >= policy.maxQueued) {
+      _result(k, s, BotMessageOutcome.refused, reason: BotRunReason.queueFull);
+      _touch(k);
+      await host.ack(s);
+      await host.react(s, AckEmoji.failed);
+      await host.notice(s, RunTexts.queueFull);
+      return;
+    }
+    final stored = host.serialize(s);
+    final q = _Queued(s, stored);
+    k.queue.add(q);
+    try {
+      // Durable BEFORE the reaction and the state (section 5), and before
+      // the ack: once acked, the file is the only copy.
+      await _persist();
+      _positions(k, reason: reason, subject: s);
+      _touch(k);
+      await host.ack(s);
+      await host.react(s, AckEmoji.queued);
+    } finally {
+      q.ready.complete();
+    }
+  }
+
+  /// Rewrites the `queued` results with their positions.
+  void _positions(_Key k, {String? reason, RunSubject? subject}) {
+    for (var i = 0; i < k.queue.length; i++) {
+      final q = k.queue[i];
+      if (q.interrupt || q.merge != null) continue;
+      _result(
+        k,
+        q.subject,
+        BotMessageOutcome.queued,
+        position: i + 1,
+        reason: identical(q.subject, subject) ? reason : null,
+        keepReason: !identical(q.subject, subject),
+      );
+    }
+  }
+
+  Future<void> _interrupt(_Key k, RunHandle run, RunSubject s) async {
+    // M2 starts right after R ends, ahead of the waiting messages.
+    final q = _Queued(s, host.serialize(s), interrupt: true);
+    k.queue.insert(0, q);
+    try {
+      await _persist();
+      _result(k, s, BotMessageOutcome.interrupted);
+      _positions(k);
+      await host.ack(s);
+    } finally {
+      q.ready.complete();
+    }
+    unawaited(_cancel(k, run, CancelReason.interrupt));
+  }
+
+  Future<void> _restart(_Key k, RunHandle run, RunSubject s) async {
+    final merge = [...run.merged, run.subject];
+    final q = _Queued(s, host.serialize(s), merge: merge);
+    k.queue.insert(0, q);
+    try {
+      await _persist();
+      _result(k, s, BotMessageOutcome.restarted);
+      _positions(k);
+      await host.ack(s);
+      await host.react(s, AckEmoji.steered);
+    } finally {
+      q.ready.complete();
+    }
+    unawaited(_cancel(k, run, CancelReason.restart));
+  }
+
+  // -- Run lifecycle ----------------------------------------------------------
+
+  /// A bridge registers the turn of [s] (section 3.1).
+  RunHandle begin(
+    RunSubject s,
+    RunControl control,
+    RunAuthority authority, {
+    List<RunSubject> merged = const [],
+    String? choiceReason,
+  }) {
+    final k = _k(s.conversationKey);
+    final previous = k.run;
+    if (previous != null && previous.phase != BotRunPhase.ended) {
+      // Two turns of one key never overlap in the handler queue; a second
+      // begin means a bridge began twice. The newer one wins.
+      host.log('Run ${previous.id} replaced by a new run on its key.');
+    }
+    final run = RunHandle._(
+      id: _newRunId(),
+      subject: s,
+      authority: authority,
+      control: control,
+      startedAt: _now(),
+      merged: merged,
+    );
+    run._onSideEffect = (r) {
+      final d = _durable[r.conversationKey]?['running'];
+      if (d is Map && d['id'] == s.id) {
+        d['sideEffects'] = true;
+        unawaited(_persist());
+      }
+    };
+    k.run = run;
+    k.last = s;
+    _result(k, s, BotMessageOutcome.started, reason: choiceReason);
+    for (final m in merged) {
+      _result(k, m, BotMessageOutcome.started);
+    }
+    final d = _durable[s.conversationKey]?['running'];
+    if (d is Map && d['id'] == s.id) {
+      d['runId'] = run.id;
+      d['startedAt'] = run.startedAt.millisecondsSinceEpoch;
+      unawaited(_persist());
+    }
+    _touch(k);
+    return run;
+  }
+
+  /// The turn of [s] ended (its handler returned or threw). [run] is the
+  /// handle the bridge began, or null when it began none. Returns the
+  /// ended run (outcome set) or null.
+  RunHandle? finish(RunSubject s, RunHandle? run, {required bool failed}) {
+    final k = _k(s.conversationKey);
+    if (run != null && run._phase != BotRunPhase.ended) {
+      final stopping = run._phase == BotRunPhase.stopping;
+      _end(
+        run,
+        stopping
+            ? (run.control.detachOnCancel
+                  ? BotRunOutcome.detached
+                  // Ended after the kill timeout: stays reported stop_failed.
+                  : run._outcome == BotRunOutcome.stopFailed
+                  ? BotRunOutcome.stopFailed
+                  : BotRunOutcome.stopped)
+            : failed
+            ? BotRunOutcome.failed
+            : BotRunOutcome.done,
+      );
+      if (!stopping && !failed) {
+        for (final m in [run.subject, ...run.merged, ...run.steered]) {
+          _result(k, m, BotMessageOutcome.done);
+        }
+      }
+    }
+    if (identical(k.run, run)) {
+      k.endedRun = run;
+      k.run = null;
+    }
+    if (identical(k.dispatched, s) || k.dispatched?.id == s.id) {
+      k.dispatched = null;
+    }
+    final d = _durable[s.conversationKey];
+    if (d != null && d['running'] is Map && d['running']['id'] == s.id) {
+      d.remove('running');
+      unawaited(_persist());
+    }
+    _touch(k);
+    unawaited(_next(k));
+    return run;
+  }
+
+  void _end(RunHandle run, BotRunOutcome outcome) {
+    if (run._phase == BotRunPhase.ended) return;
+    if (run._inFlight != null && run._cancelReason != null) {
+      run._ambiguous = run._inFlight;
+    }
+    run._phase = BotRunPhase.ended;
+    run._outcome = outcome;
+    host.log(
+      'Run ${run.id} on ${run.conversationKey} ended: ${outcome.wire}, '
+      'side effects ${run.sideEffects.name}.',
+    );
+    if (!run._ended.isCompleted) run._ended.complete();
+  }
+
+  /// Takes the next queued message, re-authorized with the rights of now.
+  Future<void> _next(_Key k) async {
+    // After close nothing new starts: a run that ends during shutdown must
+    // not dispatch the next queued message into a closing runtime. The queue
+    // stays in the durable file and is replayed on the next start.
+    while (!_closed &&
+        k.run == null &&
+        k.dispatched == null &&
+        k.queue.isNotEmpty) {
+      final q = k.queue.removeAt(0);
+      final s = q.subject;
+      String? reason;
+      if (q.merge == null) {
+        try {
+          reason = await host.reauthorize(s);
+        } catch (e) {
+          reason = BotRunReason.notAllowed;
+        }
+      }
+      if (reason != null && reason != BotRunReason.modelNotAllowed) {
+        if (reason != BotRunReason.unknownModel) {
+          _dropDurable(k.key, s.id);
+          _result(k, s, BotMessageOutcome.dropped, reason: reason);
+          _positions(k);
+          _touch(k);
+          await host.react(s, AckEmoji.failed);
+          await host.notice(s, RunTexts.dropped);
+          continue;
+        }
+      }
+      await q.ready.future;
+      if (_closed || k.run != null || k.dispatched != null) {
+        // Something started meanwhile: put it back, in front.
+        k.queue.insert(0, q);
+        return;
+      }
+      k.dispatched = s;
+      _moveToRunning(k.key, s);
+      _positions(k);
+      _touch(k);
+      host.dispatch(s, merged: q.merge ?? const []);
+      return;
+    }
+  }
+
+  // -- Stop (section 3.4) -----------------------------------------------------
+
+  /// `/stop` (or `/stop all`) from [s], or the Stop button ([runId] from the
+  /// button id). [typed] = a typed command without a run id (old app): the
+  /// late-stop rule of section 3.4 applies.
+  Future<({StopResult result, RunHandle? run})> stop(
+    RunSubject s, {
+    bool all = false,
+    String? runId,
+  }) async {
+    final k = _k(s.conversationKey);
+    final run = k.run;
+    final id = runId ?? s.request?.runId;
+    if (run == null ||
+        run.phase == BotRunPhase.ended ||
+        (id != null && id != run.id) ||
+        (id == null &&
+            s.createdAt != null &&
+            s.createdAt!.isBefore(run.startedAt.subtract(lateStopSlack)))) {
+      if (id != null) {
+        _result(
+          k,
+          s,
+          BotMessageOutcome.refused,
+          reason: BotRunReason.alreadyEnded,
+        );
+        _touch(k);
+      }
+      return (result: StopResult.alreadyEnded, run: null);
+    }
+    if (s.senderId != run.initiatorId &&
+        !(await host.scopesOf(s.senderId, s)).contains(BotScope.steer)) {
+      _result(k, s, BotMessageOutcome.refused, reason: BotRunReason.notAllowed);
+      _touch(k);
+      return (result: StopResult.notAllowed, run: run);
+    }
+    if (all) await _dropQueue(k);
+    if (run.phase == BotRunPhase.ended) {
+      // Completion won the race while the scopes were read.
+      return (result: StopResult.alreadyEnded, run: null);
+    }
+    final result = await _cancel(k, run, CancelReason.stop);
+    return (result: result, run: run);
+  }
+
+  Future<void> _dropQueue(_Key k) async {
+    final dropped = List.of(k.queue);
+    k.queue.clear();
+    for (final q in dropped) {
+      _dropDurable(k.key, q.subject.id);
+      _result(
+        k,
+        q.subject,
+        BotMessageOutcome.dropped,
+        reason: BotRunReason.stopAll,
+      );
+    }
+    await _persist();
+    _touch(k);
+    for (final q in dropped) {
+      await host.react(q.subject, AckEmoji.failed);
+    }
+  }
+
+  /// Cancels [run]: stopping -> the provider is cancelled -> it ends within
+  /// [killTimeout] (`stopped`) or not (`stop_failed`, then `detached` after
+  /// [detachAfter]). A run that already ended reports `already_ended`.
+  Future<StopResult> _cancel(_Key k, RunHandle run, CancelReason reason) async {
+    if (run._phase == BotRunPhase.ended) return StopResult.alreadyEnded;
+    if (run._phase == BotRunPhase.stopping) {
+      await run.ended;
+      return _resultOf(run);
+    }
+    run._phase = BotRunPhase.stopping;
+    run._cancelReason = reason;
+    if (run._inFlight != null) run._ambiguous = run._inFlight;
+    _touch(k);
+    var cancelable = true;
+    try {
+      await run.control.cancel();
+    } on RunNotCancelable catch (e) {
+      cancelable = false;
+      host.log('Run ${run.id} cannot be cancelled: ${e.detail ?? ''}');
+    } catch (e) {
+      host.log('Cancel of run ${run.id} failed: ${e.runtimeType}');
+    }
+    if (cancelable && run._phase != BotRunPhase.ended) {
+      await run.ended.timeout(killTimeout, onTimeout: () {});
+    }
+    if (run._phase == BotRunPhase.ended) return _resultOf(run);
+    // stop_failed: reported now; the key stays busy until the backend
+    // ends, at most [detachAfter], then the run is detached.
+    run._outcome = BotRunOutcome.stopFailed;
+    _touch(k);
+    unawaited(
+      run.ended.timeout(
+        detachAfter,
+        onTimeout: () {
+          if (run._phase != BotRunPhase.ended) {
+            _end(run, BotRunOutcome.detached);
+            if (!run._detached.isCompleted) run._detached.complete();
+          }
+        },
+      ),
+    );
+    return StopResult.stopFailed;
+  }
+
+  StopResult _resultOf(RunHandle run) => switch (run._outcome) {
+    BotRunOutcome.detached => StopResult.detached,
+    BotRunOutcome.stopFailed => StopResult.stopFailed,
+    BotRunOutcome.stopped => StopResult.stopped,
+    // Completion won: the run is reported done, the stop gets nothing.
+    _ => StopResult.alreadyEnded,
+  };
+
+  /// A delegation or membership change (section 3.6): a running run whose
+  /// initiator lost `chat` or left is cancelled.
+  Future<void> reevaluate(Future<bool> Function(RunHandle run) allowed) async {
+    for (final k in List.of(_keys.values)) {
+      final run = k.run;
+      if (run == null || run.phase != BotRunPhase.running) continue;
+      bool ok;
+      try {
+        ok = await allowed(run);
+      } catch (_) {
+        ok = true; // unknown: the next change or the dequeue check decides
+      }
+      if (!ok && identical(k.run, run)) {
+        host.log('Run ${run.id} cancelled: its initiator lost access.');
+        unawaited(_cancel(k, run, CancelReason.revoked));
+      }
+    }
+  }
+
+  // -- Run state (section 2.3) ------------------------------------------------
+
+  void _result(
+    _Key k,
+    RunSubject s,
+    BotMessageOutcome outcome, {
+    String? reason,
+    int? position,
+    bool keepReason = false,
+  }) {
+    final list = k.results.putIfAbsent(s.senderId, () => []);
+    final i = list.indexWhere((r) => r.messageId == s.id);
+    final previous = i < 0 ? null : list[i];
+    final r = BotRunResult(
+      messageId: s.id,
+      outcome: outcome,
+      reason: keepReason ? previous?.reason : reason,
+      position: outcome == BotMessageOutcome.queued ? (position ?? 1) : null,
+    );
+    if (i >= 0) list.removeAt(i);
+    list.add(r);
+    while (list.length > 10) {
+      list.removeAt(0);
+    }
+  }
+
+  /// Identities that get the state of [k]: the initiator, senders with
+  /// messages steered into or queued behind the run, recent query senders;
+  /// at most [maxRunStateRecipients], the first two groups first.
+  List<String> recipients(String key) {
+    final k = _keys[key];
+    if (k == null) return const [];
+    final out = <String>[];
+    void add(String id) {
+      if (!out.contains(id) && out.length < maxRunStateRecipients) out.add(id);
+    }
+
+    final run = k.run ?? k.endedRun;
+    if (run != null) {
+      add(run.initiatorId);
+      for (final m in [...run.merged, ...run.steered]) {
+        add(m.senderId);
+      }
+    }
+    if (k.dispatched != null) add(k.dispatched!.senderId);
+    for (final q in k.queue) {
+      add(q.subject.senderId);
+    }
+    // Senders whose message was just refused or dropped still learn why.
+    for (final e in k.results.entries) {
+      if (e.value.isNotEmpty &&
+          const {
+            BotMessageOutcome.refused,
+            BotMessageOutcome.dropped,
+          }.contains(e.value.last.outcome)) {
+        add(e.key);
+      }
+    }
+    final now = _now();
+    k.interest.removeWhere((_, at) => now.difference(at) > runQueryInterest);
+    for (final id in k.interest.keys) {
+      add(id);
+    }
+    return out;
+  }
+
+  /// The state of [key] as [identity] gets it.
+  Future<BotRunState?> stateFor(String identity, String key) async {
+    final k = _keys[key];
+    final s = k?.last;
+    if (k == null || s == null) return null;
+    final run = k.run ?? k.endedRun;
+    k.seq = max(k.seq + 1, _seqBase);
+    final you = await host.rightsOf(identity, s, k.run);
+    return BotRunState(
+      bot: host.botId,
+      conversation: s.conversationId.toLowerCase(),
+      threadRoot: s.threadRoot,
+      seq: k.seq,
+      at: _now().millisecondsSinceEpoch,
+      run: run?.info(),
+      queued: k.queue.length.clamp(0, maxBotRunQueue),
+      results: List.of(k.results[identity] ?? const []),
+      you: you,
+    );
+  }
+
+  /// WHY seq starts at the clock: it must grow per key across a restart
+  /// of the bridge (the app keeps only the highest); milliseconds since the
+  /// epoch is above every value of the previous process unless the clock
+  /// goes back or a key sees more than 1000 states a second.
+  late final int _seqBase = _now().millisecondsSinceEpoch;
+
+  /// Schedules the state of [k] for its recipients, coalesced.
+  void _touch(_Key k) {
+    if (!policy.enabled) return;
+    for (final identity in recipients(k.key)) {
+      _schedule(identity, k.key);
+    }
+  }
+
+  /// Sends the state of [key] to [identity] now (tests) or coalesced.
+  void _schedule(String identity, String key) {
+    final id = '$identity|$key';
+    if (_pending.containsKey(id)) return;
+    final last = _lastSent[id];
+    final now = _now();
+    final wait = last == null ? Duration.zero : coalesce - now.difference(last);
+    _pending[id] = Timer(wait.isNegative ? Duration.zero : wait, () {
+      _pending.remove(id);
+      _lastSent[id] = _now();
+      late final Future<void> sending;
+      sending =
+          () async {
+            try {
+              final state = await stateFor(identity, key);
+              if (state != null) await host.sendState(identity, state);
+            } catch (e) {
+              host.log('Run state for $key not sent: ${e.runtimeType}');
+            }
+          }().whenComplete(() {
+            _sending.remove(sending);
+            _clearEnded(key);
+          });
+      _sending.add(sending);
+    });
+  }
+
+  void _clearEnded(String key) {
+    final k = _keys[key];
+    if (k == null || k.endedRun == null) return;
+    if (_pending.keys.any((p) => p.endsWith('|$key')) || _sending.isNotEmpty) {
+      return;
+    }
+    k.endedRun = null;
+  }
+
+  /// A `bot-run-query` of [identity] from [device] about the key of [s]:
+  /// answered (also when idle) unless it exceeds the rate limit. The
+  /// caller checked that the bot admits the sender there.
+  Future<bool> query(String identity, String device, RunSubject s) async {
+    final now = _now();
+    final recent = _queries.putIfAbsent(identity, () => [])
+      ..removeWhere((t) => now.difference(t) > const Duration(minutes: 1));
+    if (recent.length >= maxRunQueriesPerMinute) return false;
+    recent.add(now);
+    final k = _k(s.conversationKey);
+    k.last ??= s;
+    k.interest[identity] = now;
+    final state = await stateFor(identity, s.conversationKey);
+    if (state == null) return false;
+    await host.sendState(identity, state, device: device);
+    return true;
+  }
+
+  bool _closed = false;
+
+  /// Waits for every scheduled state (tests, shutdown).
+  Future<void> flush() async {
+    while (_pending.isNotEmpty || _sending.isNotEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+  }
+
+  /// Stops scheduled states and waits for the durable queue's last write.
+  Future<void> close() async {
+    _closed = true;
+    for (final t in _pending.values) {
+      t.cancel();
+    }
+    _pending.clear();
+    await _fileTail;
+  }
+
+  // -- Durable queue (section 5) ---------------------------------------------
+
+  Map<String, dynamic> _entry(String key) =>
+      _durable.putIfAbsent(key, () => {'queue': <Map<String, dynamic>>[]});
+
+  void _dropDurable(String key, String id) {
+    final d = _durable[key];
+    if (d == null) return;
+    (d['queue'] as List).removeWhere((e) => e is Map && e['id'] == id);
+  }
+
+  void _moveToRunning(String key, RunSubject s) {
+    final d = _durable[key];
+    if (d == null) return;
+    final list = d['queue'] as List;
+    final i = list.indexWhere((e) => e is Map && e['id'] == s.id);
+    if (i < 0) return;
+    final e = (list.removeAt(i) as Map).cast<String, dynamic>();
+    d['running'] = {...e, 'sideEffects': false};
+    unawaited(_persist());
+  }
+
+  Future<void> _persist() {
+    // Rebuild the queue lists from memory (order, interrupts at the head).
+    for (final k in _keys.values) {
+      final stored = [
+        for (final q in k.queue)
+          if (q.stored != null)
+            {
+              'id': q.subject.id,
+              'm': q.stored,
+              if (q.interrupt) 'interrupt': true,
+              if (q.merge != null)
+                'merge': [for (final m in q.merge!) ?host.serialize(m)],
+            },
+      ];
+      if (stored.isEmpty && _durable[k.key]?['running'] == null) {
+        _durable.remove(k.key);
+      } else {
+        _entry(k.key)['queue'] = stored;
+      }
+    }
+    final f = file;
+    if (f == null) return Future.value();
+    final snapshot = jsonDecode(jsonEncode(_durable)) as Map<String, dynamic>;
+    final result = _fileTail.then((_) => f.write(snapshot));
+    _fileTail = result.catchError((Object e) {
+      host.log('Run queue not saved: ${e.runtimeType}');
+    });
+    return _fileTail;
+  }
+
+  /// Replays the durable queue after a restart (section 3.6 "Bridge
+  /// restart"): each message starts as its OWN run under its OWN sender's
+  /// authority, re-authorized at dequeue. The run that was in progress goes
+  /// back to the head without side effects; with side effects its sender
+  /// gets `failed` and it is not run again.
+  Future<void> replay() async {
+    final f = file;
+    if (f == null) return;
+    final saved = await f.read();
+    for (final e in saved.entries) {
+      final key = e.key;
+      final value = e.value;
+      if (value is! Map) continue;
+      final k = _k(key);
+      final running = value['running'];
+      if (running is Map) {
+        final s = await _restoreEntry(running);
+        if (s != null) {
+          k.last = s;
+          if (running['sideEffects'] == true) {
+            await _failedByRestart(k, s, running);
+          } else {
+            k.queue.add(_Queued(s, host.serialize(s))..ready.complete());
+          }
+        }
+      }
+      for (final raw in (value['queue'] as List? ?? const [])) {
+        if (raw is! Map) continue;
+        final s = await _restoreEntry(raw);
+        if (s == null) continue;
+        k.last = s;
+        List<RunSubject>? merge;
+        if (raw['merge'] is List) {
+          merge = [
+            for (final m in raw['merge'] as List)
+              if (m is Map) ?await host.restore(m.cast<String, dynamic>()),
+          ];
+        }
+        k.queue.add(
+          _Queued(
+            s,
+            host.serialize(s),
+            interrupt: raw['interrupt'] == true,
+            merge: merge,
+          )..ready.complete(),
+        );
+      }
+    }
+    await _persist();
+    for (final k in List.of(_keys.values)) {
+      if (k.queue.isNotEmpty) {
+        host.log('Replaying ${k.queue.length} queued message(s) of ${k.key}.');
+        _positions(k);
+        unawaited(_next(k));
+      }
+    }
+  }
+
+  Future<RunSubject?> _restoreEntry(Map raw) async {
+    final m = raw['m'];
+    if (m is! Map) return null;
+    try {
+      return await host.restore(m.cast<String, dynamic>());
+    } catch (e) {
+      host.log('A queued message could not be restored: ${e.runtimeType}');
+      return null;
+    }
+  }
+
+  Future<void> _failedByRestart(_Key k, RunSubject s, Map running) async {
+    final runId = running['runId'];
+    final startedAt = running['startedAt'];
+    final run = RunHandle._(
+      id: runId is String && runIdPattern.hasMatch(runId) ? runId : _newRunId(),
+      subject: s,
+      authority: RunAuthority(
+        initiatorId: s.senderId,
+        scopes: const {},
+        conversationKey: s.conversationKey,
+      ),
+      control: RunControl(support: SteerSupport.queue, cancel: () async {}),
+      startedAt: startedAt is int
+          ? DateTime.fromMillisecondsSinceEpoch(startedAt)
+          : _now(),
+    );
+    run._sideEffects = true;
+    _end(run, BotRunOutcome.failed);
+    _result(k, s, BotMessageOutcome.started);
+    k.endedRun = run;
+    _touch(k);
+    await host.react(s, AckEmoji.failed);
+    await host.notice(s, '${RunTexts.restartFailed} ${RunTexts.sideEffects}');
+  }
+}
+
+/// The reactions of the busy outcomes (section 3.2); the runtime maps them
+/// to its [AckReactions] (and drops them with reactions off).
+abstract final class AckEmoji {
+  static const steered = '🧭';
+  static const queued = '⏳';
+  static const stopped = '🛑';
+  static const failed = '❌';
+}
+
+/// Parses `/stop`, `/stop all` (also `/stop@handle`). Null for anything
+/// else.
+({bool all})? parseStopCommand(String text) {
+  final m = RegExp(
+    r'^/stop(?:@[A-Za-z0-9-]+)?(?:\s+(all))?\s*$',
+    caseSensitive: false,
+  ).firstMatch(text.trim());
+  if (m == null) return null;
+  return (all: m.group(1) != null);
+}
+
+/// The Stop button of a run's progress message (section 3.4).
+const runStopButtonPrefix = 'run:stop:';
+
+/// The run id of a Stop button id, or null.
+String? runIdOfStopButton(String buttonId) {
+  if (!buttonId.startsWith(runStopButtonPrefix)) return null;
+  final id = buttonId.substring(runStopButtonPrefix.length);
+  return runIdPattern.hasMatch(id) ? id : null;
+}

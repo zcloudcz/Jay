@@ -10,12 +10,16 @@ class FakeProvider implements LlmProvider {
   final calls = <({List<ChatTurn> conversation, String system})>[];
   final scripts = <Stream<String> Function()>[];
 
+  /// The per-message model choice of each call (arch-steering-model 3.5).
+  final choices = <RunChoice?>[];
+
   @override
   String get label => 'Fake model';
 
   @override
   Stream<String> reply(List<ChatTurn> conversation, {required String system}) {
     calls.add((conversation: List.of(conversation), system: system));
+    choices.add(currentRunChoice);
     return scripts.removeAt(0)();
   }
 

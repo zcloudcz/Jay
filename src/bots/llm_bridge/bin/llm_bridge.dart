@@ -131,6 +131,10 @@ Future<void> main(List<String> args) async {
     exclude: isolation.excluded,
   );
   log('Provider: ${provider.label}.');
+  // Steering level (arch-steering-model.md 3.3): `native` only for a Claude
+  // Code version the spike verified, else `restart`; Codex `queue`.
+  final steer = await detectProviderSteer(provider);
+  log('Steering: ${steer.name}.');
   // Names and commands only: commands carry no secrets by contract (A1).
   // Secrets typed into forms (spec 2026-12-08-bot-forms): their own
   // encrypted file next to the bot store; the model never sees a value.
@@ -266,6 +270,7 @@ Future<void> main(List<String> args) async {
             botRate: config.publicBotRate,
           )
         : null,
+    runOptions: config.runOptions(steer),
     log: log,
   );
   log(

@@ -12,6 +12,8 @@ import 'package:calltype_bot/calltype_bot.dart'
         BotSecrets,
         FormDirectives,
         FormRequest,
+        MessageButton,
+        RunTexts,
         ackDirectiveHint,
         extractFormDirectives,
         hideReplyDirective,
@@ -88,6 +90,11 @@ List<String> splitMessage(String text, {int limit = maxReplyChars}) {
 const botCommands = <({String command, String description})>[
   (command: 'new', description: 'Start a new conversation (forget this chat)'),
   (command: 'help', description: 'What this bot is and how to use it'),
+  // Handled by the runtime (arch-steering-model.md 3.4), never a turn.
+  (
+    command: 'stop',
+    description: 'Stop the current task (/stop all: also the queue)',
+  ),
 ];
 
 /// User-facing texts, in one place.
@@ -101,6 +108,10 @@ abstract final class BridgeTexts {
   /// What a progress message becomes when the answer was only a reaction
   /// (a bot cannot delete it; same text as hermes_bridge).
   static const done = 'Done.';
+
+  /// What the progress message of a restarted turn becomes: the answer
+  /// to both messages follows in a new one (arch-steering-model.md 3.2).
+  static const restarted = '(Restarted with your new message.)';
 
   /// Bot talk hit the group's limit (same text as hermes_bridge).
   static const botLimit = 'Bot limit reached, waiting for a human.';
@@ -116,6 +127,8 @@ abstract final class BridgeTexts {
       'mention me or reply to my message.\n'
       '/new: start a new conversation (I remember the last $history '
       'messages of each chat until then).\n'
+      '/stop: stop what I am working on (/stop all also drops the waiting '
+      'messages).\n'
       '/help: this text.';
 
   /// Public 1:1 (spec 2026-11-27-bot-public-dm P6/P7): the one notice per
@@ -172,6 +185,72 @@ abstract final class FormTexts {
       'owner';
   static const notAllowed = 'forms are not available here';
   static const sendFailed = 'the form could not be delivered';
+}
+
+/// A turn's provider call was cancelled (a stop, an interrupt, a restart).
+class TurnCancelled implements Exception {
+  const TurnCancelled();
+  @override
+  String toString() => 'TurnCancelled';
+}
+
+/// The steering and stop hooks of ONE turn (arch-steering-model.md 3.1):
+/// the glue builds it from the runtime's run, the bridge wires its provider
+/// call and progress message into it.
+class TurnControl {
+  TurnControl({this.mutating, this.sideEffectNote, this.progressButtons});
+
+  /// Where a `native` provider takes further user messages.
+  final steer = SteerChannel();
+
+  /// Runs an action of this turn as a mutating call of its run, so a stop
+  /// while it is in flight is reported `unknown` (3.6). Null = run directly.
+  final Future<T> Function<T>(String method, Future<T> Function() call)?
+  mutating;
+
+  /// The note a stopped progress message gets ("An action may have
+  /// completed."), or null for none.
+  final String? Function()? sideEffectNote;
+
+  /// Buttons of the progress message while the turn runs (the Stop
+  /// button), removed by its last edit.
+  List<MessageButton>? progressButtons;
+
+  bool get cancelled => _cancelled;
+  var _cancelled = false;
+
+  /// Cancelled for a restart (its answer comes from the next turn).
+  bool get restart => _restart;
+  var _restart = false;
+
+  /// Set before the progress message's last edit (the Stop button goes).
+  bool finishing = false;
+
+  final _hooks = <void Function()>[];
+
+  /// User turns steered into this turn; they enter the history in order
+  /// (3.2: also when the provider consumed them natively).
+  final steeredTurns = <ChatTurn>[];
+
+  /// Stops the provider call in flight (kills the CLI, aborts the HTTP
+  /// stream) and every later one of this turn.
+  void cancel({bool restart = false}) {
+    if (_cancelled) return;
+    _cancelled = true;
+    _restart = restart;
+    for (final h in List.of(_hooks)) {
+      h();
+    }
+  }
+
+  /// Hands [text] to the running provider; true = consumed.
+  Future<bool> inject(String text, {String? senderLabel}) async {
+    if (_cancelled) return false;
+    final line = senderLabel == null ? text : '[from $senderLabel] $text';
+    final ok = await steer.inject(line);
+    if (ok) steeredTurns.add(ChatTurn.user(line));
+    return ok;
+  }
 }
 
 /// How a turn ended, for the acknowledgement reaction (spec
@@ -393,22 +472,25 @@ class LlmBridge {
     final done = Completer<String>();
     final buffer = StringBuffer();
     late final StreamSubscription<String> sub;
-    sub = provider
-        .reply([ChatTurn.user(prompt)], system: system)
-        .listen(
-          buffer.write,
-          onError: (Object e, StackTrace st) {
-            if (!done.isCompleted) done.completeError(e, st);
-          },
-          onDone: () {
-            if (!done.isCompleted) done.complete(buffer.toString());
-          },
-          cancelOnError: true,
-        );
+    // Summaries use the configured defaults, never a per-message choice.
+    sub = withTurnValues(
+      () => provider
+          .reply([ChatTurn.user(prompt)], system: system)
+          .listen(
+            buffer.write,
+            onError: (Object e, StackTrace st) {
+              if (!done.isCompleted) done.completeError(e, st);
+            },
+            onDone: () {
+              if (!done.isCompleted) done.complete(buffer.toString());
+            },
+            cancelOnError: true,
+          ),
+    );
     return done.future.timeout(
       timeout,
       onTimeout: () {
-        unawaited(sub.cancel());
+        unawaited(sub.cancel().catchError((Object _) {}));
         throw TimeoutException('history summary', timeout);
       },
     );
@@ -464,6 +546,50 @@ class LlmBridge {
     List<BotContextItem> context = const [],
     BotThread? thread,
     bool ask = false,
+    RunChoice? choice,
+    TurnControl? control,
+    List<String> earlier = const [],
+    String? note,
+  }) => withTurnValues(
+    () => _handle(
+      conversationId: conversationId,
+      text: text,
+      sink: sink,
+      senderLabel: senderLabel,
+      images: images,
+      actionsAllowed: actionsAllowed,
+      imageGenerationAllowed: imageGenerationAllowed,
+      groupTopic: groupTopic,
+      formsAllowed: formsAllowed,
+      sensitiveFormsAllowed: sensitiveFormsAllowed,
+      context: context,
+      thread: thread,
+      ask: ask,
+      control: control,
+      earlier: earlier,
+      note: note,
+    ),
+    choice: choice,
+    steer: control?.steer,
+  );
+
+  Future<TurnOutcome> _handle({
+    required String conversationId,
+    required String text,
+    required ChatSink sink,
+    String? senderLabel,
+    List<ChatImage> images = const [],
+    bool actionsAllowed = false,
+    bool imageGenerationAllowed = true,
+    String? groupTopic,
+    bool formsAllowed = false,
+    bool sensitiveFormsAllowed = false,
+    List<BotContextItem> context = const [],
+    BotThread? thread,
+    bool ask = false,
+    TurnControl? control,
+    List<String> earlier = const [],
+    String? note,
   }) async {
     if (ask) {
       // Read only, enforced here and not by a prompt: the excerpt is other
@@ -504,6 +630,12 @@ class LlmBridge {
       if (firstOfThread) threadLine(thread),
       senderLabel == null ? message : '[from $senderLabel] $message',
     ].join('\n');
+    // A restart (3.2): the earlier messages of the cancelled turn come
+    // first, each its own user turn, answered together with this one.
+    final earlierTurns = [
+      for (final e in earlier)
+        ChatTurn.user(senderLabel == null ? e : '[from $senderLabel] $e'),
+    ];
     final items = [
       ...context,
       if (groupTopic != null &&
@@ -521,12 +653,13 @@ class LlmBridge {
     final userTurn = ChatTurn.user(turnText);
     final conversation = [
       ...past,
+      ...earlierTurns,
       ChatTurn.user(
         block == null ? turnText : '$block\n\n$turnText',
         images: images,
       ),
     ];
-    final run = _Run(this, sink);
+    final run = _Run(this, sink, control);
     final system = _system(
       actionsAllowed: actionsAllowed,
       imagesAllowed: generator != null,
@@ -541,7 +674,7 @@ class LlmBridge {
     // conversation's queue, so the next turn sees the result).
     final overflow = summaryKeep != null;
     try {
-      var raw = await _answer(conversation, run, system);
+      var raw = await _answer(conversation, run, system, control);
       final ran = <ActionResult>[];
       if (actions != null) {
         raw = await _actionRounds(
@@ -552,6 +685,7 @@ class LlmBridge {
           allowed: actionsAllowed,
           ran: ran,
           conversationId: conversationId,
+          control: control,
         );
       }
       // Forms: removed from the visible text here, sent after the answer.
@@ -584,7 +718,9 @@ class LlmBridge {
         // keeps the directive so the model sees how it answered.
         await run.finishWithoutText();
         await history.append(conversationId, [
+          ...earlierTurns,
           userTurn,
+          ...?control?.steeredTurns,
           ChatTurn.assistant('[react:$reaction]'),
         ], keepOverflow: overflow);
         await _compact(conversationId);
@@ -605,12 +741,16 @@ class LlmBridge {
         sentForms.add(form);
       }
       final hasForms = sentForms.isNotEmpty || formNotes.isNotEmpty;
-      final shown = answer.trim().isEmpty && !hasForms
-          ? BridgeTexts.empty
-          : [
-              answer,
-              ...formNotes,
-            ].where((p) => p.trim().isNotEmpty).join('\n\n');
+      final shown = [
+        // The model choice was ignored (3.5): one line before the answer.
+        ?note,
+        answer.trim().isEmpty && !hasForms
+            ? BridgeTexts.empty
+            : [
+                answer,
+                ...formNotes,
+              ].where((p) => p.trim().isNotEmpty).join('\n\n'),
+      ].join('\n');
       if (shown.trim().isNotEmpty) {
         await run.finish(shown);
       } else {
@@ -633,7 +773,9 @@ class LlmBridge {
       final notes = await _sendImages(generator, prompts, sink);
       if (answer.trim().isNotEmpty || sentForms.isNotEmpty) {
         await history.append(conversationId, [
+          ...earlierTurns,
           userTurn,
+          ...?control?.steeredTurns,
           ChatTurn.assistant(
             [
               answer,
@@ -652,6 +794,12 @@ class LlmBridge {
         await _compact(conversationId);
       }
       return (reaction: reaction, failed: false);
+    } on TurnCancelled {
+      // Stopped, interrupted or restarted (3.4): no apology, nothing enters
+      // the history; partial text stays in the progress message.
+      log('LLM: turn in $conversationId cancelled.');
+      await run.cancelled();
+      return _plain;
     } on TimeoutException {
       log('LLM: timeout in conversation $conversationId');
       await run.finish(BridgeTexts.timeout(timeout));
@@ -781,11 +929,12 @@ class LlmBridge {
   Future<String> _answer(
     List<ChatTurn> conversation,
     _Run run,
-    String system,
-  ) async {
+    String system, [
+    TurnControl? control,
+  ]) async {
     final deadline = DateTime.now().add(timeout);
     try {
-      return await _collect(conversation, run, deadline, system);
+      return await _collect(conversation, run, deadline, system, control);
     } on LlmException catch (e) {
       if (!retryRateLimit || !e.isRateLimit || run.received) rethrow;
       final wait = e.retryAfter == null
@@ -796,7 +945,7 @@ class LlmBridge {
       if (DateTime.now().add(wait).isAfter(deadline)) rethrow;
       log('LLM: rate limited, retrying once in ${wait.inSeconds} s.');
       await _sleep(wait);
-      return _collect(conversation, run, deadline, system);
+      return _collect(conversation, run, deadline, system, control);
     }
   }
 
@@ -811,6 +960,7 @@ class LlmBridge {
     required bool allowed,
     required List<ActionResult> ran,
     required String conversationId,
+    TurnControl? control,
   }) async {
     final runner = actions!;
     var answer = raw;
@@ -836,9 +986,14 @@ class LlmBridge {
       }
       final results = <ActionResult>[];
       for (final name in found.names) {
+        // No new action after a stop (3.6).
+        if (control?.cancelled ?? false) throw const TurnCancelled();
         run.status(BridgeTexts.running(name));
         log('LLM: running action $name for $conversationId.');
-        final result = await runner.run(name);
+        final mutating = control?.mutating;
+        final result = mutating == null
+            ? await runner.run(name)
+            : await mutating(name, () => runner.run(name));
         log('LLM: action $name: ${result.summary}.');
         results.add(result);
       }
@@ -848,7 +1003,7 @@ class LlmBridge {
         ChatTurn.assistant(answer),
         ChatTurn.user(actionResultsTurn(results)),
       ];
-      answer = await _answer(turns, run, system);
+      answer = await _answer(turns, run, system, control);
     }
   }
 
@@ -856,11 +1011,25 @@ class LlmBridge {
     List<ChatTurn> conversation,
     _Run run,
     DateTime deadline,
-    String system,
-  ) {
+    String system, [
+    TurnControl? control,
+  ]) {
+    if (control?.cancelled ?? false) {
+      return Future.error(const TurnCancelled());
+    }
     final done = Completer<String>();
     final buffer = StringBuffer();
     late final StreamSubscription<String> sub;
+    void onCancel() {
+      // Kills the CLI or aborts the HTTP stream (existing cancel path). An
+      // error the provider raises while it unwinds lands on the cancel
+      // future; nobody waits for it, so it must not become uncaught.
+      unawaited(sub.cancel().catchError((Object _) {}));
+      if (!done.isCompleted) done.completeError(const TurnCancelled());
+    }
+
+    control?._hooks.add(onCancel);
+    done.future.whenComplete(() => control?._hooks.remove(onCancel)).ignore();
     sub = provider
         .reply(conversation, system: system)
         .listen(
@@ -888,7 +1057,7 @@ class LlmBridge {
       left.isNegative ? Duration.zero : left,
       onTimeout: () {
         // Aborts the HTTP request or kills the CLI process.
-        unawaited(sub.cancel());
+        unawaited(sub.cancel().catchError((Object _) {}));
         throw TimeoutException('LLM answer', timeout);
       },
     );
@@ -903,7 +1072,7 @@ class LlmBridge {
 /// Per-message progress bookkeeping: the "Working on it..." note and the
 /// streaming edits of it.
 class _Run {
-  _Run(this.bridge, this.sink) {
+  _Run(this.bridge, this.sink, [this.control]) {
     if (bridge.progressAfter > Duration.zero) {
       _timer = Timer(bridge.progressAfter, () {
         _start = true;
@@ -915,6 +1084,7 @@ class _Run {
 
   final LlmBridge bridge;
   final ChatSink sink;
+  final TurnControl? control;
   Timer? _timer;
   Timer? _ticker;
   bool _start = false;
@@ -1000,6 +1170,7 @@ class _Run {
   Future<void> finishWithoutText() async {
     stop();
     await _op;
+    control?.finishing = true;
     try {
       await _progress?.update(BridgeTexts.done);
     } catch (e) {
@@ -1013,6 +1184,7 @@ class _Run {
   Future<void> finish(String text) async {
     stop();
     await _op;
+    control?.finishing = true;
     final chunks = splitMessage(text);
     if (chunks.isEmpty) return;
     var rest = chunks;
@@ -1028,6 +1200,33 @@ class _Run {
     }
     for (final chunk in rest) {
       await sink.reply(chunk);
+    }
+  }
+
+  /// The turn was cancelled (3.4): the partial text already shown stays,
+  /// marked "(stopped)", with the side effect note; a restarted turn says
+  /// that the answer follows. Nothing new is posted.
+  Future<void> cancelled() async {
+    stop();
+    await _op;
+    final progress = _progress;
+    if (progress == null) return;
+    control?.finishing = true;
+    final shown = _shown;
+    final text = control?.restart ?? false
+        ? BridgeTexts.restarted
+        : [
+            if (shown != null && shown != BridgeTexts.working)
+              '${shown.replaceFirst(RegExp(r' \.\.\.$'), '')} '
+                  '${RunTexts.stoppedMark}'
+            else
+              RunTexts.stoppedMark,
+            ?control?.sideEffectNote?.call(),
+          ].join('\n');
+    try {
+      await progress.update(text);
+    } catch (e) {
+      bridge.log('LLM: progress edit failed ($e).');
     }
   }
 }

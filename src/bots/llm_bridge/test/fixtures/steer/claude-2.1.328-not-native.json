@@ -1,0 +1,164 @@
+{
+ "what": "S23 spike (arch-steering-model.md 3.3): is a second stream-json user line written while the first turn streams consumed by THAT turn?",
+ "claudeCodeVersion": "2.1.328",
+ "command": [
+  "claude",
+  "-p",
+  "--input-format",
+  "stream-json",
+  "--output-format",
+  "stream-json",
+  "--verbose",
+  "--include-partial-messages",
+  "--model",
+  "haiku",
+  "--max-turns",
+  "1"
+ ],
+ "messages": [
+  "M1: Write the numbers from 1 to 300, one per line, nothing else.",
+  "M2 (written at the first stream_event of M1): Additional instruction for the same task: after the numbers, write the single word BANANA."
+ ],
+ "result": "not native: the first result does not contain BANANA; M2 ran as a separate follow-up turn (second system init and result).",
+ "summary": {
+  "version": "2.1.328 (Claude Code)",
+  "results": 2,
+  "firstResultHasBanana": false,
+  "secondResultHasBanana": true,
+  "exit": 0,
+  "seconds": 8.8
+ },
+ "events": [
+  {
+   "t": 0.0,
+   "marker": "M1 written"
+  },
+  {
+   "t": 1.01,
+   "type": "system",
+   "subtype": "init"
+  },
+  {
+   "t": 1.02,
+   "type": "system",
+   "subtype": "status"
+  },
+  {
+   "t": 2.56,
+   "type": "system",
+   "subtype": "commands_changed"
+  },
+  {
+   "t": 2.6,
+   "type": "stream_event"
+  },
+  {
+   "t": 2.6,
+   "marker": "M2 written"
+  },
+  {
+   "t": 2.6,
+   "type": "stream_event"
+  },
+  {
+   "t": 2.76,
+   "type": "system",
+   "subtype": "thinking_tokens"
+  },
+  {
+   "t": 2.76,
+   "type": "stream_event"
+  },
+  {
+   "t": 3.37,
+   "type": "system",
+   "subtype": "thinking_tokens"
+  },
+  {
+   "t": 3.37,
+   "type": "stream_event"
+  },
+  {
+   "t": 3.38,
+   "type": "assistant"
+  },
+  {
+   "t": 3.38,
+   "type": "stream_event"
+  },
+  {
+   "t": 5.0,
+   "type": "assistant"
+  },
+  {
+   "t": 5.0,
+   "type": "stream_event"
+  },
+  {
+   "t": 5.01,
+   "type": "rate_limit_event"
+  },
+  {
+   "t": 5.03,
+   "type": "result",
+   "subtype": "success",
+   "resultTail": "\n291\n292\n293\n294\n295\n296\n297\n298\n299\n300",
+   "containsSecondInstruction": false
+  },
+  {
+   "t": 5.07,
+   "type": "system",
+   "subtype": "init"
+  },
+  {
+   "t": 5.07,
+   "type": "system",
+   "subtype": "status"
+  },
+  {
+   "t": 5.88,
+   "type": "stream_event"
+  },
+  {
+   "t": 6.12,
+   "type": "system",
+   "subtype": "thinking_tokens"
+  },
+  {
+   "t": 6.12,
+   "type": "stream_event"
+  },
+  {
+   "t": 6.61,
+   "type": "system",
+   "subtype": "thinking_tokens"
+  },
+  {
+   "t": 6.61,
+   "type": "stream_event"
+  },
+  {
+   "t": 6.61,
+   "type": "assistant"
+  },
+  {
+   "t": 6.61,
+   "type": "stream_event"
+  },
+  {
+   "t": 8.25,
+   "type": "assistant"
+  },
+  {
+   "t": 8.25,
+   "type": "stream_event"
+  },
+  {
+   "t": 8.27,
+   "type": "result",
+   "subtype": "success",
+   "resultTail": "2\n293\n294\n295\n296\n297\n298\n299\n300\nBANANA",
+   "containsSecondInstruction": true
+  }
+ ]
+}

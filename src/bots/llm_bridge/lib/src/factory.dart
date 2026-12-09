@@ -1,5 +1,5 @@
 import 'package:calltype_bot/calltype_bot.dart'
-    show ModelLauncher, scrubSecrets;
+    show ModelLauncher, SteerSupport, scrubSecrets;
 
 import 'cli_providers.dart';
 import 'config.dart';
@@ -96,11 +96,14 @@ ImageGenerator? buildImageGenerator(LlmConfig config) {
 /// Hides key material in a provider's error texts (spec arch-key-isolation
 /// K7): an error message is logged and may be quoted to the user, and an
 /// endpoint or a CLI could echo a key back.
-class ScrubbingProvider implements LlmProvider {
+class ScrubbingProvider implements LlmProvider, SteerCapable {
   ScrubbingProvider(this.inner, this.secrets);
 
   final LlmProvider inner;
   final Iterable<String> secrets;
+
+  @override
+  SteerSupport get steerSupport => steerSupportOf(inner);
 
   @override
   String get label => inner.label;
@@ -124,4 +127,29 @@ class ScrubbingProvider implements LlmProvider {
 
   @override
   Future<void> close() => inner.close();
+}
+
+/// Finds the primary Claude Code provider behind the wrappers and checks
+/// its version against [ClaudeCliProvider.verifiedNativeSteer]; returns the
+/// steering level of [provider] afterwards (arch-steering-model.md 3.3).
+Future<SteerSupport> detectProviderSteer(
+  LlmProvider provider, {
+  List<String> verified = ClaudeCliProvider.verifiedNativeSteer,
+}) async {
+  var p = provider;
+  while (true) {
+    switch (p) {
+      case FirstOutputGuard(:final inner):
+        p = inner;
+      case ScrubbingProvider(:final inner):
+        p = inner;
+      case FallbackProvider(:final providers):
+        p = providers.first;
+      case ClaudeCliProvider():
+        await p.detectSteer(verified: verified);
+        return steerSupportOf(provider);
+      default:
+        return steerSupportOf(provider);
+    }
+  }
 }

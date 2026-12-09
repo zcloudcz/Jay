@@ -1,0 +1,793 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:calltype_bot/calltype_bot.dart';
+import 'package:test/test.dart';
+
+/// The steering state machine of arch-steering-model.md 3.2-3.6 without
+/// crypto: a fake host records reactions, notices, dispatches and states.
+class FakeHost implements RunHost {
+  final scopes = <String, Set<BotScope>>{};
+  final denied = <String, String>{};
+  final reactions = <String>[];
+  final notices = <String>[];
+  final dispatched = <({RunSubject s, List<RunSubject> merged})>[];
+  final acks = <String>[];
+  final states = <({String to, BotRunState state, String? device})>[];
+  final logs = <String>[];
+  final subjects = <String, RunSubject>{};
+
+  @override
+  String get botId => '77f00000-0000-4000-8000-000000000077';
+
+  @override
+  void log(String line) => logs.add(line);
+
+  @override
+  Future<Set<BotScope>> scopesOf(String identity, RunSubject s) async =>
+      scopes[identity] ?? const {};
+
+  @override
+  Future<String?> reauthorize(RunSubject s) async => denied[s.senderId];
+
+  @override
+  void dispatch(RunSubject s, {List<RunSubject> merged = const []}) =>
+      dispatched.add((s: s, merged: merged));
+
+  @override
+  Future<void> react(RunSubject s, String emoji) async =>
+      reactions.add('${s.id}:$emoji');
+
+  @override
+  Future<void> notice(RunSubject s, String text) async =>
+      notices.add('${s.id}:$text');
+
+  @override
+  Future<void> ack(RunSubject s) async => acks.add(s.id);
+
+  @override
+  Future<void> sendState(
+    String identity,
+    BotRunState state, {
+    String? device,
+  }) async => states.add((to: identity, state: state, device: device));
+
+  @override
+  Future<BotRunRights> rightsOf(
+    String identity,
+    RunSubject s,
+    RunHandle? run,
+  ) async {
+    final sc = scopes[identity] ?? const {};
+    return BotRunRights(
+      chat: sc.contains(BotScope.chat),
+      steer: sc.contains(BotScope.steer),
+      stop: run?.initiatorId == identity || sc.contains(BotScope.steer),
+      model: sc.contains(BotScope.model),
+    );
+  }
+
+  @override
+  Map<String, dynamic>? serialize(RunSubject s) => {
+    'id': s.id,
+    'from': s.senderId,
+    'key': s.conversationKey,
+    'text': s.text,
+  };
+
+  @override
+  Future<RunSubject?> restore(Map<String, dynamic> json) async {
+    final s = RunSubject(
+      id: json['id'] as String,
+      senderId: json['from'] as String,
+      conversationKey: json['key'] as String,
+      conversationId: (json['key'] as String).split('#').first,
+      text: json['text'] as String,
+    );
+    subjects[s.id] = s;
+    return s;
+  }
+
+  /// The newest state [identity] got.
+  BotRunState? lastFor(String identity) {
+    for (final e in states.reversed) {
+      if (e.to == identity) return e.state;
+    }
+    return null;
+  }
+}
+
+const conv = '91aa0000-0000-4000-8000-000000000091';
+const alice = '8a1d0000-0000-4000-8000-00000000000a';
+const bob = '8a1d0000-0000-4000-8000-00000000000b';
+const carol = '8a1d0000-0000-4000-8000-00000000000c';
+
+var _n = 0;
+RunSubject msg(
+  String from, {
+  String key = conv,
+  RunRequest? run,
+  DateTime? createdAt,
+  String? id,
+}) => RunSubject(
+  id: id ?? 'm${_n++}',
+  senderId: from,
+  conversationKey: key,
+  conversationId: key.split('#').first,
+  groupId: conv,
+  threadRoot: key.contains('#') ? key.split('#').last : null,
+  request: run,
+  createdAt: createdAt,
+);
+
+RunRequest req({RunMode? mode, String? runId}) => RunRequest(
+  bot: '77f00000-0000-4000-8000-000000000077',
+  mode: mode,
+  runId: runId,
+);
+
+/// A provider stand-in: cancel ends the turn (or not), inject records.
+class FakeTurn {
+  FakeTurn(
+    this.c,
+    this.s, {
+    this.support = SteerSupport.queue,
+    this.stops = true,
+    this.cancelable = true,
+    this.accept = true,
+  });
+  final RunCoordinator c;
+  final RunSubject s;
+  final SteerSupport support;
+  final bool stops;
+  final bool cancelable;
+  final bool accept;
+  final injected = <String>[];
+  late RunHandle run;
+  final _done = Completer<void>();
+
+  RunHandle begin({
+    Set<BotScope> scopes = const {BotScope.chat},
+    List<RunSubject> merged = const [],
+  }) => run = c.begin(
+    s,
+    RunControl(
+      support: support,
+      inject: (m) async {
+        injected.add(m.id);
+        return accept;
+      },
+      cancel: () async {
+        if (!cancelable) throw const RunNotCancelable('no');
+        if (stops) Future<void>.delayed(Duration.zero, complete);
+      },
+    ),
+    RunAuthority(
+      initiatorId: s.senderId,
+      scopes: scopes,
+      conversationKey: s.conversationKey,
+    ),
+    merged: merged,
+  );
+
+  /// The handler returns.
+  void complete({bool failed = false}) {
+    if (_done.isCompleted) return;
+    _done.complete();
+    c.finish(s, run, failed: failed);
+  }
+}
+
+void main() {
+  late FakeHost host;
+  late RunCoordinator c;
+
+  RunCoordinator make({
+    int maxQueued = 10,
+    Duration kill = const Duration(milliseconds: 50),
+    Duration detach = const Duration(milliseconds: 100),
+    Duration coalesce = Duration.zero,
+    RunQueueFile? file,
+  }) => RunCoordinator(
+    host: host,
+    policy: BusyPolicy(maxQueued: maxQueued),
+    killTimeout: kill,
+    detachAfter: detach,
+    coalesce: coalesce,
+    file: file,
+  );
+
+  setUp(() {
+    host = FakeHost();
+    host.scopes[alice] = {BotScope.chat, BotScope.steer, BotScope.model};
+    host.scopes[bob] = {BotScope.chat};
+    c = make();
+  });
+
+  tearDown(() => c.close());
+
+  Future<FakeTurn> started(
+    String from, {
+    SteerSupport support = SteerSupport.queue,
+    bool stops = true,
+    bool cancelable = true,
+    bool accept = true,
+    String key = conv,
+    Set<BotScope> scopes = const {BotScope.chat},
+  }) async {
+    final s = msg(from, key: key);
+    expect(await c.admit(s), AdmitDecision.start);
+    final t = FakeTurn(
+      c,
+      s,
+      support: support,
+      stops: stops,
+      cancelable: cancelable,
+      accept: accept,
+    );
+    t.begin(scopes: scopes);
+    return t;
+  }
+
+  group('busy decision (3.2)', () {
+    test('idle key: the message starts; unaffected by other keys', () async {
+      await started(alice);
+      expect(await c.admit(msg(bob, key: '$conv#root1')), AdmitDecision.start);
+    });
+
+    test('native: the initiator steers, 🧭, no second run (AC-E1)', () async {
+      final t = await started(alice, support: SteerSupport.native);
+      final m2 = msg(alice);
+      expect(await c.admit(m2), AdmitDecision.handled);
+      expect(t.injected, [m2.id]);
+      expect(host.reactions, ['${m2.id}:🧭']);
+      expect(t.run.steered, [m2]);
+      expect(host.dispatched, isEmpty);
+      t.complete();
+      await c.flush();
+      final r = host.lastFor(alice)!.results;
+      expect(r.map((e) => e.outcome), everyElement(BotMessageOutcome.done));
+    });
+
+    test('native refused by the provider: queued instead', () async {
+      final t = await started(
+        alice,
+        support: SteerSupport.native,
+        accept: false,
+      );
+      final m2 = msg(alice);
+      await c.admit(m2);
+      expect(host.reactions, ['${m2.id}:⏳']);
+      t.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(host.dispatched.single.s, m2);
+    });
+
+    test(
+      'queue provider: ⏳, runs after the first, nothing dropped (AC-E2)',
+      () async {
+        final t = await started(alice);
+        final m2 = msg(alice), m3 = msg(alice);
+        await c.admit(m2);
+        await c.admit(m3);
+        expect(host.reactions, ['${m2.id}:⏳', '${m3.id}:⏳']);
+        expect(host.acks, [m2.id, m3.id]);
+        await c.flush();
+        final q = host.lastFor(alice)!;
+        expect(q.queued, 2);
+        expect(q.results.map((r) => r.position), [null, 1, 2]);
+        t.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(host.dispatched.map((d) => d.s), [m2]);
+        // m3 waits until m2's turn ends.
+        final t2 = FakeTurn(c, m2)..begin();
+        t2.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(host.dispatched.map((d) => d.s), [m2, m3]);
+      },
+    );
+
+    test(
+      'restart: the initiator without side effects merges M1 + M2',
+      () async {
+        final t = await started(alice, support: SteerSupport.restart);
+        final m2 = msg(alice);
+        await c.admit(m2);
+        expect(host.reactions, ['${m2.id}:🧭']);
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        expect(t.run.cancelReason, CancelReason.restart);
+        expect(host.dispatched.single.s, m2);
+        expect(host.dispatched.single.merged, [t.s]);
+      },
+    );
+
+    test('restart after a side effect: queued', () async {
+      final t = await started(alice, support: SteerSupport.restart);
+      t.run.markSideEffect();
+      await c.admit(msg(alice));
+      expect(host.reactions.single, endsWith('⏳'));
+      expect(t.run.phase, BotRunPhase.running);
+    });
+
+    test(
+      'restart by somebody else with steer: queued (initiator only)',
+      () async {
+        final t = await started(bob, support: SteerSupport.restart);
+        await c.admit(msg(alice));
+        expect(host.reactions.single, endsWith('⏳'));
+        expect(t.run.phase, BotRunPhase.running);
+      },
+    );
+
+    test('no steer scope: queued, also with mode interrupt (AC-E3)', () async {
+      final t = await started(alice, support: SteerSupport.native);
+      final m2 = msg(bob, run: req(mode: RunMode.interrupt));
+      await c.admit(m2);
+      expect(t.injected, isEmpty);
+      expect(host.reactions, ['${m2.id}:⏳']);
+      expect(t.run.phase, BotRunPhase.running);
+    });
+
+    test('steer scope covering the run: injected', () async {
+      final t = await started(bob, support: SteerSupport.native);
+      final m2 = msg(alice);
+      await c.admit(m2);
+      expect(t.injected, [m2.id]);
+    });
+
+    test(
+      'authority rule: fewer privileged scopes = own turn (AC-E12)',
+      () async {
+        final t = await started(
+          bob,
+          support: SteerSupport.native,
+          scopes: {BotScope.chat, BotScope.actions},
+        );
+        await c.admit(msg(alice));
+        expect(t.injected, isEmpty);
+        expect(host.reactions.single, endsWith('⏳'));
+        host.scopes[alice] = {...host.scopes[alice]!, BotScope.actions};
+        final m3 = msg(alice);
+        await c.admit(m3);
+        expect(t.injected, [m3.id]);
+      },
+    );
+
+    test(
+      'interrupt by the initiator: R ends, M2 next, ahead of the queue',
+      () async {
+        final t = await started(alice);
+        final waiting = msg(bob);
+        await c.admit(waiting);
+        final m2 = msg(alice, run: req(mode: RunMode.interrupt));
+        await c.admit(m2);
+        await t.run.ended;
+        expect(t.run.outcome, BotRunOutcome.stopped);
+        expect(t.run.cancelReason, CancelReason.interrupt);
+        await Future<void>.delayed(Duration.zero);
+        expect(host.dispatched.first.s, m2);
+      },
+    );
+
+    test('mode queue while steerable: queued', () async {
+      final t = await started(alice, support: SteerSupport.native);
+      await c.admit(msg(alice, run: req(mode: RunMode.queue)));
+      expect(t.injected, isEmpty);
+    });
+
+    test('queue full: refused with the notice', () async {
+      await c.close();
+      c = make(maxQueued: 1);
+      await started(alice);
+      await c.admit(msg(bob));
+      final m3 = msg(bob);
+      await c.admit(m3);
+      expect(host.reactions.last, '${m3.id}:❌');
+      expect(host.notices.single, '${m3.id}:${RunTexts.queueFull}');
+      await c.flush();
+      final r = host.lastFor(bob)!.results.last;
+      expect(r.outcome, BotMessageOutcome.refused);
+      expect(r.reason, BotRunReason.queueFull);
+    });
+  });
+
+  group('run ids (AC-E11)', () {
+    test(
+      'a steer for an ended run is an ordinary message (stale_run)',
+      () async {
+        final t = await started(alice, support: SteerSupport.native);
+        final m2 = msg(alice, run: req(runId: 'aaaaaaaa1111'));
+        await c.admit(m2);
+        expect(t.injected, isEmpty);
+        await c.flush();
+        final r = host.lastFor(alice)!.results.last;
+        expect(r.outcome, BotMessageOutcome.queued);
+        expect(r.reason, BotRunReason.staleRun);
+      },
+    );
+
+    test(
+      'an interrupt naming an ended run never cancels the successor',
+      () async {
+        final t = await started(alice);
+        await c.admit(
+          msg(
+            alice,
+            run: req(mode: RunMode.interrupt, runId: 'oldrun000001'),
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        expect(t.run.phase, BotRunPhase.running);
+      },
+    );
+
+    test(
+      '/stop with an old run id: already_ended, successor untouched',
+      () async {
+        final t = await started(alice);
+        final r = await c.stop(msg(alice), runId: 'oldrun000001');
+        expect(r.result, StopResult.alreadyEnded);
+        expect(t.run.phase, BotRunPhase.running);
+      },
+    );
+
+    test(
+      'a typed /stop older than the start minus 2 minutes is late',
+      () async {
+        final t = await started(alice);
+        final late = await c.stop(
+          msg(
+            alice,
+            createdAt: DateTime.now().subtract(const Duration(minutes: 3)),
+          ),
+        );
+        expect(late.result, StopResult.alreadyEnded);
+        expect(t.run.phase, BotRunPhase.running);
+        final fresh = await c.stop(msg(alice, createdAt: DateTime.now()));
+        expect(fresh.result, StopResult.stopped);
+      },
+    );
+  });
+
+  group('stop (3.4, AC-E4)', () {
+    test('stopped within the kill timeout; queue kept; next starts', () async {
+      final t = await started(alice);
+      final m2 = msg(bob);
+      await c.admit(m2);
+      final r = await c.stop(msg(alice), runId: t.run.id);
+      expect(r.result, StopResult.stopped);
+      expect(t.run.outcome, BotRunOutcome.stopped);
+      await Future<void>.delayed(Duration.zero);
+      expect(host.dispatched.single.s, m2);
+    });
+
+    test('/stop all also drops the queue', () async {
+      final t = await started(alice);
+      final m2 = msg(bob);
+      await c.admit(m2);
+      final r = await c.stop(msg(alice), all: true, runId: t.run.id);
+      expect(r.result, StopResult.stopped);
+      expect(c.queued(conv), 0);
+      await Future<void>.delayed(Duration.zero);
+      expect(host.dispatched, isEmpty);
+      await c.flush();
+      expect(host.lastFor(bob)!.results.last.reason, BotRunReason.stopAll);
+    });
+
+    test('a backend that does not stop: stop_failed, then detached', () async {
+      final t = await started(alice, stops: false);
+      final r = await c.stop(msg(alice), runId: t.run.id);
+      expect(r.result, StopResult.stopFailed);
+      expect(t.run.outcome, BotRunOutcome.stopFailed);
+      expect(c.current(conv), same(t.run));
+      await t.run.detached;
+      expect(t.run.outcome, BotRunOutcome.detached);
+    });
+
+    test('a backend that ends late stays stop_failed, never stopped', () async {
+      final t = await started(alice, stops: false);
+      expect(
+        (await c.stop(msg(alice), runId: t.run.id)).result,
+        StopResult.stopFailed,
+      );
+      t.complete();
+      expect(t.run.outcome, BotRunOutcome.stopFailed);
+    });
+
+    test('not cancelable (A2A): stop_failed at once', () async {
+      final t = await started(alice, cancelable: false);
+      final r = await c.stop(msg(alice), runId: t.run.id);
+      expect(r.result, StopResult.stopFailed);
+    });
+
+    test('detachOnCancel (Hermes without stop): detached', () async {
+      final s = msg(alice);
+      await c.admit(s);
+      late RunHandle run;
+      run = c.begin(
+        s,
+        RunControl(
+          support: SteerSupport.queue,
+          detachOnCancel: true,
+          cancel: () async => Future<void>.delayed(
+            Duration.zero,
+            () => c.finish(s, run, failed: false),
+          ),
+        ),
+        RunAuthority(
+          initiatorId: alice,
+          scopes: const {},
+          conversationKey: conv,
+        ),
+      );
+      final r = await c.stop(msg(alice), runId: run.id);
+      expect(r.result, StopResult.detached);
+    });
+
+    test('permission: initiator or steer scope; others not allowed', () async {
+      final t = await started(alice);
+      final r = await c.stop(msg(bob), runId: t.run.id);
+      expect(r.result, StopResult.notAllowed);
+      expect(t.run.phase, BotRunPhase.running);
+      final t2 = await started(bob, key: '$conv#t2');
+      final r2 = await c.stop(msg(alice, key: '$conv#t2'), runId: t2.run.id);
+      expect(r2.result, StopResult.stopped);
+    });
+
+    test(
+      'race: completion first -> already_ended, run reported done',
+      () async {
+        final t = await started(alice);
+        t.complete();
+        final r = await c.stop(msg(alice), runId: t.run.id);
+        expect(r.result, StopResult.alreadyEnded);
+        expect(t.run.outcome, BotRunOutcome.done);
+      },
+    );
+
+    test(
+      'race: cancel first -> stopped, a later completion changes nothing',
+      () async {
+        final t = await started(alice, stops: false);
+        final pending = c.stop(msg(alice), runId: t.run.id);
+        expect(t.run.phase, BotRunPhase.stopping);
+        t.complete();
+        expect((await pending).result, StopResult.stopped);
+        expect(t.run.outcome, BotRunOutcome.stopped);
+        expect(t.run.acceptsOutput, isFalse);
+      },
+    );
+
+    test('ambiguous tool outcome: unknown with the method (AC-E15)', () async {
+      final t = await started(alice, stops: false);
+      final call = Completer<void>();
+      final action = t.run.mutating('restart_service', () => call.future);
+      final r = c.stop(msg(alice), runId: t.run.id);
+      await Future<void>.delayed(Duration.zero);
+      t.complete();
+      await r;
+      expect(t.run.sideEffects, BotRunSideEffects.unknown);
+      expect(t.run.ambiguousMethod, 'restart_service');
+      expect(
+        () => t.run.mutating('second', () async {}),
+        throwsA(isA<BotRunStopped>()),
+      );
+      call.complete();
+      await action;
+    });
+
+    test('side effects some / none', () async {
+      final t = await started(alice);
+      expect(t.run.sideEffects, BotRunSideEffects.none);
+      await t.run.mutating('send', () async {});
+      expect(t.run.sideEffects, BotRunSideEffects.some);
+    });
+  });
+
+  group('dequeue re-authorization (3.6, AC-E13)', () {
+    test(
+      'sender left while queued: dropped with the reason, next starts',
+      () async {
+        final t = await started(alice);
+        final b = msg(bob), a = msg(alice);
+        await c.admit(b);
+        await c.admit(a);
+        host.denied[bob] = BotRunReason.leftConversation;
+        t.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(host.dispatched.single.s, a);
+        expect(host.reactions, contains('${b.id}:❌'));
+        expect(host.notices.single, '${b.id}:${RunTexts.dropped}');
+        await c.flush();
+        final r = host.lastFor(bob)!.results.last;
+        expect(r.outcome, BotMessageOutcome.dropped);
+        expect(r.reason, BotRunReason.leftConversation);
+      },
+    );
+
+    test('revoked initiator while running: the run is cancelled', () async {
+      final t = await started(bob);
+      await c.reevaluate((run) async => false);
+      await t.run.ended;
+      expect(t.run.cancelReason, CancelReason.revoked);
+    });
+  });
+
+  group('run state (2.3)', () {
+    test('recipients: initiator, queued senders, queriers; bound 20', () async {
+      final t = await started(alice);
+      await c.admit(msg(bob));
+      await c.query(carol, 'dev-c', msg(carol));
+      expect(c.recipients(conv), [alice, bob, carol]);
+      for (var i = 0; i < 25; i++) {
+        await c.query('id-$i', 'd', msg('id-$i'));
+      }
+      expect(c.recipients(conv), hasLength(maxRunStateRecipients));
+      expect(c.recipients(conv).take(3), [alice, bob, carol]);
+      t.complete();
+    });
+
+    test('results only carry the recipient\'s own messages', () async {
+      await started(alice);
+      await c.admit(msg(bob));
+      await c.flush();
+      expect(host.lastFor(alice)!.results.map((r) => r.outcome), [
+        BotMessageOutcome.started,
+      ]);
+      expect(host.lastFor(bob)!.results.map((r) => r.outcome), [
+        BotMessageOutcome.queued,
+      ]);
+      expect(host.lastFor(bob)!.run!.initiator, alice);
+    });
+
+    test('coalesced to one state per second per recipient', () async {
+      await c.close();
+      c = make(coalesce: const Duration(milliseconds: 300));
+      await started(alice);
+      for (var i = 0; i < 4; i++) {
+        await c.admit(msg(alice));
+      }
+      await c.flush();
+      final sent = host.states.where((e) => e.to == alice).toList();
+      expect(sent.length, lessThanOrEqualTo(2));
+      expect(sent.last.state.queued, 4);
+      final seqs = [for (final e in sent) e.state.seq];
+      expect(seqs, orderedEquals([...seqs]..sort()));
+    });
+
+    test('query: answered when idle (carries you), rate limited', () async {
+      expect(await c.query(carol, 'dev-c', msg(carol)), isTrue);
+      final s = host.states.single;
+      expect(s.device, 'dev-c');
+      expect(s.state.run, isNull);
+      expect(s.state.you.chat, isFalse);
+      for (var i = 0; i < 5; i++) {
+        await c.query(carol, 'dev-c', msg(carol));
+      }
+      expect(await c.query(carol, 'dev-c', msg(carol)), isFalse);
+    });
+
+    test('thread keys have independent run states (AC-E10)', () async {
+      final a = await started(alice, key: '$conv#r1');
+      await c.admit(msg(bob, key: '$conv#r2'));
+      expect(c.current('$conv#r2'), isNull);
+      expect(c.current('$conv#r1'), same(a.run));
+      await c.flush();
+      final s = host.lastFor(alice)!;
+      expect(s.threadRoot, 'r1');
+    });
+
+    test('a state encodes within 4 KiB with 10 results', () async {
+      await started(alice);
+      for (var i = 0; i < 10; i++) {
+        await c.admit(msg(alice));
+      }
+      await c.flush();
+      final s = host.lastFor(alice)!;
+      expect(s.results.length, 10);
+      expect(BotRunState.decode(s.encode()), isNotNull);
+    });
+  });
+
+  group('durable queue (5, AC-E7)', () {
+    late Directory dir;
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('run_queue_test');
+    });
+    tearDown(() => dir.delete(recursive: true));
+
+    Future<RunQueueFile> open() async => RunQueueFile(
+      await EncryptedFileStore.open(
+        '${dir.path}/bot.store.queue',
+        Uint8List(32),
+      ),
+    );
+
+    test(
+      'restart replays each queued message in order as its own run',
+      () async {
+        await c.close();
+        c = make(file: await open());
+        final t = await started(alice);
+        await c.admit(msg(bob, id: 'q1'));
+        await c.admit(msg(alice, id: 'q2'));
+        expect(t.run.phase, BotRunPhase.running);
+        // The process dies here: a new coordinator reads the file.
+        await c.close();
+        host = FakeHost();
+        c = make(file: await open());
+        await c.replay();
+        await Future<void>.delayed(Duration.zero);
+        expect(host.dispatched.map((d) => (d.s.id, d.s.senderId)), [
+          ('q1', bob),
+        ]);
+        final t1 = FakeTurn(c, host.dispatched.single.s)..begin();
+        expect(t1.run.initiatorId, bob);
+        t1.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(host.dispatched.last.s.id, 'q2');
+        expect(host.dispatched.last.s.senderId, alice);
+      },
+    );
+
+    test('the run in progress: back to the head without side effects, '
+        'failed with them', () async {
+      await c.close();
+      c = make(file: await open());
+      final t = await started(alice);
+      await c.admit(msg(bob, id: 'q1'));
+      await c.admit(msg(bob, id: 'q2'));
+      t.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final q1 = FakeTurn(c, host.dispatched.single.s)..begin();
+      expect(q1.s.id, 'q1');
+      await c.close();
+
+      // Restart without side effects: q1 runs again, first.
+      var h = FakeHost();
+      host = h;
+      c = make(file: await open());
+      await c.replay();
+      await Future<void>.delayed(Duration.zero);
+      expect(h.dispatched.single.s.id, 'q1');
+      final again = FakeTurn(c, h.dispatched.single.s)..begin();
+      await again.run.mutating('reply', () async {});
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await c.close();
+
+      // Restart with side effects: q1 is not run again; its sender learns.
+      h = FakeHost();
+      host = h;
+      c = make(file: await open());
+      await c.replay();
+      await Future<void>.delayed(Duration.zero);
+      expect(h.dispatched.single.s.id, 'q2');
+      expect(h.reactions, contains('q1:❌'));
+      expect(h.notices.single, startsWith('q1:${RunTexts.restartFailed}'));
+      await c.flush();
+      final failed = h.states
+          .firstWhere((e) => e.to == bob && e.state.run != null)
+          .state
+          .run!;
+      expect(failed.outcome, BotRunOutcome.failed);
+      expect(failed.sideEffects, BotRunSideEffects.some);
+    });
+  });
+
+  group('commands', () {
+    test('parseStopCommand', () {
+      expect(parseStopCommand('/stop')?.all, isFalse);
+      expect(parseStopCommand(' /STOP all ')?.all, isTrue);
+      expect(parseStopCommand('/stop@CT-BOT1-0001')?.all, isFalse);
+      expect(parseStopCommand('/stopper'), isNull);
+      expect(parseStopCommand('please /stop'), isNull);
+    });
+
+    test('Stop button ids', () {
+      expect(runIdOfStopButton('run:stop:abcd1234efgh'), 'abcd1234efgh');
+      expect(runIdOfStopButton('run:stop:BAD'), isNull);
+      expect(runIdOfStopButton('other'), isNull);
+    });
+  });
+}

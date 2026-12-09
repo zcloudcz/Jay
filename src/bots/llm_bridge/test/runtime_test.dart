@@ -81,11 +81,11 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  test('publishes /new and /help as the bot menu', () {
+  test('publishes /new, /help and /stop as the bot menu', () {
     final published = api.botCommands[FakeApi.botId] as Map;
     expect(
       [for (final c in published['commands'] as List) c['command']],
-      ['new', 'help'],
+      ['new', 'help', 'stop'],
     );
   });
 

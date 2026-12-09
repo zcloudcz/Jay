@@ -4,7 +4,15 @@ library;
 
 import 'dart:io' show Directory;
 
-import 'package:calltype_bot/calltype_bot.dart' show BotLayout, SecretSettings;
+import 'package:calltype_bot/calltype_bot.dart'
+    show
+        BotLayout,
+        BotRunModel,
+        BotRunOptions,
+        SecretSettings,
+        SteerSupport,
+        runEffortPattern,
+        runModelIdPattern;
 
 import 'access.dart' show GroupReplies;
 import 'actions.dart' show BridgeAction, parseActions;
@@ -147,6 +155,8 @@ class LlmConfig {
     this.inbound,
     this.peerTurnsCap = 50,
     this.imageModel,
+    this.runModels = const [],
+    this.runEfforts = const [],
     this.imageMaxBytes = defaultImageMaxBytes,
     this.publicDm = false,
     this.publicRate = PublicDmDefaults.rate,
@@ -288,6 +298,27 @@ class LlmConfig {
   /// `LLM_IMAGE_MODEL`: image generation model (provider openai only, spec
   /// 2026-11-10-bot-media M8); null = no image generation.
   final String? imageModel;
+
+  /// `LLM_MODELS=id:Label;id:Label` (arch-steering-model.md 3.5): the
+  /// models a sender may pick for one message, id = the value passed to the
+  /// provider. Default: only `LLM_MODEL` (nothing else to choose).
+  final List<BotRunModel> runModels;
+
+  /// `LLM_EFFORTS=low,medium,high`: the efforts a sender may pick. Default:
+  /// the provider's own list (empty for an OpenAI-compatible endpoint that
+  /// may not take one).
+  final List<String> runEfforts;
+
+  /// The run options published at start (2.2): models, efforts, the
+  /// defaults, the steering level [steer] and `/stop`.
+  BotRunOptions runOptions(SteerSupport steer) => BotRunOptions(
+    models: runModels,
+    efforts: runEfforts,
+    defaultModel: runModels.any((m) => m.id == model) ? model : null,
+    defaultEffort: runEfforts.contains(effort) ? effort : null,
+    steer: steer,
+    stop: true,
+  );
 
   /// `LLM_IMAGE_MAX_BYTES`: largest received image passed to the model.
   final int imageMaxBytes;
@@ -510,6 +541,15 @@ class LlmConfig {
       fallbacks.add(settingsFor(kind, primary: false));
     }
 
+    final runModels = parseRunModels(env['LLM_MODELS'], primary.model);
+    final runEfforts = parseRunEfforts(
+      env['LLM_EFFORTS'],
+      provider: provider,
+      officialOpenAi:
+          primary.baseUrl == null ||
+          Uri.tryParse(primary.baseUrl!)?.host == 'api.openai.com',
+    );
+
     final imageModel = opt('LLM_IMAGE_MODEL');
     if (imageModel != null && provider != LlmProviderKind.openai) {
       throw ConfigException(
@@ -657,6 +697,8 @@ class LlmConfig {
       inbound: inbound,
       peerTurnsCap: positive('PEER_MAX_TURNS_CAP', 50, min: 0),
       imageModel: imageModel,
+      runModels: runModels,
+      runEfforts: runEfforts,
       imageMaxBytes: imageMaxBytes,
       publicDm: publicDm,
       publicRate: positive('LLM_PUBLIC_RATE', PublicDmDefaults.rate),
@@ -725,3 +767,84 @@ Future<Map<String, String>> resolveAllowedHandles(
 }
 
 void _noLog(String _) {}
+
+/// `LLM_MODELS` (arch-steering-model.md 3.5): `id:Label;id:Label`, at most
+/// 20, ids unique and of the wire pattern, labels 1..40 characters. Unset:
+/// [defaultModel] alone (label = id), or none.
+List<BotRunModel> parseRunModels(String? raw, String? defaultModel) {
+  final value = raw?.trim() ?? '';
+  if (value.isEmpty) {
+    return defaultModel == null || !runModelIdPattern.hasMatch(defaultModel)
+        ? const []
+        : [
+            BotRunModel(
+              id: defaultModel,
+              label: defaultModel.length <= BotRunOptions.maxLabelLength
+                  ? defaultModel
+                  : defaultModel.substring(0, BotRunOptions.maxLabelLength),
+            ),
+          ];
+  }
+  final models = <BotRunModel>[];
+  for (final part in value.split(';')) {
+    final item = part.trim();
+    if (item.isEmpty) continue;
+    final colon = item.indexOf(':');
+    // A model id may contain ':' (`gpt-5:mini`): the label follows the
+    // LAST colon.
+    final cut = item.lastIndexOf(':');
+    final id = (colon < 0 ? item : item.substring(0, cut)).trim();
+    final label = (colon < 0 ? item : item.substring(cut + 1)).trim();
+    if (!runModelIdPattern.hasMatch(id)) {
+      throw ConfigException('LLM_MODELS: "$id" is not a valid model id.');
+    }
+    if (label.isEmpty || label.length > BotRunOptions.maxLabelLength) {
+      throw ConfigException(
+        'LLM_MODELS: the label of "$id" must have 1 to '
+        '${BotRunOptions.maxLabelLength} characters.',
+      );
+    }
+    if (models.any((m) => m.id == id)) {
+      throw ConfigException('LLM_MODELS: "$id" is listed twice.');
+    }
+    models.add(BotRunModel(id: id, label: label));
+  }
+  if (models.length > BotRunOptions.maxModels) {
+    throw ConfigException(
+      'LLM_MODELS: at most ${BotRunOptions.maxModels} models.',
+    );
+  }
+  return models;
+}
+
+/// `LLM_EFFORTS` (3.5): comma separated, at most 6 distinct. Unset: what
+/// the provider takes (Claude Code `--effort`, Codex
+/// `model_reasoning_effort`, the APIs' effort fields), none for an
+/// OpenAI-compatible endpoint other than api.openai.com.
+List<String> parseRunEfforts(
+  String? raw, {
+  required LlmProviderKind provider,
+  bool officialOpenAi = true,
+}) {
+  final value = raw?.trim() ?? '';
+  if (value.isEmpty) {
+    if (provider == LlmProviderKind.openai && !officialOpenAi) return const [];
+    return const ['low', 'medium', 'high'];
+  }
+  if (value == 'none' || value == 'off') return const [];
+  final efforts = <String>[];
+  for (final part in value.split(',')) {
+    final e = part.trim();
+    if (e.isEmpty) continue;
+    if (!runEffortPattern.hasMatch(e)) {
+      throw ConfigException('LLM_EFFORTS: "$e" is not a valid effort.');
+    }
+    if (!efforts.contains(e)) efforts.add(e);
+  }
+  if (efforts.length > BotRunOptions.maxEfforts) {
+    throw ConfigException(
+      'LLM_EFFORTS: at most ${BotRunOptions.maxEfforts} efforts.',
+    );
+  }
+  return efforts;
+}

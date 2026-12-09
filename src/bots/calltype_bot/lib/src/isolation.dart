@@ -153,6 +153,7 @@ List<String> protectedPaths(BotLayout layout, Map<String, String> env) {
     '$s.llm',
     '$s.llm.tmp',
     '$s.queue',
+    '$s.queue.tmp',
     '$s.media',
     '$s.a2a.json',
     _join(st, 'bot.key'),

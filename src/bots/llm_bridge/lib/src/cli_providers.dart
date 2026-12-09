@@ -3,7 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:calltype_bot/calltype_bot.dart'
-    show IsolationException, LaunchPlan, ModelLauncher, restrictMode;
+    show
+        IsolationException,
+        LaunchPlan,
+        ModelLauncher,
+        SteerSupport,
+        restrictMode;
 
 import 'http_providers.dart' show normalizeTurns;
 import 'os_process.dart';
@@ -48,7 +53,7 @@ String transcriptPrompt(List<ChatTurn> conversation, {String? instructions}) {
 ///
 /// The prompt goes through stdin, not argv: argv is visible to every user
 /// of the machine (`ps`) and limited to ~32 KB on Windows.
-abstract class CliProvider implements LlmProvider {
+abstract class CliProvider implements LlmProvider, SteerCapable {
   CliProvider({
     required this.executable,
     required this.workDir,
@@ -103,6 +108,20 @@ abstract class CliProvider implements LlmProvider {
 
   String get cliName;
 
+  /// One-shot runs: a steer waits for its own turn (3.3).
+  @override
+  SteerSupport get steerSupport => SteerSupport.queue;
+
+  /// The run keeps stdin open for further user messages ([steerLine]) until
+  /// [isFinalLine] sees the end of the turn (`native` steering).
+  bool get keepsStdinOpen => false;
+
+  /// One further user message on stdin, with its line end.
+  String steerLine(String text) => throw UnsupportedError('no steering');
+
+  /// The stdout line that ends the turn (stdin is closed then).
+  bool isFinalLine(String line) => false;
+
   @override
   Stream<String> reply(List<ChatTurn> conversation, {required String system}) {
     late final StreamController<String> controller;
@@ -147,11 +166,48 @@ abstract class CliProvider implements LlmProvider {
           );
         }
         final p = process!;
-        final out = p.stdout.transform(processOutputDecoder).join();
+        final steer = keepsStdinOpen ? currentSteerChannel : null;
+        final Future<String> out;
+        var stdinOpen = true;
+        Future<void> closeStdin() async {
+          if (!stdinOpen) return;
+          stdinOpen = false;
+          steer?.writer = null;
+          await p.stdin.close().catchError((Object _) {});
+        }
+
+        if (steer == null) {
+          out = p.stdout.transform(processOutputDecoder).join();
+        } else {
+          // Native steering (3.3): read line by line, keep stdin open for
+          // further user messages until the turn's final line.
+          final lines = StringBuffer();
+          out = p.stdout
+              .transform(processOutputDecoder)
+              .transform(const LineSplitter())
+              .map((line) {
+                lines.writeln(line);
+                if (isFinalLine(line)) unawaited(closeStdin());
+                return line;
+              })
+              .drain<void>()
+              .then((_) => lines.toString());
+        }
         final err = p.stderr.transform(processOutputDecoder).join();
         p.stdin.add(utf8.encode(stdinText(conversation, system)));
-        await p.stdin.close().catchError((Object _) {});
+        if (steer == null) {
+          await closeStdin();
+        } else {
+          await p.stdin.flush().catchError((Object _) {});
+          steer.writer = (text) async {
+            if (!stdinOpen || finished) return false;
+            p.stdin.add(utf8.encode(steerLine(text)));
+            await p.stdin.flush();
+            return true;
+          };
+        }
         final code = await p.exitCode;
+        await closeStdin();
         finished = true;
         if (controller.isClosed) return;
         final answer = parseOutput(
@@ -345,6 +401,91 @@ class ClaudeCliProvider extends CliProvider {
   @override
   String get label => 'Claude Code CLI${model == null ? '' : ' $model'}';
 
+  /// Claude Code versions for which a further user message on stdin in
+  /// `-p --input-format stream-json --output-format stream-json` mode was
+  /// OBSERVED to be consumed by the run in progress (arch-steering-model.md
+  /// 3.3), each with a recorded transcript fixture in
+  /// `test/fixtures/steer/`. Only these advertise `native`; any other
+  /// version is `restart`.
+  ///
+  /// Empty on purpose (package S23 spike, 2026-12-09, Claude Code 2.1.328,
+  /// fixture `test/fixtures/steer/claude-2.1.328-not-native.json`): a second
+  /// user line written while the first turn was still streaming was NOT
+  /// consumed by that turn; Claude Code finished the first turn (its
+  /// `result` lacks the second instruction), then ran the second line as
+  /// a separate follow-up turn with its own `system init` and `result`.
+  /// That is queueing inside the CLI, not steering. An empty list is the
+  /// valid outcome the spec allows: the provider ships as `restart`.
+  static const verifiedNativeSteer = <String>[];
+
+  /// Set by [detectSteer] when the installed version is verified.
+  bool nativeSteer = false;
+
+  @override
+  SteerSupport get steerSupport =>
+      nativeSteer ? SteerSupport.native : SteerSupport.restart;
+
+  @override
+  bool get keepsStdinOpen => nativeSteer;
+
+  /// `claude --version` (through the launcher, like every model run), or
+  /// null when it cannot be read. `2.1.328 (Claude Code)` -> `2.1.328`.
+  Future<String?> version() async {
+    try {
+      await Directory(workDir).create(recursive: true);
+      final p = await launcher.start(
+        launchPlan(['--version']),
+        workingDirectory: workDir,
+      );
+      final out = p.stdout.transform(processOutputDecoder).join();
+      unawaited(p.stderr.drain<void>());
+      await p.stdin.close().catchError((Object _) {});
+      final code = await p.exitCode.timeout(
+        const Duration(seconds: 30),
+        onTimeout: () {
+          p.kill();
+          return -1;
+        },
+      );
+      if (code != 0) return null;
+      return RegExp(r'\d+\.\d+\.\d+').firstMatch(await out)?.group(0);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Turns on `native` steering when the installed version is in
+  /// [verified] (default [verifiedNativeSteer]); returns the level.
+  Future<SteerSupport> detectSteer({
+    List<String> verified = verifiedNativeSteer,
+  }) async {
+    final v = verified.isEmpty ? null : await version();
+    nativeSteer = v != null && verified.contains(v);
+    return steerSupport;
+  }
+
+  static String _userLine(List<Map<String, Object?>> content) =>
+      '${jsonEncode({
+        'type': 'user',
+        'message': {'role': 'user', 'content': content},
+      })}\n';
+
+  @override
+  String steerLine(String text) => _userLine([
+    {'type': 'text', 'text': text},
+  ]);
+
+  @override
+  bool isFinalLine(String line) {
+    if (!line.contains('"result"')) return false;
+    try {
+      final json = jsonDecode(line);
+      return json is Map && json['type'] == 'result';
+    } on FormatException {
+      return false;
+    }
+  }
+
   String get _systemFile => '$workDir${os.pathSeparator}system-prompt.txt';
 
   @override
@@ -365,7 +506,7 @@ class ClaudeCliProvider extends CliProvider {
     List<String> imageFiles = const [],
   }) => [
     '-p',
-    if (images.isEmpty) ...[
+    if (images.isEmpty && !nativeSteer) ...[
       '--output-format',
       'json',
     ] else ...[
@@ -381,14 +522,16 @@ class ClaudeCliProvider extends CliProvider {
     '',
     '--no-session-persistence',
     '--disable-slash-commands',
-    if (model != null) ...['--model', model!],
+    // A per-message choice (3.5) wins for this run.
+    if (currentRunChoice?.model ?? model case final m?) ...['--model', m],
+    if (currentRunChoice?.effort case final e?) ...['--effort', e],
   ];
 
   @override
   String stdinText(List<ChatTurn> conversation, String system) {
     final prompt = transcriptPrompt(conversation);
     final images = CliProvider.currentImages(conversation);
-    if (images.isEmpty) return prompt;
+    if (images.isEmpty && !nativeSteer) return prompt;
     return '${jsonEncode({
       'type': 'user',
       'message': {
@@ -513,7 +656,12 @@ class CodexCliProvider extends CliProvider {
     'read-only',
     '--color',
     'never',
-    if (model != null) ...['-m', model!],
+    if (currentRunChoice?.model ?? model case final m?) ...['-m', m],
+    // Codex reads the effort from its config; `-c` overrides it per run.
+    if (currentRunChoice?.effort case final e?) ...[
+      '-c',
+      'model_reasoning_effort="$e"',
+    ],
     for (final file in imageFiles) '--image=$file',
     '-',
   ];

@@ -29,11 +29,13 @@ import 'package:calltype_core/network/signalr_client.dart';
 import 'package:calltype_core/spaces/space_api.dart'
     show DioSpaceApi, SpaceApiException;
 import 'package:calltype_core/spaces/capabilities.dart'
-    show capabilityDelegation;
+    show capabilityDelegation, capabilityRuns;
 import 'package:calltype_core/spaces/space_control_sender.dart'
     show newSpaceUuid;
 import 'package:calltype_core/storage/database.dart';
 import 'package:calltype_core/storage/drift_protocol_store.dart';
+import 'package:calltype_core/crypto/bot_delegation.dart' show BotScope;
+import 'package:crypto/crypto.dart' show Hmac, sha256;
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
@@ -51,6 +53,7 @@ import 'src/isolation.dart';
 import 'src/media_tools.dart';
 import 'src/media_upload.dart';
 import 'src/run_budget.dart';
+import 'src/run_control.dart';
 import 'src/ws_hub_transport.dart';
 
 export 'package:calltype_core/media/media_crypto.dart'
@@ -98,6 +101,7 @@ export 'src/bot_context.dart';
 export 'src/bot_spaces.dart'
     show botRuntimeCapabilities, EncryptedCanvasCache, EncryptedSpaceKeyStore;
 export 'src/run_budget.dart';
+export 'src/run_control.dart';
 export 'package:calltype_core/messaging/thread.dart'
     show maxThreadTitleLength, threadEventFallback;
 export 'src/form_directive.dart';
@@ -298,6 +302,8 @@ class BotMessage {
     this.attachment,
     this.thread,
     this.ask,
+    this.run,
+    this.createdAt,
   }) : _groupName = groupName,
        _textMentionsBot = textMentionsBot,
        _ackSenderId = ackSenderId;
@@ -368,6 +374,99 @@ class BotMessage {
   /// null. [text] stays the whole body (question, separator, excerpt), which
   /// is what old bridges read; the excerpt is also in [context].
   final BotAsk? ask;
+
+  /// The `run` object of this message when it names THIS bot
+  /// (arch-steering-model.md 2.1): model, effort, busy mode, run id.
+  final RunRequest? run;
+
+  /// The sender's `createdAt` (sender clock; only the typed `/stop` rule
+  /// reads it).
+  final DateTime? createdAt;
+
+  /// The model and effort THIS turn uses (section 3.5): the sender's choice
+  /// when allowed and advertised, else null (the bridge's defaults). Set by
+  /// the runtime before the handler runs.
+  String? get runModel => _runModel;
+  String? _runModel;
+  String? get runEffort => _runEffort;
+  String? _runEffort;
+
+  /// Why a requested model or effort was ignored (`model_not_allowed`,
+  /// `unknown_model`), or null. The bridge starts its answer with
+  /// [RunTexts.modelIgnored] then.
+  String? get modelChoiceIgnored => _choiceReason;
+  String? _choiceReason;
+
+  /// Earlier messages a restart merged into this turn (section 3.2,
+  /// `restarted`): the bridge answers them together with this one, oldest
+  /// first, in ONE answer.
+  List<BotMessage> get mergedMessages => List.unmodifiable(_merged);
+  var _merged = const <BotMessage>[];
+
+  /// The authority of this turn (section 3.6), set before the handler runs
+  /// when steering is on.
+  RunAuthority? get authority => _authority;
+  RunAuthority? _authority;
+
+  /// The run the bridge registered with [beginRun], or null.
+  RunHandle? get runHandle => _runHandle;
+  RunHandle? _runHandle;
+
+  /// Completes when the runtime gave up on this turn (a stop the backend
+  /// did not honour within the detach time).
+  final _detached = Completer<void>();
+
+  /// Registers this turn as a run (section 3.1): from now on a message for
+  /// the same conversation key is steered, queued or refused by the busy
+  /// rules instead of waiting silently, and `/stop` can reach it. The
+  /// runtime ends the run when the handler returns. Without steering
+  /// (`BusyPolicy.enabled` false) it returns a handle that nothing uses.
+  RunHandle beginRun(RunControl control) {
+    final existing = _runHandle;
+    if (existing != null) return existing;
+    final authority =
+        _authority ??
+        RunAuthority(
+          initiatorId: senderId.toLowerCase(),
+          scopes: const {},
+          conversationKey: conversationKey,
+        );
+    final handle = _bot._runs.begin(
+      _subject,
+      control,
+      authority,
+      merged: [for (final m in _merged) m._subject],
+      choiceReason: _choiceReason,
+    );
+    handle.detached.then((_) {
+      if (!_detached.isCompleted) _detached.complete();
+    });
+    return _runHandle = handle;
+  }
+
+  /// The decrypted payload and its route, for the durable run queue.
+  Map<String, dynamic>? _stored;
+
+  /// This message as the run coordinator sees it.
+  late final RunSubject _subject = RunSubject(
+    id: id,
+    senderId: senderId.toLowerCase(),
+    conversationKey: conversationKey,
+    conversationId: conversationId,
+    groupId: groupId,
+    threadRoot: thread?.rootId,
+    request: run,
+    createdAt: createdAt,
+    text: text,
+    ref: this,
+  );
+
+  /// Throws [BotRunStopped] when this turn's run is stopping or ended: its
+  /// output is dropped by run id (section 3.6).
+  void _checkRun() {
+    final h = _runHandle;
+    if (h != null && !h.acceptsOutput) throw BotRunStopped(h.id);
+  }
 
   /// The space of the channel this message was posted in; null outside a
   /// space or while the bot has not learned the channel yet.
@@ -483,10 +582,16 @@ class BotMessage {
   /// Sends [text] (with optional buttons) back into the conversation this
   /// message came from. In a group the reply quotes this message, so readers
   /// see what the bot answers; a 1:1 chat has no ambiguity and no quote.
+  ///
+  /// [progress]: a status message of the turn ("Working on it...", with a
+  /// Stop button): it is no side effect of the run (section 3.6), so a
+  /// restart stays possible and a stop does not warn about it.
   Future<BotSentMessage> reply(
     String text, {
     List<MessageButton> actions = const [],
+    bool progress = false,
   }) async {
+    _checkRun();
     final sent = await _bot._sendText(
       conversationId,
       text,
@@ -503,14 +608,17 @@ class BotMessage {
       threadRoot: thread?.rootId,
     );
     _replied = true;
+    if (!progress) _runHandle?.markSideEffect();
     return sent;
   }
 
   /// Asks the person (or the group) of this conversation to fill in [form];
   /// see [CallTypeBot.sendForm] for the rules. Not a reply: it neither
   /// quotes nor counts as this turn's answer.
-  Future<BotSentForm> sendForm(FormRequest form, {String language = 'en'}) =>
-      _bot._sendFormTo(
+  Future<BotSentForm> sendForm(FormRequest form, {String language = 'en'}) {
+    _checkRun();
+    _runHandle?.markSideEffect();
+    return _bot._sendFormTo(
         conversationId,
         isGroup ? conversationId : null,
         _groupName,
@@ -518,6 +626,7 @@ class BotMessage {
         language,
         threadRoot: thread?.rootId,
       );
+  }
 
   /// A [reply] or [replyFile] of this turn went out (see [AckReactions]).
   bool get replied => _replied;
@@ -577,6 +686,7 @@ class BotMessage {
     Uint8List? thumbnail,
     bool inlineSmallImages = true,
   }) async {
+    _checkRun();
     final sent = await _bot._sendFile(
       conversationId,
       path,
@@ -596,6 +706,7 @@ class BotMessage {
       threadRoot: thread?.rootId,
     );
     _replied = true;
+    _runHandle?.markSideEffect();
     return sent;
   }
 }
@@ -841,6 +952,30 @@ class CallTypeBot {
   /// Acknowledgement reactions, see [onMessage]; null = off.
   AckReactions? _ackReactions;
 
+  /// Steering, queue, stop and run state (arch-steering-model.md); the
+  /// disabled coordinator until [onMessage] enables it.
+  late RunCoordinator _runs = RunCoordinator(
+    host: _runHost,
+    policy: const BusyPolicy(enabled: false),
+  );
+  late final _runHost = _RuntimeRunHost(this);
+
+  /// `<store>.queue` (section 5), opened by [start].
+  RunQueueFile? _runQueueFile;
+
+  /// What [setRunOptions] published last (model checks of section 3.5).
+  BotRunOptions? _runOptions;
+
+  /// Admissions per conversation key, in arrival order, OUTSIDE the crypto
+  /// queue (a busy decision sends reactions, which need that queue).
+  final _admissions = <String, Future<void>>{};
+
+  /// `/stop`, queries and admissions in flight, so [close] can wait.
+  final _runOps = <Future<void>>{};
+
+  /// The run coordinator (tests, diagnostics).
+  RunCoordinator get runs => _runs;
+
   /// Ids of messages this bot sent WITH buttons (lower-case). Mirrored in
   /// `backupState` as `sent-actions:<id>` so a press after a restart is still
   /// recognised as a press on our own message.
@@ -1047,6 +1182,15 @@ class CallTypeBot {
       contextChars,
     );
     await bot.delegation.load();
+    // The durable run queue (arch-steering-model.md section 5): its own
+    // encrypted file, key derived from the store key like the secrets file,
+    // never the plaintext SQLite.
+    final queueKey = Uint8List.fromList(
+      Hmac(sha256, key).convert(utf8.encode('jay-bot-run-queue-v1')).bytes,
+    );
+    bot._runQueueFile = RunQueueFile(
+      await EncryptedFileStore.open('$storePath.queue', queueKey),
+    );
     return bot;
   }
 
@@ -1110,8 +1254,21 @@ class CallTypeBot {
     GroupServesCheck? servesGroup,
     bool receiveFiles = false,
     AckReactions? ackReactions,
+    BusyPolicy busy = const BusyPolicy(enabled: false),
+    RunTimings runTimings = const RunTimings(),
   }) async {
     _handler = handler;
+    if (busy.enabled && !_runs.policy.enabled) {
+      _runs = RunCoordinator(
+        host: _runHost,
+        policy: busy,
+        file: _runQueueFile,
+        killTimeout: runTimings.killTimeout,
+        detachAfter: runTimings.detachAfter,
+        coalesce: runTimings.coalesce,
+      );
+      capabilities.add(capabilityRuns);
+    }
     _ackReactions = ackReactions;
     _receiveFiles = receiveFiles;
     _allowSender = allowSender;
@@ -1133,9 +1290,17 @@ class CallTypeBot {
           if (event['reason'] == 'members') invalidateGroups();
           delegation.invalidateSpaces();
           unawaited(_spaces.onSpaceChanged(event));
+          if (event['reason'] == 'members') _reevaluateRuns();
         }),
+        _signalR.onGroupChanged.listen((_) => _reevaluateRuns()),
       ]);
+      // A new delegation list re-evaluates the running runs (3.6).
+      delegation.changes.listen((_) => _reevaluateRuns());
     }
+    // Queued messages of the previous process, each under its own sender
+    // (3.6 "Bridge restart"); before connecting, so they stay ahead of
+    // anything the server delivers now.
+    if (_runs.policy.enabled) await _runs.replay();
     await _signalR.connect();
     // The complete list at every start, so a downgraded runtime withdraws
     // what it lost; then catch up on spaces changed while offline. Both on
@@ -1401,6 +1566,9 @@ class CallTypeBot {
   /// Returns false when the server is older than the endpoint (404, logged)
   /// or refused the object; the bot works on without them.
   Future<bool> setRunOptions(BotRunOptions? options) async {
+    // Kept also when publishing fails: the model checks of a turn use what
+    // the bridge offers, not what the server stored.
+    _runOptions = options;
     try {
       await _api.setBotRunOptions(deviceId, options);
       return true;
@@ -1768,6 +1936,13 @@ class CallTypeBot {
 
   Future<void> close() async {
     _preKeyTimer?.cancel();
+    await Future.wait(
+      _runOps,
+    ).timeout(const Duration(seconds: 10), onTimeout: () => const []);
+    await _runs.close();
+    await Future.wait(
+      _runOps,
+    ).timeout(const Duration(seconds: 10), onTimeout: () => const []);
     for (final f in _forms.values) {
       f.timer?.cancel();
     }
@@ -2023,6 +2198,22 @@ class CallTypeBot {
       await _ack(senderId, messageId);
       return;
     }
+    if (controlType == botRunQueryType) {
+      // Single-device 1:1 control (arch-steering-model.md 2.3), never a
+      // turn. A sender the bot would not admit gets no answer; the work
+      // (group lookup, the answer) runs off the crypto queue.
+      if (groupId == null && allowed && _runs.policy.enabled) {
+        _trackRunOp(
+          _onRunQuery(
+            payload['body'],
+            senderDeviceId: senderId,
+            identity: route.senderIdentityId,
+          ),
+        );
+      }
+      await _ack(senderId, messageId);
+      return;
+    }
     if (controlType == spaceKeyType || controlType == spaceKeyRequestType) {
       // Never in a group; from anybody else than an admitted sender or a
       // space peer it is dropped. SpaceService checks membership against a
@@ -2154,7 +2345,16 @@ class CallTypeBot {
       attachment: attachment,
       thread: thread,
       ask: groupId == null ? BotAsk.parse(payload[askKey], body) : null,
+      run: _runRequestOf(payload),
+      createdAt: _createdAtOf(payload),
     );
+    message._stored = {
+      'p': payload,
+      'a': senderId,
+      's': route.senderIdentityId,
+      'c': route.conversationId,
+      'g': groupId,
+    };
     if (contextOnly) {
       // A refused sender: context at most, never a turn (even when it
       // mentions the bot).
@@ -2184,6 +2384,22 @@ class CallTypeBot {
 
     final actionHandler = _actionHandler;
     final action = message.action;
+    // The Stop button of a run's progress message (section 3.4): handled
+    // by the runtime, outside every queue, before the bridge's own buttons.
+    final stopRunId = action == null ? null : runIdOfStopButton(action.id);
+    if (_runs.policy.enabled &&
+        stopRunId != null &&
+        await _isOwnButtonMessage(action!.messageId)) {
+      _trackRunOp(_onStop(message, runId: stopRunId));
+      return;
+    }
+    final stop = _runs.policy.enabled && _runs.policy.stopCommand
+        ? parseStopCommand(message.text)
+        : null;
+    if (stop != null && message.attachment == null && action == null) {
+      _trackRunOp(_onStop(message, all: stop.all));
+      return;
+    }
     if (actionHandler != null &&
         action != null &&
         await _isOwnButtonMessage(action.messageId)) {
@@ -2198,7 +2414,110 @@ class CallTypeBot {
       return;
     }
 
-    _queue(message.conversationKey, () => _handle(message, _handler!));
+    _admit(message);
+  }
+
+  /// The busy rules of section 3.2 for an admitted, addressed [message], in
+  /// arrival order per key: an idle key runs it as before, a busy one
+  /// steers, queues or refuses it.
+  void _admit(BotMessage message) {
+    if (!_runs.policy.enabled) {
+      _queue(message.conversationKey, () => _handle(message, _handler!));
+      return;
+    }
+    final key = message.conversationKey;
+    final tail = _admissions[key] ?? Future.value();
+    late final Future<void> next;
+    next = tail
+        .then((_) async {
+          final decision = await _runs.admit(message._subject);
+          if (decision == AdmitDecision.start) {
+            _queue(key, () => _handle(message, _handler!));
+          }
+        })
+        .catchError((Object e) {
+          _log('Admission of ${message.id} failed: $e');
+        })
+        .whenComplete(() {
+          if (_admissions[key] == next) _admissions.remove(key);
+        });
+    _admissions[key] = next;
+    _trackRunOp(next);
+  }
+
+  void _trackRunOp(Future<void> f) {
+    final tracked = f.catchError((Object e) {
+      _log('Run operation failed: $e');
+    });
+    _runOps.add(tracked);
+    tracked.whenComplete(() => _runOps.remove(tracked));
+  }
+
+  static RunRequest? _runRequestOfRaw(Object? raw, String botId) {
+    final r = parseRunRequest(raw);
+    return r != null && r.bot == botId.toLowerCase() ? r : null;
+  }
+
+  /// The `run` key when it names THIS bot (other bots ignore it, 2.1).
+  RunRequest? _runRequestOf(Map<String, dynamic> payload) =>
+      _runRequestOfRaw(payload[runKey], deviceId);
+
+  /// A message of the durable run queue, rebuilt from its decrypted
+  /// payload (section 5). Null when it no longer parses.
+  Future<BotMessage?> _messageFromStored(Map<String, dynamic> stored) async {
+    final payload = (stored['p'] as Map).cast<String, dynamic>();
+    final groupId = stored['g'] as String?;
+    final conversationId = stored['c'] as String;
+    var body = payload['body'] as String;
+    BotAttachment? attachment;
+    if (payload['media'] != null) {
+      attachment = BotAttachment.fromMedia(payload['media'], _fetchMedia);
+    } else if (payload['type'] == 'file') {
+      attachment = BotAttachment.fromInlineBody(body);
+      if (attachment == null) return null;
+      body = attachment.caption ?? '';
+    }
+    final threadRef = groupId == null
+        ? null
+        : parseThreadRef(payload[threadKey]);
+    final replyRef = BotReplyRef.parse(payload['replyTo']);
+    final thread = threadRef == null
+        ? null
+        : await _threadOf(conversationId, threadRef.root, replyRef);
+    final message = BotMessage._(
+      this,
+      id: payload['id'] as String,
+      text: body,
+      senderId: stored['s'] as String,
+      conversationId: conversationId,
+      isGroup: groupId != null,
+      textMentionsBot: mentionsBot(
+        body,
+        handle: handle,
+        displayName: displayName,
+      ),
+      ackSenderId: stored['a'] as String,
+      groupId: groupId,
+      groupName: payload['groupName'] as String?,
+      mentions: parseMentions(payload['mentions']),
+      replyTo: replyRef,
+      action: parseActionRef(payload['action']),
+      poll: payload['media'] == null
+          ? PollPayload.tryParse(payload[pollKey])
+          : null,
+      attachment: attachment,
+      thread: thread,
+      ask: groupId == null ? BotAsk.parse(payload[askKey], body) : null,
+      run: _runRequestOf(payload),
+      createdAt: _createdAtOf(payload),
+    );
+    message._stored = stored;
+    return message;
+  }
+
+  static DateTime? _createdAtOf(Map<String, dynamic> payload) {
+    final raw = payload['createdAt'];
+    return raw is String ? DateTime.tryParse(raw)?.toUtc() : null;
   }
 
   /// An answer to a form (`type: form_response`). Acknowledged on every
@@ -2382,6 +2701,12 @@ class CallTypeBot {
     final name = message._groupName;
     if (name != null && name.isNotEmpty) {
       _groupNames[message.groupId!.toLowerCase()] = name;
+    }
+    if (_runs.policy.enabled) {
+      // The busy rules apply to these turns too; the admission queues the
+      // turn behind this triage item when the key is idle.
+      _admit(message);
+      return;
     }
     if (thread != null && queueKey != message.conversationKey) {
       // Triaged in the main queue (a thread without a key yet): the turn
@@ -2706,6 +3031,9 @@ class CallTypeBot {
     BotMessageHandler handler, {
     bool typing = true,
   }) async {
+    // A button press is no run of its own (it may be the approval a run
+    // waits for).
+    final runs = typing ? _runs : null;
     // The app shows "typing…" for a few seconds per signal, so repeat it
     // while a slow backend is thinking. A button press does not: its handler
     // is usually quick, and the conversation's own handler already types.
@@ -2730,30 +3058,130 @@ class CallTypeBot {
         // how to treat that.
         await _decorate(message, await _groupWith(groupId, message.senderId));
       }
-      await handler(message);
+      if (runs != null && runs.policy.enabled) await _prepareRun(message);
+      // A run whose backend ignores a stop is given up after the detach
+      // time: the turn ends here, its late output is dropped by run id.
+      final work = handler(message);
+      // An error after the run was given up must not surface unhandled.
+      unawaited(work.then((_) {}, onError: (Object _) {}));
+      await Future.any([work, message._detached.future]);
     } catch (error, stack) {
-      message._failed = true;
-      _log('Handler failed for message ${message.id}: $error\n$stack');
-      try {
-        await message.reply('Sorry, something went wrong. Please try again.');
-      } catch (e) {
-        _log('Could not send the apology either: $e');
+      final run = message._runHandle;
+      if (error is BotRunStopped ||
+          (run != null && run.cancelReason != null)) {
+        // A stopped run posts no apology (section 3.4).
+      } else {
+        message._failed = true;
+        _log('Handler failed for message ${message.id}: $error\n$stack');
+        try {
+          await message.reply(
+            'Sorry, something went wrong. Please try again.',
+          );
+        } catch (e) {
+          _log('Could not send the apology either: $e');
+        }
       }
     } finally {
       timer?.cancel();
       slot.release();
     }
-    await _finalReaction(message);
+    final ended = runs?.finish(
+      message._subject,
+      message._runHandle,
+      failed: message._failed,
+    );
+    await _endReactions(message, ended);
     // Ack only now: if the process dies mid-handler the server still holds
     // the message, re-delivers it, and the seen-row turns that into a plain
     // ack instead of a second backend call.
     await _ack(message._ackSenderId, message.id);
   }
 
+  /// The final reactions of a turn (section 3.2 table): a stopped run ends
+  /// 🛑 on its first message, a restarted one leaves it to the run that
+  /// answers it, and every steered or merged message gets the final emoji
+  /// of the first one.
+  Future<void> _endReactions(BotMessage message, RunHandle? ended) async {
+    final reason = ended?.cancelReason;
+    if (reason == CancelReason.restart) return;
+    String? emoji;
+    if (ended != null &&
+        reason != null &&
+        ended.outcome != BotRunOutcome.done &&
+        ended.outcome != BotRunOutcome.failed) {
+      final ack = _ackReactions;
+      if (ack == null) return;
+      emoji = AckEmoji.stopped;
+      await message._receipt;
+      try {
+        await message.react(emoji);
+      } catch (e) {
+        _log('Final reaction on message ${message.id} failed: $e');
+      }
+    } else {
+      emoji = await _finalReaction(message);
+    }
+    if (ended == null || emoji == null || _ackReactions == null) return;
+    for (final m in [
+      ...message._merged,
+      for (final s in ended.steered)
+        if (s.ref case final BotMessage b) b,
+    ]) {
+      if (identical(m, message)) continue;
+      try {
+        await m.react(emoji);
+      } catch (e) {
+        _log('Final reaction on message ${m.id} failed: $e');
+      }
+    }
+  }
+
+  /// Authority and model choice of a turn, with the rights of NOW
+  /// (sections 3.5 and 3.6; for a queued message that is its dequeue).
+  Future<void> _prepareRun(BotMessage message) async {
+    final scopes = await _runHost.scopesOf(message.senderId, message._subject);
+    message._authority = RunAuthority(
+      initiatorId: message.senderId.toLowerCase(),
+      scopes: scopes,
+      conversationKey: message.conversationKey,
+    );
+    final request = message.run;
+    if (request == null || (request.model == null && request.effort == null)) {
+      return;
+    }
+    final options = _runOptions;
+    String? reason;
+    if (!scopes.contains(BotScope.model)) {
+      reason = BotRunReason.modelNotAllowed;
+    } else if (request.model != null &&
+        !(options?.models.any((m) => m.id == request.model) ?? false)) {
+      reason = BotRunReason.unknownModel;
+    } else if (request.effort != null &&
+        !(options?.efforts.contains(request.effort) ?? false)) {
+      reason = BotRunReason.unknownModel;
+    } else if (request.model != null) {
+      final allowed = await _runHost.modelsOf(message.senderId, message._subject);
+      if (allowed != null && !allowed.contains(request.model)) {
+        reason = BotRunReason.modelNotAllowed;
+      }
+    }
+    if (reason != null) {
+      message._choiceReason = reason;
+      return;
+    }
+    message._runModel = request.model;
+    message._runEffort = request.effort;
+    // One line per run with the chosen model id, never content (3.5).
+    _log(
+      'Run on ${message.conversationKey}: model ${request.model ?? 'default'}'
+      ', effort ${request.effort ?? 'default'}.',
+    );
+  }
+
   /// Replaces the receipt with the turn's final emoji (see [AckReactions]),
   /// or applies [BotMessage.finalReaction] alone when acknowledgements are
   /// off or the message was never accepted. Failures are only logged.
-  Future<void> _finalReaction(BotMessage message) async {
+  Future<String?> _finalReaction(BotMessage message) async {
     final ack = _ackReactions;
     var emoji = message.finalReaction;
     if (emoji != null && emoji.isNotEmpty && !isValidReactionEmoji(emoji)) {
@@ -2767,16 +3195,17 @@ class CallTypeBot {
         emoji ??= message._replied ? ack.answered : ack.noReply;
       }
     }
-    if (emoji == null) return;
+    if (emoji == null) return null;
     // After the receipt (which never throws): the final emoji must be the
     // newer reaction, also with equal timestamps (arrival order).
     await message._receipt;
-    if (ack != null && message.accepted && emoji == ack.received) return;
+    if (ack != null && message.accepted && emoji == ack.received) return emoji;
     try {
       await message.react(emoji);
     } catch (e) {
       _log('Final reaction on message ${message.id} failed: $e');
     }
+    return emoji;
   }
 
   Future<void> _ack(String senderId, String messageId) async {
@@ -3610,6 +4039,139 @@ class CallTypeBot {
     }
   }
 
+  // -- Steering (arch-steering-model.md) ------------------------------------
+
+  /// `/stop`, `/stop all` or the Stop button (section 3.4): the result in
+  /// the run state and as text.
+  Future<void> _onStop(BotMessage message, {bool all = false, String? runId}) async {
+    try {
+      final r = await _runs.stop(message._subject, all: all, runId: runId);
+      final run = r.run;
+      final lines = <String>[
+        switch (r.result) {
+          StopResult.stopped => RunTexts.stopped,
+          StopResult.stopFailed => RunTexts.stopFailed,
+          StopResult.detached => RunTexts.detached,
+          StopResult.alreadyEnded => RunTexts.alreadyEnded,
+          StopResult.notAllowed => RunTexts.notAllowed,
+        },
+        if (run != null &&
+            r.result != StopResult.notAllowed &&
+            r.result != StopResult.alreadyEnded)
+          ?switch (run.sideEffects) {
+            BotRunSideEffects.unknown => RunTexts.ambiguous(
+              run.ambiguousMethod ?? 'an action',
+            ),
+            BotRunSideEffects.some => RunTexts.sideEffects,
+            BotRunSideEffects.none => null,
+          },
+      ];
+      if (r.result != StopResult.stopped && r.result != StopResult.notAllowed) {
+        _log('Stop of ${run?.id ?? 'no run'}: ${r.result.name}.');
+      }
+      await message.reply(lines.join(' '));
+    } catch (e) {
+      _log('Stop request ${message.id} failed: $e');
+    } finally {
+      await _ack(message._ackSenderId, message.id);
+    }
+  }
+
+  /// A `bot-run-query` (section 2.3): answered to the asking device when
+  /// the sender may talk to the bot in that conversation.
+  Future<void> _onRunQuery(
+    Object? body, {
+    required String senderDeviceId,
+    required String identity,
+  }) async {
+    final query = BotRunQuery.decode(body);
+    if (query == null) return;
+    final id = identity.toLowerCase();
+    final conv = query.conversation.toLowerCase();
+    String conversationId;
+    String? groupId;
+    if (conv == deviceId.toLowerCase() || conv == id) {
+      // 1:1: the app names the bot (its peer), the state names the person.
+      if (query.threadRoot != null) return;
+      conversationId = id;
+    } else {
+      final info = await _groupWith(conv, id);
+      if (info == null || !info.isMember(id)) return;
+      if (delegation.signed && !await delegation.admits(id, conv)) return;
+      conversationId = conv;
+      groupId = conv;
+    }
+    final root = query.threadRoot;
+    await _runs.query(
+      id,
+      senderDeviceId,
+      RunSubject(
+        id: 'query',
+        senderId: id,
+        conversationKey: root == null ? conversationId : '$conversationId#$root',
+        conversationId: conversationId,
+        groupId: groupId,
+        threadRoot: root,
+      ),
+    );
+  }
+
+  void _reevaluateRuns() {
+    if (!_runs.policy.enabled || _runs.runs.isEmpty) return;
+    _trackRunOp(
+      _runs.reevaluate(
+        (run) async => await _runHost.reauthorize(run.subject) == null,
+      ),
+    );
+  }
+
+  /// Sends a run state to the `runs1` devices of [identity] (or only to
+  /// [device], a query answer). Single-device silent sends: an old app
+  /// never receives the unknown type, and nothing goes by group fan-out.
+  Future<void> _sendRunState(
+    String identity,
+    BotRunState state, {
+    String? device,
+  }) async {
+    final List<String> targets;
+    if (device != null) {
+      targets = [device];
+    } else {
+      try {
+        targets = await _spaces.capabilities.withCapability(
+          await _directory.devicesOf(identity),
+          capabilityRuns,
+        );
+      } catch (e) {
+        _log('Devices for a run state unknown: $e');
+        return;
+      }
+    }
+    final body = state.encode();
+    for (final target in targets) {
+      try {
+        final id = newSpaceUuid();
+        final payload = jsonEncode({
+          'v': 1,
+          'id': id,
+          'type': botRunStateType,
+          'body': body,
+          'groupId': null,
+          'to': identity,
+          'createdAt': DateTime.now().toUtc().toIso8601String(),
+        });
+        final envelopes = await _inCrypto(
+          () => _db.transaction(() => _fanout.encryptTo([target], payload)),
+        );
+        for (final e in envelopes.entries) {
+          await _signalR.sendMessage(e.key, e.value, messageId: id, silent: true);
+        }
+      } catch (e) {
+        _log('Run state to $target not sent: $e');
+      }
+    }
+  }
+
   Future<T> _inCrypto<T>(Future<T> Function() action) {
     final result = _crypto.then((_) => action());
     _crypto = result.then<void>((_) {}, onError: (Object _) {});
@@ -3787,4 +4349,166 @@ class _RuntimeDelegationServer implements DelegationServer {
       return const {};
     }
   }
+}
+
+/// [RunHost] of the runtime: reactions, notices, run states and the
+/// delegation checks of arch-steering-model.md sections 3.2-3.6.
+class _RuntimeRunHost implements RunHost {
+  _RuntimeRunHost(this._bot);
+
+  final CallTypeBot _bot;
+
+  BotMessage? _m(RunSubject s) => s.ref is BotMessage ? s.ref as BotMessage : null;
+
+  @override
+  String get botId => _bot.deviceId.toLowerCase();
+
+  @override
+  void log(String line) => _bot._log(line);
+
+  Future<({bool isBot, Set<String> members})> _group(
+    String identity,
+    String? groupId,
+  ) async {
+    if (groupId == null) return (isBot: false, members: const <String>{});
+    final info = await _bot._groupWith(groupId, identity);
+    return (
+      isBot: info?.member(identity)?.isBot ?? false,
+      members: {...?info?.members.map((m) => m.deviceId)},
+    );
+  }
+
+  @override
+  Future<Set<BotScope>> scopesOf(String identity, RunSubject s) async {
+    try {
+      final g = await _group(identity, s.groupId);
+      return (await _bot.delegation.scopesOf(
+        identity,
+        groupId: s.groupId,
+        senderIsBot: g.isBot,
+        groupMembers: g.members,
+      )).scopes;
+    } catch (e) {
+      _bot._log('Scopes of $identity unknown: ${e.runtimeType}');
+      return const {};
+    }
+  }
+
+  /// Models [identity] may choose: null = every advertised one.
+  Future<List<String>?> modelsOf(String identity, RunSubject s) async {
+    final g = await _group(identity, s.groupId);
+    final context = await _bot.delegation.contextOf(
+      identity,
+      groupId: s.groupId,
+      senderIsBot: g.isBot,
+      groupMembers: g.members,
+    );
+    return _bot.delegation.policy.modelsFor(context, now: DateTime.now());
+  }
+
+  @override
+  Future<String?> reauthorize(RunSubject s) async {
+    final groupId = s.groupId;
+    if (groupId != null) {
+      // Never the cache: the membership of THIS moment decides.
+      _bot.invalidateGroups(groupId);
+      try {
+        final info = await _bot.group(groupId);
+        if (!info.isMember(s.senderId)) return BotRunReason.leftConversation;
+      } catch (e) {
+        // Unknown: the handler checks the group again when it runs.
+        _bot._log('Group $groupId not re-read at dequeue: ${e.runtimeType}');
+      }
+    }
+    // Mode `signed`: `chat` under the list in force now. Mode `legacy`
+    // keeps the bridge's own operator rules, which its handler applies
+    // when the turn runs.
+    if (_bot.delegation.signed &&
+        !(await scopesOf(s.senderId, s)).contains(BotScope.chat)) {
+      return BotRunReason.notAllowed;
+    }
+    return null;
+  }
+
+  @override
+  void dispatch(RunSubject s, {List<RunSubject> merged = const []}) {
+    final m = _m(s);
+    if (m == null) return;
+    m._merged = [for (final x in merged) ?_m(x)];
+    _bot._queue(s.conversationKey, () => _bot._handle(m, _bot._handler!));
+  }
+
+  @override
+  Future<void> react(RunSubject s, String emoji) async {
+    final m = _m(s);
+    if (m == null || _bot._ackReactions == null) return;
+    try {
+      await m.react(emoji);
+    } catch (e) {
+      _bot._log('Reaction on ${s.id} failed: $e');
+    }
+  }
+
+  @override
+  Future<void> notice(RunSubject s, String text) async {
+    final m = _m(s);
+    if (m == null) return;
+    try {
+      await m.reply(text);
+    } catch (e) {
+      _bot._log('Notice to ${s.id} failed: $e');
+    }
+  }
+
+  @override
+  Future<void> ack(RunSubject s) async {
+    final m = _m(s);
+    if (m != null) await _bot._ack(m._ackSenderId, m.id);
+  }
+
+  @override
+  Future<void> sendState(
+    String identity,
+    BotRunState state, {
+    String? device,
+  }) => _bot._sendRunState(identity, state, device: device);
+
+  @override
+  Future<BotRunRights> rightsOf(
+    String identity,
+    RunSubject s,
+    RunHandle? run,
+  ) async {
+    final scopes = await scopesOf(identity, s);
+    final steer =
+        scopes.contains(BotScope.steer) &&
+        (run == null || run.authority.coveredBy(scopes));
+    final hasModels = _bot._runOptions?.models.isNotEmpty ?? false;
+    final model = hasModels && scopes.contains(BotScope.model);
+    List<String>? models;
+    if (model) {
+      try {
+        models = await modelsOf(identity, s);
+      } catch (_) {
+        models = const [];
+      }
+    }
+    return BotRunRights(
+      chat: scopes.contains(BotScope.chat),
+      steer: steer,
+      stop: run == null
+          ? scopes.contains(BotScope.steer)
+          : run.initiatorId == identity.toLowerCase() ||
+                scopes.contains(BotScope.steer),
+      model: model,
+      models: models?.take(maxBotRunModels).toList(),
+    );
+  }
+
+  @override
+  Map<String, dynamic>? serialize(RunSubject s) => _m(s)?._stored;
+
+  @override
+  Future<RunSubject?> restore(Map<String, dynamic> json) async =>
+      (await _bot._messageFromStored(json))?._subject;
 }

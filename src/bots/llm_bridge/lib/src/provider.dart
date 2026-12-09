@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:calltype_bot/calltype_bot.dart' show SteerSupport;
+
 /// An image of the current user turn (spec 2026-11-10-bot-media M4/M7).
 /// Never stored: the history keeps only the turn's text placeholder.
 class ChatImage {
@@ -184,6 +186,81 @@ Stream<SseEvent> parseSse(Stream<List<int>> bytes) async* {
   if (data.isNotEmpty) yield SseEvent(event, data.join('\n'));
 }
 
+/// The model and effort ONE turn asks for (arch-steering-model.md 3.5),
+/// null fields = the provider's configured defaults.
+class RunChoice {
+  const RunChoice({this.model, this.effort});
+  final String? model;
+  final String? effort;
+
+  bool get isEmpty => model == null && effort == null;
+}
+
+const _runChoiceKey = #llmBridgeRunChoice;
+const _steerChannelKey = #llmBridgeSteerChannel;
+
+/// The [RunChoice] of the turn in progress, read by each provider when it
+/// builds its request (null = defaults).
+///
+/// WHY a zone value instead of a parameter of [LlmProvider.reply]: turns of
+/// different conversation keys run concurrently on the SAME provider
+/// objects, wrappers (fallback chain, first-output guard, scrubbing) must
+/// pass it through untouched, and the fallback chain must drop it for every
+/// provider after the primary (3.5). A zone value does all three without
+/// changing every implementation for one optional field.
+RunChoice? get currentRunChoice => Zone.current[_runChoiceKey] as RunChoice?;
+
+/// The [SteerChannel] of the turn in progress, or null.
+SteerChannel? get currentSteerChannel =>
+    Zone.current[_steerChannelKey] as SteerChannel?;
+
+/// Runs [body] (a turn, or one provider call) with [choice] and [steer] as
+/// the turn's values; null clears them for [body].
+R withTurnValues<R>(
+  R Function() body, {
+  RunChoice? choice,
+  SteerChannel? steer,
+}) => runZoned(
+  body,
+  zoneValues: {_runChoiceKey: choice, _steerChannelKey: steer},
+);
+
+/// Where a provider that can take a further user message while it runs
+/// (`native` steering, 3.3) plugs in its writer for the turn in progress.
+class SteerChannel {
+  Future<bool> Function(String text)? _writer;
+
+  /// Set by the provider while its run can accept input; null after.
+  set writer(Future<bool> Function(String text)? value) => _writer = value;
+
+  /// A provider accepts input right now.
+  bool get open => _writer != null;
+
+  /// Hands [text] to the running provider; false = nothing accepts input
+  /// now (not started, or the run is ending): the runtime queues instead.
+  Future<bool> inject(String text) async {
+    final w = _writer;
+    if (w == null) return false;
+    try {
+      return await w(text);
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
+/// A provider that states its steering level (3.3); every other provider
+/// is `queue`, the level that is correct for any provider.
+abstract interface class SteerCapable {
+  SteerSupport get steerSupport;
+}
+
+/// What a steer does with [provider] now.
+SteerSupport steerSupportOf(LlmProvider provider) => switch (provider) {
+  final SteerCapable s => s.steerSupport,
+  _ => SteerSupport.queue,
+};
+
 /// Shared plumbing of the HTTP providers and the image generator.
 ///
 /// WHY dart:io instead of package:http or dio: a few POSTs with SSE bodies
@@ -284,6 +361,12 @@ abstract class HttpJsonClient {
 }
 
 /// Base of the two chat providers (Anthropic, OpenAI-compatible).
-abstract class HttpLlmProvider extends HttpJsonClient implements LlmProvider {
+abstract class HttpLlmProvider extends HttpJsonClient
+    implements LlmProvider, SteerCapable {
   HttpLlmProvider({super.client});
+
+  /// One request per turn: a steer restarts the turn with both messages
+  /// (3.3; nothing is in flight that could take more input).
+  @override
+  SteerSupport get steerSupport => SteerSupport.restart;
 }
