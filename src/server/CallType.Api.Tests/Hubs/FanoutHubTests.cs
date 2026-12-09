@@ -516,8 +516,8 @@ public class FanoutHubTests : IntegrationTestBase
     // Bot inbound policy (spec 2026-11-09-bot-access A2)
     // -----------------------------------------------------------------------
 
-    /// <summary>A bot device with its policy set through the real endpoint.</summary>
-    private async Task<Guid> BotAsync(string mode, params string[] owners)
+    /// <summary>A bot device with an authenticated client (the caller disposes it).</summary>
+    private async Task<(Guid Id, HttpClient Http)> RegisterBotAsync()
     {
         var reg = await Client.PostAsJsonAsync("/devices", new
         {
@@ -530,10 +530,18 @@ public class FanoutHubTests : IntegrationTestBase
         var token = (await (await Client.PostAsJsonAsync("/auth/token",
                 new { deviceId = id, deviceSecret = body.GetProperty("deviceSecret").GetString() }))
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString()!;
-        using var http = Factory.CreateClient();
+        var http = Factory.CreateClient();
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        (await http.PutAsJsonAsync($"/devices/{id}/bot-policy", new { mode, owners }))
-            .StatusCode.Should().Be(HttpStatusCode.OK);
+        return (id, http);
+    }
+
+    /// <summary>A bot device with its policy set through the real endpoint.</summary>
+    private async Task<Guid> BotAsync(string mode, params string[] owners)
+    {
+        var (id, http) = await RegisterBotAsync();
+        using (http)
+            (await http.PutAsJsonAsync($"/devices/{id}/bot-policy", new { mode, owners }))
+                .StatusCode.Should().Be(HttpStatusCode.OK);
         return id;
     }
 
@@ -648,5 +656,197 @@ public class FanoutHubTests : IntegrationTestBase
         var legacy = Guid.NewGuid();
         await hub.InvokeAsync("SendReliableMessage", human.DeviceId, legacy, Body);
         (await QueuedCountForAsync(human.DeviceId)).Should().Be(1);
+    }
+    // -----------------------------------------------------------------------
+    // Bot inbound policy, spaces extension (arch-delegation.md section 6)
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// A space whose members are <paramref name="members"/> (identities),
+    /// with one open and one private channel that all of them are in.
+    /// Seeded in the database: the space endpoints are S04's tests, here only
+    /// the hub's routing by the stored rows matters.
+    /// </summary>
+    private async Task<(Guid Space, Guid Open, Guid Private)> SpaceAsync(params Guid[] members)
+    {
+        var spaceId = Guid.NewGuid();
+        var open = Guid.NewGuid();
+        var priv = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        using var scope = Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.Spaces.Add(new Space { SpaceId = spaceId, CreatedBy = members[0], CreatedAt = now, DefaultChannelId = open });
+        foreach (var m in members)
+            db.SpaceMembers.Add(new SpaceMember
+            {
+                SpaceId = spaceId, DeviceId = m, JoinedAt = now,
+                Role = m == members[0] ? SpaceMember.RoleOwner : SpaceMember.RoleMember,
+            });
+        foreach (var (groupId, visibility) in new[] { (open, Group.VisibilityOpen), (priv, Group.VisibilityPrivate) })
+        {
+            db.Groups.Add(new Group
+            {
+                GroupId = groupId, CreatedBy = members[0], CreatedAt = now, SpaceId = spaceId, Visibility = visibility,
+            });
+            foreach (var m in members)
+                db.GroupMembers.Add(new GroupMember
+                {
+                    GroupId = groupId, DeviceId = m, Role = m == members[0] ? "admin" : "member", JoinedAt = now,
+                });
+        }
+        await db.SaveChangesAsync();
+        return (spaceId, open, priv);
+    }
+
+    private static async Task SetPolicyAsync((Guid Id, HttpClient Http) bot, object body) =>
+        (await bot.Http.PutAsJsonAsync($"/devices/{bot.Id}/bot-policy", body))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+    [Fact]
+    public async Task Space_grant_admits_open_channels_only_and_a_private_channel_needs_its_own_id()
+    {
+        var owner = await RegisterAndAuthenticateAsync();
+        var member = await RegisterAndAuthenticateAsync();
+        var bot = await RegisterBotAsync();
+        using var botHttp = bot.Http;
+        // The owner is NOT in the space: only the space grant can admit.
+        var space = await SpaceAsync(member.DeviceId, bot.Id);
+        var outside = await GroupAsync(member.DeviceId, bot.Id);
+        await SetPolicyAsync(bot, new { mode = "owners", owners = new[] { owner.UserHandle }, spaceIds = new[] { space.Space } });
+        await using var hub = Hub(member.Token);
+        await hub.StartAsync();
+
+        var inOpen = Guid.NewGuid();
+        await hub.InvokeAsync("SendReliableGroupFanout", space.Open, inOpen, new[] { bot.Id }, Payloads(bot.Id));
+        (await QueuedForAsync(inOpen)).Should().Equal(bot.Id);
+        // The legacy group path applies the same rule.
+        var legacyOpen = Guid.NewGuid();
+        await hub.InvokeAsync("SendReliableGroupMessage", space.Open, legacyOpen, Payloads(bot.Id));
+        (await QueuedForAsync(legacyOpen)).Should().Equal(bot.Id);
+
+        // A private channel of the allowed space is dropped silently (same ack).
+        var inPrivate = Guid.NewGuid();
+        await hub.InvokeAsync("SendReliableGroupFanout", space.Private, inPrivate, new[] { bot.Id }, Payloads(bot.Id));
+        (await QueuedForAsync(inPrivate)).Should().BeEmpty();
+        // So is a group outside the space.
+        var inOutside = Guid.NewGuid();
+        await hub.InvokeAsync("SendReliableGroupFanout", outside, inOutside, new[] { bot.Id }, Payloads(bot.Id));
+        (await QueuedForAsync(inOutside)).Should().BeEmpty();
+        // A space grant never admits 1:1 (that is directSpaceIds).
+        var direct = Guid.NewGuid();
+        await hub.InvokeAsync("SendReliableDirectFanout", bot.Id, direct, new[] { bot.Id }, Payloads(bot.Id));
+        (await QueuedForAsync(direct)).Should().BeEmpty();
+
+        // The private channel's own id (and the outside group's) admits it.
+        await SetPolicyAsync(bot, new
+        {
+            mode = "owners", owners = new[] { owner.UserHandle }, spaceIds = new[] { space.Space },
+            groupIds = new[] { space.Private, outside },
+        });
+        var privateById = Guid.NewGuid();
+        await hub.InvokeAsync("SendReliableGroupFanout", space.Private, privateById, new[] { bot.Id }, Payloads(bot.Id));
+        (await QueuedForAsync(privateById)).Should().Equal(bot.Id);
+        var outsideById = Guid.NewGuid();
+        await hub.InvokeAsync("SendReliableGroupMessage", outside, outsideById, Payloads(bot.Id));
+        (await QueuedForAsync(outsideById)).Should().Equal(bot.Id);
+
+        // A channel turned private stops being admitted by the space grant.
+        using (var scope = Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Groups.Where(g => g.GroupId == space.Open)
+                .ExecuteUpdateAsync(u => u.SetProperty(g => g.Visibility, Group.VisibilityPrivate));
+        }
+        var nowPrivate = Guid.NewGuid();
+        await hub.InvokeAsync("SendReliableGroupFanout", space.Open, nowPrivate, new[] { bot.Id }, Payloads(bot.Id));
+        (await QueuedForAsync(nowPrivate)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Direct_space_grant_admits_1to1_from_current_space_members_only()
+    {
+        var member = await RegisterAndAuthenticateAsync();
+        var stranger = await RegisterAndAuthenticateAsync();
+        var bot = await RegisterBotAsync();
+        using var botHttp = bot.Http;
+        var space = await SpaceAsync(member.DeviceId, bot.Id);
+        await SetPolicyAsync(bot, new { mode = "owners", directSpaceIds = new[] { space.Space } });
+        await using var memberHub = Hub(member.Token);
+        await memberHub.StartAsync();
+        await using var strangerHub = Hub(stranger.Token);
+        await strangerHub.StartAsync();
+
+        var fromMember = Guid.NewGuid();
+        await memberHub.InvokeAsync("SendReliableDirectFanout", bot.Id, fromMember, new[] { bot.Id }, Payloads(bot.Id));
+        (await QueuedForAsync(fromMember)).Should().Equal(bot.Id);
+        var legacy = Guid.NewGuid();
+        await memberHub.InvokeAsync("SendReliableMessage", bot.Id, legacy, Body);
+        (await QueuedForAsync(legacy)).Should().Equal(bot.Id);
+
+        var fromStranger = Guid.NewGuid();
+        await strangerHub.InvokeAsync("SendReliableDirectFanout", bot.Id, fromStranger, new[] { bot.Id }, Payloads(bot.Id));
+        (await QueuedForAsync(fromStranger)).Should().BeEmpty();
+        // A direct grant admits no group message: the channels need spaceIds.
+        var inOpen = Guid.NewGuid();
+        await memberHub.InvokeAsync("SendReliableGroupFanout", space.Open, inOpen, new[] { bot.Id }, Payloads(bot.Id));
+        (await QueuedForAsync(inOpen)).Should().BeEmpty();
+
+        // Membership is read at send time: removed from the space, cut off.
+        using (var scope = Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.SpaceMembers.Where(m => m.SpaceId == space.Space && m.DeviceId == member.DeviceId).ExecuteDeleteAsync();
+        }
+        var afterRemoval = Guid.NewGuid();
+        await memberHub.InvokeAsync("SendReliableDirectFanout", bot.Id, afterRemoval, new[] { bot.Id }, Payloads(bot.Id));
+        (await QueuedForAsync(afterRemoval)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Direct_space_grant_of_a_deleted_space_admits_nobody()
+    {
+        var member = await RegisterAndAuthenticateAsync();
+        var bot = await RegisterBotAsync();
+        using var botHttp = bot.Http;
+        var space = await SpaceAsync(member.DeviceId, bot.Id);
+        await SetPolicyAsync(bot, new { mode = "owners", directSpaceIds = new[] { space.Space } });
+        using (var scope = Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Spaces.Where(s => s.SpaceId == space.Space)
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.DeletedAt, DateTimeOffset.UtcNow));
+        }
+        await using var hub = Hub(member.Token);
+        await hub.StartAsync();
+
+        var messageId = Guid.NewGuid();
+        await hub.InvokeAsync("SendReliableDirectFanout", bot.Id, messageId, new[] { bot.Id }, Payloads(bot.Id));
+        (await QueuedForAsync(messageId)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Owner_ids_admit_the_identity_and_its_companions_but_not_a_stranger()
+    {
+        var ownerPhone = await RegisterAndAuthenticateAsync();
+        var ownerWeb = await RegisterAndAuthenticateAsync();
+        var stranger = await RegisterAndAuthenticateAsync();
+        await LinkAsync(ownerPhone.DeviceId, ownerWeb.DeviceId);
+        var bot = await RegisterBotAsync();
+        using var botHttp = bot.Http;
+        // Given by the COMPANION id: stored as the identity (primary).
+        await SetPolicyAsync(bot, new { mode = "owners", ownerIds = new[] { ownerWeb.DeviceId } });
+
+        await using var phoneHub = Hub(ownerPhone.Token);
+        await phoneHub.StartAsync();
+        var fromOwner = Guid.NewGuid();
+        await phoneHub.InvokeAsync("SendReliableDirectFanout", bot.Id, fromOwner,
+            new[] { bot.Id, ownerWeb.DeviceId }, Payloads(bot.Id, ownerWeb.DeviceId));
+        (await QueuedForAsync(fromOwner)).Should().Contain(bot.Id);
+
+        await using var strangerHub = Hub(stranger.Token);
+        await strangerHub.StartAsync();
+        var fromStranger = Guid.NewGuid();
+        await strangerHub.InvokeAsync("SendReliableDirectFanout", bot.Id, fromStranger, new[] { bot.Id }, Payloads(bot.Id));
+        (await QueuedForAsync(fromStranger)).Should().BeEmpty();
     }
 }

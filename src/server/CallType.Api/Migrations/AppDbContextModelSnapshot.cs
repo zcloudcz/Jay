@@ -454,12 +454,24 @@ namespace CallType.Api.Migrations
                     b.Property<string>("BotCommandsJson")
                         .HasColumnType("text");
 
+                    b.PrimitiveCollection<List<Guid>>("BotInboundDirectSpaceIds")
+                        .HasColumnType("uuid[]");
+
+                    b.PrimitiveCollection<List<Guid>>("BotInboundGroupIds")
+                        .HasColumnType("uuid[]");
+
                     b.Property<string>("BotInboundMode")
                         .HasMaxLength(10)
                         .HasColumnType("character varying(10)");
 
                     b.PrimitiveCollection<List<Guid>>("BotInboundOwnerIds")
                         .HasColumnType("uuid[]");
+
+                    b.PrimitiveCollection<List<Guid>>("BotInboundSpaceIds")
+                        .HasColumnType("uuid[]");
+
+                    b.Property<string>("BotRunOptionsJson")
+                        .HasColumnType("text");
 
                     b.PrimitiveCollection<List<string>>("Capabilities")
                         .HasColumnType("text[]");

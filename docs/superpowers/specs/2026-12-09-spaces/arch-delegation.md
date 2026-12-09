@@ -316,7 +316,7 @@ Exact matching of a signed grant (not expired):
 | `owners` | Handles, as today. Limit raised from 10 to 50 (handles and `ownerIds` together). |
 | `ownerIds` | Identity ids (a bot knows grantees by id). Unknown ids: 400 `unknown_owner`. |
 | `spaceIds` | Up to 20. Admits group messages of OPEN channels of that space only. The bot must be a member (else 400 `not_a_member`). |
-| `directSpaceIds` | Up to 20. Admits 1:1 messages from current members of that space. |
+| `directSpaceIds` | Up to 20. Admits 1:1 messages from current members of that space. The bot must be a member too (else 400 `not_a_member`, the same rule as the bot runtime's `invalid_grant` `not_a_member`); a bot that left the space stops admitting its members at once. |
 | `groupIds` | Up to 40 (group grants and channels named by `in`). Admits group messages of exactly those groups. The bot must be a member. |
 
 New columns `Devices.BotInboundSpaceIds`, `BotInboundDirectSpaceIds`, `BotInboundGroupIds` (`uuid[] NULL`).
@@ -324,12 +324,22 @@ New columns `Devices.BotInboundSpaceIds`, `BotInboundDirectSpaceIds`, `BotInboun
 `directSpaceIds` space; group messages when an owner is a member (as today), or (new) the group id is
 allowed, or the group is an open channel of an allowed space. A private channel is admitted only by its
 own id, so a space grant never feeds a private channel the bot happens to be in. Everything else is dropped
-silently as today. `GET` stays self only.
+silently as today. `GET` stays self only and returns the stored lists additively
+(`{mode, owners, ownerIds, spaceIds, directSpaceIds, groupIds}`).
+
+Server details (S06): unknown, foreign and deleted space or group ids all answer `not_a_member`, so the
+endpoint cannot probe which spaces exist; an owner id of a companion device is stored as its identity
+(primary); handles and ids count together against the 50 after they collapse to identities (each input
+list is also capped at 50 before any lookup). The lists are stored only for mode `owners` (empty list =
+null): mode `open` admits everybody, so they would be dead metadata. Membership is read at send time:
+a member removed from a space, a deleted space, or a channel switched to private stops being admitted
+without a republish.
 
 Relay projection (pure function, the same code on the bot for validation and publishing):
 `ownerIds` = root owner + every `identity` grantee; `spaceIds` = `space` grantees without `in`;
 `directSpaceIds` = `space` grantees with `direct`; `groupIds` = `group` grantees + every `in` id;
-`mode` = `public` only when the operator has `PUBLIC_DM=on` AND `policy.publicDm`. Expired grants are left
+`mode` = `open` (public) only when the operator has `PUBLIC_DM=on` AND `policy.publicDm`, else `owners`
+(the server knows only these two mode values). Expired grants are left
 out.
 
 These lists are new server-visible metadata: which identities may reach a bot and which spaces and groups

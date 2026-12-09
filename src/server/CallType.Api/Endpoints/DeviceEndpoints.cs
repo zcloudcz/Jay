@@ -55,6 +55,9 @@ public static class DeviceEndpoints
         // authenticated device (the "/" menu of whoever chats with the bot).
         app.MapPut("/devices/{id:guid}/bot-commands", PutBotCommands).RequireAuthorization().RequireRateLimiting("api");
         app.MapGet("/devices/{id:guid}/bot-commands", GetBotCommands).RequireAuthorization().RequireRateLimiting("api");
+        // Bot run options (arch-steering-model.md 2.2): written only by the
+        // bot itself, read through the "run" field of GET bot-commands.
+        app.MapPut("/devices/{id:guid}/bot-run-options", PutBotRunOptions).RequireAuthorization().RequireRateLimiting("api");
         // Bot inbound policy (bot-access A1): read AND written only by the bot
         // itself, because the owner list is exactly what A2 must not reveal.
         app.MapPut("/devices/{id:guid}/bot-policy", PutBotPolicy).RequireAuthorization().RequireRateLimiting("api");
@@ -377,8 +380,22 @@ public static class DeviceEndpoints
             return BotPolicyProblem("invalid_bot_policy", "mode must be \"open\" or \"owners\".");
         var handles = (request.Owners ?? []).Select(h => h?.Trim().ToUpperInvariant() ?? "")
             .Distinct().ToList();
-        if (handles.Count > BotInboundPolicy.MaxOwners)
+        // The fields below are the spaces extension (arch-delegation.md 6).
+        // Old bots never send them, so their body behaves exactly as before.
+        var requestedIds = (request.OwnerIds ?? []).Distinct().ToList();
+        var spaceIds = (request.SpaceIds ?? []).Distinct().ToList();
+        var directSpaceIds = (request.DirectSpaceIds ?? []).Distinct().ToList();
+        var groupIds = (request.GroupIds ?? []).Distinct().ToList();
+        // Input caps before any query, so a body cannot make the server
+        // resolve thousands of ids; the identity cap is checked again below
+        // after handles and ids collapse to identities.
+        if (handles.Count + requestedIds.Count > BotInboundPolicy.MaxOwners)
             return BotPolicyProblem("invalid_bot_policy", $"At most {BotInboundPolicy.MaxOwners} owners.");
+        if (spaceIds.Count > BotInboundPolicy.MaxSpaces || directSpaceIds.Count > BotInboundPolicy.MaxDirectSpaces
+            || groupIds.Count > BotInboundPolicy.MaxGroups)
+            return BotPolicyProblem("invalid_bot_policy",
+                $"At most {BotInboundPolicy.MaxSpaces} spaceIds, {BotInboundPolicy.MaxDirectSpaces} directSpaceIds " +
+                $"and {BotInboundPolicy.MaxGroups} groupIds.");
 
         List<Guid>? ownerIds = null;
         if (mode == BotInboundPolicy.ModeOwners)
@@ -388,16 +405,49 @@ public static class DeviceEndpoints
             var unknown = handles.Except(found.Select(f => f.UserHandle)).ToList();
             if (unknown.Count > 0)
                 return BotPolicyProblem("unknown_owner", $"Unknown handle(s): {string.Join(", ", unknown)}.");
-            // Identities: a handle of a companion means its user, and the hub
-            // compares against sender and member IDENTITIES.
-            var primaries = await deviceLists.PrimariesOfManyAsync(found.Select(f => f.DeviceId).ToList(), ct);
+            var knownIds = await db.Devices.Where(d => requestedIds.Contains(d.DeviceId))
+                .Select(d => d.DeviceId).ToListAsync(ct);
+            var unknownIds = requestedIds.Except(knownIds).ToList();
+            if (unknownIds.Count > 0)
+                return BotPolicyProblem("unknown_owner", $"Unknown owner id(s): {string.Join(", ", unknownIds)}.");
+            // Identities: a handle or id of a companion means its user, and
+            // the hub compares against sender and member IDENTITIES.
+            var primaries = await deviceLists.PrimariesOfManyAsync(
+                found.Select(f => f.DeviceId).Concat(knownIds).Distinct().ToList(), ct);
             ownerIds = primaries.Values.Distinct().ToList();
+            if (ownerIds.Count > BotInboundPolicy.MaxOwners)
+                return BotPolicyProblem("invalid_bot_policy", $"At most {BotInboundPolicy.MaxOwners} owners.");
+
+            // The bot must be in every space and group it names: a policy
+            // cannot be used to probe which spaces or groups exist, and a
+            // grant for a space the bot is not in admits nothing anyway.
+            // Unknown and deleted ids answer the same not_a_member.
+            var botPrimary = await deviceLists.PrimaryOfAsync(id, ct);
+            var allSpaces = spaceIds.Union(directSpaceIds).ToList();
+            var inSpaces = await db.SpaceMembers.Where(m => m.DeviceId == botPrimary
+                    && allSpaces.Contains(m.SpaceId) && m.Space.DeletedAt == null)
+                .Select(m => m.SpaceId).ToListAsync(ct);
+            var notInSpaces = allSpaces.Except(inSpaces).ToList();
+            if (notInSpaces.Count > 0)
+                return BotPolicyProblem("not_a_member", $"Not a member of space(s): {string.Join(", ", notInSpaces)}.");
+            var inGroups = await db.GroupMembers.Where(m => groupIds.Contains(m.GroupId)
+                    && (m.DeviceId == id || m.DeviceId == botPrimary))
+                .Select(m => m.GroupId).Distinct().ToListAsync(ct);
+            var notInGroups = groupIds.Except(inGroups).ToList();
+            if (notInGroups.Count > 0)
+                return BotPolicyProblem("not_a_member", $"Not a member of group(s): {string.Join(", ", notInGroups)}.");
         }
 
         device.BotInboundMode = mode;
         device.BotInboundOwnerIds = ownerIds;
+        // Mode "open" admits everybody, so the grant lists would be dead
+        // metadata: store them only for "owners", and an empty list as null.
+        var owners = mode == BotInboundPolicy.ModeOwners;
+        device.BotInboundSpaceIds = owners && spaceIds.Count > 0 ? spaceIds : null;
+        device.BotInboundDirectSpaceIds = owners && directSpaceIds.Count > 0 ? directSpaceIds : null;
+        device.BotInboundGroupIds = owners && groupIds.Count > 0 ? groupIds : null;
         await db.SaveChangesAsync(ct);
-        return Results.Ok(await BotPolicyOf(db, mode, ownerIds, ct));
+        return Results.Ok(await BotPolicyOf(db, device, ct));
     }
 
     private static async Task<IResult> GetBotPolicy(Guid id, ClaimsPrincipal user, AppDbContext db,
@@ -405,25 +455,27 @@ public static class DeviceEndpoints
     {
         if (Caller(user) != id)
             return Results.Forbid();
-        var device = await db.Devices.AsNoTracking().Where(d => d.DeviceId == id)
-            .Select(d => new { d.IsBot, d.BotInboundMode, d.BotInboundOwnerIds }).SingleOrDefaultAsync(ct);
+        var device = await db.Devices.AsNoTracking().SingleOrDefaultAsync(d => d.DeviceId == id, ct);
         if (device is null)
             return Results.NotFound(new { error = "Device not found." });
         if (!device.IsBot)
             return NotABot("Only a bot device has an inbound policy.");
-        return Results.Ok(await BotPolicyOf(db, device.BotInboundMode ?? BotInboundPolicy.ModeOpen,
-            device.BotInboundOwnerIds, ct));
+        return Results.Ok(await BotPolicyOf(db, device, ct));
     }
 
-    /// <summary>The policy with owners as their CURRENT handles (identity = primary device).</summary>
-    private static async Task<BotPolicyResponse> BotPolicyOf(AppDbContext db, string mode, List<Guid>? ownerIds,
-        CancellationToken ct)
+    /// <summary>
+    /// The policy with owners as their CURRENT handles (identity = primary
+    /// device) plus the additive id lists of the spaces extension.
+    /// </summary>
+    private static async Task<BotPolicyResponse> BotPolicyOf(AppDbContext db, Device device, CancellationToken ct)
     {
-        if (mode != BotInboundPolicy.ModeOwners || ownerIds is null)
-            return new BotPolicyResponse(BotInboundPolicy.ModeOpen, []);
+        var ownerIds = device.BotInboundOwnerIds;
+        if (device.BotInboundMode != BotInboundPolicy.ModeOwners || ownerIds is null)
+            return new BotPolicyResponse(BotInboundPolicy.ModeOpen, [], [], [], [], []);
         var handles = await db.Devices.Where(d => ownerIds.Contains(d.DeviceId))
             .OrderBy(d => d.UserHandle).Select(d => d.UserHandle).ToListAsync(ct);
-        return new BotPolicyResponse(mode, handles);
+        return new BotPolicyResponse(BotInboundPolicy.ModeOwners, handles, ownerIds,
+            device.BotInboundSpaceIds ?? [], device.BotInboundDirectSpaceIds ?? [], device.BotInboundGroupIds ?? []);
     }
 
     private static IResult NotABot(string detail) => Results.Problem(title: "Not a bot", detail: detail,
@@ -540,7 +592,7 @@ public static class DeviceEndpoints
     private static async Task<IResult> GetBotCommands(Guid id, AppDbContext db, CancellationToken ct)
     {
         var device = await db.Devices.AsNoTracking().Where(d => d.DeviceId == id)
-            .Select(d => new { d.IsBot, d.BotCommandsJson }).SingleOrDefaultAsync(ct);
+            .Select(d => new { d.IsBot, d.BotCommandsJson, d.BotRunOptionsJson }).SingleOrDefaultAsync(ct);
         if (device is null)
             return Results.NotFound(new { error = "Device not found." });
         // A non-bot is answered with an empty list instead of an error: the
@@ -549,7 +601,160 @@ public static class DeviceEndpoints
         var commands = device.IsBot && device.BotCommandsJson is not null
             ? JsonSerializer.Deserialize<List<BotCommandDto>>(device.BotCommandsJson, BotCommandsJson) ?? []
             : [];
-        return Results.Ok(new BotCommandsResponse(commands));
+        // "run" rides on this response (additive) so the app's 10 minute
+        // menu cache covers run options with the same single request.
+        var run = device.IsBot && device.BotRunOptionsJson is not null
+            ? JsonSerializer.Deserialize<BotRunOptionsDto>(device.BotRunOptionsJson, BotCommandsJson)
+            : null;
+        return Results.Ok(new BotMenuResponse(commands, run));
+    }
+
+    // -----------------------------------------------------------------------
+    // PUT /devices/{id}/bot-run-options (arch-steering-model.md 2.2)
+    // -----------------------------------------------------------------------
+    internal const int MaxBotRunModels = 20;
+    internal const int MaxBotRunEfforts = 6;
+    internal const int MaxBotRunModelLabel = 40;
+
+    // Same patterns as calltype_protocol run_options.dart, so every id the
+    // app can pick here also passes the bot's parser of the "run" key.
+    private static readonly Regex BotRunModelPattern = new("^[A-Za-z0-9_.:-]{1,64}$", RegexOptions.CultureInvariant);
+    private static readonly Regex BotRunEffortPattern = new("^[a-z0-9_-]{1,16}$", RegexOptions.CultureInvariant);
+    private static readonly string[] BotRunSteerValues = ["native", "restart", "queue"];
+    private static readonly string[] BotRunProcessingValues = ["local", "remote", "unknown"];
+    private static readonly string[] BotRunRetentionValues = ["none", "session", "stored", "unknown"];
+
+    private static async Task<IResult> PutBotRunOptions(Guid id, JsonElement body, ClaimsPrincipal user,
+        AppDbContext db, CancellationToken ct)
+    {
+        if (Caller(user) != id)
+            return Results.Forbid();
+        var device = await db.Devices.FirstOrDefaultAsync(d => d.DeviceId == id, ct);
+        if (device is null)
+            return Results.NotFound(new { error = "Device not found." });
+        if (!device.IsBot)
+            return NotABot("Only a bot device can publish run options.");
+
+        var (options, problem) = ParseBotRunOptions(body);
+        if (problem is not null)
+            return Results.Problem(title: "Invalid bot run options", detail: problem,
+                statusCode: StatusCodes.Status400BadRequest,
+                extensions: new Dictionary<string, object?> { ["error"] = "invalid_bot_run_options" });
+
+        // A clear stores null, like an empty command list: "never published"
+        // and "cleared" look the same to GET (run: null).
+        device.BotRunOptionsJson = options is null ? null : JsonSerializer.Serialize(options, BotCommandsJson);
+        await db.SaveChangesAsync(ct);
+        return Results.Ok(options ?? BotRunOptionsDto.Empty);
+    }
+
+    /// <summary>
+    /// Validates and normalizes a run options body. Returns (null, null) for
+    /// a clear: no models, no efforts, no defaults and none of steer, stop
+    /// and data. Parsed by hand from a JsonElement so a wrongly typed field
+    /// answers the documented invalid_bot_run_options, not a binding error.
+    /// </summary>
+    internal static (BotRunOptionsDto? Options, string? Problem) ParseBotRunOptions(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Object)
+            return (null, "The body must be a JSON object.");
+
+        var models = new List<BotRunModelDto>();
+        if (Prop(body, "models") is { } modelsEl)
+        {
+            if (modelsEl.ValueKind != JsonValueKind.Array)
+                return (null, "models must be an array.");
+            if (modelsEl.GetArrayLength() > MaxBotRunModels)
+                return (null, $"At most {MaxBotRunModels} models.");
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var m in modelsEl.EnumerateArray())
+            {
+                if (m.ValueKind != JsonValueKind.Object)
+                    return (null, "Each model must be an object with id and label.");
+                var modelId = Str(m, "id");
+                if (modelId is null || !BotRunModelPattern.IsMatch(modelId))
+                    return (null, "model id must match ^[A-Za-z0-9_.:-]{1,64}$.");
+                if (!seen.Add(modelId))
+                    return (null, $"Duplicate model id '{modelId}'.");
+                var label = Str(m, "label")?.Trim() ?? "";
+                if (label.Length is 0 or > MaxBotRunModelLabel)
+                    return (null, $"model label must be 1 to {MaxBotRunModelLabel} characters after trimming.");
+                models.Add(new BotRunModelDto(modelId, label));
+            }
+        }
+
+        var efforts = new List<string>();
+        if (Prop(body, "efforts") is { } effortsEl)
+        {
+            if (effortsEl.ValueKind != JsonValueKind.Array)
+                return (null, "efforts must be an array.");
+            if (effortsEl.GetArrayLength() > MaxBotRunEfforts)
+                return (null, $"At most {MaxBotRunEfforts} efforts.");
+            foreach (var e in effortsEl.EnumerateArray())
+            {
+                var effort = e.ValueKind == JsonValueKind.String ? e.GetString() : null;
+                if (effort is null || !BotRunEffortPattern.IsMatch(effort))
+                    return (null, "effort must match ^[a-z0-9_-]{1,16}$.");
+                if (efforts.Contains(effort))
+                    return (null, $"Duplicate effort '{effort}'.");
+                efforts.Add(effort);
+            }
+        }
+
+        if (!OptionalString(body, "defaultModel", out var defaultModel))
+            return (null, "defaultModel must be a string.");
+        if (defaultModel is not null && models.All(m => m.Id != defaultModel))
+            return (null, "defaultModel must be one of the listed models.");
+        if (!OptionalString(body, "defaultEffort", out var defaultEffort))
+            return (null, "defaultEffort must be a string.");
+        if (defaultEffort is not null && !efforts.Contains(defaultEffort))
+            return (null, "defaultEffort must be one of the listed efforts.");
+
+        if (!OptionalString(body, "steer", out var steer) || (steer is not null && !BotRunSteerValues.Contains(steer)))
+            return (null, "steer must be native, restart or queue.");
+        bool? stop = null;
+        if (Prop(body, "stop") is { } stopEl)
+        {
+            if (stopEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                return (null, "stop must be a boolean.");
+            stop = stopEl.GetBoolean();
+        }
+
+        BotRunDataDto? data = null;
+        if (Prop(body, "data") is { } dataEl)
+        {
+            if (dataEl.ValueKind != JsonValueKind.Object)
+                return (null, "data must be an object with processing and retention.");
+            var processing = Str(dataEl, "processing");
+            var retention = Str(dataEl, "retention");
+            if (processing is null || !BotRunProcessingValues.Contains(processing))
+                return (null, "data.processing must be local, remote or unknown.");
+            if (retention is null || !BotRunRetentionValues.Contains(retention))
+                return (null, "data.retention must be none, session, stored or unknown.");
+            data = new BotRunDataDto(processing, retention);
+        }
+
+        if (models.Count == 0 && efforts.Count == 0 && defaultModel is null && defaultEffort is null
+            && steer is null && stop is null && data is null)
+            return (null, null);
+        // WHY these defaults: "queue" and no stop promise nothing the bot
+        // might not deliver; a bot that can do more says so explicitly.
+        return (new BotRunOptionsDto(models, efforts, defaultModel, defaultEffort, steer ?? "queue", stop ?? false,
+            data), null);
+
+        // A JSON null counts as absent, so "defaultModel": null is allowed.
+        static JsonElement? Prop(JsonElement obj, string name) =>
+            obj.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null ? v : null;
+        static string? Str(JsonElement obj, string name) =>
+            Prop(obj, name) is { ValueKind: JsonValueKind.String } v ? v.GetString() : null;
+        static bool OptionalString(JsonElement obj, string name, out string? value)
+        {
+            value = null;
+            if (Prop(obj, name) is not { } v) return true;
+            if (v.ValueKind != JsonValueKind.String) return false;
+            value = v.GetString();
+            return true;
+        }
     }
 
     /// <summary>
@@ -800,9 +1005,27 @@ public record BotCommandDto(string Command, string Description);
 public record BotCommandsResponse(List<BotCommandDto> Commands);
 
 // Owners are nullable entries so a JSON null is our 400, not a binder failure.
-public record BotPolicyRequest(string? Mode, List<string?>? Owners);
+public record BotPolicyRequest(string? Mode, List<string?>? Owners, List<Guid>? OwnerIds = null,
+    List<Guid>? SpaceIds = null, List<Guid>? DirectSpaceIds = null, List<Guid>? GroupIds = null);
 
-public record BotPolicyResponse(string Mode, List<string> Owners);
+public record BotPolicyResponse(string Mode, List<string> Owners, List<Guid> OwnerIds, List<Guid> SpaceIds,
+    List<Guid> DirectSpaceIds, List<Guid> GroupIds);
+
+/// <summary>GET /devices/{id}/bot-commands: the menu plus the additive run options (null when none).</summary>
+public record BotMenuResponse(List<BotCommandDto> Commands, BotRunOptionsDto? Run);
+
+/// <summary>Advertised run options (arch-steering-model.md 2.2), stored and served verbatim.</summary>
+public record BotRunOptionsDto(List<BotRunModelDto> Models, List<string> Efforts, string? DefaultModel,
+    string? DefaultEffort, string Steer, bool Stop, BotRunDataDto? Data)
+{
+    /// <summary>Answer of a clear (nothing stored).</summary>
+    public static readonly BotRunOptionsDto Empty = new([], [], null, null, "queue", false, null);
+}
+
+public record BotRunModelDto(string Id, string Label);
+
+/// <summary>The operator's own declaration for the ask: disclosure (epic F), not verified by anybody.</summary>
+public record BotRunDataDto(string Processing, string Retention);
 
 public record AddOneTimePreKeysRequest(List<OneTimePreKeyInput?>? OneTimePreKeys);
 

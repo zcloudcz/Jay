@@ -219,7 +219,7 @@ dotnet ef database update --project src/server/CallType.Api
 
 | Entity | Purpose | Key |
 |--------|---------|-----|
-| `Device` | Anonymous device identity + public keys; push registration (`PushToken`, `PushPlatform`, `PushLocale`); bots may publish a command menu (`BotCommandsJson`, public plaintext metadata like `DisplayName`); published capability tokens `Capabilities` (text[], e.g. `spaces1`, spaces A20) | `DeviceId` (Guid) |
+| `Device` | Anonymous device identity + public keys; push registration (`PushToken`, `PushPlatform`, `PushLocale`); bots may publish a command menu (`BotCommandsJson`) and run options (`BotRunOptionsJson`), both public plaintext metadata like `DisplayName`, and an inbound policy (`BotInbound*`, private); published capability tokens `Capabilities` (text[], e.g. `spaces1`, spaces A20) | `DeviceId` (Guid) |
 | `OneTimePreKey` | Single-use X3DH pre-keys | `Id` (auto), unique(DeviceId, KeyId) |
 | `Account` | Optional registered account | `AccountId` (Guid), unique Email |
 | `AccountDevice` | Links accounts to devices (multi-device) | Composite(AccountId, DeviceId) |
@@ -272,7 +272,8 @@ check every precondition BEFORE the first write, nothing can be cleaned up later
 | `GET /groups/{id}/members` | List members (+ public profile: handle, display name, isBot); a companion reads the groups of its identity | ✅ Done |
 | `PUT /groups/{id}/members` | Add member | ✅ Done |
 | `DELETE /groups/{id}/members/{id}` | Remove member | ✅ Done |
-| `PUT` / `GET /devices/{id}/bot-commands` | Bot command menu `{"commands":[{"command","description"}]}`: PUT only by the bot itself (403, 403 `not_a_bot`, 400 `invalid_bot_commands`; empty list clears), GET by any device (empty for a non-bot, 404 unknown) | ✅ Done |
+| `PUT` / `GET /devices/{id}/bot-commands` | Bot command menu `{"commands":[{"command","description"}]}`: PUT only by the bot itself (403, 403 `not_a_bot`, 400 `invalid_bot_commands`; empty list clears), GET by any device (empty for a non-bot, 404 unknown) -> `{commands, run}` with the additive `run` options below | ✅ Done |
+| `PUT /devices/{id}/bot-run-options` | Bot run options (self only, bot only: 403, 403 `not_a_bot`): `{"models":[{"id","label"}],"efforts":[...],"defaultModel"?,"defaultEffort"?,"steer"?:"native"\|"restart"\|"queue","stop"?,"data"?:{"processing","retention"}}` (models 0..20, efforts 0..6, defaults must be listed, steer default `queue`, stop default false; 400 `invalid_bot_run_options`; nothing set = clear) -> 200 stored object. Public, read as the additive `run` field of `GET /devices/{id}/bot-commands` (`null` when none); spaces `arch-steering-model.md` 2.2 | ✅ Done |
 | `PUT /devices/{id}/push-token` | Register push (self only, else 403): `{"platform":"fcm"\|"apns"\|"webpush","token","locale"?}`; APNs = 64..200 hex, Web Push = `PushSubscription.toJSON()` as a JSON string (https endpoint, keys), max 2048; 400 `invalid_platform` / `invalid_token` / `invalid_locale`; 204 | ✅ Done |
 | `DELETE /devices/{id}/push-token` | Clear token, platform and locale (self only, idempotent), 204 | ✅ Done |
 | `GET /push/webpush-key` | Anonymous, `{"publicKey"}` VAPID key (base64url) for `PushManager.subscribe`; 404 when Web Push is not configured | ✅ Done |

@@ -194,7 +194,7 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
             .ToDictionary(p => p.Key, p => DecodePayload(p.Value));
         var senderPrimary = await deviceLists.PrimaryOfAsync(sender, Context.ConnectionAborted);
         // After all validation, so a dropped bot copy never hides an error.
-        foreach (var blocked in await BotBlockedAsync(senderPrimary, decoded.Keys, members))
+        foreach (var blocked in await BotBlockedAsync(senderPrimary, decoded.Keys, members, groupId))
             decoded.Remove(blocked);
         // User blocks (go-live D2), except the business auditor's copy: a
         // block must never cut the archive (KB2), whoever set it.
@@ -299,7 +299,7 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
         var decoded = encryptedPayloads.ToDictionary(p => p.Key, p => DecodePayload(p.Value));
         // Completeness was checked on the declared set above, so a client
         // still encrypts for the bot (no oracle) and the copy is dropped here.
-        foreach (var blocked in await BotBlockedAsync(senderPrimary, decoded.Keys, groupMembers))
+        foreach (var blocked in await BotBlockedAsync(senderPrimary, decoded.Keys, groupMembers, groupId))
             decoded.Remove(blocked);
         // User blocks (go-live D2): also after the completeness check, so a
         // sender cannot tell a blocker's devices from anybody else's.

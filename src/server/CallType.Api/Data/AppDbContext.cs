@@ -76,7 +76,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             entity.Property(d => d.VoipPushToken).HasMaxLength(200);
             entity.Property(d => d.DisplayName).HasMaxLength(60);
             // Bot inbound policy (bot-access A1). uuid[] instead of a child
-            // table: max 10 ids, always read and replaced as a whole.
+            // table: max 50 owner ids (20 spaces, 20 direct spaces, 40
+            // groups in the sibling uuid[] columns of arch-delegation.md 6),
+            // always read and replaced as a whole.
             entity.Property(d => d.BotInboundMode).HasMaxLength(10);
             // Capabilities (A20): text[], max 16 short tokens, replaced as a whole.
         });

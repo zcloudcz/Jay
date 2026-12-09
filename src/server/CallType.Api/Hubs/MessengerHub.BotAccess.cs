@@ -15,9 +15,11 @@ public partial class MessengerHub
     /// <summary>
     /// Recipient devices of this send that are bots in mode "owners" and
     /// must not get it: a 1:1 sender (<paramref name="groupMembers"/> null)
-    /// that is not an owner identity, or a group without an owner member.
+    /// that is not an owner identity (or member of an allowed direct space),
+    /// or a group without an owner member that is neither an allowed group
+    /// nor an open channel of an allowed space (arch-delegation.md 6).
     /// </summary>
     private Task<HashSet<Guid>> BotBlockedAsync(Guid senderPrimary, IEnumerable<Guid> recipients,
-        IReadOnlyCollection<Guid>? groupMembers) =>
-        botPolicy.BlockedAsync(senderPrimary, recipients.ToList(), groupMembers, Context.ConnectionAborted);
+        IReadOnlyCollection<Guid>? groupMembers, Guid? groupId = null) =>
+        botPolicy.BlockedAsync(senderPrimary, recipients.ToList(), groupMembers, Context.ConnectionAborted, groupId);
 }

@@ -127,6 +127,36 @@ public class Device
     public List<Guid>? BotInboundOwnerIds { get; set; }
 
     /// <summary>
+    /// Spaces whose OPEN channels an "owners" policy admits group messages
+    /// from (arch-delegation.md 6). A private channel of such a space is
+    /// admitted only through <see cref="BotInboundGroupIds"/>. Null = none.
+    /// </summary>
+    public List<Guid>? BotInboundSpaceIds { get; set; }
+
+    /// <summary>
+    /// Spaces whose current members may send this bot 1:1 messages (a
+    /// <c>space</c> grant with <c>direct</c>). Null = none.
+    /// </summary>
+    public List<Guid>? BotInboundDirectSpaceIds { get; set; }
+
+    /// <summary>
+    /// Groups (or channels) an "owners" policy admits group messages from
+    /// regardless of who is in them. Null = none.
+    /// </summary>
+    public List<Guid>? BotInboundGroupIds { get; set; }
+
+    /// <summary>
+    /// Run options a bot advertised via PUT /devices/{id}/bot-run-options
+    /// (arch-steering-model.md 2.2): model ids and labels, efforts, defaults,
+    /// steer level, stop support and the operator's own data note
+    /// (processing, retention) for the <c>ask:</c> disclosure. Public
+    /// plaintext like <see cref="BotCommandsJson"/>, returned as the
+    /// <c>run</c> field of GET /devices/{id}/bot-commands. Null = never
+    /// published or cleared.
+    /// </summary>
+    public string? BotRunOptionsJson { get; set; }
+
+    /// <summary>
     /// Capability tokens the device published (PUT /devices/{id}/capabilities,
     /// arch-spaces-channels.md A20), e.g. "spaces1". The FULL list is sent at
     /// every app start, so a downgraded app withdraws what it lost and

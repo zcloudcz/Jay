@@ -214,11 +214,34 @@ class ApiClient {
   /// GET /devices/{id}/bot-commands: the "/" commands a bot published. Empty
   /// for a non-bot or a bot without a list; 404 (DioException) for an unknown
   /// device.
-  Future<List<BotCommand>> getBotCommands(String deviceId) async {
+  Future<List<BotCommand>> getBotCommands(String deviceId) async =>
+      (await getBotMenu(deviceId)).commands;
+
+  /// GET /devices/{id}/bot-commands with the additive `run` field: the menu
+  /// and the advertised run options in one request (so one cache entry
+  /// covers both). [BotMenu.run] is null without options or on an old
+  /// server.
+  Future<BotMenu> getBotMenu(String deviceId) async {
     final response = await _dio.get<Map<String, dynamic>>(
       '/devices/$deviceId/bot-commands',
     );
-    return BotCommand.listFromJson(response.data);
+    return BotMenu.fromJson(response.data);
+  }
+
+  /// PUT /devices/{id}/bot-run-options (bot only, self only): replaces the
+  /// advertised run options; null clears them. Returns the stored options,
+  /// null after a clear. 400 `invalid_bot_run_options`, 403 `not_a_bot`, and
+  /// 404 from a server older than the endpoint (DioException).
+  Future<BotRunOptions?> setBotRunOptions(
+    String deviceId,
+    BotRunOptions? options,
+  ) async {
+    final response = await _dio.put<Map<String, dynamic>>(
+      '/devices/$deviceId/bot-run-options',
+      // An empty object is the clear (no lists, no defaults, no flags).
+      data: options?.toJson() ?? <String, dynamic>{},
+    );
+    return options == null ? null : BotRunOptions.fromJson(response.data);
   }
 
   /// PUT /devices/{id}/bot-commands: replaces this bot's list (empty = clear).
@@ -238,16 +261,34 @@ class ApiClient {
 
   /// PUT /devices/{id}/bot-policy (bot only, self only): who may message
   /// this bot through the server (spec 2026-11-09-bot-access A1). [mode] is
-  /// `open` or `owners`; [owners] are handles (max 10). Returns the stored
+  /// `open` or `owners`; [owners] are handles. The spaces extension
+  /// (arch-delegation.md 6, the relay projection of a delegation list) adds
+  /// [ownerIds] (identity ids; handles and ids together max 50),
+  /// [spaceIds] (open channels of those spaces, max 20), [directSpaceIds]
+  /// (1:1 from members of those spaces, max 20) and [groupIds] (exactly
+  /// those groups, max 40); the bot must be a member of every listed space
+  /// and group (400 `not_a_member`). Empty lists are left out of the body,
+  /// so a bot without grants sends exactly the old body. Returns the stored
   /// owner handles.
   Future<List<String>> setBotPolicy(
     String deviceId, {
     required String mode,
     List<String> owners = const [],
+    List<String> ownerIds = const [],
+    List<String> spaceIds = const [],
+    List<String> directSpaceIds = const [],
+    List<String> groupIds = const [],
   }) async {
     final response = await _dio.put<Map<String, dynamic>>(
       '/devices/$deviceId/bot-policy',
-      data: {'mode': mode, 'owners': owners},
+      data: {
+        'mode': mode,
+        'owners': owners,
+        if (ownerIds.isNotEmpty) 'ownerIds': ownerIds,
+        if (spaceIds.isNotEmpty) 'spaceIds': spaceIds,
+        if (directSpaceIds.isNotEmpty) 'directSpaceIds': directSpaceIds,
+        if (groupIds.isNotEmpty) 'groupIds': groupIds,
+      },
     );
     return [
       for (final h in (response.data?['owners'] as List? ?? const []))

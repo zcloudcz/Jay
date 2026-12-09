@@ -68,12 +68,18 @@ Migration `AddBotRunOptions` (additive): `Devices.BotRunOptionsJson text NULL`.
   `models` 0..20 (ids unique, pattern above, label 1..40); `efforts` 0..6 distinct (one list per bot, not
   per model); defaults must be listed when present; `steer` one of `native`, `restart`, `queue`; `stop`
   bool; `data` optional, the operator's own declaration for the `ask:` disclosure of epic F: `processing`
-  = `local`, `remote` or `unknown`, `retention` = `none`, `session`, `stored` or `unknown`. Empty lists and
-  no defaults = clear. 400 `invalid_bot_run_options`. 200 the stored object.
+  = `local`, `remote` or `unknown`, `retention` = `none`, `session`, `stored` or `unknown` (both required
+  when `data` is present). `steer` and `stop` are optional and default to `queue` and `false` (the
+  conservative promise). A body with no models, no efforts, no defaults and none of `steer`, `stop`, `data`
+  (for example `{}`) = clear: the column is set to null and GET shows `run: null` (S06: a bot with no model
+  choice can still advertise `steer`/`stop`, so only a fully empty body clears). 400
+  `invalid_bot_run_options` (also for a wrongly typed field). 200 the stored object.
 - `GET /devices/{id}/bot-commands` gains an additive `run` field with that object (or `null`). No separate
   GET, so the app's existing 10 minute cache (`BotCommandsCache`) covers both with one request.
-- `calltype_core`: `BotRunOptions` DTO in `bot_dtos.dart`, `ApiClient.setBotRunOptions`,
-  `getBotCommands` returns `BotMenu {commands, run}` (existing callers keep `.commands`).
+- `calltype_core`: `BotRunOptions` DTO in `bot_dtos.dart`, `ApiClient.setBotRunOptions` (null clears),
+  `ApiClient.getBotMenu` returns `BotMenu {commands, run}`; `getBotCommands` keeps returning the plain list
+  (S06: a new method instead of a changed return type, so existing callers and generated mocks stay
+  untouched).
 - `calltype_bot`: `CallTypeBot.setRunOptions(BotRunOptions?)`; a 404 from an old server is logged and
   ignored.
 
