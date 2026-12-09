@@ -1,6 +1,7 @@
 // Non-web stand-in for web_platform_web.dart: every capability is absent, so
 // code shared with the web compiles on the VM (and in tests) unchanged.
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'local_notifier.dart';
 import 'notification_content.dart';
@@ -28,5 +29,6 @@ class WebPlatform {
   Future<String> subscribe(String vapidPublicKey) =>
       Future.error(const WebPushUnsupported('not a browser'));
   Future<void> unsubscribe() async {}
+  Future<void> storePushKey(Uint8List key) async {}
   bool get documentFocused => true;
 }

@@ -188,6 +188,61 @@ class WebPlatform {
     if (subscription != null) await subscription.unsubscribe().toDart;
   }
 
+  /// IndexedDB the push worker reads the push key from (web/push-sw.js
+  /// `PUSH_DB`): database `jay-push`, store `keys`, record `push`.
+  static const pushKeyDb = 'jay-push';
+  static const pushKeyStore = 'keys';
+  static const pushKeyRecord = 'push';
+
+  /// Stores the push key for the service worker (arch-private-push.md 6.2,
+  /// web) as a NON-EXTRACTABLE AES-GCM key that can only decrypt: script
+  /// that later reads the database cannot export the raw bytes.
+  Future<void> storePushKey(Uint8List key) async {
+    if (!_serviceWorkerSupported || !web.window.has('indexedDB')) return;
+    final cryptoKey = await web.window.crypto.subtle
+        .importKey(
+          'raw',
+          key.toJS,
+          'AES-GCM'.toJS,
+          false,
+          <JSString>['decrypt'.toJS].toJS,
+        )
+        .toDart;
+    final db = await _openPushKeyDb();
+    try {
+      final done = Completer<void>();
+      final tx = db.transaction(pushKeyStore.toJS, 'readwrite');
+      tx.oncomplete = ((web.Event _) {
+        if (!done.isCompleted) done.complete();
+      }).toJS;
+      tx.onerror = ((web.Event _) {
+        if (!done.isCompleted) done.completeError(StateError('idb write'));
+      }).toJS;
+      tx.objectStore(pushKeyStore).put(cryptoKey, pushKeyRecord.toJS);
+      await done.future;
+    } finally {
+      db.close();
+    }
+  }
+
+  static Future<web.IDBDatabase> _openPushKeyDb() {
+    final done = Completer<web.IDBDatabase>();
+    final request = web.window.indexedDB.open(pushKeyDb, 1);
+    request.onupgradeneeded = ((web.Event _) {
+      final db = request.result as web.IDBDatabase;
+      if (!db.objectStoreNames.contains(pushKeyStore)) {
+        db.createObjectStore(pushKeyStore);
+      }
+    }).toJS;
+    request.onsuccess = ((web.Event _) {
+      done.complete(request.result as web.IDBDatabase);
+    }).toJS;
+    request.onerror = ((web.Event _) {
+      if (!done.isCompleted) done.completeError(StateError('idb open'));
+    }).toJS;
+    return done.future;
+  }
+
   /// True when the tab is visible AND has focus; Flutter's lifecycle alone
   /// reports "resumed" for a visible tab in an unfocused window.
   bool get documentFocused =>

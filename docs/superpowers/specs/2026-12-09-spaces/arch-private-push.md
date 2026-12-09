@@ -302,6 +302,29 @@ web: IndexedDB of the service worker.
 
 Bots do not use push.
 
+### 6.3 Implementation details (package S29)
+
+Fixed while building the client side. Wire shapes to the server are those of 4.1 and 4.4; the rows marked
+"deviation" refine 6.1 or 6.2.
+
+| Topic | Decision |
+|---|---|
+| Pinned list | `calltype_core/lib/push/gateway_keys.dart`: `builtInPinnedGatewayKeys` (per normalized API base URL) is EMPTY until the production gateway key exists, so a release of this package behaves exactly as before for every user. `JAY_PUSH_GATEWAY_KEYS` replaces the built-in list (never merged with it). Entries whose key id is not the key's id are dropped. With nothing pinned the client does not call `GET /push/gateway-key` at all. |
+| Selection | `selectPinnedGatewayKey`: 404 or nothing pinned = no gateway; offered key id not pinned = `notPinned`; pinned id with other bytes = `keyMismatch` (both logged without key material); platform missing from `platforms` = that channel registers legacy. The seal always uses the pinned copy. |
+| Transient failure (addition) | A `GET /push/gateway-key` that fails other than 404 (network, 5xx, 429) registers NOTHING in that round, for both channels: treating it as "no gateway" would replace a sealed registration with a raw token. The next reconnect retries. |
+| Re-registration | Every `register()` (each hub reconnect, as today) asks for the key again and seals again with a fresh ephemeral key, so a changed token or active key id is picked up without extra state. A token refresh between reconnects uses the gateway answer of the last round. |
+| VoIP order (deviation from today's code, not from the contract) | The VoIP token is registered BEFORE the alert token and also when the alert token cannot be obtained; before this package a failed APNs registration skipped VoIP. Both use the same stored `pushKey`. |
+| `pushKey` | 32 random bytes per install in flutter_secure_storage `ct_push_key` (iOS `first_unlock_this_device`), created on the first sealed registration; a store that cannot read the key back = legacy registration. Mirrors: iOS keychain item `cz.zcloud.jay.push`/`pushKey` written natively through `cz.zcloud.jay/apns` method `setPushKey`; web IndexedDB `jay-push`/`keys`/`push` as a non-extractable AES-GCM key. The mirror is written before the sealed PUT. |
+| iOS keychain access group (deviation) | The app's own default access group, not a shared group: no notification service extension exists and a shared group needs a new entitlement and provisioning change. Add both with the extension. |
+| Decoding | `PushDataDecoder` (app `core/network/push/`) turns every push map into the v1 shape before `onOpened` and `onForegroundPush`: v1 passes through unchanged; v2 alerts become `{type, conversationId, callId?, v: "2"}`; an undecryptable v2 alert becomes `{"v":"2"}` (no type: routing falls back to the chat list, no hook acts). `DecodedPush` is the decoded target for the router wiring of S30. |
+| Ring data (Android, iOS) | `k: ring` continues as `incoming_call`, `k: cancel` as `call_cancelled`, both from the CLEAR `callId`. The decrypted `d` only adds `conversationId`, and only when its `type` is the expected one and its `callId` equals the clear one; otherwise it is ignored. |
+| Caller name (deviation) | The ring shows the generic "Jay" / "Incoming call" texts as before (call ringing spec R4), also when `d` decrypts: the native handlers have no access to the encrypted contact database, so "the caller's local name" of 6.2 is not shown. The decrypted conversation id is put into the CallKit / call notification `extra` for the app. |
+| iOS report order (deviation in wording) | The handler reads the keychain and decrypts `d` synchronously (no dispatch, no I/O beyond `SecItemCopyMatching`) and then reports to CallKit in the same callback, because the plugin takes `extra` only with the report. Any failure yields the generic call. A `k: cancel` that reaches a VoIP token anyway is reported and ended at once (iOS requires a report). |
+| Android ring | Stays in Dart (`handleRingPush` in the FCM background isolate, `ringActionFor`): no Kotlin change. |
+| Web | `push-sw.js` decrypts `d` with WebCrypto; the notification `tag` is the gateway's collapse value; the click data holds only `{type, conversationId, v}`. |
+| Environment and app | `app` = `cz.zcloud.jay` (`JAY_PUSH_APP_ID` overrides) on Android and iOS, the origin host on the web. `env` = `sandbox` only for non-release iOS builds (`JAY_PUSH_ENV` overrides). |
+| Transport state | `PushService.alertTransport` / `voipTransport` and `NotificationService.pushTransport` (`none`, `standard`, `sealed`) for the settings surface of S30. |
+
 ## 7. Failure modes
 
 | Failure | Behaviour |

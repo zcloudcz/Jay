@@ -49,6 +49,17 @@ footer{margin-top:3rem;padding-top:1rem;border-top:1px solid #ccc;font-size:.85r
 <li><strong>Google Firebase Cloud Messaging</strong> (Android) and <strong>Apple Push Notification service</strong> (iOS): delivery of content-free notifications.</li>
 <li>The push service of your browser (for example Mozilla, Google, Apple or Microsoft) if you allow notifications in the web app.</li>
 </ul>
+<h3 id="private-push">Private push through the push gateway</h3>
+<p>Where your app version and our server support it, push notifications go through a separate push gateway instead of directly from the API server. Your device then seals its push token to a gateway key built into the app: the API server stores only the sealed value and cannot read the token, and the notification data (which conversation, which call) is encrypted with a key of your device, so Apple, Google and your browser's push service no longer see conversation identifiers. Otherwise the standard path above applies; Settings shows which one your device uses.</p>
+<table>
+<tr><th>Who</th><th>Protected</th><th>Not protected</th></tr>
+<tr><td>A leak of, or a legal request for, the API server's database or logs</td><td>No push token can be read from them.</td><td></td></tr>
+<tr><td>The push gateway's logs or memory</td><td>No identity, device id or conversation id is there.</td><td>The gateway receives the same sealed value for every push to one device, so it can count and time the pushes of that one token and see how many different conversations it gets pushes for. It sees the language and the kind of notification.</td></tr>
+<tr><td>Apple, Google, your browser's push service</td><td>No conversation id and no identity of the other person.</td><td>The token, the time, the kind of notification, the language of the generic text and one opaque value per conversation and device.</td></tr>
+<tr><td>Somebody holding both the API side and the gateway side (both log sets, or one operator for both)</td><td>Nothing: joining the two by time or by the sealed value restores the link between your identity and your token. Today ZCLOUD operates both, in separate services with separate credentials, databases and logs; this is separation, not a cryptographic guarantee.</td><td>Stated plainly.</td></tr>
+<tr><td>An actively malicious API server</td><td>It cannot make the app seal to a key it can open: the gateway key is fixed in the app.</td><td>It can claim there is no gateway and so keep the app on the standard path, for as long as that path exists.</td></tr>
+<tr><td>Network traffic analysis</td><td></td><td>Out of scope.</td></tr>
+</table>
 <p>Some of these providers may process data outside the EU (for example in the USA). Such transfers rely on the EU-US Data Privacy Framework or the European Commission's standard contractual clauses.</p>
 <h2>5. Your rights</h2>
 <p>Under the GDPR you have the right of access, rectification, erasure, restriction, data portability and objection, and the right to lodge a complaint with the Czech supervisory authority, the Office for Personal Data Protection (<a href="https://uoou.gov.cz">uoou.gov.cz</a>).</p>

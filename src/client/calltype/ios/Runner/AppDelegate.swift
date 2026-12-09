@@ -3,6 +3,7 @@ import CallKit
 import CryptoKit
 import Flutter
 import PushKit
+import Security
 import UIKit
 import UserNotifications
 import WebRTC
@@ -20,6 +21,14 @@ import flutter_callkit_incoming
 /// (its README / example AppDelegate), synchronously in the PushKit callback
 /// as iOS requires. The Dart side (CallRingCoordinator) takes over from the
 /// CallKit events; WebRTC audio runs on the session CallKit activates.
+///
+/// Private push (arch-private-push.md 6.2): a push through the gateway
+/// carries no type or conversation id in clear. Alert taps forward the
+/// encrypted `d` to Dart, which decrypts it. VoIP pushes
+/// (`{"v":"2","k":"ring","callId","d"}`) are reported to CallKit from the
+/// clear `callId`; `d` is decrypted natively with the push key Dart stored
+/// in the keychain (`setPushKey`), and only adds the conversation. Without a
+/// readable key (before the first unlock) the call still rings.
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate,
   PKPushRegistryDelegate, CallkitIncomingAppDelegate
@@ -89,6 +98,17 @@ import flutter_callkit_incoming
     case "takeLaunchNotification":
       result(pendingTap)
       pendingTap = nil
+    case "setPushKey":
+      // Dart's copy of the private push key, for the PushKit handler that
+      // runs before (or without) the Flutter engine.
+      guard let encoded = call.arguments as? String,
+        let key = PushDataCrypto.base64UrlDecode(encoded), key.count == 32,
+        PushKeychain.store(key)
+      else {
+        result(FlutterError(code: "push_key", message: "not stored", details: nil))
+        return
+      }
+      result(nil)
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -135,7 +155,8 @@ import flutter_callkit_incoming
     if response.notification.request.trigger is UNPushNotificationTrigger {
       let info = response.notification.request.content.userInfo
       var data: [String: String] = [:]
-      for key in ["type", "conversationId", "v"] {
+      // `d`: the encrypted data of a v2 push, decrypted by Dart.
+      for key in ["type", "conversationId", "v", "d"] {
         if let value = info[key] as? String { data[key] = value }
       }
       deliverTap(data)
@@ -181,12 +202,29 @@ import flutter_callkit_incoming
       completion()
       return
     }
-    // Payload (spec 1.3): {"aps":{}, "type", "callId", "conversationId", "v"}.
+    // Payload v1 (spec 1.3): {"aps":{}, "type", "callId", "conversationId", "v"};
+    // v2 (private push): {"aps":{}, "v":"2", "k":"ring", "callId", "d"}.
     // No caller data (R4): CallKit shows "Jay". Every VoIP push MUST be
-    // reported to CallKit, even a malformed one.
-    let info = payload.dictionaryPayload
-    let callId = (info["callId"] as? String) ?? UUID().uuidString.lowercased()
+    // reported to CallKit, even a malformed one, inside this callback.
+    // Everything below up to the report is synchronous: the keychain read
+    // and AES-GCM of ~100 bytes, no dispatch, no network.
+    let ring = AppDelegate.voipRing(
+      from: payload.dictionaryPayload, pushKey: PushKeychain.load())
+    let callId = ring.callId
     let uuid = AppDelegate.ringUUID(for: callId)
+
+    if ring.cancel {
+      // Never sent to a VoIP token (the server routes cancels to FCM only),
+      // but if one arrives it must still be reported; end it at once.
+      let update = CXCallUpdate()
+      update.remoteHandle = CXHandle(type: .generic, value: "Jay")
+      update.localizedCallerName = "Jay"
+      fallbackProvider.reportNewIncomingCall(with: uuid, update: update) { [weak self] _ in
+        self?.fallbackProvider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+        completion()
+      }
+      return
+    }
 
     guard let plugin = SwiftFlutterCallkitIncomingPlugin.sharedInstance else {
       // The Flutter engine (and with it the plugin) is not up yet. Report and
@@ -226,13 +264,34 @@ import flutter_callkit_incoming
       "callId": callId,
       "ts": Int64(Date().timeIntervalSince1970 * 1000),
     ]
-    if let conversationId = info["conversationId"] as? String {
+    if let conversationId = ring.conversationId {
       extra["conversationId"] = conversationId
     }
     data.extra = extra as NSDictionary
     plugin.showCallkitIncoming(data, fromPushKit: true) {
       completion()
     }
+  }
+
+  /// What a VoIP push asks for. v2: the clear `callId` decides; `d` only adds
+  /// the conversation, and only when it decrypts to the same call (a
+  /// mismatching `d` is ignored). Pure, so RunnerTests covers it.
+  static func voipRing(from info: [AnyHashable: Any], pushKey: Foundation.Data?) -> VoipRing {
+    let clearCallId = (info["callId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    let callId = clearCallId ?? UUID().uuidString.lowercased()
+    guard (info["v"] as? String) == "2" else {
+      return VoipRing(
+        callId: callId, conversationId: info["conversationId"] as? String, cancel: false)
+    }
+    let cancel = (info["k"] as? String) == "cancel"
+    var conversationId: String?
+    if !cancel, let key = pushKey, let d = info["d"] as? String,
+      let inner = PushDataCrypto.decrypt(d, key: key),
+      inner["type"] == "incoming_call", inner["callId"] == clearCallId
+    {
+      conversationId = inner["conversationId"]
+    }
+    return VoipRing(callId: callId, conversationId: conversationId, cancel: cancel)
   }
 
   /// The CallKit UUID of a call: the call id itself when it is a UUID (always
@@ -299,5 +358,101 @@ import flutter_callkit_incoming
   private func restoreAutomaticAudio() {
     RTCAudioSession.sharedInstance().isAudioEnabled = true
     RTCAudioSession.sharedInstance().useManualAudio = false
+  }
+}
+
+/// A VoIP push after decoding (see `AppDelegate.voipRing`).
+struct VoipRing: Equatable {
+  let callId: String
+  /// Nil when `d` is missing, unreadable (no key before the first unlock,
+  /// key lost) or about another call: CallKit then shows the generic text.
+  let conversationId: String?
+  let cancel: Bool
+}
+
+/// Push data `d` (arch-private-push.md 3.2): base64url(nonce(12) ||
+/// AES-256-GCM(pushKey, JSON, aad "CallType-PushData-v1") || tag(16)).
+/// Mirrors PushDataCipher.decrypt in calltype_protocol; checked against
+/// `push_seal_v1.json` in RunnerTests.
+enum PushDataCrypto {
+  static let aad = Foundation.Data("CallType-PushData-v1".utf8)
+
+  static func decrypt(_ d: String, key: Foundation.Data) -> [String: String]? {
+    guard key.count == 32, d.count <= 1024, let bytes = base64UrlDecode(d), bytes.count >= 28
+    else { return nil }
+    let raw = [UInt8](bytes)
+    do {
+      let box = try AES.GCM.SealedBox(
+        nonce: AES.GCM.Nonce(data: Foundation.Data(raw[0..<12])),
+        ciphertext: Foundation.Data(raw[12..<(raw.count - 16)]),
+        tag: Foundation.Data(raw[(raw.count - 16)...]))
+      let plain = try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: aad)
+      guard let json = try JSONSerialization.jsonObject(with: plain) as? [String: Any],
+        (json["v"] as? NSNumber)?.intValue == 1,
+        let type = json["type"] as? String, validType(type),
+        let conversationId = json["conversationId"] as? String, validId(conversationId)
+      else { return nil }
+      var out = ["type": type, "conversationId": conversationId]
+      if let callId = json["callId"] {
+        guard let id = callId as? String, validId(id) else { return nil }
+        out["callId"] = id
+      }
+      return out
+    } catch {
+      return nil
+    }
+  }
+
+  static func base64UrlDecode(_ value: String) -> Foundation.Data? {
+    var b64 = value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+    let pad = (4 - b64.count % 4) % 4
+    if pad == 3 { return nil }
+    b64 += String(repeating: "=", count: pad)
+    return Foundation.Data(base64Encoded: b64)
+  }
+
+  private static func validType(_ type: String) -> Bool {
+    !type.isEmpty && type.count <= 32 && type.unicodeScalars.allSatisfy {
+      ($0 >= "a" && $0 <= "z") || $0 == "_"
+    }
+  }
+
+  private static func validId(_ id: String) -> Bool { !id.isEmpty && id.count <= 64 }
+}
+
+/// The keychain copy of the push key: the app's own access group, readable
+/// after the first unlock, never synced or restored to another device.
+/// Dart keeps the source of truth (SecurePushKeyStore) and mirrors it here.
+enum PushKeychain {
+  static let service = "cz.zcloud.jay.push"
+  static let account = "pushKey"
+
+  private static var query: [String: Any] {
+    [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service,
+      kSecAttrAccount as String: account,
+    ]
+  }
+
+  static func store(_ key: Foundation.Data) -> Bool {
+    SecItemDelete(query as CFDictionary)
+    var add = query
+    add[kSecValueData as String] = key
+    add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+  }
+
+  /// Nil when there is no key or it cannot be read now
+  /// (errSecInteractionNotAllowed before the first unlock).
+  static func load() -> Foundation.Data? {
+    var read = query
+    read[kSecReturnData as String] = true
+    read[kSecMatchLimit as String] = kSecMatchLimitOne
+    var item: CFTypeRef?
+    guard SecItemCopyMatching(read as CFDictionary, &item) == errSecSuccess,
+      let data = item as? Foundation.Data, data.count == 32
+    else { return nil }
+    return data
   }
 }

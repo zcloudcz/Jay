@@ -1,5 +1,7 @@
 import 'package:uuid/uuid.dart';
 
+import '../../core/network/push/push_data_decoder.dart';
+
 /// Shared vocabulary of call ringing on a closed app (spec
 /// docs/superpowers/specs/2026-11-06-call-ringing.md, section 2): the system
 /// call UI (CallKit on iOS, the full-screen call notification on Android)
@@ -44,6 +46,40 @@ class IncomingRing {
       conversationId: conversationId is String ? conversationId : null,
     );
   }
+}
+
+/// What a ring push asks the system call UI to do.
+sealed class RingPushAction {
+  const RingPushAction(this.ring);
+  final IncomingRing ring;
+}
+
+/// Show the incoming call.
+class RingPushShow extends RingPushAction {
+  const RingPushShow(super.ring);
+}
+
+/// End the ring and leave a missed-call notification (Android only; iOS
+/// never receives a cancel push).
+class RingPushCancel extends RingPushAction {
+  const RingPushCancel(super.ring);
+}
+
+/// The action for ring push [data], v1 (`type`, `callId` in clear) or v2
+/// (`{"v":"2","k":"ring"|"cancel","callId","d"}`, arch-private-push.md
+/// 6.2). A v2 ring rings and cancels from the CLEAR call id, so it works
+/// when the push key cannot be read; the decrypted part only adds the
+/// conversation. Null when [data] is not a ring push.
+Future<RingPushAction?> ringActionFor(
+  Map<String, Object?> data,
+  PushDataDecoder decoder,
+) async {
+  final decoded = await decoder.decodeData(data);
+  final incoming = IncomingRing.fromPush(decoded);
+  if (incoming != null) return RingPushShow(incoming);
+  final cancelled = IncomingRing.fromPush(decoded, type: ringPushCancelled);
+  if (cancelled != null) return RingPushCancel(cancelled);
+  return null;
 }
 
 /// A call the system UI still knows about (app start after an accept on the

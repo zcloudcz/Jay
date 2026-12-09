@@ -13,6 +13,13 @@
 //
 // The routing below mirrors NotificationTarget in notification_content.dart;
 // test/web/push_sw.test.mjs covers it.
+//
+// Private push (arch-private-push.md 5, 6.2): a push through the gateway
+// carries {"v":"2","d":"<AES-256-GCM>"} instead of type and conversation id.
+// The worker decrypts "d" with the device's push key, which the app stores
+// in IndexedDB as a non-extractable AES-GCM key (WebPlatform.storePushKey).
+// Anything that does not decrypt still shows the generic notification; its
+// click opens the chat list.
 
 /* eslint-env serviceworker */
 
@@ -47,6 +54,101 @@ function appRoot() {
   return new URL('./', self.location.href).href;
 }
 
+const PUSH_DB = 'jay-push';
+const PUSH_STORE = 'keys';
+const PUSH_RECORD = 'push';
+const PUSH_AAD = 'CallType-PushData-v1';
+const TYPE = /^[a-z_]{1,32}$/;
+
+/** The push key from IndexedDB (a CryptoKey, or raw bytes), null if none. */
+function loadPushKey() {
+  return new Promise((resolve) => {
+    let request;
+    try {
+      request = self.indexedDB.open(PUSH_DB, 1);
+    } catch (_) {
+      resolve(null);
+      return;
+    }
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(PUSH_STORE)) db.createObjectStore(PUSH_STORE);
+    };
+    request.onerror = () => resolve(null);
+    request.onsuccess = () => {
+      const db = request.result;
+      try {
+        const get = db.transaction(PUSH_STORE, 'readonly').objectStore(PUSH_STORE).get(PUSH_RECORD);
+        get.onsuccess = () => { db.close(); resolve(get.result || null); };
+        get.onerror = () => { db.close(); resolve(null); };
+      } catch (_) {
+        db.close();
+        resolve(null);
+      }
+    };
+  });
+}
+
+function base64UrlBytes(value) {
+  const b64 = value.replace(/-/g, '+').replace(/_/g, '/');
+  const binary = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+/**
+ * Decrypts push data "d" (nonce(12) || ciphertext || tag(16), AAD
+ * "CallType-PushData-v1") to {type, conversationId, callId?}; null when it
+ * does not decrypt or is not valid push data. Same rules as PushDataCipher.
+ */
+async function decryptPushData(key, d) {
+  try {
+    if (!key || typeof d !== 'string' || !d || d.length > 1024) return null;
+    let cryptoKey = key;
+    if (key instanceof ArrayBuffer || ArrayBuffer.isView(key)) {
+      cryptoKey = await crypto.subtle.importKey('raw', key, { name: 'AES-GCM' }, false, ['decrypt']);
+    }
+    const bytes = base64UrlBytes(d);
+    if (bytes.length < 28) return null;
+    const plain = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: bytes.slice(0, 12), additionalData: new TextEncoder().encode(PUSH_AAD), tagLength: 128 },
+      cryptoKey,
+      bytes.slice(12),
+    );
+    const json = JSON.parse(new TextDecoder().decode(plain));
+    if (!json || json.v !== 1 || typeof json.type !== 'string' || !TYPE.test(json.type)) return null;
+    if (typeof json.conversationId !== 'string' || !json.conversationId || json.conversationId.length > 64) return null;
+    const out = { type: json.type, conversationId: json.conversationId };
+    if (typeof json.callId === 'string' && json.callId && json.callId.length <= 64) out.callId = json.callId;
+    return out;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** The routing data of a push payload: v1 keys in clear, or decrypted v2. */
+async function pushData(payload) {
+  if (payload && payload.v === '2') {
+    const inner = await decryptPushData(await loadPushKey(), payload.d);
+    // Unreadable: no type, so the click opens the chat list (6.2).
+    return inner ? { type: inner.type, conversationId: inner.conversationId, v: '2' } : { v: '2' };
+  }
+  return pickData(payload);
+}
+
+async function showPush(payload) {
+  const title = typeof payload.title === 'string' && payload.title ? payload.title : 'Jay';
+  const body = typeof payload.body === 'string' ? payload.body : '';
+  const data = await pushData(payload);
+  // v2: the gateway's tag is the per-device collapse value, never an id.
+  const tag = typeof payload.tag === 'string' && payload.tag ? payload.tag : data.conversationId;
+  const options = { body: body, data: data, icon: appRoot() + 'icons/Icon-192.png' };
+  // Same tag per conversation: a newer push replaces the older one (N4).
+  if (tag) options.tag = tag;
+  await self.registration.showNotification(title, options);
+}
+
 function onPush(event) {
   let payload = {};
   try {
@@ -54,14 +156,8 @@ function onPush(event) {
   } catch (_) {
     payload = {};
   }
-  const title = typeof payload.title === 'string' && payload.title ? payload.title : 'Jay';
-  const body = typeof payload.body === 'string' ? payload.body : '';
-  const data = pickData(payload);
-  const tag = typeof payload.tag === 'string' && payload.tag ? payload.tag : data.conversationId;
-  const options = { body: body, data: data, icon: appRoot() + 'icons/Icon-192.png' };
-  // Same tag per conversation: a newer push replaces the older one (N4).
-  if (tag) options.tag = tag;
-  event.waitUntil(self.registration.showNotification(title, options));
+  if (!payload || typeof payload !== 'object') payload = {};
+  event.waitUntil(showPush(payload));
 }
 
 async function openOrFocus(data) {
@@ -103,5 +199,5 @@ self.addEventListener('notificationclick', onNotificationClick);
 
 // Exposed for the Node unit test only (no effect in a browser).
 if (typeof module !== 'undefined') {
-  module.exports = { routeFor, pickData, onPush, onNotificationClick, openOrFocus };
+  module.exports = { routeFor, pickData, onPush, onNotificationClick, openOrFocus, decryptPushData, loadPushKey, pushData };
 }

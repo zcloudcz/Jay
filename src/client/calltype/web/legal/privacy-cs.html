@@ -49,6 +49,17 @@ footer{margin-top:3rem;padding-top:1rem;border-top:1px solid #ccc;font-size:.85r
 <li><strong>Google Firebase Cloud Messaging</strong> (Android) a <strong>Apple Push Notification service</strong> (iOS): doručení upozornění bez obsahu.</li>
 <li>Notifikační služba vašeho prohlížeče (např. Mozilla, Google, Apple nebo Microsoft), pokud ve webové aplikaci povolíte upozornění.</li>
 </ul>
+<h3 id="private-push">Soukromé notifikace přes push bránu</h3>
+<p>Pokud to vaše verze aplikace a náš server podporují, chodí notifikace přes samostatnou push bránu, ne přímo z API serveru. Zařízení pak svůj push token zapečetí klíči brány, který je pevně v aplikaci: API server uloží jen zapečetěnou hodnotu a token přečíst nemůže, a data notifikace (která konverzace, který hovor) jsou zašifrovaná klíčem vašeho zařízení, takže Apple, Google ani push služba prohlížeče už nevidí identifikátory konverzací. Jinak platí běžná cesta popsaná výše; v Nastavení je vidět, kterou cestu vaše zařízení používá.</p>
+<table>
+<tr><th>Kdo</th><th>Chráněno</th><th>Nechráněno</th></tr>
+<tr><td>Únik databáze nebo logů API serveru, nebo úřední žádost o ně</td><td>Žádný push token se z nich nedá přečíst.</td><td></td></tr>
+<tr><td>Logy nebo paměť push brány</td><td>Není v nich identita, id zařízení ani id konverzace.</td><td>Brána dostává pro každou notifikaci jednomu zařízení stejnou zapečetěnou hodnotu, takže u toho jednoho tokenu vidí počet a čas notifikací a kolik různých konverzací se ho týká. Vidí jazyk a druh notifikace.</td></tr>
+<tr><td>Apple, Google, push služba prohlížeče</td><td>Žádné id konverzace ani identita protistrany.</td><td>Token, čas, druh notifikace, jazyk obecného textu a jednu neprůhlednou hodnotu za konverzaci a zařízení.</td></tr>
+<tr><td>Kdo má stranu API serveru i brány zároveň (obě sady logů, nebo jeden provozovatel obou)</td><td>Nic: spojením podle času nebo zapečetěné hodnoty obnoví vazbu mezi vaší identitou a tokenem. Dnes obojí provozuje ZCLOUD, jako oddělené služby s vlastními přístupy, databázemi a logy; je to oddělení, ne kryptografická záruka.</td><td>Říkáme to otevřeně.</td></tr>
+<tr><td>Aktivně zlovolný API server</td><td>Nedonutí aplikaci zapečetit token klíči, který umí otevřít: klíč brány je pevně v aplikaci.</td><td>Může tvrdit, že brána není, a nechat aplikaci na běžné cestě, dokud ta cesta existuje.</td></tr>
+<tr><td>Analýza síťového provozu</td><td></td><td>Mimo rozsah.</td></tr>
+</table>
 <p>Někteří z těchto poskytovatelů mohou zpracovávat data i mimo EU (např. v USA). Takový přenos se opírá o rámec EU-USA pro ochranu osobních údajů nebo o standardní smluvní doložky Evropské komise.</p>
 <h2>5. Vaše práva</h2>
 <p>Podle GDPR máte právo na přístup, opravu, výmaz, omezení zpracování, přenositelnost a právo vznést námitku, a také právo podat stížnost u Úřadu pro ochranu osobních údajů (<a href="https://uoou.gov.cz">uoou.gov.cz</a>).</p>

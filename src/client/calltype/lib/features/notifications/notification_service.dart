@@ -98,6 +98,7 @@ class NotificationService extends ChangeNotifier {
     void Function(Map<String, String> data)? onForegroundPush,
     bool ringCalls = false,
     VoipTokenSource? voip,
+    PushSealing? pushSealing,
   }) : _notifier = notifier,
        _prefs = prefs,
        _strings = strings,
@@ -112,7 +113,8 @@ class NotificationService extends ChangeNotifier {
        _locale = locale ?? (() => null),
        _onForegroundPush = onForegroundPush,
        _ringCalls = ringCalls,
-       _voip = voip;
+       _voip = voip,
+       _pushSealing = pushSealing;
 
   final LocalNotifier _notifier;
   final NotificationPrefsStore _prefs;
@@ -129,6 +131,14 @@ class NotificationService extends ChangeNotifier {
   final void Function(Map<String, String> data)? _onForegroundPush;
   final bool _ringCalls;
   final VoipTokenSource? _voip;
+
+  /// Private push (arch-private-push.md 6.1); null = legacy registration.
+  final PushSealing? _pushSealing;
+
+  /// How the alert token is registered right now (sealed through the
+  /// gateway or standard), for the settings surface (package S30).
+  PushTransport get pushTransport =>
+      _push?.alertTransport ?? PushTransport.none;
 
   static const _keyEnabled = 'ct_notifications_enabled';
   static const _keyPreviews = 'ct_notifications_previews';
@@ -621,6 +631,7 @@ class NotificationService extends ChangeNotifier {
       onForegroundPush: _onForegroundPush,
       ringCalls: _ringCalls,
       voip: _voip,
+      sealing: _pushSealing,
     );
     await push.register();
     _changed();

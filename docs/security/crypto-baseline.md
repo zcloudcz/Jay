@@ -210,6 +210,9 @@ notifikací a počet různých hodnot kolapsu; kdo má logy API serveru i brány
 (nebo jeden provozovatel obou), spojení obnoví; aktivní API server může
 klienta přepnout na starou registraci, dokud existuje.
 
+Tabulka hrozeb (anglicky), připnuté klíče a uložení `pushKey` na každé
+platformě: `docs/security/private-push.md`.
+
 ## 3. Životní cyklus klíčů
 
 | Klíč | Generování | Úložiště / platforma | Rotace | Mazání |

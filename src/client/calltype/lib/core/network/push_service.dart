@@ -1,10 +1,22 @@
 import 'dart:async';
 
+import 'package:calltype_core/crypto/push_seal.dart';
+import 'package:calltype_core/push/gateway_keys.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'package:calltype_core/network/api_client.dart';
+
+import 'push/push_data_decoder.dart';
+import 'push/push_key_store.dart';
+import 'push/push_sealing.dart';
+
+export 'push/push_data_decoder.dart' show DecodedPush, PushDataDecoder;
+export 'push/push_key_store.dart'
+    show PushKeyMirror, PushKeyStore, SecurePushKeyStore;
+export 'push/push_sealing.dart' show PushSealing, PushTransport;
 
 /// Observable state of the push subsystem, distinguished per K04 so the UI
 /// can tell "the user said no" apart from "this build has no push config"
@@ -78,6 +90,14 @@ abstract class VoipTokenSource {
 /// Registers this device's push token with the server and relays what the
 /// provider reports. Push is best effort: nothing here may throw into the
 /// app, messages always arrive through the store-and-forward queue anyway.
+///
+/// Private push (arch-private-push.md 6.1): with [sealing] and a gateway
+/// key pinned in this build, each registration asks `GET /push/gateway-key`
+/// which key is active and seals the token to the PINNED copy of that key.
+/// A 404, an unpinned key or a platform the server does not route sealed
+/// falls back to the legacy body. The alert token and the iOS VoIP token
+/// are independent channels: either can be sealed while the other is
+/// legacy, and either can be registered first.
 class PushService {
   PushService(
     this._api,
@@ -88,10 +108,13 @@ class PushService {
     this.onOpened,
     bool ringCalls = false,
     VoipTokenSource? voip,
+    PushSealing? sealing,
   }) : _provider = provider,
        _locale = locale ?? (() => null),
        _ringCalls = ringCalls,
-       _voip = voip;
+       _voip = voip,
+       _sealing = sealing,
+       decoder = PushDataDecoder(sealing?.keyStore);
 
   final ApiClient _api;
   final String _deviceId;
@@ -105,6 +128,12 @@ class PushService {
   /// iOS: the PushKit token is registered next to the APNs token.
   final VoipTokenSource? _voip;
 
+  final PushSealing? _sealing;
+
+  /// Turns v2 push data (`{"v":"2","d"}`) back into the v1 shape. Every
+  /// map handed to [onForegroundPush] and [onOpened] went through it.
+  final PushDataDecoder decoder;
+
   /// A push that arrived while the app runs (e.g. `channel_post` -> sync).
   final void Function(Map<String, String> data)? onForegroundPush;
 
@@ -116,14 +145,40 @@ class PushService {
   PushStatus _status = PushStatus.idle;
   PushStatus get status => _status;
 
+  /// The gateway state of the current registration round.
+  _Gateway _gateway = const _Gateway.legacy();
+
+  PushTransport _alertTransport = PushTransport.none;
+  PushTransport _voipTransport = PushTransport.none;
+
+  /// How the alert token is registered (settings surface, package S30).
+  PushTransport get alertTransport => _alertTransport;
+
+  /// How the iOS VoIP token is registered.
+  PushTransport get voipTransport => _voipTransport;
+
   String get deviceId => _deviceId;
   String get platform => _provider.platform;
 
   /// Obtains the token and registers it. Safe to call again (every
-  /// reconnect does, so a failed PUT is retried): previous listeners are
-  /// cancelled first so they never accumulate.
+  /// reconnect does, so a failed PUT is retried, and a token or active key
+  /// id that changed meanwhile is sealed again with a fresh ephemeral key):
+  /// previous listeners are cancelled first so they never accumulate.
   Future<PushStatus> register() async {
     await _cancelSubscriptions();
+    _gateway = await _resolveGateway();
+    final voip = _voip;
+    if (voip != null) {
+      // Before the alert token and regardless of its outcome: PushKit has
+      // its own token and its own rotation (6.1 step 2).
+      try {
+        // Nothing yet (PushKit answers asynchronously): the change stream
+        // delivers it. Only an explicit invalidation deletes the token.
+        final current = await voip.token();
+        if (current != null && current.isNotEmpty) await _putVoip(current);
+      } catch (_) {}
+      _subscriptions.add(voip.changes.listen(_putVoip));
+    }
     final String token;
     try {
       token = await _provider.obtainToken();
@@ -133,29 +188,42 @@ class PushService {
       return _status = PushStatus.notConfigured;
     }
     await _put(token);
-    final voip = _voip;
-    if (voip != null) {
-      try {
-        // Nothing yet (PushKit answers asynchronously): the change stream
-        // delivers it. Only an explicit invalidation deletes the token.
-        final current = await voip.token();
-        if (current != null && current.isNotEmpty) await _putVoip(current);
-      } catch (_) {}
-      _subscriptions.add(voip.changes.listen(_putVoip));
-    }
     _subscriptions
       ..add(_provider.tokenRefresh.listen(_put))
-      ..add(_provider.foreground.listen((data) => onForegroundPush?.call(data)))
-      ..add(_provider.opened.listen((data) => onOpened?.call(data)));
+      ..add(
+        _provider.foreground.listen((data) => _relay(data, onForegroundPush)),
+      )
+      ..add(_provider.opened.listen((data) => _relay(data, onOpened)));
     // The launching tap is handled once per app run, not on every reconnect.
     if (!_initialTaken) {
       _initialTaken = true;
       try {
         final initial = await _provider.takeInitialOpened();
-        if (initial != null) onOpened?.call(initial);
+        if (initial != null) {
+          onOpened?.call(
+            PushDataDecoder.isV2(initial)
+                ? await decoder.decodeData(initial)
+                : initial,
+          );
+        }
       } catch (_) {}
     }
     return _status = PushStatus.registered;
+  }
+
+  /// Hands [data] to [callback] in the v1 shape. v1 data goes through
+  /// synchronously and unchanged (the legacy path keeps its exact order);
+  /// only v2 data waits for the decryption.
+  void _relay(
+    Map<String, String> data,
+    void Function(Map<String, String> data)? callback,
+  ) {
+    if (callback == null) return;
+    if (!PushDataDecoder.isV2(data)) {
+      callback(data);
+      return;
+    }
+    unawaited(decoder.decodeData(data).then(callback));
   }
 
   /// Notifications turned off: the server forgets the token (DELETE), then
@@ -165,10 +233,12 @@ class PushService {
     if (_voip != null) {
       try {
         await _api.deleteVoipToken(_deviceId);
+        _voipTransport = PushTransport.none;
       } catch (_) {}
     }
     try {
       await _api.deletePushToken(_deviceId);
+      _alertTransport = PushTransport.none;
     } catch (_) {
       // Offline: the server keeps the token until the next registration or
       // a provider reports it stale. Turning it on again re-registers.
@@ -188,15 +258,98 @@ class PushService {
     _subscriptions.clear();
   }
 
-  Future<void> _put(String token) async {
+  /// Which gateway (if any) the server names. Not asked at all when the
+  /// build pins no key: then sealing is impossible anyway.
+  Future<_Gateway> _resolveGateway() async {
+    final sealing = _sealing;
+    if (sealing == null || sealing.pinnedKeys.isEmpty) {
+      return const _Gateway.legacy();
+    }
     try {
-      await _api.updatePushToken(
-        deviceId: _deviceId,
+      final offer = await _api.getPushGatewayKey();
+      return offer == null ? const _Gateway.legacy() : _Gateway.offered(offer);
+    } catch (_) {
+      // Network error or 5xx: NOT "no gateway". Registering legacy now
+      // would replace a sealed registration with a raw token; skip this
+      // round instead, the next reconnect tries again.
+      return const _Gateway.unknown();
+    }
+  }
+
+  /// The sealed registration of [token] for [platform], or null when this
+  /// channel registers legacy (no gateway, key not pinned, platform not
+  /// offered, no usable push key).
+  Future<({String sealed, String keyId, Uint8List pushKey})?> _seal(
+    PushSealPlatform platform,
+    String token,
+  ) async {
+    final sealing = _sealing;
+    final offer = _gateway.offer;
+    if (sealing == null || offer == null) return null;
+    final choice = selectPinnedGatewayKey(
+      offer,
+      sealing.pinnedKeys,
+      platform: platform,
+    );
+    final key = choice.key;
+    if (key == null) {
+      if (choice.refusal != GatewayKeyRefusal.platformNotOffered) {
+        // The server named a key this build does not trust: logged, never
+        // used (3.1). No key material in the line.
+        debugPrint('Push: gateway key refused (${choice.refusal?.name})');
+      }
+      return null;
+    }
+    final pushKey = await loadOrCreatePushKey(sealing.keyStore);
+    if (pushKey == null) return null;
+    final provider = _provider;
+    if (provider is PushKeyMirror) {
+      try {
+        // Before the server can push v2 data: the native handler must be
+        // able to decrypt the first one.
+        await (provider as PushKeyMirror).mirrorPushKey(pushKey);
+      } catch (_) {}
+    }
+    try {
+      final sealed = await sealToPinnedGateway(
+        key: key,
+        platform: platform,
         token: token,
-        platform: _provider.platform,
-        locale: _locale(),
-        ringCalls: _ringCalls,
+        environment: sealing.environment,
+        app: sealing.app,
       );
+      return (sealed: sealed, keyId: key.keyId, pushKey: pushKey);
+    } on PushSealException {
+      return null;
+    }
+  }
+
+  Future<void> _put(String token) async {
+    if (_gateway.unknown) return;
+    try {
+      final platform = sealPlatformOf(_provider.platform);
+      final sealed = platform == null ? null : await _seal(platform, token);
+      if (sealed != null) {
+        await _api.registerSealedPush(
+          deviceId: _deviceId,
+          providerClass: _provider.platform,
+          sealedToken: sealed.sealed,
+          keyId: sealed.keyId,
+          pushKey: sealed.pushKey,
+          locale: _locale(),
+          ringCalls: _ringCalls,
+        );
+        _alertTransport = PushTransport.sealed;
+      } else {
+        await _api.updatePushToken(
+          deviceId: _deviceId,
+          token: token,
+          platform: _provider.platform,
+          locale: _locale(),
+          ringCalls: _ringCalls,
+        );
+        _alertTransport = PushTransport.standard;
+      }
     } catch (_) {
       // Non-fatal: the next reconnect or token refresh registers again.
     }
@@ -211,13 +364,39 @@ class PushService {
       if (value.isEmpty) {
         // Invalidated by PushKit: the server must stop ringing a dead token.
         await _api.deleteVoipToken(_deviceId);
+        _voipTransport = PushTransport.none;
       } else if (_voipHex.hasMatch(value)) {
-        await _api.updateVoipToken(deviceId: _deviceId, token: value);
+        if (_gateway.unknown) return;
+        final sealed = await _seal(PushSealPlatform.apnsVoip, value);
+        if (sealed != null) {
+          await _api.registerSealedVoip(
+            deviceId: _deviceId,
+            sealedToken: sealed.sealed,
+            keyId: sealed.keyId,
+            pushKey: sealed.pushKey,
+          );
+          _voipTransport = PushTransport.sealed;
+        } else {
+          await _api.updateVoipToken(deviceId: _deviceId, token: value);
+          _voipTransport = PushTransport.standard;
+        }
       }
     } catch (_) {
       // Retried on the next reconnect, like the push token.
     }
   }
+}
+
+/// The answer of `GET /push/gateway-key` for one registration round.
+class _Gateway {
+  const _Gateway.legacy() : offer = null, unknown = false;
+  const _Gateway.offered(PushGatewayOffer this.offer) : unknown = false;
+  const _Gateway.unknown() : offer = null, unknown = true;
+
+  final PushGatewayOffer? offer;
+
+  /// The server could not be asked: register nothing this round.
+  final bool unknown;
 }
 
 // -- FCM (Android) ------------------------------------------------------------
@@ -351,7 +530,7 @@ class FcmPushProvider implements PushProvider {
 
 /// Native APNs token from AppDelegate.swift over a method channel, NOT
 /// Firebase (spec section 2, iOS): the server talks to APNs directly.
-class ApnsPushProvider implements PushProvider {
+class ApnsPushProvider implements PushProvider, PushKeyMirror {
   ApnsPushProvider({MethodChannel? channel})
     : _channel = channel ?? const MethodChannel('cz.zcloud.jay/apns') {
     _channel.setMethodCallHandler(_onCall);
@@ -427,6 +606,14 @@ class ApnsPushProvider implements PushProvider {
   /// server has deleted the token nothing is sent to it.
   @override
   Future<void> release() async {}
+
+  /// Copies the push key into the keychain item the PushKit handler reads
+  /// without the Flutter engine (AppDelegate.swift `setPushKey`, 6.2).
+  /// Throws when the native side could not store it.
+  @override
+  Future<void> mirrorPushKey(Uint8List key) async {
+    await _channel.invokeMethod<void>('setPushKey', base64UrlNoPad(key));
+  }
 
   static Map<String, String>? _stringMap(Object? value) {
     if (value is! Map) return null;

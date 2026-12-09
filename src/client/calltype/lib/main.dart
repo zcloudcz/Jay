@@ -434,6 +434,8 @@ Future<void> _start() async {
     // R2: this build shows a full-screen call for a data-only ring push.
     ringCalls: isAndroid && ringPlatform != null,
     voip: isIos ? ringPlatform : null,
+    // Private push: sealed only to a gateway key pinned in this build.
+    pushSealing: createPushSealing(baseUrl),
   );
   if (ringPlatform != null) {
     ringCoordinator = CallRingCoordinator(

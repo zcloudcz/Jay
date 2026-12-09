@@ -1,6 +1,8 @@
+import 'package:calltype_protocol/crypto/push_seal.dart' show base64UrlNoPad;
 import 'package:dio/dio.dart';
 
 import '../auth/auth_service.dart';
+import '../push/gateway_keys.dart' show PushGatewayOffer;
 import 'bot_dtos.dart';
 import 'channel_dtos.dart';
 import 'group_dtos.dart';
@@ -535,6 +537,74 @@ class ApiClient {
   /// DELETE /devices/{deviceId}/voip-token
   Future<void> deleteVoipToken(String deviceId) async {
     await _dio.delete('/devices/$deviceId/voip-token');
+  }
+
+  /// Which private push gateway key the server uses
+  /// (arch-private-push.md 4.1), or null when it has no gateway (404) or the
+  /// body is not the documented shape. Callers seal ONLY to a key pinned in
+  /// the build (`selectPinnedGatewayKey`); this answer only names it.
+  /// Other errors are thrown so a transient failure is not mistaken for
+  /// "no gateway" (which would downgrade a sealed device to a raw token).
+  ///
+  /// GET /push/gateway-key (anonymous)
+  Future<PushGatewayOffer?> getPushGatewayKey() async {
+    try {
+      final response = await _dio.get<Object?>('/push/gateway-key');
+      return PushGatewayOffer.fromJson(response.data);
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) return null;
+      rethrow;
+    }
+  }
+
+  /// Registers a SEALED alert token (arch-private-push.md 4.1): the server
+  /// stores the blob it cannot open, replacing any raw token in one update.
+  /// [providerClass] is `fcm`, `apns` or `webpush`; [pushKey] the device's
+  /// 32-byte key the server encrypts push data with.
+  ///
+  /// PUT /devices/{deviceId}/push-token
+  Future<void> registerSealedPush({
+    required String deviceId,
+    required String providerClass,
+    required String sealedToken,
+    required String keyId,
+    required List<int> pushKey,
+    String? locale,
+    bool ringCalls = false,
+  }) async {
+    await _dio.put(
+      '/devices/$deviceId/push-token',
+      data: {
+        'platform': 'gateway',
+        'class': providerClass,
+        'token': sealedToken,
+        'keyId': keyId,
+        'pushKey': base64UrlNoPad(pushKey),
+        'locale': ?locale,
+        if (ringCalls) 'ringCalls': true,
+      },
+    );
+  }
+
+  /// Registers a SEALED iOS VoIP token (`apns-voip`), independent of the
+  /// alert token; [pushKey] is the same key the alert registration sends.
+  ///
+  /// PUT /devices/{deviceId}/voip-token
+  Future<void> registerSealedVoip({
+    required String deviceId,
+    required String sealedToken,
+    required String keyId,
+    required List<int> pushKey,
+  }) async {
+    await _dio.put(
+      '/devices/$deviceId/voip-token',
+      data: {
+        'platform': 'gateway',
+        'token': sealedToken,
+        'keyId': keyId,
+        'pushKey': base64UrlNoPad(pushKey),
+      },
+    );
   }
 
   /// Forgets this device's push token, platform and locale (notifications

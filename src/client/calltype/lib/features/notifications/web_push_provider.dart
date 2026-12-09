@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:calltype_core/network/api_client.dart';
 import '../../core/network/push_service.dart';
@@ -8,7 +9,7 @@ import 'web_platform.dart';
 /// `PushSubscription.toJSON()` as a JSON string (contract 1.1 `webpush`),
 /// made with the server's key from `GET /push/webpush-key`. The worker
 /// (web/push-sw.js) shows the pushes and routes clicks.
-class WebPushProvider implements PushProvider {
+class WebPushProvider implements PushProvider, PushKeyMirror {
   WebPushProvider({required ApiClient apiClient, WebPlatform? platform})
     : _api = apiClient,
       _web = platform ?? WebPlatform.instance;
@@ -65,4 +66,9 @@ class WebPushProvider implements PushProvider {
 
   @override
   Future<void> release() => _web.unsubscribe();
+
+  /// The service worker decrypts v2 push data without the app (6.2), so it
+  /// gets the push key through IndexedDB of this origin.
+  @override
+  Future<void> mirrorPushKey(Uint8List key) => _web.storePushKey(key);
 }

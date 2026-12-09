@@ -13,7 +13,7 @@ const source = readFileSync(
   'utf8',
 );
 
-function load({ windows = [] } = {}) {
+function load({ windows = [], indexedDB = undefined } = {}) {
   const listeners = {};
   const shown = [];
   const opened = [];
@@ -30,7 +30,9 @@ function load({ windows = [] } = {}) {
     },
   };
   const module = { exports: {} };
-  vm.runInNewContext(source, { self, module, URL });
+  if (indexedDB) self.indexedDB = indexedDB;
+  // The browser globals a worker has; Node keeps them outside a new context.
+  vm.runInNewContext(source, { self, module, URL, crypto, atob, TextEncoder, TextDecoder });
   return { api: module.exports, listeners, shown, opened };
 }
 
@@ -105,4 +107,97 @@ test('click without an app tab opens the conversation route', async () => {
   const { listeners, opened } = load({ windows: [tab('https://other.example/')] });
   await click(listeners, { type: 'group_message', conversationId: 'g-9', v: '1' });
   assert.deepEqual(opened, ['https://jay.example/#/chats/g-9']);
+});
+
+// -- Private push v2 (arch-private-push.md 6.2) --------------------------------
+
+const vectors = JSON.parse(readFileSync(
+  fileURLToPath(new URL('../../../calltype_protocol/test/vectors/push_seal_v1.json', import.meta.url)),
+  'utf8',
+));
+
+function bytesOf(b64url) {
+  return new Uint8Array(Buffer.from(b64url, 'base64url'));
+}
+
+/** A one-record IndexedDB stand-in: open -> transaction -> get. */
+function fakeIndexedDB(record) {
+  return {
+    open: () => {
+      const request = {};
+      setTimeout(() => {
+        request.result = {
+          objectStoreNames: { contains: () => true },
+          close: () => {},
+          transaction: (store, mode) => {
+            assert.equal(store, 'keys');
+            assert.equal(mode, 'readonly');
+            return {
+              objectStore: () => ({
+                get: (key) => {
+                  assert.equal(key, 'push');
+                  const get = { result: record };
+                  setTimeout(() => get.onsuccess(), 0);
+                  return get;
+                },
+              }),
+            };
+          },
+        };
+        request.onsuccess();
+      }, 0);
+      return request;
+    },
+  };
+}
+
+async function nonExtractableKey() {
+  return crypto.subtle.importKey('raw', bytesOf(vectors.pushData.pushKey), { name: 'AES-GCM' }, false, ['decrypt']);
+}
+
+async function push(listeners, payload) {
+  let waited;
+  listeners.push({ data: { json: () => payload }, waitUntil: (p) => { waited = p; } });
+  await waited;
+}
+
+test('v2 push decrypts d with the IndexedDB key and keeps the collapse tag', async () => {
+  const { listeners, shown, opened } = load({ indexedDB: fakeIndexedDB(await nonExtractableKey()) });
+  await push(listeners, { title: 'Jay', body: 'New message in a group', v: '2', d: vectors.pushData.message.d, tag: 'c0ffee' });
+  const message = JSON.parse(vectors.pushData.message.plaintext);
+  assert.equal(shown[0].options.tag, 'c0ffee');
+  assert.deepEqual({ ...shown[0].options.data }, { type: message.type, conversationId: message.conversationId, v: '2' });
+  // Nothing of the ciphertext is kept on the notification.
+  assert.equal(JSON.stringify(shown[0].options.data).includes(vectors.pushData.message.d), false);
+  await click(listeners, shown[0].options.data);
+  assert.deepEqual(opened, ['https://jay.example/#/chats/' + message.conversationId]);
+});
+
+test('v2 push data decrypts with a raw key too, including the call id', async () => {
+  const { api } = load();
+  const call = JSON.parse(vectors.pushData.call.plaintext);
+  const out = await api.decryptPushData(bytesOf(vectors.pushData.pushKey), vectors.pushData.call.d);
+  assert.deepEqual({ ...out }, { type: call.type, conversationId: call.conversationId, callId: call.callId });
+});
+
+test('v2 push without a key shows the generic text and opens the chat list', async () => {
+  const { listeners, shown, opened } = load({ indexedDB: fakeIndexedDB(undefined) });
+  await push(listeners, { title: 'Jay', body: 'New message', v: '2', d: vectors.pushData.message.d, tag: 'c0ffee' });
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0].options.body, 'New message');
+  assert.deepEqual({ ...shown[0].options.data }, { v: '2' });
+  await click(listeners, shown[0].options.data);
+  assert.deepEqual(opened, ['https://jay.example/#/chats']);
+});
+
+test('v2 push with tampered d or no IndexedDB at all stays generic', async () => {
+  const d = vectors.pushData.message.d;
+  const tampered = d.slice(0, 20) + (d[20] === 'A' ? 'B' : 'A') + d.slice(21);
+  const withKey = load({ indexedDB: fakeIndexedDB(await nonExtractableKey()) });
+  await push(withKey.listeners, { v: '2', d: tampered });
+  assert.deepEqual({ ...withKey.shown[0].options.data }, { v: '2' });
+  const noDb = load();
+  await push(noDb.listeners, { v: '2', d });
+  assert.deepEqual({ ...noDb.shown[0].options.data }, { v: '2' });
+  assert.equal(await noDb.api.decryptPushData(null, d), null);
 });

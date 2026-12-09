@@ -214,21 +214,25 @@ CallKitParams ringParams(IncomingRing ring, AppLocalizations l10n) =>
 /// FCM data message handler for a closed Android app (spec section 2,
 /// Android): `incoming_call` shows the full-screen call, `call_cancelled`
 /// ends it and leaves a missed-call notification. Runs in the background
-/// isolate firebase_messaging starts, so it only uses the plugin.
-Future<void> handleRingPush(Map<String, Object?> data) async {
-  final strings = ringStrings();
-  final incoming = IncomingRing.fromPush(data);
-  if (incoming != null) {
-    await FlutterCallkitIncoming.showCallkitIncoming(
-      ringParams(incoming, strings),
-    );
-    return;
-  }
-  final cancelled = IncomingRing.fromPush(data, type: ringPushCancelled);
-  if (cancelled != null) {
-    final params = ringParams(cancelled, strings);
-    await FlutterCallkitIncoming.endCall(params.id);
-    await FlutterCallkitIncoming.showMissCallNotification(params);
+/// isolate firebase_messaging starts, so it only uses the plugins. A v2
+/// push (private push) is decoded with the push key from secure storage;
+/// without a readable key it still rings from the clear call id.
+Future<void> handleRingPush(
+  Map<String, Object?> data, {
+  PushDataDecoder? decoder,
+}) async {
+  final action = await ringActionFor(
+    data,
+    decoder ?? PushDataDecoder(SecurePushKeyStore()),
+  );
+  if (action == null) return;
+  final params = ringParams(action.ring, ringStrings());
+  switch (action) {
+    case RingPushShow():
+      await FlutterCallkitIncoming.showCallkitIncoming(params);
+    case RingPushCancel():
+      await FlutterCallkitIncoming.endCall(params.id);
+      await FlutterCallkitIncoming.showMissCallNotification(params);
   }
 }
 
