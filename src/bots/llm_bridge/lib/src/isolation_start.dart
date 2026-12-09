@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:calltype_bot/calltype_bot.dart';
 
 import 'config.dart';
+import 'os_process.dart' show HostOs;
 
 /// A refused start: the bridge exits with [isolationExitCode] and
 /// [message].
@@ -54,12 +55,27 @@ bool hasModelProcess(LlmConfig config) =>
 ModelLauncher launcherFor(
   LlmConfig config,
   Map<String, String> env,
-  IsolationBackend backend,
-) => ModelLauncher(
+  IsolationBackend backend, {
+  ProcessStarter? starter,
+}) => ModelLauncher(
   backend: backend,
   protectedPaths: protectedPaths(config.layout, env),
   stateDir: config.layout.stateDir,
   parentEnvironment: env,
+  starter: starter,
+);
+
+/// The isolation backend of this host for [config]: the settings of
+/// [env] read with the rules of [os] (the seam that lets the macOS and
+/// Windows launch plans be tested on any host).
+IsolationBackend isolationBackendFor(
+  LlmConfig config,
+  Map<String, String> env, {
+  HostOs? os,
+}) => isolationBackendFromEnvironment(
+  env,
+  config.layout,
+  os: (os ?? HostOs.current).name,
 );
 
 /// Runs the probe for every view [config] uses: the model view when a CLI
@@ -102,24 +118,26 @@ Future<Map<LaunchView, ProbeReport>> probeViews(
 }
 
 /// Decides the isolation mode of this start. Throws
-/// [IsolationStartException] for a refused start (exit 78). [backend] and
-/// [newStore] are seams for tests; by default they come from the
-/// environment and the store file.
+/// [IsolationStartException] for a refused start (exit 78). [backend],
+/// [newStore], [os] and [starter] are seams for tests; by default they come
+/// from the environment, the store file and the host.
 Future<IsolationSetup> prepareIsolation(
   LlmConfig config,
   Map<String, String> env, {
   IsolationBackend? backend,
   bool? newStore,
   int? bridgePid,
+  HostOs? os,
+  ProcessStarter? starter,
 }) async {
   final layout = config.layout;
   final IsolationBackend b;
   try {
-    b = backend ?? isolationBackendFromEnvironment(env, layout);
+    b = backend ?? isolationBackendFor(config, env, os: os);
   } on StateError catch (e) {
     throw IsolationStartException(e.message);
   }
-  final launcher = launcherFor(config, env, b);
+  final launcher = launcherFor(config, env, b, starter: starter);
   final model = hasModelProcess(config);
   final probes = <LaunchView, ProbeReport>{};
   if (model) {
@@ -139,6 +157,7 @@ Future<IsolationSetup> prepareIsolation(
     setting: config.isolation,
     probe: probe,
     backend: b.name,
+    backendVerified: b.verified,
   );
   if (decision.refused) throw IsolationStartException(decision.message);
   // K10 is a layout mistake, never a reason to fall back: a backend that
@@ -185,7 +204,7 @@ Future<IsolationSetup> prepareIsolation(
     // Unisolated keeps the old behaviour: the model already sees the
     // state, so children start directly, with the K1 environment only.
     launcher: decision.isUnisolated
-        ? ModelLauncher(parentEnvironment: env)
+        ? ModelLauncher(parentEnvironment: env, starter: starter)
         : launcher,
     excluded: excluded,
     warnings: warnings,

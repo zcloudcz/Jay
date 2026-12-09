@@ -148,6 +148,14 @@ abstract class IsolationBackend {
   /// Only a backend with a separate OS user needs it; the bridge's umask
   /// (077) makes everything owner-only otherwise.
   Future<void> share(String path, {bool directory = false}) async {}
+
+  /// Whether this mechanism passed the REAL probe with the REAL launcher on
+  /// a real machine of the host's operating system, as recorded in
+  /// `docs/acceptance/key-isolation.md` (spec section 5, AC-D9). A probe
+  /// that passes with an unverified backend never makes a protected start:
+  /// one machine's pass is not the documented evidence for the mechanism,
+  /// and the status rule says an unverified row is `refused`.
+  bool get verified => true;
 }
 
 /// No isolation: the child sees what the bridge's user sees. Only the
@@ -175,10 +183,15 @@ class BwrapIsolation extends IsolationBackend {
     this.script, {
     this.readOnly = const [],
     this.starter = _processStart,
+    this.verified = true,
   });
 
   /// Path of `sandbox.sh`.
   final String script;
+
+  /// Verified on Linux only (bubblewrap does not exist elsewhere).
+  @override
+  final bool verified;
 
   /// `SANDBOX_RO_PATHS`: extra read-only paths the operator allowed.
   final List<String> readOnly;
@@ -270,9 +283,18 @@ List<Mount> parseBwrapMounts(List<String> argv) {
 /// `bot`) is unreadable for that user. `--preserve-env` hands over exactly
 /// the names of the K1 environment (sudoers: SETENV).
 class SudoIsolation extends IsolationBackend {
-  const SudoIsolation({this.user = 'model', this.sudo = 'sudo'});
+  const SudoIsolation({
+    this.user = 'model',
+    this.sudo = 'sudo',
+    this.verified = true,
+  });
   final String user;
   final String sudo;
+
+  /// The Linux image (Docker row); the macOS dedicated model user (spec
+  /// 3.2, second choice) is [macosModelUserVerified].
+  @override
+  final bool verified;
 
   @override
   String get name => 'sudo';
@@ -461,4 +483,241 @@ class ModelLauncher {
       includeParentEnvironment: false,
     );
   }
+}
+
+/// Status of the macOS sandbox-exec mechanism (spec 3.2 first choice,
+/// AC-D9). False until the REAL launcher passed the REAL probe on a real
+/// Mac (`src/bots/llm_bridge/test/isolation_macos_test.dart`) and that run
+/// is recorded with the macOS and CLI versions in
+/// `docs/acceptance/key-isolation.md`; flip it in the same commit as that
+/// row and the installer's `MACOS_ISOLATION_VERIFIED`. While false, CLI
+/// providers and actions never start in mode `required` on macOS (a NEW
+/// bot is refused, an old one runs `unisolated`), also when the probe on
+/// one machine passes: a profile generator test or a dry run is
+/// configuration coverage, not verification.
+const macosSandboxVerified = false;
+
+/// Status of the macOS dedicated model user (spec 3.2 second choice,
+/// `sudo -u _jaymodel`); same rule as [macosSandboxVerified].
+const macosModelUserVerified = false;
+
+/// [s] as a string literal of Apple's sandbox profile language (SBPL).
+String sbplString(String s) =>
+    '"${s.replaceAll(r'\', r'\\').replaceAll('"', r'\"')}"';
+
+String _sbplUnescape(String s) =>
+    s.replaceAllMapped(RegExp(r'\\(.)'), (m) => m.group(1)!);
+
+/// Folders every macOS process reads anyway under `(allow default)`; an
+/// executable there needs no rule of its own.
+const _macosSystemPrefixes = [
+  '/usr/',
+  '/bin/',
+  '/sbin/',
+  '/System/',
+  '/Library/Apple/',
+];
+
+String _parentOf(String path) {
+  final i = path.lastIndexOf('/');
+  return i <= 0 ? '/' : path.substring(0, i);
+}
+
+/// Every proper ancestor of [path] below `/`, outermost first.
+List<String> _ancestors(String path) {
+  final out = <String>[];
+  var p = _parentOf(path);
+  while (p != '/') {
+    out.insert(0, p);
+    p = _parentOf(p);
+  }
+  return out;
+}
+
+/// The profile of ONE macOS launch (spec 3.2): [base] is the bot's
+/// `model.sb` written by the setup script (`(allow default)`, no write
+/// except devices and the per-user temp folder, no read or write of the
+/// home folder, read-only allows for the provider CLIs and their
+/// interpreters, the state folder denied last). The bridge appends what
+/// only it knows at launch time: the work folder and the CLI login folders
+/// (read-write), `SANDBOX_RO_PATHS` and the executable's own folder
+/// (read-only), metadata reads of their parent folders (resolving a path
+/// needs them), and then, LAST, a deny of every entry of
+/// `protectedPaths(config)` and the state folder. SBPL applies the last
+/// matching rule, so no allow above can open protected state, also when
+/// the store lives outside the default layout.
+///
+/// Paths are written as real paths: the sandbox matches the resolved path
+/// (`/var` is `/private/var` on macOS). A protected path is denied under
+/// both its given and its real spelling.
+String macosLaunchProfile({
+  required String base,
+  required String workingDirectory,
+  List<String> writable = const [],
+  List<String> readOnly = const [],
+  String? executable,
+  required List<String> protectedPaths,
+  required String stateDir,
+}) {
+  final rules = <String>[];
+  final opened = <String>[];
+  void allow(String ops, String path, {String filter = 'subpath'}) {
+    final real = realPathOf(path);
+    rules.add('(allow $ops ($filter ${sbplString(real)}))');
+    opened.add(real);
+  }
+
+  allow('file-read* file-write*', workingDirectory);
+  for (final w in writable) {
+    allow('file-read* file-write*', w);
+  }
+  for (final r in readOnly) {
+    allow('file-read*', r);
+  }
+  final exe = executable;
+  if (exe != null && exe.startsWith('/')) {
+    final real = realPathOf(exe);
+    if (!_macosSystemPrefixes.any(real.startsWith)) {
+      // An action's own script or a CLI given by path: its file and the
+      // folder it really lives in, like `exe()` in the Linux sandbox.sh.
+      if (exe != real) allow('file-read*', exe, filter: 'literal');
+      allow('file-read*', _parentOf(real));
+    }
+  }
+  final parents = <String>{for (final p in opened) ..._ancestors(p)}.toList()
+    ..sort();
+  final deny = <String>{};
+  for (final p in [stateDir, ...protectedPaths]) {
+    deny.add(_normalizeSlashes(p));
+    deny.add(realPathOf(p));
+  }
+  return [
+    base.trimRight(),
+    '',
+    ';; --- added by the bridge for this launch (arch-key-isolation 3.2) ---',
+    ...rules,
+    for (final p in parents)
+      '(allow file-read-metadata (literal ${sbplString(p)}))',
+    ';; --- protected bot state, LAST: no rule above can open it (K5, K10) ---',
+    for (final p in deny)
+      '(deny file-read* file-write* (subpath ${sbplString(p)}))',
+    '',
+  ].join('\n');
+}
+
+String _normalizeSlashes(String p) {
+  final abs = File(p).absolute.path;
+  final parts = abs.split('/').where((s) => s.isNotEmpty && s != '.');
+  return '/${parts.join('/')}';
+}
+
+/// The paths a profile opens with an explicit `allow` of file contents
+/// (`file-read*`, `file-write*` on a `subpath` or `literal`), as [Mount]s
+/// for K10. Metadata-only allows and the `(allow default)` of the system
+/// are not listed: the home folder deny and the final state deny cover
+/// what K10 protects, and K10 refuses an explicit allow of state or of a
+/// parent of a protected path (a layout mistake fails at start).
+List<Mount> parseSandboxProfileMounts(String profile) {
+  final rule = RegExp(
+    r'^\(allow ((?:file-read\*|file-write\*)(?: (?:file-read\*|file-write\*))*)'
+    r' \((?:subpath|literal) "((?:[^"\\]|\\.)*)"\)\)$',
+  );
+  final out = <Mount>[];
+  for (final raw in const LineSplitter().convert(profile)) {
+    final m = rule.firstMatch(raw.trim());
+    if (m == null) continue;
+    final path = _sbplUnescape(m.group(2)!);
+    out.add(Mount(path, path, writable: m.group(1)!.contains('file-write*')));
+  }
+  return out;
+}
+
+/// macOS, first choice of spec 3.2: every model and action child starts as
+/// `sandbox-exec -p <profile> CMD ARGS` with the profile of
+/// [macosLaunchProfile] (the bot's `model.sb` plus this launch's folders
+/// and the protected paths of the ACTUAL configuration). `sandbox-exec` is
+/// deprecated by Apple but ships with every current macOS; the bridge runs
+/// outside it. The child's `TMPDIR` is a `.tmp` folder inside its work
+/// folder, so its temporary files stay in the only folder it owns.
+class SandboxExecIsolation extends IsolationBackend {
+  SandboxExecIsolation(
+    this.profilePath, {
+    required this.protectedPaths,
+    required this.stateDir,
+    this.readOnly = const [],
+    this.sandboxExec = '/usr/bin/sandbox-exec',
+    this.verified = macosSandboxVerified,
+    String Function(String path)? readProfile,
+  }) : _read = readProfile ?? ((p) => File(p).readAsStringSync());
+
+  /// `SANDBOX_PROFILE`, default `<bot>/model.sb`.
+  final String profilePath;
+
+  /// `protectedPaths(config)`: denied last in every profile.
+  final List<String> protectedPaths;
+  final String stateDir;
+
+  /// `SANDBOX_RO_PATHS`.
+  final List<String> readOnly;
+  final String sandboxExec;
+  final String Function(String path) _read;
+
+  @override
+  final bool verified;
+
+  @override
+  String get name => 'sandbox-exec';
+
+  /// The complete profile of [plan] in [workingDirectory]. Throws
+  /// [IsolationException] when `model.sb` is missing (fail closed).
+  String profileFor(LaunchPlan plan, String workingDirectory) {
+    final String base;
+    try {
+      base = _read(profilePath);
+    } on FileSystemException catch (e) {
+      throw IsolationException(
+        'macOS sandbox profile $profilePath is unreadable '
+        '(${e.osError?.message ?? e.message}); rerun the setup command.',
+      );
+    }
+    if (!base.contains('(version 1)')) {
+      throw IsolationException(
+        'macOS sandbox profile $profilePath is not a sandbox profile; '
+        'rerun the setup command.',
+      );
+    }
+    return macosLaunchProfile(
+      base: base,
+      workingDirectory: workingDirectory,
+      writable: plan.writable,
+      readOnly: readOnly,
+      executable: plan.executable,
+      protectedPaths: protectedPaths,
+      stateDir: stateDir,
+    );
+  }
+
+  @override
+  LaunchPlan wrap(LaunchPlan plan, String workingDirectory) {
+    final tmp = '$workingDirectory/.tmp';
+    try {
+      Directory(tmp).createSync(recursive: true);
+    } on FileSystemException {
+      // The child then fails on its own temp files, not on the launch.
+    }
+    return plan.copyWith(
+      executable: sandboxExec,
+      arguments: [
+        '-p',
+        profileFor(plan, workingDirectory),
+        plan.executable,
+        ...plan.arguments,
+      ],
+      environment: {...plan.environment, 'TMPDIR': tmp},
+    );
+  }
+
+  @override
+  Future<List<Mount>> mounts(LaunchPlan plan, String workingDirectory) async =>
+      parseSandboxProfileMounts(profileFor(plan, workingDirectory));
 }

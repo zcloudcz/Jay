@@ -26,6 +26,13 @@ BUNDLE_BASE=${JAY_BOT_BUNDLE_BASE:-https://github.com/zcloudcz/Jay/releases/down
 IMAGE_LLM=ghcr.io/zcloudcz/jay-llm-bridge:latest
 IMAGE_HERMES=ghcr.io/zcloudcz/jay-hermes-bridge:latest
 BOTS_DIR=${JAY_BOTS_DIR:-$HOME/.jay-bots}
+# Spec 2026-12-09-spaces/arch-key-isolation 3.2 and 5 (AC-D9): 1 only after
+# the REAL bridge passed the REAL probe through model.sb (or the model
+# user) on a real Mac, recorded with the macOS and CLI versions in
+# docs/acceptance/key-isolation.md; flip it together with
+# macosSandboxVerified in calltype_bot. While 0, a NEW macOS bot with a CLI
+# provider or actions is refused and an existing one runs unisolated.
+MACOS_ISOLATION_VERIFIED=0
 
 usage() {
   cat <<'EOF'
@@ -60,6 +67,9 @@ Usage: new-bot.sh --name NAME --owner CT-XXXX-XXXX[,CT-...] [options]
                        launchd label (macOS) NAME; forces --group-replies owners
   --log-file PATH      with --rescue-hermes: 'logs' reads this file (macOS
                        needs it; on Linux it replaces journalctl)
+  --model-user NAME    macOS: run every CLI and action as this separate OS
+                       user (a role account like _jaymodel, created with one
+                       sudo prompt) instead of the sandbox-exec profile
   --docker             run as a Docker container instead of a native service
   --remove             stop and remove the bot (asks before deleting its identity)
   --yes                with --remove: also delete the identity without asking
@@ -84,8 +94,11 @@ Key isolation: the bot keeps its keys in ~/.jay-bots/<name>/state/ and is
 the only process that can read them. On Linux every CLI and action runs in
 a bubblewrap sandbox that sees only the bot's work/ folder, the CLI's own
 login folder and the system. A NEW bot with a CLI provider or actions needs
-that sandbox (macOS and machines without bubblewrap: refused for now); an
-existing bot keeps running, visibly unisolated, until it can be isolated.
+that sandbox (machines without bubblewrap: refused). On macOS the script
+writes a sandbox-exec profile (model.sb) instead; it has not passed the
+isolation probe on a real Mac yet, so a NEW macOS bot with a CLI provider
+or actions is refused for now. An existing bot keeps running, visibly
+unisolated, until it can be isolated.
 EOF
 }
 
@@ -97,6 +110,7 @@ base_url='' hermes_url='' remove=0 dry=0 docker=0 yes=0 group_replies='' check_o
 model_set=0 prompt_set=0 base_url_set=0 hermes_url_set=0 group_replies_set=0
 actions='' actions_set=0 rescue='' log_file_arg='' fallback='' fallback_set=0
 os_override='' arch_override='' public_dm='' public_dm_set=0 sandbox_only=0
+model_user=''
 
 need_value() { if [ $# -lt 2 ] || [ -z "$2" ]; then die "$1 needs a value (see --help)"; fi; }
 while [ $# -gt 0 ]; do
@@ -116,6 +130,7 @@ while [ $# -gt 0 ]; do
     --public-dm) public_dm=on; public_dm_set=1; shift ;;
     --no-public-dm) public_dm=off; public_dm_set=1; shift ;;
     --log-file) need_value "$@"; log_file_arg=$2; shift 2 ;;
+    --model-user) need_value "$@"; model_user=$2; shift 2 ;;
     --docker) docker=1; shift ;;
     --remove) remove=1; shift ;;
     --yes) yes=1; shift ;;
@@ -235,6 +250,12 @@ case "$arch" in
 esac
 if [ "$docker" = 0 ] && [ "$os" = macos ] && [ "$arch" != arm64 ]; then
   die "Intel Macs have no native bundle yet: use --docker"
+fi
+if [ -n "$model_user" ]; then
+  [ "$os" = macos ] && [ "$docker" = 0 ] || die "--model-user is for a native bot on macOS (Linux uses the bubblewrap sandbox, Docker its own model user)"
+  [ "$provider" != hermes ] || die "--model-user is not for --provider hermes"
+  # A role account name: no quoting needed in sudoers, dscl or an ACL.
+  [[ "$model_user" =~ ^_[a-z][a-z0-9_]{0,30}$ ]] || die "--model-user must be a role account name like _jaymodel (starts with _, then a-z, 0-9, _)"
 fi
 
 bot_dir="$BOTS_DIR/$slug"
@@ -371,6 +392,9 @@ if [ "$remove" = 1 ]; then
     systemd) run rm -f "$unit"; run systemctl --user daemon-reload ;;
     launchd) run rm -f "$plist" ;;
   esac
+  # The macOS model user's sudoers rule (spec 3.2): it only ever served
+  # this bot. The role account itself is left: other bots may use it.
+  if [ -f "/etc/sudoers.d/$service" ]; then run sudo rm -f "/etc/sudoers.d/$service"; fi
   delete=0
   if [ "$yes" = 1 ]; then
     delete=1
@@ -588,6 +612,101 @@ if [ "$os" = linux ] && [ "$docker" = 0 ]; then
     sandbox=1
   fi
 fi
+# macOS (spec 3.2): first choice a sandbox-exec profile (model.sb) that the
+# bridge completes per launch; second choice a dedicated model user
+# (--model-user). Neither is verified yet (MACOS_ISOLATION_VERIFIED).
+macsb=0
+if [ "$os" = macos ] && [ "$docker" = 0 ] && [ -z "$model_user" ]; then
+  if [ -n "$os_override" ] && { [ "$dry" = 1 ] || [ "$sandbox_only" = 1 ]; } && [ "$check_only" = 0 ]; then
+    macsb=1 # dry-run matrix: assume sandbox-exec is present
+  elif [ -x /usr/bin/sandbox-exec ] && /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true > /dev/null 2>&1; then
+    macsb=1
+  fi
+fi
+
+# The real path of a folder that may not exist yet: its nearest existing
+# parent resolved (pwd -P), the rest appended. The sandbox matches real
+# paths (/var is /private/var on macOS).
+real_dir() {
+  local p=$1 tail=''
+  while [ ! -d "$p" ] && [ "$p" != / ] && [ "$p" != . ]; do
+    tail="/$(basename "$p")$tail"
+    p=$(dirname "$p")
+  done
+  printf '%s%s' "$(cd "$p" && pwd -P)" "$tail"
+}
+
+# $1 as an SBPL string literal ("..." with \ and \" escaped).
+sb_str() { local v=${1//\\/\\\\}; v=${v//\"/\\\"}; printf '"%s"' "$v"; }
+
+# Writes $1 (the bot's model.sb, spec 3.2): the base sandbox-exec profile
+# of every model and action child on macOS. The bridge reads it and appends
+# per launch the work folder and the CLI login folder (read-write),
+# SANDBOX_RO_PATHS, and LAST a deny of every protected path of its actual
+# configuration; it passes the result with sandbox-exec -p. SBPL applies
+# the last matching rule. Paths are resolved now: a CLI or interpreter that
+# moves (a new node version under nvm) needs a rerun of this command.
+write_macos_profile() {
+  local i home_real bot_real r d out='' meta=''
+  home_real=$(real_dir "$HOME")
+  bot_real=$(real_dir "$bot_dir")
+  allow_ro() { # path filter
+    case "$1/" in "$home_real"/*|"$HOME"/*) ;; *) return 0 ;; esac # outside home: readable by default
+    out="$out(allow file-read* ($2 $(sb_str "$1")))"$'\n'
+    d=$(dirname "$1")
+    while [ "$d" != / ] && [ "$d" != . ]; do
+      case "$meta" in *"<$d>"*) ;; *) meta="$meta<$d>" ;; esac
+      d=$(dirname "$d")
+    done
+  }
+  for ((i = 0; i < ncli; i++)); do
+    r=${cl_paths[$i]}
+    [ -e "$r" ] && r=$(resolve_path "$r")
+    case "$r" in
+      */node_modules/*) allow_ro "${r%%/node_modules/*}/node_modules" subpath ;;
+      *) allow_ro "$(dirname "$r")" subpath ;;
+    esac
+    [ "$r" = "${cl_paths[$i]}" ] || allow_ro "${cl_paths[$i]}" literal
+    if [ -n "${cl_ibin[$i]}" ]; then
+      allow_ro "$(dirname "${cl_ibin[$i]}")" subpath
+      [ -z "${cl_ireal[$i]}" ] || allow_ro "$(dirname "${cl_ireal[$i]}")" subpath
+    fi
+  done
+  {
+    printf ';; Generated by jay-new-bot.sh (spec 2026-12-09-spaces/arch-key-isolation\n'
+    printf ';; 3.2): base sandbox-exec profile of every model and action child of the\n'
+    printf ';; bot on macOS. The bot runs outside it and alone holds its keys; it adds\n'
+    printf ';; the work and login folders per launch and denies its state LAST.\n'
+    printf ';; NOT VERIFIED on a real Mac yet: CLI providers and actions do not start\n'
+    printf ';; in the protected mode until docs/acceptance/key-isolation.md says so.\n'
+    printf '(version 1)\n(allow default)\n'
+    printf ';; Writes: nowhere but devices and the per-user temp folder; the bot adds\n'
+    printf ';; the work folder and the CLI login folder of each launch.\n'
+    printf '(deny file-write*)\n'
+    printf '(allow file-write* (literal "/dev/null"))\n'
+    printf '(allow file-write* (literal "/dev/zero"))\n'
+    printf '(allow file-write* (literal "/dev/dtracehelper"))\n'
+    printf '(allow file-write* (regex #"^/dev/tty"))\n'
+    printf '(allow file-write* (regex #"^/dev/fd/"))\n'
+    printf '(allow file-write* (subpath "/private/var/folders"))\n'
+    printf ';; The home folder does not exist for the model (~/.claude, ~/.codex,\n'
+    printf ';; other bots, this bot folder): no read, no write.\n'
+    printf '(deny file-read* file-write* (subpath %s))\n' "$(sb_str "$home_real")"
+    [ "$home_real" = "$HOME" ] || printf '(deny file-read* file-write* (subpath %s))\n' "$(sb_str "$HOME")"
+    printf ';; The provider CLIs and their interpreters (read-only).\n'
+    printf '%s' "$out"
+    local rest=$meta m
+    while [ -n "$rest" ]; do
+      m=${rest#<}; m=${m%%>*}; rest=${rest#<"$m">}
+      printf '(allow file-read-metadata (literal %s))\n' "$(sb_str "$m")"
+    done
+    printf ';; The bot state and settings: LAST, so no rule above can open them.\n'
+    for d in state data bot.env run.sh bot.log bot.log.1; do
+      printf '(deny file-read* file-write* (subpath %s))\n' "$(sb_str "$bot_real/$d")"
+    done
+  } > "$1"
+  chmod 600 "$1"
+}
 
 # Writes $1 (the bot's sandbox.sh): runs ONE child ("$@") under bubblewrap
 # (see "isolation"). Knows EVERY CLI of the provider chain (spec F12: a
@@ -812,7 +931,11 @@ done
 interps_text=$(and_join $interps_text)
 if [ "$sandbox_only" = 1 ]; then
   mkdir -p "$bot_dir"
-  write_sandbox "$bot_dir/sandbox.sh"
+  if [ "$os" = macos ]; then
+    write_macos_profile "$bot_dir/model.sb"
+  else
+    write_sandbox "$bot_dir/sandbox.sh"
+  fi
   exit 0
 fi
 if [ "$ncli" -gt 0 ]; then
@@ -876,18 +999,28 @@ model_proc=0
 { [ "$ncli" -gt 0 ] || [ -n "$actions" ]; } && model_proc=1
 old_store=0
 { [ -f "$bot_dir/state/bot.store" ] || [ -f "$bot_dir/data/bot.store" ]; } && old_store=1
-if [ "$model_proc" = 1 ] && [ "$docker" = 0 ] && [ "$sandbox" = 0 ] && [ "$provider" != hermes ]; then
+# Whether a VERIFIED mechanism isolates the model here (spec 5: a generated
+# but unverified macOS profile does not count).
+isolated=$sandbox
+if [ "$os" = macos ] && { [ "$macsb" = 1 ] || [ -n "$model_user" ]; } && [ "$MACOS_ISOLATION_VERIFIED" = 1 ]; then
+  isolated=1
+fi
+if [ "$model_proc" = 1 ] && [ "$docker" = 0 ] && [ "$isolated" = 0 ] && [ "$provider" != hermes ]; then
   what=$clis_text
   [ -z "$actions" ] || what=$(and_join ${cl_names[@]+"${cl_names[@]}"} actions)
   if [ "$old_store" = 0 ]; then
     if [ "$os" = linux ]; then
       die "$what need the protected sandbox (bubblewrap), which does not work here. Install it (e.g. 'sudo apt install bubblewrap') and run this command again, or use an API provider (--provider anthropic or openai) without --actions."
     fi
-    die "$what cannot be isolated from the bot's keys on macOS yet, so a new bot with them is refused. Use an API provider (--provider anthropic or openai) without --actions, or run the bot on Linux (see infra/bots/README.md, 'Key isolation')."
+    die "$what cannot be isolated from the bot's keys on macOS yet (the sandbox-exec profile and the separate model user have not passed the isolation probe on a real Mac), so a new bot with them is refused. Use an API provider (--provider anthropic or openai) without --actions, or run the bot on Linux (see infra/bots/README.md, 'Key isolation')."
   fi
   say "WARNING: this existing bot keeps running UNISOLATED: its $what can read the bot's keys. Agent tools and model-driven secrets stay off, and Codex does not run."
   if [ "$os" = linux ]; then
     say "  Install bubblewrap (e.g. 'sudo apt install bubblewrap') and run this command again to protect it."
+  elif [ "$macsb" = 1 ]; then
+    say "  $bot_dir/model.sb (sandbox-exec profile) is written, but not verified on a real Mac yet. Check it on this Mac: $bot_dir/app/bin/llm_bridge --probe (with the settings of $env_file)."
+  elif [ -n "$model_user" ]; then
+    say "  The separate model user $model_user is set up, but not verified on a real Mac yet. Check it on this Mac: $bot_dir/app/bin/llm_bridge --probe (with the settings of $env_file)."
   fi
 fi
 
@@ -897,7 +1030,13 @@ if [ -z "$effective_replies" ] && [ "$provider" != hermes ]; then
   effective_replies=members
   [ "$ncli" -gt 0 ] && effective_replies=owners
 fi
-if [ "$sandbox" = 1 ] && [ "$model_proc" = 1 ]; then
+if [ "$isolated" = 1 ] && [ "$sandbox" = 0 ] && [ "$model_proc" = 1 ]; then
+  verb=run
+  if [ -n "$actions" ]; then what=$(and_join ${cl_names[@]+"${cl_names[@]}"} actions)
+  else what=$clis_text; [ "$ncli" = 1 ] && verb=runs; fi
+  if [ -n "$model_user" ]; then how="as the separate user $model_user"; else how="in a sandbox-exec profile ($bot_dir/model.sb)"; fi
+  say "Isolation: $what $verb $how that cannot read $bot_dir/state; the bot runs outside it and alone holds its keys."
+elif [ "$sandbox" = 1 ] && [ "$model_proc" = 1 ]; then
   verb=run
   if [ -n "$actions" ]; then what=$(and_join ${cl_names[@]+"${cl_names[@]}"} actions)
   else what=$clis_text; [ "$ncli" = 1 ] && verb=runs; fi
@@ -994,6 +1133,13 @@ write_settings() {
         if [ "$sandbox" = 1 ]; then
           emit ISOLATION_BACKEND bwrap
           emit SANDBOX_SCRIPT "$bot_dir/sandbox.sh"
+          emit SANDBOX_RO_PATHS "$sandbox_ro"
+        elif [ -n "$model_user" ] && [ "$model_proc" = 1 ]; then
+          emit ISOLATION_BACKEND sudo
+          emit MODEL_USER "$model_user"
+        elif [ "$macsb" = 1 ] && [ "$model_proc" = 1 ]; then
+          emit ISOLATION_BACKEND sandbox-exec
+          emit SANDBOX_PROFILE "$bot_dir/model.sb"
           emit SANDBOX_RO_PATHS "$sandbox_ro"
         fi
       fi
@@ -1151,6 +1297,65 @@ else
   if [ "$os" = macos ]; then xattr -dr com.apple.quarantine "$bot_dir/app" 2> /dev/null || true; fi
 fi
 
+# --- macOS model user (spec arch-key-isolation 3.2, second choice) ------------
+# Every CLI and action runs as the role account $model_user through
+# `sudo -n -u $model_user` (the bridge's ISOLATION_BACKEND=sudo). state/
+# (700) and bot.env (600) stay owned by this user, so the model user cannot
+# read them. The bot folder becomes 710 with a group of both users (enter,
+# not list); work/ and login/<cli>/ are group-writable (2770). ACLs give the
+# model user `search` on the folders above the bot folder and read on the
+# CLI and interpreter folders in the home folder. One sudo prompt.
+# WHY sudoers allows ALL as $model_user (like the Docker image): the
+# boundary is that user's lack of access to state/, not a command list,
+# and actions are arbitrary commands of the owner.
+setup_model_user() {
+  local me grp tmp d i
+  me=$(id -un)
+  grp="jaywork_$(printf '%s' "$slug" | tr '-' '_')"
+  grp=${grp:0:31}
+  say "Setting up the separate model user $model_user for $service (asks for your password once)."
+  if [ "$dry" = 1 ] || ! id "$model_user" > /dev/null 2>&1; then
+    run sudo /usr/sbin/sysadminctl -addUser "$model_user" -roleAccount -shell /usr/bin/false -home /var/empty
+  fi
+  if [ "$dry" = 1 ] || ! dscl . -read "/Groups/$grp" > /dev/null 2>&1; then
+    run sudo /usr/sbin/dseditgroup -o create -r "Jay bot $slug work" "$grp"
+  fi
+  run sudo /usr/sbin/dseditgroup -o edit -a "$me" -t user "$grp"
+  run sudo /usr/sbin/dseditgroup -o edit -a "$model_user" -t user "$grp"
+  # Enter (not list) the folders from the home folder down to the bot
+  # folder; folders outside the home folder are world-searchable already.
+  d=$bot_dir
+  while d=$(dirname "$d"); do
+    case "$d/" in "$HOME"/*) run chmod +a "user:$model_user allow search" "$d" ;; *) break ;; esac
+    [ "$d" != "$HOME" ] || break
+  done
+  run mkdir -p "$bot_dir/work"
+  run chgrp "$grp" "$bot_dir" "$bot_dir/work"
+  run chmod 710 "$bot_dir"
+  run chmod 2770 "$bot_dir/work"
+  for ((i = 0; i < ncli; i++)); do
+    run mkdir -p "$bot_dir/login/${cl_names[$i]}"
+    run chgrp -R "$grp" "$bot_dir/login" "$bot_dir/login/${cl_names[$i]}"
+    run chmod 710 "$bot_dir/login"
+    run chmod -R g+rwX "$bot_dir/login/${cl_names[$i]}"
+    run chmod 2770 "$bot_dir/login/${cl_names[$i]}"
+    for d in "$(dirname "$(resolve_path "${cl_paths[$i]}")")" "$(dirname "${cl_paths[$i]}")" \
+      ${cl_ibin[$i]:+"$(dirname "${cl_ibin[$i]}")"} ${cl_ireal[$i]:+"$(dirname "${cl_ireal[$i]}")"}; do
+      case "$d/" in "$HOME"/*) run chmod +a "user:$model_user allow read,execute,search,list,readattr,readextattr,readsecurity,file_inherit,directory_inherit" "$d" ;; esac
+    done
+  done
+  if [ "$dry" = 1 ]; then
+    note "would install /etc/sudoers.d/$service: $me ALL=($model_user) NOPASSWD:SETENV: ALL (checked with visudo -c first)"
+    return 0
+  fi
+  tmp=$(mktemp "${TMPDIR:-/tmp}/jay-sudoers.XXXXXX")
+  printf '# Jay bot %s (jay-new-bot.sh): CLIs and actions run as %s.\n%s ALL=(%s) NOPASSWD:SETENV: ALL\n' \
+    "$slug" "$model_user" "$me" "$model_user" > "$tmp"
+  sudo /usr/sbin/visudo -cf "$tmp" > /dev/null || { rm -f "$tmp"; die "the sudoers rule for $model_user did not pass visudo -c"; }
+  sudo install -m 440 -o root -g wheel "$tmp" "/etc/sudoers.d/$service"
+  rm -f "$tmp"
+}
+
 # --- layout (K3) and migration of an older install ---------------------------
 # state/ (keys, store, sessions, history; 700), work/ (the only folder a
 # model writes), login/<cli>/, app/, bot.env (no secrets), run.sh,
@@ -1185,8 +1390,14 @@ if [ "$dry" = 1 ]; then
   if [ "$sandbox" = 1 ] && [ "$model_proc" = 1 ]; then
     note "would write $bot_dir/sandbox.sh (bubblewrap for each CLI and action: empty root, system folders read-only${clis_text:+, $clis_text read-only}${interps_text:+, $interps_text read-only}; writable only $bot_dir/work${clis_text:+ and $bot_dir/login/<cli>}; the bot folder itself is not visible)"
   fi
-  if [ "$model_proc" = 1 ] && [ "$sandbox" = 1 ] && [ "$old_store" = 1 ]; then
+  if [ "$model_proc" = 1 ] && [ "$isolated" = 1 ] && [ "$old_store" = 1 ]; then
     note "would run the isolation probe; when it passes, this existing bot moves to the protected mode"
+  fi
+  if [ "$macsb" = 1 ] && [ "$model_proc" = 1 ]; then
+    note "would write $bot_dir/model.sb (sandbox-exec profile for each CLI and action: no read or write of the home folder${clis_text:+, $clis_text read-only}${interps_text:+, $interps_text read-only}; the bot adds $bot_dir/work${clis_text:+ and $bot_dir/login/<cli>} per launch and denies $bot_dir/state last; not verified on a real Mac yet)"
+  fi
+  if [ -n "$model_user" ] && [ "$model_proc" = 1 ]; then
+    setup_model_user
   fi
 else
   migrate_layout
@@ -1221,9 +1432,17 @@ EOF
   else
     rm -f "$bot_dir/sandbox.sh"
   fi
+  if [ "$macsb" = 1 ] && [ "$model_proc" = 1 ]; then
+    write_macos_profile "$bot_dir/model.sb"
+  else
+    rm -f "$bot_dir/model.sb"
+  fi
+  if [ -n "$model_user" ] && [ "$model_proc" = 1 ]; then
+    setup_model_user
+  fi
   # Spec 2.0: a rerun moves an existing bot to the protected mode when the
   # bridge's own probe passes here (it writes the isolation-epoch marker).
-  if [ "$model_proc" = 1 ] && [ "$sandbox" = 1 ] && [ "$old_store" = 1 ] && [ "$bridge" = llm_bridge ] \
+  if [ "$model_proc" = 1 ] && [ "$isolated" = 1 ] && [ "$old_store" = 1 ] && [ "$bridge" = llm_bridge ] \
     && [ ! -f "$state_dir/bot.store.isolation-epoch" ]; then
     # shellcheck disable=SC2016 # expanded by the inner shell
     if (cd "$bot_dir" && env -i "HOME=$HOME" "PATH=${service_path:-/usr/local/bin:/usr/bin:/bin}" \

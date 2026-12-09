@@ -94,10 +94,23 @@ status per OS in `docs/acceptance/key-isolation.md`):
   Ubuntu's default AppArmor rule against unprivileged user namespaces blocks
   mounts in user units (`226/NAMESPACE`, or the option is silently ignored);
   Ubuntu ships an AppArmor profile for bwrap. The unit adds `NoNewPrivileges=yes`.
-- Without bubblewrap, on macOS and on Windows nothing isolates a CLI yet: a
-  NEW bot with a CLI provider or actions is refused (use an API provider, or
-  Linux); an existing one keeps running unisolated. Docker: the CLI would run
-  as the separate user `model`, which cannot read `/data`.
+- Without bubblewrap and on Windows nothing isolates a CLI yet: a NEW bot
+  with a CLI provider or actions is refused (use an API provider, or Linux);
+  an existing one keeps running unisolated. Docker: the CLI would run as the
+  separate user `model`, which cannot read `/data`.
+- macOS: the script writes `~/.jay-bots/<name>/model.sb`, a `sandbox-exec`
+  profile (no read or write of the home folder, the CLI and its interpreter
+  read-only, `state/` and the settings denied last); the bridge adds the
+  work and login folders and every protected path of its actual
+  configuration per launch (`ISOLATION_BACKEND=sandbox-exec`). The second
+  choice is `--model-user _jaymodel`: CLIs and actions run as a separate
+  role account through `sudo -n -u` (one sudo prompt creates the account,
+  a shared work group, ACLs and `/etc/sudoers.d/jay-bot-<name>`). Neither
+  has passed the probe on a real Mac yet (status `refused`), so a NEW macOS
+  bot with a CLI provider or actions is still refused and an existing one
+  runs unisolated, even when its own probe passes. To verify: run
+  `dart test test/isolation_macos_test.dart` in `src/bots/llm_bridge` on a
+  Mac and record it in `docs/acceptance/key-isolation.md`.
 
 Who can reach a bot: its owners; members of a group that has an owner in it,
 when they mention the bot (`--group-replies members`, default for API keys;

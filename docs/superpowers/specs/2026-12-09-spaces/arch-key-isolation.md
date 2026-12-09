@@ -122,6 +122,8 @@ only mode):
    elevation), `state/` mode 700 owned by the service user.
 3. Neither passes the probe: K5 refuses CLI providers.
 
+As built (package S14): see section 8. Status `refused` (no real Mac run yet).
+
 ### 3.3 Windows
 
 No bwrap equivalent ships with Windows. Candidates, in order:
@@ -246,3 +248,16 @@ Where the implementation had to be more specific than, or differ from, sections 
 | Installer | A NEW bot with a CLI provider or actions is refused where nothing isolates it (macOS today, Linux without working bubblewrap), before anything is written. An existing bot continues with a warning. `--provider hermes` keeps its secrets in `bot.env` until `hermes_bridge` reads `*_FILE` settings (S16); its store still moves to `state/`. `CallTypeBot.start` reads `BOT_STORE_KEY_FILE` for every bridge. | |
 | Docker | Group `jaywork` (members `bot`, `model`) owns `/work` (setgid, 2770); the bridge widens what the model must read with `IsolationBackend.share`. The sudoers line also allows `/bin/sh` (the probe); the boundary is the `model` user's lack of access to `/data`, not the command list. | |
 | `--doctor` | `llm_bridge --doctor` and `a2a_bridge --doctor`; `jay_archiver` is no bridge and has none. | |
+
+## 8. Implementation notes (package S14, macOS, 2026-12-09)
+
+| Topic | As built | Why |
+|---|---|---|
+| Profile split | The setup script writes the static base `<bot>/model.sb` (resolved CLI and interpreter folders, home deny, state deny last). The bridge never runs `sandbox-exec -f`: `SandboxExecIsolation` reads `model.sb`, appends the launch's folders and then a `(deny file-read* file-write* (subpath ...))` for the state folder and every entry of `protectedPaths(config)` (given and real spelling), and passes the result with `sandbox-exec -p`. | 3.2 named `-f <bot dir>/model.sb`; only the bridge knows the work folder of a launch and the protected paths of the ACTUAL configuration (a store outside the default layout), so the final deny block must be the bridge's. |
+| Writes | `(deny file-write*)` then allows for `/dev/null`, `/dev/zero`, `/dev/dtracehelper`, `/dev/tty*`, `/dev/fd/*`, `/private/var/folders` (per-user temp and cache folders of the OS) and, per launch, `work/` and the login folders. The child's `TMPDIR` is `<work>/.tmp`. | Stricter than `(allow default)` alone: the probe's "write outside `work/`" must fail beyond the probe's own targets. |
+| Reads | `(allow default)` outside the home folder (system, Homebrew); the home folder denied except the CLI folders (npm: the `node_modules` root; a symlinked CLI also as a literal), the interpreter folders, metadata of their parents. | The CLI must start; the operator's `~/.claude`, `~/.codex` and other bots stay hidden (AC-D11). |
+| K10 | `parseSandboxProfileMounts` lists every `allow file-read*`/`file-write*` on a `subpath`/`literal` of the final profile; `ModelLauncher.checkPlan` refuses one that is the state folder or a parent of a protected path. `(allow default)` and metadata allows are not mounts. | A layout mistake fails at start; the final deny block makes the profile safe even then. |
+| Status rule | `IsolationBackend.verified`; `macosSandboxVerified` and `macosModelUserVerified` are `false`, `BwrapIsolation` is verified only for `os: linux`. `decideIsolation(backendVerified: false)` treats a passing probe as not passed: new store or marker or `ISOLATION=required` -> exit 78 naming "not verified", old store -> `unisolated`. `--probe` writes no marker with an unverified backend; `--doctor` fails. The setup script keeps refusing new macOS bots while `MACOS_ISOLATION_VERIFIED=0`. | AC-D9: one machine's pass is evidence to record, not a documented mechanism. |
+| HostOs seam | `isolationBackendFromEnvironment(env, layout, os:)`, `isolationBackendFor(config, env, os: HostOs)` and `prepareIsolation(..., os:, starter:)`. Without `ISOLATION_BACKEND`: `sandbox-exec` when `SANDBOX_PROFILE` (default `<bot>/model.sb`) exists on macOS. | Unit tests of the macOS plan on Linux CI. |
+| Second choice | `--model-user _name` (macOS only, role-account names): `sysadminctl -addUser -roleAccount`, group `jaywork_<slug>` with both users, `chmod +a search` on the folders from the home folder to the bot folder, bot folder 710, `work/` and `login/<cli>/` 2770, read ACLs on CLI and interpreter folders in the home folder, `/etc/sudoers.d/jay-bot-<slug>` = `<user> ALL=(<model user>) NOPASSWD:SETENV: ALL` (checked with `visudo -c`; removed by `--remove`). Bridge: `ISOLATION_BACKEND=sudo`, `MODEL_USER`. | Same boundary as the Docker image: the model user's lack of access to `state/`, not a command list (actions are arbitrary owner commands). |
+| Not built | The macOS CLI start check of the setup script runs without the sandbox; Claude Code's Keychain login inside the sandbox is untested; no attach check in the probe on macOS. | To be settled by the real-Mac run. |

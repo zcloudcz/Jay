@@ -486,7 +486,10 @@ class IsolationDecision {
 /// Decides the mode (spec 2.0). Pure: the caller runs the probe.
 ///
 /// [setting] is `ISOLATION` (`required`, `unisolated` or empty). No input
-/// turns a failed probe into a protected start.
+/// turns a failed probe into a protected start. [backendVerified] is
+/// [IsolationBackend.verified]: a probe that passes with a mechanism whose
+/// row in `docs/acceptance/key-isolation.md` is `refused` (macOS, Windows
+/// until verified) counts as not passed (spec 5, AC-D9).
 IsolationDecision decideIsolation({
   required bool hasModelProcess,
   required bool newStore,
@@ -494,6 +497,7 @@ IsolationDecision decideIsolation({
   String? setting,
   ProbeReport? probe,
   String backend = 'none',
+  bool backendVerified = true,
 }) {
   final s = setting?.trim().toLowerCase() ?? '';
   if (s.isNotEmpty && s != 'required' && s != 'unisolated') {
@@ -521,14 +525,20 @@ IsolationDecision decideIsolation({
     );
   }
   final required = s == 'required' || newStore || markerPresent;
-  if (probe != null && probe.passed) {
+  if (probe != null && probe.passed && backendVerified) {
     return IsolationDecision(
       mode: IsolationMode.required,
       backend: backend,
       probe: probe,
     );
   }
-  final what = probe?.describe() ?? 'the probe did not run';
+  final what = probe == null
+      ? 'the probe did not run'
+      : (probe.passed
+            ? 'the probe passed, but the isolation backend $backend is not '
+                  'verified on this operating system yet (status refused in '
+                  'docs/acceptance/key-isolation.md)'
+            : probe.describe());
   if (required) {
     return IsolationDecision(
       mode: IsolationMode.required,
@@ -537,8 +547,10 @@ IsolationDecision decideIsolation({
       refused: true,
       message:
           'Refusing to start: a model process could reach protected bot '
-          'state ($what). Isolation backend: $backend. Install bubblewrap '
-          '(Linux) and rerun the setup command, or use an API provider '
+          'state, or its isolation is not verified ($what). Isolation '
+          'backend: $backend. On Linux install bubblewrap and rerun the '
+          'setup command; on macOS and Windows CLI providers and actions do '
+          'not start in the protected mode yet. Or use an API provider '
           'without actions.',
     );
   }
@@ -556,13 +568,25 @@ IsolationDecision decideIsolation({
 }
 
 /// The backend from the environment: `ISOLATION_BACKEND` = `bwrap`
-/// (`SANDBOX_SCRIPT`, default `<bot>/sandbox.sh`), `sudo` (`MODEL_USER`,
+/// (`SANDBOX_SCRIPT`, default `<bot>/sandbox.sh`), `sandbox-exec` (macOS,
+/// `SANDBOX_PROFILE`, default `<bot>/model.sb`), `sudo` (`MODEL_USER`,
 /// default `model`) or `none`. Unset: `bwrap` when the sandbox script
-/// exists on Linux, else `none`.
+/// exists on Linux, `sandbox-exec` when the profile exists on macOS, else
+/// `none`.
+///
+/// [os] (`linux`, `macos`, `windows`; default the host) is the seam that
+/// decides which mechanism applies and whether it is [IsolationBackend.
+/// verified] there: bubblewrap and the Docker `sudo` user on Linux; the
+/// macOS mechanisms only once [macosSandboxVerified] /
+/// [macosModelUserVerified] say so.
 IsolationBackend isolationBackendFromEnvironment(
   Map<String, String> env,
-  BotLayout layout,
-) {
+  BotLayout layout, {
+  String? os,
+}) {
+  final host =
+      os ??
+      (Platform.isWindows ? 'windows' : (Platform.isMacOS ? 'macos' : 'linux'));
   String? opt(String n) {
     final v = env[n]?.trim() ?? '';
     return v.isEmpty ? null : v;
@@ -573,15 +597,31 @@ IsolationBackend isolationBackendFromEnvironment(
     for (final p in (opt('SANDBOX_RO_PATHS') ?? '').split(':'))
       if (p.trim().isNotEmpty) p.trim(),
   ];
+  final profile = opt('SANDBOX_PROFILE') ?? _join(layout.botDir, 'model.sb');
   final kind =
       opt('ISOLATION_BACKEND')?.toLowerCase() ??
-      (Platform.isLinux && File(script).existsSync() ? 'bwrap' : 'none');
+      (host == 'linux' && File(script).existsSync()
+          ? 'bwrap'
+          : (host == 'macos' && File(profile).existsSync()
+                ? 'sandbox-exec'
+                : 'none'));
   return switch (kind) {
-    'bwrap' => BwrapIsolation(script, readOnly: ro),
-    'sudo' => SudoIsolation(user: opt('MODEL_USER') ?? 'model'),
+    'bwrap' => BwrapIsolation(script, readOnly: ro, verified: host == 'linux'),
+    'sandbox-exec' => SandboxExecIsolation(
+      profile,
+      protectedPaths: protectedPaths(layout, env),
+      stateDir: layout.stateDir,
+      readOnly: ro,
+      verified: host == 'macos' && macosSandboxVerified,
+    ),
+    'sudo' => SudoIsolation(
+      user: opt('MODEL_USER') ?? 'model',
+      verified: host == 'linux' || (host == 'macos' && macosModelUserVerified),
+    ),
     'none' => const NoIsolation(),
     _ => throw StateError(
-      'ISOLATION_BACKEND must be bwrap, sudo or none, got "$kind".',
+      'ISOLATION_BACKEND must be bwrap, sandbox-exec, sudo or none, got '
+      '"$kind".',
     ),
   };
 }
@@ -615,6 +655,16 @@ Future<int> runDoctor({
 
   out('Jay bot doctor: ${layout.botDir}');
   out('     isolation backend: ${backend.name}');
+  if (hasModelProcess) {
+    line(
+      backend.verified,
+      backend.verified
+          ? 'isolation backend ${backend.name} is verified on this OS'
+          : 'isolation backend ${backend.name} is NOT verified on this OS '
+                '(docs/acceptance/key-isolation.md: refused): CLI providers '
+                'and actions do not start in the protected mode',
+    );
+  }
   for (final dir in [layout.botDir, layout.stateDir]) {
     final stat = FileStat.statSync(dir);
     if (stat.type == FileSystemEntityType.notFound) continue;

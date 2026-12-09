@@ -39,7 +39,7 @@ Future<void> main(List<String> args) async {
   if (args.contains('--doctor') || args.contains('--probe')) {
     final IsolationBackend backend;
     try {
-      backend = isolationBackendFromEnvironment(env, config.layout);
+      backend = isolationBackendFor(config, env);
     } on StateError catch (e) {
       fail(e.message, 78);
     }
@@ -61,7 +61,16 @@ Future<void> main(List<String> args) async {
     for (final e in probes.entries) {
       log('Probe (${e.key.name} view, ${backend.name}): ${e.value.describe()}');
     }
-    if (passed && args.contains('--write-marker')) {
+    if (passed && !backend.verified && hasModelProcess(config)) {
+      // Spec arch-key-isolation 5: one machine's pass is evidence to record
+      // (docs/acceptance/key-isolation.md), not a protected start. Writing
+      // the marker here would make the next start fail closed.
+      log(
+        'Probe passed, but the isolation backend ${backend.name} is not '
+        'verified on this OS yet: no isolation marker written; the bot '
+        'stays unisolated. Record this run to verify the mechanism.',
+      );
+    } else if (passed && args.contains('--write-marker')) {
       writeIsolationMarker(config.storePath);
       log('Isolation marker written: this store now requires isolation.');
     }

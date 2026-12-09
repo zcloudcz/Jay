@@ -147,6 +147,35 @@ expect_in "macos old claude-cli" "$out" "would move $JAY_BOTS_DIR/oldmac/data to
 expect_in "macos old claude-cli" "$out" "keeps the existing BOT_STORE_KEY"
 out=$(bash "$sh_script" --dry-run --name x --owner CT-AAAA-0001 --provider anthropic --group-replies members --os Darwin --arch arm64 2>&1)
 expect_not "macos anthropic members" "$out" "WARNING"
+expect_not "macos anthropic members" "$out" "model.sb"
+
+echo "== bash macOS isolation (arch-key-isolation 3.2; configuration only, status refused)"
+# First choice: a sandbox-exec profile the bridge completes per launch. It
+# is generated for an existing bot, but NOT verified on a real Mac, so the
+# bot stays unisolated and a NEW one is refused (checked above).
+out=$(bash "$sh_script" --dry-run --name oldmac --owner CT-AAAA-0001 --provider claude-cli --os Darwin --arch arm64 2>&1)
+label="macos old claude-cli profile"
+expect_in "$label" "$out" "would write $JAY_BOTS_DIR/oldmac/model.sb (sandbox-exec profile for each CLI and action: no read or write of the home folder"
+expect_in "$label" "$out" "denies $JAY_BOTS_DIR/oldmac/state last; not verified on a real Mac yet)"
+expect_in "$label" "$out" "model.sb (sandbox-exec profile) is written, but not verified on a real Mac yet"
+expect_not "$label" "$out" "Isolation: claude runs"
+expect_not "$label" "$out" "would run the isolation probe"
+# Second choice: a separate model user (one sudo prompt), equally unverified.
+out=$(bash "$sh_script" --dry-run --name oldmac --owner CT-AAAA-0001 --provider claude-cli --model-user _jaymodel --os Darwin --arch arm64 2>&1)
+label="macos old claude-cli model user"
+expect_in "$label" "$out" "sudo /usr/sbin/sysadminctl -addUser _jaymodel -roleAccount -shell /usr/bin/false -home /var/empty"
+expect_in "$label" "$out" "sudo /usr/sbin/dseditgroup -o edit -a _jaymodel -t user jaywork_oldmac"
+expect_in "$label" "$out" "chmod 710 $JAY_BOTS_DIR/oldmac"
+expect_in "$label" "$out" "chmod 2770 $JAY_BOTS_DIR/oldmac/work"
+expect_in "$label" "$out" "would install /etc/sudoers.d/jay-bot-oldmac: $(id -un) ALL=(_jaymodel) NOPASSWD:SETENV: ALL"
+expect_in "$label" "$out" "The separate model user _jaymodel is set up, but not verified on a real Mac yet"
+expect_not "$label" "$out" "model.sb"
+out=$(bash "$sh_script" --dry-run --name x --owner CT-AAAA-0001 --provider claude-cli --model-user _jaymodel --os Darwin --arch arm64 2>&1 || true)
+expect_in "macos new model user" "$out" "cannot be isolated from the bot's keys on macOS yet"
+out=$(bash "$sh_script" --dry-run --name x --owner CT-AAAA-0001 --provider claude-cli --model-user _jaymodel --os Linux --arch x64 2>&1 || true)
+expect_in "linux --model-user" "$out" "--model-user is for a native bot on macOS"
+out=$(bash "$sh_script" --dry-run --name x --owner CT-AAAA-0001 --provider claude-cli --model-user jay --os Darwin --arch arm64 2>&1 || true)
+expect_in "bad --model-user" "$out" "--model-user must be a role account name"
 
 echo "== bash public 1:1 (spec 2026-11-27-bot-public-dm)"
 out=$(bash "$sh_script" --dry-run --name pub --owner CT-AAAA-0001 --provider anthropic --public-dm --os Linux --arch x64 2>&1)
