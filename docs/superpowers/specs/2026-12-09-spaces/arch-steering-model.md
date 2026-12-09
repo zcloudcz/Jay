@@ -116,7 +116,16 @@ identities per key (initiator and queued senders first). When: at every transiti
 steered or queued or refused, stopping, ended, queue changed), coalesced to at most one message per second
 per device. Nothing is sent to anybody else, and nothing in groups by fan-out.
 
-`type: "bot-run-query"` (app to bot): `{"v":1,"conversation":"91aa...","threadRoot":null}`. The bot answers
+Codec details fixed by package S02 (`run_state.dart`): `bot` and `conversation` are lower-case UUIDs,
+`threadRoot` and `messageId` 1..64 characters, `seq` >= 1, `queued` and `position` 0..1000 (`position`
+required for `queued`), `run.id` follows the `runId` pattern, `outcome` and `sideEffects` are required for
+`ended` and ignored otherwise. A `results` entry with an outcome the receiver does not know (a newer bot) is
+SKIPPED instead of dropping the whole state; `reason` is any code `^[a-z_]{1,32}$` (the known ones are in
+`BotRunReason`), so a newer code reaches the app as text. `you.models` absent = every advertised model. The
+enum `SteerSupport` lives in `calltype_protocol` (`run_state.dart`); `calltype_bot` reuses it for
+`RunControl` instead of declaring its own.
+
+`type: "bot-run-query"` (app to bot): `{"v":1,"conversation":"91aa...","threadRoot":null}` (at most 512 bytes). The bot answers
 the sending device with the current state (also when idle: it carries `you`). At most 6 answers per
 identity per minute; a sender the bot would not admit gets no answer. Used when a chat with a `runs1` bot
 is opened and after a reconnect.

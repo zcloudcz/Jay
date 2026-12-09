@@ -13,8 +13,8 @@ primitive inventory and the known limits.
 | File | Content |
 |---|---|
 | [envelope.md](envelope.md) | Pairwise envelope v2 (JSON fields, session id, AAD, transport encoding) |
-| [crypto.md](crypto.md) | X3DH and Double Ratchet steps, KDF constants, limits, identity bundle; space keys, commitments, sealed blobs and invite grants |
-| [payloads.md](payloads.md) | The JSON payload inside an envelope: message types and their bodies; space key messages and space blob contents |
+| [crypto.md](crypto.md) | X3DH and Double Ratchet steps, KDF constants, limits, identity bundle; space keys, commitments, sealed blobs and invite grants; signed bot delegation lists; sealed push tokens and push data |
+| [payloads.md](payloads.md) | The JSON payload inside an envelope: message types and their bodies; space key messages and space blob contents; thread, run and ask keys, run state and bot delegation messages, read state v2 |
 | [devices.md](devices.md) | Signed device lists, fan-out to devices and to groups |
 | [vectors.md](vectors.md) | Deterministic test vectors and how to replay them |
 | `docs/superpowers/specs/2026-11-07-encrypted-media.md` | Encrypted media: the `media` object and the chunked AES-256-GCM file format (code: `calltype_protocol/lib/media/`) |

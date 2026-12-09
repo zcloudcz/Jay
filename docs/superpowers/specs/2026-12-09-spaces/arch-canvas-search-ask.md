@@ -277,6 +277,14 @@ key carries only structure. Codec: `calltype_protocol/lib/messaging/ask.dart`.
 | whole object | At most 8 KiB (20 sources of the largest size fit with room). Invalid: ignored (the body still has everything). |
 | body | Question + separator + excerpt: at most 24 KiB of UTF-8. |
 
+Codec details fixed by package S02 (`ask.dart`): the question must not contain the separator; source
+titles are trimmed and contain no control characters (`askSourceTitle` cleans and cuts a title to 40
+characters and 160 bytes); source conversation ids are distinct lower-case UUIDs and their counts add up to
+at most 50; `parseAskRequest(raw, body: ...)` also checks the question against the body. The 8 KiB bound is
+NOT reachable for every valid question: 2000 characters of three-byte text with 20 sources exceed it. Such a
+sender omits the `ask` key (`AskRequest.tryToJson` returns null) and sends the body alone, which every bot
+reads. `composeAskBody` writes the header `[History excerpt: N messages]` (`1 message` for one).
+
 Excerpt line format: `[<conversation title>[ > <thread title>] <YYYY-MM-DD HH:mm>] <sender name>: <text>`
 (local time of the asker, newlines in the text replaced by spaces).
 

@@ -250,6 +250,78 @@ on the legacy host `jay.zcloud.cz`) and the app form, lower-cases the invite
 id, and refuses a fragment that is not exactly the unpadded encoding of 32
 bytes (so one secret has one spelling).
 
+## Bot delegation
+
+Source of truth: `src/client/calltype_protocol/lib/crypto/bot_delegation.dart`;
+the control messages that carry it are in payloads.md. Design:
+`docs/superpowers/specs/2026-12-09-spaces/arch-delegation.md` section 3.
+Vectors: `bot_delegation_v1.json` (vectors.md).
+
+```
+payload   = UTF-8 compact JSON, keys in this order:
+            {"v":1,"botId","ownerId","version","issuedAt",
+             "policy":{"groupMembers","publicDm"},
+             "grants":[{"grantee":{"kind","id"},"scopes":[...],"models"?,"in"?,
+                        "direct"?,"expiresAt"?,"label"?}]}
+signature = Ed25519(root owner SK_sig, "CallType-BotDelegation-v1" 0x00 || payload)
+wire      = {"payload": base64(payload), "signature": base64(signature)}
+keyFp     = lower-case hex of the first 16 bytes of SHA-256(owner Ed25519 public key),
+            in 8 groups of 4 separated by one space
+```
+
+Canonical form: optional keys are omitted when absent (`direct` only as
+`true`), `scopes` are written in the order `chat`, `steer`, `model`,
+`actions`, `approve`, `agent`, `secrets`, ids are lower-case UUIDs, the
+payload is at most 16 KiB. The verifier re-encodes the parsed list and
+compares bytes, so one list has exactly one encoding.
+
+Verification order (`verifyBotDelegation`, reason in brackets): payload
+base64 and size (`not_canonical`); signature with the PINNED owner key
+(`bad_signature`); a v1 object with `botId`, `ownerId`, `version` >= 1,
+`issuedAt`, `policy` and `grants` (`not_canonical`); `botId`, `ownerId`
+(`wrong_bot`, `wrong_owner`); `version` against the floor and the stored
+list: lower, or equal with other bytes (`stale_version`; equal bytes are an
+idempotent replay); `issuedAt` at most 10 minutes ahead (`clock_skew`);
+grant shape (`invalid_grant`/`malformed`: kind, ids, 1..7 distinct scopes
+without `delegate`, 1..20 models, 1..20 `in` group ids, `direct` only for
+kind `space`, label 1..40 characters, expiry); the canonical re-encoding
+(`not_canonical`); limits (`invalid_grant`/`limit`: 100 grants, 49 distinct
+identity grantees besides the root owner, 20 spaces, 20 groups, 40 group
+ids together with every `in` id); with an unverified root, no privileged
+scope (`actions`, `approve`, `agent`, `secrets`) for anybody but the root
+owner (`invalid_grant`/`root_unverified`). Membership details
+(`not_a_member`, `bad_in`) are decided by the bot runtime afterwards.
+
+## Private push
+
+Source of truth: `src/client/calltype_protocol/lib/crypto/push_seal.dart`
+(mirrored in C# by the gateway and the API server; decrypt only in Swift and
+Kotlin). Design: `docs/superpowers/specs/2026-12-09-spaces/arch-private-push.md`
+section 3. Vectors: `push_seal_v1.json` (vectors.md). Binary values on the
+wire are base64url WITHOUT padding (decoders accept padding).
+
+```
+keyId     = first 8 bytes of SHA-256(gwPub)          (text form: 16 lower-case hex characters)
+eph       = fresh X25519 key pair per sealing
+shared    = X25519(eph.private, gwPub)               (all zeros = refused)
+key       = HKDF-SHA256(ikm = shared, salt = eph.public || gwPub, info = "CallType-PushSeal-v1", 32)
+plaintext = UTF-8 JSON {"v":1,"p":"fcm"|"apns"|"apns-voip"|"webpush","t":"<token>",
+                        "env":"prod"|"sandbox","app":"<bundle id, package or web host>","pad":"000..."}
+            exactly 512 bytes (fcm, apns, apns-voip) or 2560 bytes (webpush); pad = ASCII "0"
+sealed    = keyId(8) || eph.public(32) || nonce(12) || AES-256-GCM(key, nonce, plaintext) || tag(16)
+
+d         = nonce(12) || AES-256-GCM(pushKey, nonce, UTF-8 JSON {"type","conversationId","callId"?,"v":1},
+                                     aad = "CallType-PushData-v1") || tag(16)        (at most 1024 characters)
+collapse  = lower-case hex of the first 16 bytes of HMAC-SHA256(pushKey, "collapse|" || conversationId)
+```
+
+`gwPub` must be one of the keys pinned in the app build, never a key the
+server offers. The opener selects the private key by `keyId` (current or
+previous), and refuses a size other than the platform's padded size, a pad
+that is not only `0`, an unknown `p` or `env`, and an empty token or app.
+`pushKey` is 32 random bytes per device. `collapse` is stable per device and
+conversation and different on every device.
+
 ## Persistence and atomicity
 
 The protocol keeps exactly three kinds of state (`lib/store/protocol_store.dart`):

@@ -331,6 +331,24 @@ void main() {
     expect(await aWeb.unread(bobId), 0);
   });
 
+  test('a thread read state (v2) never lowers the main unread count', () async {
+    await bobSays('one');
+    expect(await aWeb.unread(bobId), 1);
+    final acks = aWeb.hub.acks.length;
+    await aPhone.sender.send(
+      readStateType,
+      ReadStatePayload(
+        conversationId: bobId,
+        readUpTo: DateTime.now().millisecondsSinceEpoch,
+        threadRoot: 'root-1',
+      ).encode(),
+    );
+    await settle();
+    expect(aWeb.hub.acks.length, acks + 1, reason: 'acked');
+    expect(await aWeb.unread(bobId), 1);
+    expect(await readUpToOf(aWeb.db, bobId), isNull);
+  });
+
   test('a read state from somebody else is acked and ignored', () async {
     await bobSays('hi');
     expect(await aWeb.unread(bobId), 1);

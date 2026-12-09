@@ -117,6 +117,25 @@ Future<BotDelegationList> verifyBotDelegation(SignedBotDelegation signed, {requi
 String ownerKeyFingerprint(List<int> ed25519PublicKey);
 ```
 
+As implemented in package S02 (`calltype_protocol/lib/crypto/bot_delegation.dart`), deviations and
+additions to the sketch above:
+
+- `verifyBotDelegation` takes two more named parameters: `List<int>? storedPayload` (the bytes of the list in
+  force: an equal version with other bytes is `stale_version`, the same bytes verify and the caller treats
+  them as the idempotent replay of 4.1 step 3) and `bool rootVerified = true` (the `root_unverified` rule of
+  2.1). `minVersion` is the version floor (stored version, or the highest ever applied + 1 after a reset).
+- Grant key order: `grantee`, `scopes`, `models`, `in`, `direct`, `expiresAt`, `label`; `direct` is written
+  only as `true`; `scopes` are written in `BotScope` declaration order, so a set has one encoding.
+- Check order: payload base64 and size (`not_canonical`), signature (`bad_signature`), top-level object
+  (`not_canonical`), `wrong_bot`, `wrong_owner`, `stale_version`, `clock_skew`, grant shape
+  (`invalid_grant`, detail `malformed`, a new detail), canonical re-encoding (`not_canonical`), limits
+  (`limit`), `root_unverified`. `not_a_member` and `bad_in` need memberships and stay in the bot runtime.
+- Limits: an `identity` grant naming the root owner does not count toward the 49; the union of `group`
+  grantees and every `in` id is checked against 40 (the relay's `groupIds`), not only the 20 group grantees.
+- `signBotDelegation` throws `BotDelegationException` for a list every bot would reject (shape, limits),
+  `parseBotDelegationPayload` parses stored bytes without the signature, `botDelegationPayloadHash` computes
+  `payloadHash`, `isOwnerKeyFingerprint` checks the format.
+
 ### 3.2 Control messages
 
 All three are single-device reliable sends (`SendReliableMessageSilent`) between the owner's devices and the
@@ -153,6 +172,14 @@ copy: own-device copies go only to devices with the capability `delegation1`).
 | `legacy` | The operator configuration: static handles and the two switches, so the app can show them and prefill the first list. |
 | `isolation` | Epic D status for the owner: `mode` = `verified`, `unisolated` or `not_applicable` (no model process on the host), the backend name, the time of the last probe. Absent from an old runtime. |
 | `botTime` | Lets the app explain a clock problem. |
+
+Codec details fixed by package S02 (`calltype_protocol/lib/messaging/bot_delegation.dart`): bodies at most
+24 KiB (`bot-delegation`), 512 bytes (request) and 32 KiB (state). `reason`, `detail` and `relayError` are
+codes `^[a-z][a-z0-9_]{0,63}$`; an unknown but well-formed code is kept as text for the app's generic
+message. Consistency: `current` needs the echoed `requestId` (other statuses ignore one), `rejected` needs a
+`reason`, version 0 = mode `legacy` with no `list` and no `payloadHash`, version >= 1 = mode `signed` with
+`list`, `payloadHash` and `relay`; `relayError` only with `failed`. `legacy.static` holds at most 50 handles
+of 1..32 characters. An `isolation` object with an unknown `mode` reads as absent (unknown).
 
 ## 4. Bot rules
 

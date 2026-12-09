@@ -8,6 +8,8 @@ Deterministic vectors generated from the Dart implementation, committed in
 | `session_v2.json` | X3DH with a one-time pre-key, two pre-key messages, replies, out-of-order delivery over skipped keys, two DH ratchet steps, two rejected header tamperings |
 | `device_list_v1.json` | Device-link consents, the canonical list payload and the primary's signature |
 | `space_v1.json` | Space key derivation, key commitments and signatures, three sealed blobs (space state, open channel state, private channel canvas), invite link, auth token and wrapped grant, key messages |
+| `bot_delegation_v1.json` | The owner key and fingerprint, a signed list with both grantee kinds, its payload hash, three signed lists that must be rejected with their reason, and the three delegation control message bodies |
+| `push_seal_v1.json` | The gateway key and key id, three sealed tokens (fcm, apns-voip, webpush) with their ephemeral keys, shared secrets and nonces, push data `d` for a message and a call, collapse values for two devices and two conversations |
 
 Generator: `dart run tool/generate_vectors.dart [out dir]` in
 `calltype_protocol`. Replays: `test/vectors/*_test.dart` (memory store) and
@@ -104,3 +106,41 @@ An implementation must reproduce the derived keys, commitments, signatures,
 `signerRole`, open every blob with its own key only, and unwrap the grant
 with the link's secret. `test/vectors/space_vectors_test.dart` also checks
 the derivations against an independent HKDF written from RFC 5869.
+
+## bot_delegation_v1.json
+
+Layout: crypto.md, section "Bot delegation". The owner key comes from a
+labelled SHA-256 seed; Ed25519 is deterministic, so every signature is
+reproduced exactly.
+
+- `ids`, `nowMs` (the time every list is verified at).
+- `owner`: `signingSeed`, `signingKey`, `keyFp`.
+- `list`: `payloadText` (canonical JSON with non-ASCII text), `payload`,
+  `signature`, `payloadHash`.
+- `rejections[]`: `name`, `list`, `rootVerified`, expected `reason` and
+  `detail` (non-canonical whitespace, 50 identity grantees, `agent` for a
+  third party while the root is unverified).
+- `messages`: the `bot-delegation`, `bot-delegation-request` and
+  `bot-delegation-state` bodies.
+
+An implementation must reproduce `payloadText` from the list fields and the
+signature byte for byte, verify the list with `expectedBotId`,
+`expectedOwnerId`, `minVersion` 1 and `nowMs`, and reject each rejection with
+its reason and detail.
+
+## push_seal_v1.json
+
+Layout: crypto.md, section "Private push". All binary values are base64url
+without padding. Ephemeral seeds and nonces are fixed ONLY for the vectors.
+
+- `gateway`: `privateSeed` (X25519), `publicKey`, `keyId`.
+- `sealed.{fcm,apnsVoip,webpush}`: the token fields, `ephemeralSeed`,
+  `ephemeralPublic`, `sharedSecret`, `nonce`, `sealed`.
+- `pushData`: `pushKey`, `aad`, and per case `plaintext`, `nonce`, `d`.
+- `collapse`: two push keys, two conversation ids, the four values.
+
+The gateway must open every `sealed` value with `privateSeed`; the API
+server must reproduce `d` from `plaintext` with the fixed nonce and every
+collapse value; the device decryptors must open every `d`.
+`test/vectors/push_seal_vectors_test.dart` checks the seal key against an
+independent HKDF written from RFC 5869.

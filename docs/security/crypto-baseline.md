@@ -165,6 +165,51 @@ Meze (viz též sekci 4):
 - Metadata viditelná serveru (sloty, verze, epochy, autoři, velikost po
   1 KiB): tabulka v `docs/superpowers/specs/2026-12-09-spaces/README.md`.
 
+### Delegace botů (podepsaný seznam oprávnění)
+
+Vlastník bota podepisuje seznam, kdo smí bota ovládat a s jakými oprávněními
+(scopes). Bot ho ověřuje offline klíčem vlastníka, který si připnul; server
+seznam nevidí (jde E2E) a nemůže ho podvrhnout ani rozšířit. Formát:
+`docs/protocol/crypto.md`, sekce "Bot delegation"; návrh:
+`docs/superpowers/specs/2026-12-09-spaces/arch-delegation.md`; test vectors
+`calltype_protocol/test/vectors/bot_delegation_v1.json`.
+
+| Co | Definice | Zdroj v kódu |
+|---|---|---|
+| Podpis seznamu | Ed25519 identity klíče vlastníka (primární zařízení) nad `"CallType-BotDelegation-v1" 0x00 payload` | `signBotDelegation` |
+| Kanonická forma | kompaktní JSON s pevným pořadím klíčů; ověřovatel znovu zakóduje a porovná bajty (jako u seznamu zařízení) | `BotDelegationList.canonicalBytes`, `verifyBotDelegation` |
+| Ochrana proti přehrání | `version` roste; nižší verze nebo stejná verze s jinými bajty = `stale_version`, stejné bajty = idempotentní opakování | `verifyBotDelegation` |
+| Otisk klíče vlastníka | prvních 16 B SHA-256 veřejného Ed25519 klíče, hex po 4 znacích (8 skupin) | `ownerKeyFingerprint` |
+| Limity | 100 grantů, 49 osob mimo vlastníka, 20 prostorů, 20 skupin, 40 id skupin včetně `in`; neověřený vlastník nesmí třetím stranám dát `actions`, `approve`, `agent`, `secrets` | `verifyBotDelegation` |
+
+Meze: první připnutí klíče vlastníka bez `BOT_OWNER_KEY` je TOFU (jako
+`ALLOWED_HANDLES` dnes); stav to hlásí jako `verified: false`. Projekce pro
+relay (kdo smí botovi psát) je nová metadata na serveru (tabulka v README
+spaces).
+
+### Soukromé push notifikace (zapečetěný token)
+
+Zařízení zapečetí token poskytovatele (FCM, APNs, VoIP, Web Push) veřejnému
+X25519 klíči push brány, který je PŘIPNUTÝ v buildu aplikace. API server
+drží jen zapečetěný blob a nikdy token; brána token otevře, ale nezná
+identitu. Data notifikace (typ, id konverzace, id hovoru) šifruje API server
+klíčem zařízení, takže Apple, Google ani brána id konverzace nevidí. Formát:
+`docs/protocol/crypto.md`, sekce "Private push"; návrh:
+`docs/superpowers/specs/2026-12-09-spaces/arch-private-push.md`; test vectors
+`calltype_protocol/test/vectors/push_seal_v1.json` (sdílené s C#, Swift a
+Kotlin).
+
+| Co | Definice | Zdroj v kódu |
+|---|---|---|
+| Zapečetění tokenu | efemérní X25519 na každou registraci; klíč = HKDF-SHA256(sdílené tajemství, salt = eph.public ‖ gwPub, info `"CallType-PushSeal-v1"`); AES-256-GCM; plaintext doplněn na 512 B (2560 B Web Push); prefix = 8 B SHA-256 klíče brány | `sealPushToken`, `openPushToken` |
+| Data notifikace `d` | AES-256-GCM pod 32 B `pushKey` zařízení, AAD `"CallType-PushData-v1"` | `PushDataCipher` |
+| Kolaps notifikací | prvních 16 B HMAC-SHA256(pushKey, `"collapse|" ‖ conversationId`), hex; stálé pro zařízení a konverzaci, jiné na každém zařízení | `pushCollapse` |
+
+Meze (podrobně tabulka 2.1 návrhu): brána vidí u jednoho tokenu počet a čas
+notifikací a počet různých hodnot kolapsu; kdo má logy API serveru i brány
+(nebo jeden provozovatel obou), spojení obnoví; aktivní API server může
+klienta přepnout na starou registraci, dokud existuje.
+
 ## 3. Životní cyklus klíčů
 
 | Klíč | Generování | Úložiště / platforma | Rotace | Mazání |

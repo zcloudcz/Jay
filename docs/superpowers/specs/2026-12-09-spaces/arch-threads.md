@@ -38,7 +38,7 @@ form fallbacks) and an `event`:
 | `root` | Id of the root message, 1..64 characters, same conversation. |
 | `event` | Optional: `start`, `rename`, `archive`, `unarchive`. Unknown value: the key is ignored. |
 | `title` | Required for `start` and `rename`: 1..80 characters after trim. Forbidden otherwise (ignored). |
-| `seq` | Required with `event`: integer 1..2147483646, a Lamport counter per thread (section 2). `start` always carries 1. Missing or out of range: the `thread` key is ignored. Forbidden without `event`. |
+| `seq` | Required with `event`: integer 1..2147483646, a Lamport counter per thread (section 2). `start` always carries 1 (another value: the key is ignored). Missing or out of range: the `thread` key is ignored. Forbidden without `event`: a stray `seq` (or `title`) on a plain reply is ignored and the reply stays in the thread; senders never write it. |
 | whole object | Compact JSON at most 512 bytes. |
 
 Fallback bodies of events (old apps show them as text): `Vlákno: <title>` / `Thread: <title>`;
@@ -66,6 +66,13 @@ class ThreadRef {
 ThreadRef? parseThreadRef(Object? raw);      // never throws; null = no thread
 String threadEventFallback(ThreadEvent event, String? title, {required String language}); // 'cs' | 'en'
 ```
+
+Implemented in package S02 (`calltype_protocol/lib/messaging/thread.dart`): also `threadKey`,
+`maxThreadSeq`, `maxThreadObjectBytes` (measured on the received object, unknown keys included) and
+`threadEventMessageType = 'thread-event'`. `parseThreadRef` returns the TRIMMED title; `toJson` throws when
+the value would not parse back to itself (so a sender must pass a trimmed title). Any language starting with
+`cs` gets the Czech fallback, every other one English. `ReadStatePayload` v2 (section 4) is in
+`read_state.dart`: `encode` writes `v: 1` byte for byte as before when `threadRoot` is null.
 
 ## 2. Receiver rules (app inbox and `calltype_bot`)
 

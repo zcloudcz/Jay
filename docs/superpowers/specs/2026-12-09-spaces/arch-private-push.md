@@ -94,7 +94,15 @@ collapse  = lowercase hex of the first 16 bytes of HMAC-SHA256(pushKey, "collaps
 `collapse` is stable per device and conversation (notifications of one chat still replace each other) and
 different on every device, so nobody can link two devices of one conversation.
 
-Dart: `sealPushToken`, `PushDataCipher {encrypt, decrypt}`, `pushCollapse`. C#: `PushSeal.Open` (gateway),
+Encoding fixed by package S02: every base64url value (`sealed`, `d`, keys in the vectors) is written
+WITHOUT padding and decoders accept it with or without. `key id` is the 16-character hex form of the
+8-byte prefix. An all-zero X25519 shared secret (low-order key) is refused on both sides. `pad` is ASCII
+`0`. `PushData` key order is `type`, `conversationId`, `callId` (only when present), `v`; `type` matches
+`^[a-z_]{1,32}$` and the ids are 1..64 characters.
+
+Dart: `sealPushToken`, `PushDataCipher {encrypt, decrypt}`, `pushCollapse`, plus `openPushToken` (the
+gateway's opener, used by the Dart tests and the vector generator; the C# gateway mirrors it),
+`pushGatewayKeyId` and `PushSealException`. C#: `PushSeal.Open` (gateway),
 `PushData.Encrypt`, `PushData.Collapse` (API). Swift and Kotlin: `PushData.decrypt` only (6.2). Shared
 test vectors `test/vectors/push_seal_v1.json` checked by every implementation.
 `docs/security/crypto-baseline.md` gets a section.

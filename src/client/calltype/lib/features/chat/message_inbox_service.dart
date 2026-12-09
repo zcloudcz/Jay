@@ -371,7 +371,11 @@ class MessageInboxService {
               // Spec 2026-11-09-auto-resend-read-sync S3/S4: an unknown
               // conversation or an older state is ignored (still acked).
               final read = ReadStatePayload.decode(body);
+              // A `v: 2` state names a thread (arch-threads.md section 4).
+              // Until thread rows exist it must not lower the MAIN unread
+              // count, so it is acked and dropped like an unknown state.
               if (read != null &&
+                  read.threadRoot == null &&
                   await applyReadState(
                     _db,
                     read,
