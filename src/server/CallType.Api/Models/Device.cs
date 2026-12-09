@@ -81,6 +81,40 @@ public class Device
     /// </summary>
     public bool PushRingCalls { get; set; }
 
+    // -----------------------------------------------------------------
+    // Private push (arch-private-push.md section 4). Each channel (alert =
+    // PushToken, VoIP) is EITHER legacy (raw token) OR sealed, never both;
+    // the registration endpoints replace the other form in the same UPDATE.
+    // -----------------------------------------------------------------
+
+    /// <summary>
+    /// 32-byte key the device generated for the encrypted push data "d" and
+    /// the per-device collapse value. Set while at least one channel is
+    /// sealed (both registrations send the same key, the last one wins);
+    /// null when neither is. Server-visible: lets this server encrypt routing
+    /// data, reveals nothing about the device token.
+    /// </summary>
+    public byte[]? PushKey { get; set; }
+
+    /// <summary>
+    /// Provider class of a SEALED alert registration ("fcm", "apns",
+    /// "webpush"), needed to route rings (only "fcm" rings through the alert
+    /// channel). Null for legacy registrations, where PushPlatform says it.
+    /// </summary>
+    public string? PushProviderClass { get; set; }
+
+    /// <summary>Key id (16 hex) of the gateway key the alert token was sealed to; null when not sealed.</summary>
+    public string? PushGatewayKeyId { get; set; }
+
+    /// <summary>
+    /// The APNs VoIP token sealed to the gateway (base64url, max 1024). Set
+    /// instead of <see cref="VoipPushToken"/>, never next to it.
+    /// </summary>
+    public string? VoipPushSealed { get; set; }
+
+    /// <summary>Key id of the gateway key the VoIP token was sealed to; null when not sealed.</summary>
+    public string? VoipGatewayKeyId { get; set; }
+
     /// <summary>
     /// SHA-256 hash of the device secret issued at registration time.
     /// The raw secret is returned once to the client and never stored.

@@ -122,6 +122,25 @@ public static class ProductionConfigurationValidator
         // Push:FcmServiceAccountJson is intentionally NOT validated — Firebase
         // is optional, and PushNotificationService already no-ops when it's empty.
 
+        // Private push gateway (arch-private-push.md 4.2): optional, but once
+        // Push:Gateway:Url is set a half configuration would silently disable
+        // it (GatewayPushSender treats it as "off") while the operator thinks
+        // devices are being sealed. The bearer must meet the gateway's own
+        // minimum (it answers 401 below 32 characters), and the public key
+        // must be a 32-byte X25519 key the apps can match against their pins.
+        var gatewayUrl = configuration["Push:Gateway:Url"];
+        if (!string.IsNullOrWhiteSpace(gatewayUrl))
+        {
+            if (!Uri.TryCreate(gatewayUrl, UriKind.Absolute, out var gatewayUri) || gatewayUri.Scheme != Uri.UriSchemeHttps)
+                violations.Add("Push:Gateway:Url");
+            var gatewayKey = configuration["Push:Gateway:ApiKey"];
+            if (string.IsNullOrEmpty(gatewayKey) || gatewayKey.Length < CallType.Api.Services.PushGatewayOptions.MinApiKeyLength)
+                violations.Add("Push:Gateway:ApiKey");
+            var options = new CallType.Api.Services.PushGatewayOptions { PublicKey = configuration["Push:Gateway:PublicKey"] };
+            if (options.PublicKeyBytes() is null)
+                violations.Add("Push:Gateway:PublicKey");
+        }
+
         if (violations.Count > 0)
             throw new InvalidOperationException(
                 $"Production startup rejected — invalid or missing configuration for: {string.Join(", ", violations)}.");

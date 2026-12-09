@@ -191,6 +191,9 @@ startup), messages still arrive through store-and-forward.
 | `Push:WebPush:PublicKey` | VAPID public key, base64url uncompressed P-256 point (87 chars); served by `GET /push/webpush-key` |
 | `Push:WebPush:PrivateKey` | VAPID private key, base64url 32-byte scalar (43 chars) |
 | `Push:WebPush:Subject` | VAPID contact, default `mailto:martin@zcloud.cz` |
+| `Push:Gateway:Url` | Private push gateway base URL (https, arch-private-push.md 4.2). Empty = feature off: `GET /push/gateway-key` 404, sealed registrations 400 `unknown_gateway_key`, already sealed devices skipped (not cleared) until they register again |
+| `Push:Gateway:ApiKey` | Bearer for the gateway's `POST /v1/push`, same value as the gateway's `Gateway:ApiKey`, at least 32 characters (production validator when the URL is set) |
+| `Push:Gateway:PublicKey` | Gateway X25519 public key, base64url 32 bytes; served with its key id by `GET /push/gateway-key`. The API server never holds the private key. Apps seal only to keys pinned in their build |
 
 APNs: HTTP/2 to `api.push.apple.com`, ES256 provider JWT signed with the .p8,
 cached 50 min (Apple: refresh at most every 20 min, never older than 60).
@@ -222,7 +225,7 @@ dotnet ef database update --project src/server/CallType.Api
 
 | Entity | Purpose | Key |
 |--------|---------|-----|
-| `Device` | Anonymous device identity + public keys; push registration (`PushToken`, `PushPlatform`, `PushLocale`); bots may publish a command menu (`BotCommandsJson`) and run options (`BotRunOptionsJson`), both public plaintext metadata like `DisplayName`, and an inbound policy (`BotInbound*`, private); published capability tokens `Capabilities` (text[], e.g. `spaces1`, spaces A20) | `DeviceId` (Guid) |
+| `Device` | Anonymous device identity + public keys; push registration (`PushToken`, `PushPlatform`, `PushLocale`, `PushRingCalls`, `VoipPushToken`; sealed private push: `PushPlatform` `gateway`, `PushProviderClass`, `PushGatewayKeyId`, `VoipPushSealed`, `VoipGatewayKeyId`, `PushKey`, migration AddSealedPush); bots may publish a command menu (`BotCommandsJson`) and run options (`BotRunOptionsJson`), both public plaintext metadata like `DisplayName`, and an inbound policy (`BotInbound*`, private); published capability tokens `Capabilities` (text[], e.g. `spaces1`, spaces A20) | `DeviceId` (Guid) |
 | `OneTimePreKey` | Single-use X3DH pre-keys | `Id` (auto), unique(DeviceId, KeyId) |
 | `Account` | Optional registered account | `AccountId` (Guid), unique Email |
 | `AccountDevice` | Links accounts to devices (multi-device) | Composite(AccountId, DeviceId) |
@@ -277,9 +280,10 @@ check every precondition BEFORE the first write, nothing can be cleaned up later
 | `DELETE /groups/{id}/members/{id}` | Remove member | ✅ Done |
 | `PUT` / `GET /devices/{id}/bot-commands` | Bot command menu `{"commands":[{"command","description"}]}`: PUT only by the bot itself (403, 403 `not_a_bot`, 400 `invalid_bot_commands`; empty list clears), GET by any device (empty for a non-bot, 404 unknown) -> `{commands, run}` with the additive `run` options below | ✅ Done |
 | `PUT /devices/{id}/bot-run-options` | Bot run options (self only, bot only: 403, 403 `not_a_bot`): `{"models":[{"id","label"}],"efforts":[...],"defaultModel"?,"defaultEffort"?,"steer"?:"native"\|"restart"\|"queue","stop"?,"data"?:{"processing","retention"}}` (models 0..20, efforts 0..6, defaults must be listed, steer default `queue`, stop default false; 400 `invalid_bot_run_options`; nothing set = clear) -> 200 stored object. Public, read as the additive `run` field of `GET /devices/{id}/bot-commands` (`null` when none); spaces `arch-steering-model.md` 2.2 | ✅ Done |
-| `PUT /devices/{id}/push-token` | Register push (self only, else 403): `{"platform":"fcm"\|"apns"\|"webpush","token","locale"?}`; APNs = 64..200 hex, Web Push = `PushSubscription.toJSON()` as a JSON string (https endpoint, keys), max 2048; 400 `invalid_platform` / `invalid_token` / `invalid_locale`; 204 | ✅ Done |
-| `DELETE /devices/{id}/push-token` | Clear token, platform and locale (self only, idempotent), 204 | ✅ Done |
+| `PUT /devices/{id}/push-token` | Register push (self only, else 403): `{"platform":"fcm"\|"apns"\|"webpush","token","locale"?}`; APNs = 64..200 hex, Web Push = `PushSubscription.toJSON()` as a JSON string (https endpoint, keys), max 2048; 400 `invalid_platform` / `invalid_token` / `invalid_locale`; sealed body (arch-private-push 4.1) `{"platform":"gateway","class":"fcm"\|"apns"\|"webpush","token":"<sealed base64url, max 4096>","keyId","pushKey":"<base64 32 bytes>","locale"?,"ringCalls"?}`, 400 `invalid_class` / `invalid_push_key` / `unknown_gateway_key`; each body replaces the other form of the alert channel in one UPDATE; 204 | ✅ Done |
+| `DELETE /devices/{id}/push-token` | Clear the alert and VoIP registration, raw and sealed, and `PushKey` (self only, idempotent), 204 | ✅ Done |
 | `GET /push/webpush-key` | Anonymous, `{"publicKey"}` VAPID key (base64url) for `PushManager.subscribe`; 404 when Web Push is not configured | ✅ Done |
+| `GET /push/gateway-key` | Anonymous, `{"keyId","publicKey","platforms":["fcm","apns","apns-voip","webpush"]}` of the private push gateway; 404 `gateway_not_configured` when `Push:Gateway:Url` is empty (clients register legacy) | ✅ Done |
 | `PUT /groups/{id}/bot-talk` | Bot conversation setting (admin) | ✅ Done |
 | `PUT /groups/{id}/mute`, `PUT /mutes/direct/{id}`, `GET /mutes` | Per-device mute (push skip) | ✅ Done |
 | `POST /backups` | Upload backup metadata | ✅ Done |

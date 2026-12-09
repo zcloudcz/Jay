@@ -788,11 +788,17 @@ public static class DeviceEndpoints
     // -----------------------------------------------------------------------
     // PUT /devices/{id}/push-token — Register or update push notification token
     // -----------------------------------------------------------------------
+    // Two bodies (arch-private-push.md 4.1): the legacy one with a raw token
+    // (platform fcm/apns/webpush) and the sealed one (platform "gateway").
+    // Each is ONE UPDATE that also clears the other form of this channel, so
+    // a raw token never survives next to a sealed one (and vice versa), also
+    // when two registrations race.
     private static async Task<IResult> UpdatePushToken(
         Guid id,
         UpdatePushTokenRequest request,
         ClaimsPrincipal user,
         AppDbContext db,
+        GatewayPushSender gateway,
         CancellationToken ct)
     {
         // Only the device itself: another device registering ITS token here
@@ -801,36 +807,85 @@ public static class DeviceEndpoints
         if (Caller(user) != id)
             return Results.Forbid();
 
+        if (request.Platform == PushRegistration.GatewayPlatform)
+            return await UpdateSealedPushToken(id, request, db, gateway, ct);
+
         // Validate per platform up front: a token that cannot work would
         // otherwise fail silently at push time with no useful diagnostic.
         var (token, tokenError) = PushRegistration.ValidateToken(request.Platform, request.Token);
         if (tokenError is not null)
             return PushProblem(tokenError, tokenError == PushRegistration.InvalidPlatform
-                ? "Platform must be 'fcm', 'apns' or 'webpush'."
+                ? "Platform must be 'fcm', 'apns', 'webpush' or 'gateway'."
                 : "Token is missing, too long or not valid for the platform.");
         var (locale, localeError) = PushRegistration.ValidateLocale(request.Locale);
         if (localeError is not null)
             return PushProblem(localeError, "Locale must be a BCP-47 tag of at most 16 characters.");
 
-        var device = await db.Devices.FirstOrDefaultAsync(d => d.DeviceId == id, ct);
-        if (device is null)
-            return Results.NotFound(new { error = "Device not found." });
-
-        // Overwrite previous token — a device has at most one active push token.
-        // When the client refreshes its token, it calls this endpoint with the
-        // new token, replacing the stale one (and possibly the platform).
-        device.PushToken = token;
-        device.PushPlatform = request.Platform;
-        device.PushLocale = locale;
         // Call ringing (spec 2026-11-06-call-ringing 1.1): only an FCM app can
         // declare it handles data-only ring pushes. iOS rings through its own
         // VoIP token, and an old app that omits the field must stay on the
         // visible "Incoming call" push it understands.
-        device.PushRingCalls = request.Platform == "fcm" && request.RingCalls == true;
+        var ringCalls = request.Platform == "fcm" && request.RingCalls == true;
+        var platform = request.Platform;
 
-        await db.SaveChangesAsync(ct);
+        // Overwrite the previous registration: a device has at most one
+        // active alert token. The sealed columns of this channel go in the
+        // same statement (an app rolled back to a legacy build, or a server
+        // whose gateway was switched off, section 4.3). PushKey stays only
+        // while the VoIP channel is still sealed and needs it.
+        var updated = await db.Devices.Where(d => d.DeviceId == id)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(d => d.PushToken, token)
+                .SetProperty(d => d.PushPlatform, platform)
+                .SetProperty(d => d.PushLocale, locale)
+                .SetProperty(d => d.PushRingCalls, ringCalls)
+                .SetProperty(d => d.PushProviderClass, (string?)null)
+                .SetProperty(d => d.PushGatewayKeyId, (string?)null)
+                .SetProperty(d => d.PushKey, d => d.VoipPushSealed != null ? d.PushKey : null), ct);
+        return updated == 0 ? Results.NotFound(new { error = "Device not found." }) : Results.NoContent();
+    }
 
-        return Results.NoContent();
+    private static async Task<IResult> UpdateSealedPushToken(
+        Guid id,
+        UpdatePushTokenRequest request,
+        AppDbContext db,
+        GatewayPushSender gateway,
+        CancellationToken ct)
+    {
+        var providerClass = request.Class;
+        if (providerClass is null || !PushRegistration.ProviderClasses.Contains(providerClass))
+            return PushProblem(PushRegistration.InvalidClass, "Class must be 'fcm', 'apns' or 'webpush'.");
+        // No gateway configured, or a key the server does not announce: the
+        // client must register legacy (it got 404 on GET /push/gateway-key)
+        // or fetch the active key again.
+        if (PushRegistration.ValidateKeyId(request.KeyId, gateway.KeyId) is { } keyError)
+            return PushProblem(keyError, "Key id is not the active push gateway key.");
+        var (token, tokenError) = PushRegistration.ValidateSealedToken(request.Token,
+            PushRegistration.MaxSealedTokenLength, gateway.KeyId);
+        if (tokenError is not null)
+            return PushProblem(tokenError, "Sealed token is missing, too long, not base64url or not sealed to the key.");
+        var (pushKey, pushKeyError) = PushRegistration.ValidatePushKey(request.PushKey);
+        if (pushKeyError is not null)
+            return PushProblem(pushKeyError, "Push key must be 32 bytes, base64 or base64url.");
+        var (locale, localeError) = PushRegistration.ValidateLocale(request.Locale);
+        if (localeError is not null)
+            return PushProblem(localeError, "Locale must be a BCP-47 tag of at most 16 characters.");
+
+        // Only an Android (FCM) registration rings through the alert channel;
+        // iOS rings through its VoIP channel, Web Push never rings.
+        var ringCalls = providerClass == "fcm" && request.RingCalls == true;
+        var keyId = gateway.KeyId;
+
+        var updated = await db.Devices.Where(d => d.DeviceId == id)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(d => d.PushToken, token)
+                .SetProperty(d => d.PushPlatform, PushRegistration.GatewayPlatform)
+                .SetProperty(d => d.PushProviderClass, providerClass)
+                .SetProperty(d => d.PushKey, pushKey)
+                .SetProperty(d => d.PushGatewayKeyId, keyId)
+                .SetProperty(d => d.PushLocale, locale)
+                .SetProperty(d => d.PushRingCalls, ringCalls), ct);
+        return updated == 0 ? Results.NotFound(new { error = "Device not found." }) : Results.NoContent();
     }
 
     // -----------------------------------------------------------------------
@@ -852,10 +907,16 @@ public static class DeviceEndpoints
                 .SetProperty(d => d.PushToken, (string?)null)
                 .SetProperty(d => d.PushPlatform, (string?)null)
                 .SetProperty(d => d.PushLocale, (string?)null)
+                .SetProperty(d => d.PushProviderClass, (string?)null)
+                .SetProperty(d => d.PushGatewayKeyId, (string?)null)
                 // Logout / notifications off must also stop the phone from
-                // RINGING, so the ring registration goes with the alert one.
+                // RINGING, so the ring registration goes with the alert one,
+                // sealed or raw. With both channels gone the push key goes too.
                 .SetProperty(d => d.PushRingCalls, false)
-                .SetProperty(d => d.VoipPushToken, (string?)null), ct);
+                .SetProperty(d => d.VoipPushToken, (string?)null)
+                .SetProperty(d => d.VoipPushSealed, (string?)null)
+                .SetProperty(d => d.VoipGatewayKeyId, (string?)null)
+                .SetProperty(d => d.PushKey, (byte[]?)null), ct);
         return Results.NoContent();
     }
 
@@ -864,12 +925,15 @@ public static class DeviceEndpoints
     // -----------------------------------------------------------------------
     // Its own route instead of a second field on push-token: iOS delivers the
     // VoIP token through PushKit at a different moment than the alert token,
-    // and either may rotate on its own.
+    // and either may rotate on its own. Legacy body {token} or sealed body
+    // {platform:"gateway", token, keyId, pushKey}; each replaces the other
+    // form of the VoIP channel in one UPDATE (section 4.1).
     private static async Task<IResult> UpdateVoipToken(
         Guid id,
         UpdateVoipTokenRequest request,
         ClaimsPrincipal user,
         AppDbContext db,
+        GatewayPushSender gateway,
         CancellationToken ct)
     {
         // Self only, same reason as push-token: another device's token here
@@ -877,13 +941,46 @@ public static class DeviceEndpoints
         if (Caller(user) != id)
             return Results.Forbid();
 
-        // A VoIP token is an APNs device token: same hex rule, stored lowercase.
-        var (token, error) = PushRegistration.ValidateToken("apns", request.Token);
-        if (error is not null)
-            return PushProblem(PushRegistration.InvalidToken, "Token must be 64 to 200 hex characters.");
-
-        var updated = await db.Devices.Where(d => d.DeviceId == id)
-            .ExecuteUpdateAsync(s => s.SetProperty(d => d.VoipPushToken, token), ct);
+        int updated;
+        if (request.Platform == PushRegistration.GatewayPlatform)
+        {
+            if (PushRegistration.ValidateKeyId(request.KeyId, gateway.KeyId) is { } keyError)
+                return PushProblem(keyError, "Key id is not the active push gateway key.");
+            var (sealedToken, tokenError) = PushRegistration.ValidateSealedToken(request.Token,
+                PushRegistration.MaxSealedVoipLength, gateway.KeyId);
+            if (tokenError is not null)
+                return PushProblem(tokenError,
+                    "Sealed token is missing, too long, not base64url or not sealed to the key.");
+            var (pushKey, pushKeyError) = PushRegistration.ValidatePushKey(request.PushKey);
+            if (pushKeyError is not null)
+                return PushProblem(pushKeyError, "Push key must be 32 bytes, base64 or base64url.");
+            var keyId = gateway.KeyId;
+            updated = await db.Devices.Where(d => d.DeviceId == id)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(d => d.VoipPushSealed, sealedToken)
+                    .SetProperty(d => d.VoipGatewayKeyId, keyId)
+                    .SetProperty(d => d.PushKey, pushKey)
+                    .SetProperty(d => d.VoipPushToken, (string?)null), ct);
+        }
+        else if (request.Platform is null or "apns")
+        {
+            // A VoIP token is an APNs device token: same hex rule, stored lowercase.
+            var (token, error) = PushRegistration.ValidateToken("apns", request.Token);
+            if (error is not null)
+                return PushProblem(PushRegistration.InvalidToken, "Token must be 64 to 200 hex characters.");
+            updated = await db.Devices.Where(d => d.DeviceId == id)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(d => d.VoipPushToken, token)
+                    .SetProperty(d => d.VoipPushSealed, (string?)null)
+                    .SetProperty(d => d.VoipGatewayKeyId, (string?)null)
+                    .SetProperty(d => d.PushKey, d => d.PushPlatform == PushRegistration.GatewayPlatform
+                        ? d.PushKey
+                        : null), ct);
+        }
+        else
+        {
+            return PushProblem(PushRegistration.InvalidPlatform, "Platform must be absent, 'apns' or 'gateway'.");
+        }
         return updated == 0 ? Results.NotFound(new { error = "Device not found." }) : Results.NoContent();
     }
 
@@ -899,8 +996,16 @@ public static class DeviceEndpoints
         if (Caller(user) != id)
             return Results.Forbid();
 
+        // The whole VoIP channel, sealed or raw; the push key only when the
+        // alert channel does not still use it.
         await db.Devices.Where(d => d.DeviceId == id)
-            .ExecuteUpdateAsync(s => s.SetProperty(d => d.VoipPushToken, (string?)null), ct);
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(d => d.VoipPushToken, (string?)null)
+                .SetProperty(d => d.VoipPushSealed, (string?)null)
+                .SetProperty(d => d.VoipGatewayKeyId, (string?)null)
+                .SetProperty(d => d.PushKey, d => d.PushPlatform == PushRegistration.GatewayPlatform
+                    ? d.PushKey
+                    : null), ct);
         return Results.NoContent();
     }
 
@@ -990,9 +1095,16 @@ public record OneTimePreKeyDto(int KeyId, string PublicKey);
 /// Android app handles data-only ring pushes (call-ringing spec 1.1). Optional
 /// so old apps keep working; ignored for any platform other than "fcm".
 /// </param>
-public record UpdatePushTokenRequest(string? Token, string? Platform, string? Locale = null, bool? RingCalls = null);
+/// <summary>
+/// Legacy body {platform: fcm|apns|webpush, token, locale?, ringCalls?} or the
+/// sealed body {platform: "gateway", class, token, keyId, pushKey, locale?,
+/// ringCalls?} of arch-private-push.md 4.1.
+/// </summary>
+public record UpdatePushTokenRequest(string? Token, string? Platform, string? Locale = null, bool? RingCalls = null,
+    string? Class = null, string? KeyId = null, string? PushKey = null);
 
-public record UpdateVoipTokenRequest(string? Token);
+/// <summary>Legacy {token} (platform absent or "apns") or sealed {platform: "gateway", token, keyId, pushKey}.</summary>
+public record UpdateVoipTokenRequest(string? Token, string? Platform = null, string? KeyId = null, string? PushKey = null);
 
 public record UpdateProfileRequest(string? DisplayName);
 

@@ -295,6 +295,55 @@ public class ProductionConfigurationValidatorTests
         act.Should().NotThrow();
     }
 
+    // -----------------------------------------------------------------------
+    // Private push gateway (arch-private-push.md 4.2)
+    // -----------------------------------------------------------------------
+
+    private const string GatewayPublicKey = "RQACm-1oOG23Bdrs4j8aeVcTBPd7mD9pRDf582lujkU";
+    private const string GatewayApiKey = "a-gateway-bearer-that-is-long-enough-1234";
+
+    private static Dictionary<string, string?> WithGateway(string? url, string? apiKey, string? publicKey) =>
+        new(ValidProductionConfig)
+        {
+            ["Push:Gateway:Url"] = url,
+            ["Push:Gateway:ApiKey"] = apiKey,
+            ["Push:Gateway:PublicKey"] = publicKey,
+        };
+
+    [Fact]
+    public void Gateway_settings_are_not_required_while_the_url_is_empty()
+    {
+        var config = BuildConfig(WithGateway(null, "short", "not-a-key"));
+        var act = () => ProductionConfigurationValidator.Validate(config, Env(Environments.Production));
+        act.Should().NotThrow();
+    }
+
+    [Fact]
+    public void Complete_gateway_settings_pass()
+    {
+        var config = BuildConfig(WithGateway("https://push.example.net", GatewayApiKey, GatewayPublicKey));
+        var act = () => ProductionConfigurationValidator.Validate(config, Env(Environments.Production));
+        act.Should().NotThrow();
+    }
+
+    [Theory]
+    [InlineData("https://push.example.net", "too-short-bearer", GatewayPublicKey, "Push:Gateway:ApiKey")]
+    [InlineData("https://push.example.net", null, GatewayPublicKey, "Push:Gateway:ApiKey")]
+    [InlineData("https://push.example.net", GatewayApiKey, null, "Push:Gateway:PublicKey")]
+    [InlineData("https://push.example.net", GatewayApiKey, "AAAA", "Push:Gateway:PublicKey")]
+    [InlineData("http://push.example.net", GatewayApiKey, GatewayPublicKey, "Push:Gateway:Url")]
+    [InlineData("not a url", GatewayApiKey, GatewayPublicKey, "Push:Gateway:Url")]
+    public void Incomplete_gateway_settings_are_rejected_by_key_name_only(string url, string? apiKey,
+        string? publicKey, string key)
+    {
+        var config = BuildConfig(WithGateway(url, apiKey, publicKey));
+
+        var act = () => ProductionConfigurationValidator.Validate(config, Env(Environments.Production));
+
+        var message = act.Should().Throw<InvalidOperationException>().WithMessage($"*{key}*").Which.Message;
+        if (apiKey is not null) message.Should().NotContain(apiKey);
+    }
+
     /// <summary>Minimal IHostEnvironment stub — avoids pulling in a full WebApplicationFactory for a pure unit test.</summary>
     private sealed class HostingEnvironmentStub(string environmentName) : IHostEnvironment
     {

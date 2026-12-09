@@ -74,6 +74,12 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             entity.Property(d => d.PushPlatform).HasMaxLength(10);
             entity.Property(d => d.PushLocale).HasMaxLength(16);
             entity.Property(d => d.VoipPushToken).HasMaxLength(200);
+            // Private push (AddSealedPush). PushToken stays "text": a sealed
+            // Web Push token is up to 4096 characters (checked at registration).
+            entity.Property(d => d.PushProviderClass).HasMaxLength(10);
+            entity.Property(d => d.PushGatewayKeyId).HasMaxLength(16);
+            entity.Property(d => d.VoipPushSealed).HasMaxLength(1024);
+            entity.Property(d => d.VoipGatewayKeyId).HasMaxLength(16);
             entity.Property(d => d.DisplayName).HasMaxLength(60);
             // Bot inbound policy (bot-access A1). uuid[] instead of a child
             // table: max 50 owner ids (20 spaces, 20 direct spaces, 40

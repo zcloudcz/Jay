@@ -104,6 +104,14 @@ builder.Services.AddSingleton<WebPushSender>();
 builder.Services.AddSingleton<IPushSender>(sp => sp.GetRequiredService<FcmSender>());
 builder.Services.AddSingleton<IPushSender>(sp => sp.GetRequiredService<ApnsSender>());
 builder.Services.AddSingleton<IPushSender>(sp => sp.GetRequiredService<WebPushSender>());
+// Private push gateway (arch-private-push.md 4.2). Off unless Push:Gateway:Url
+// is set; then devices registered with platform "gateway" are pushed and rung
+// through it with sealed tokens. Short timeout: the gateway itself waits on
+// the providers, and a hanging call must not hold the dispatch loop.
+builder.Services.AddOptions<PushGatewayOptions>()
+    .Configure<IConfiguration>((options, config) => config.GetSection(PushGatewayOptions.SectionName).Bind(options));
+builder.Services.AddHttpClient(GatewayPushSender.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(15));
+builder.Services.AddSingleton<GatewayPushSender>();
 builder.Services.AddSingleton<PushNotificationService>();
 // Call ringing (spec 2026-11-06-call-ringing): offers waiting for an offline
 // callee whose phone is being rung. Singleton in-memory state, see the file

@@ -555,7 +555,7 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
             // anonymous call to the 1:1 chat with the caller's identity.
             conversation = businessGroupId ?? senderPrimary;
             muted = await mutes.IsDirectMutedAllAsync(targetDeviceId, senderPrimary, Context.ConnectionAborted);
-            canRing = callId is not null && !muted && await pushService.CanRingAsync(targetDeviceId);
+            canRing = callId is not null && !muted && await pushService.CanRingAsync(targetDeviceId, callId);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -497,11 +497,22 @@ namespace CallType.Api.Migrations
                     b.Property<DateTimeOffset>("LastSeenAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("PushGatewayKeyId")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<byte[]>("PushKey")
+                        .HasColumnType("bytea");
+
                     b.Property<string>("PushLocale")
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
                     b.Property<string>("PushPlatform")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<string>("PushProviderClass")
                         .HasMaxLength(10)
                         .HasColumnType("character varying(10)");
 
@@ -525,6 +536,14 @@ namespace CallType.Api.Migrations
                         .IsRequired()
                         .HasMaxLength(12)
                         .HasColumnType("character varying(12)");
+
+                    b.Property<string>("VoipGatewayKeyId")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("VoipPushSealed")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
 
                     b.Property<string>("VoipPushToken")
                         .HasMaxLength(200)

@@ -12,6 +12,11 @@
 // service owns the device lookup, dispatch by Device.PushPlatform and
 // clearing of tokens the provider declared dead.
 //
+// Private push (arch-private-push.md 4.2, 4.3): a device registered with
+// PushPlatform "gateway" (alert) or VoipPushSealed (VoIP) holds only tokens
+// sealed to the push gateway; those go through GatewayPushSender with the
+// device's PushKey. Legacy devices keep the direct senders unchanged.
+//
 // Registered as a singleton: it holds the per-channel throttle and uses
 // IServiceScopeFactory for short-lived DbContext scopes, avoiding the
 // scoped-in-singleton anti-pattern.
@@ -60,15 +65,38 @@ internal sealed class ChannelPushThrottle
 
 public class PushNotificationService
 {
+    /// <summary>Consecutive "rejected" answers for one stored sealed value that clear it (section 4.2).</summary>
+    public const int RejectedLimit = 3;
+
     private readonly ChannelPushThrottle _channelThrottle = new();
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly Dictionary<string, IPushSender> _senders;
     private readonly Dictionary<string, IRingPushSender> _ringSenders;
+    private readonly GatewayPushSender? _gateway;
     private readonly ILogger<PushNotificationService> _logger;
+
+    // ponytail: in-memory, per-process, like ChannelPushThrottle (one API
+    // instance). Key = device + channel; value = hash of the stored sealed
+    // value and its consecutive "rejected" count. A restart only delays the
+    // clearing; any other answer for that value resets it. Bounded by the
+    // number of sealed devices that are being rejected right now.
+    private readonly ConcurrentDictionary<(Guid DeviceId, SealedChannel Channel), (string ValueHash, int Count)>
+        _rejections = new();
+
+    private long _skippedWhileDisabled;
 
     public PushNotificationService(
         IServiceScopeFactory scopeFactory,
         IEnumerable<IPushSender> senders,
+        ILogger<PushNotificationService> logger)
+        : this(scopeFactory, senders, null, logger)
+    {
+    }
+
+    public PushNotificationService(
+        IServiceScopeFactory scopeFactory,
+        IEnumerable<IPushSender> senders,
+        GatewayPushSender? gateway,
         ILogger<PushNotificationService> logger)
     {
         _scopeFactory = scopeFactory;
@@ -77,8 +105,17 @@ public class PushNotificationService
         // (APNs VoIP, FCM data-only), so no extra DI registration is needed.
         _ringSenders = _senders.Values.OfType<IRingPushSender>()
             .ToDictionary(s => s.Platform, StringComparer.Ordinal);
+        _gateway = gateway;
         _logger = logger;
     }
+
+    private bool GatewayOn => _gateway is { IsConfigured: true };
+
+    /// <summary>Which column of a device a sealed value came from.</summary>
+    private enum SealedChannel { Alert, Voip }
+
+    /// <summary>What one alert dispatch needs from the device row.</summary>
+    private sealed record AlertTarget(Guid DeviceId, string Token, string? Platform, string? Locale, byte[]? PushKey);
 
     /// <summary>
     /// Sends one push to a device if it has a registered push token.
@@ -98,12 +135,11 @@ public class PushNotificationService
 
             var device = await db.Devices.AsNoTracking()
                 .Where(d => d.DeviceId == recipientDeviceId && d.PushToken != null)
-                .Select(d => new { d.PushToken, d.PushPlatform, d.PushLocale })
+                .Select(d => new AlertTarget(d.DeviceId, d.PushToken!, d.PushPlatform, d.PushLocale, d.PushKey))
                 .FirstOrDefaultAsync();
             if (device is null) return;
 
-            await DispatchAsync(db, recipientDeviceId, device.PushToken!, device.PushPlatform, device.PushLocale,
-                notification);
+            await DispatchAsync(db, device, notification);
         }
         catch (Exception ex)
         {
@@ -136,7 +172,7 @@ public class PushNotificationService
                 .Where(f => f.ChannelId == channelId)
                 .Join(db.Devices.Where(d => d.PushToken != null),
                     f => f.DeviceId, d => d.DeviceId,
-                    (f, d) => new { d.DeviceId, Token = d.PushToken!, d.PushPlatform, d.PushLocale })
+                    (f, d) => new AlertTarget(d.DeviceId, d.PushToken!, d.PushPlatform, d.PushLocale, d.PushKey))
                 .ToListAsync();
 
             var notification = PushNotification.ForChannelPost(channelId);
@@ -145,8 +181,7 @@ public class PushNotificationService
             // call per post) before channels reach tens of thousands of followers.
             foreach (var target in targets)
                 if (!isOnline(target.DeviceId))
-                    await DispatchAsync(db, target.DeviceId, target.Token, target.PushPlatform, target.PushLocale,
-                        notification);
+                    await DispatchAsync(db, target, notification);
         }
         catch (Exception ex)
         {
@@ -157,49 +192,70 @@ public class PushNotificationService
     }
 
     // -----------------------------------------------------------------------
-    // Ringing (spec 2026-11-06-call-ringing, R2/R3/R6)
+    // Ringing (spec 2026-11-06-call-ringing, R2/R3/R6; arch-private-push 4.2)
     // -----------------------------------------------------------------------
 
-    /// <summary>What a device registered for ringing: the VoIP token, or the FCM token with ringCalls.</summary>
-    private sealed record RingRegistration(string? VoipPushToken, string? PushToken, string? PushPlatform,
-        bool PushRingCalls);
+    /// <summary>What a device registered for ringing, legacy and sealed.</summary>
+    private sealed record RingRegistration(string? VoipPushToken, string? VoipPushSealed, string? PushToken,
+        string? PushPlatform, string? PushProviderClass, bool PushRingCalls, string? PushLocale, byte[]? PushKey);
 
     /// <summary>
-    /// Which provider and token would ring this device, or null. A VoIP token
-    /// wins (iOS), else an FCM registration with ringCalls. The provider must
-    /// be configured on this server: a ring that cannot be sent must not tell
-    /// the caller "ringing" and leave them waiting 45 s for nothing.
+    /// One ring route: a direct provider (<see cref="Direct"/> set) or the
+    /// gateway (<see cref="Sealed"/> set, from column <see cref="Channel"/>).
     /// </summary>
-    private (IRingPushSender Sender, string Token)? RingRoute(RingRegistration? r, bool voipAllowed)
+    private sealed record RingTarget(IRingPushSender? Direct, string Token, SealedChannel Channel, bool Sealed);
+
+    /// <summary>
+    /// Which route would ring this device, or null. Order of section 4.2:
+    /// (1) sealed VoIP via the gateway, (2) legacy VoIP via APNs, (3) sealed
+    /// FCM with ringCalls via the gateway, (4) legacy FCM with ringCalls. The
+    /// first that applies AND whose sender is configured wins: a ring that
+    /// cannot be sent must not tell the caller "ringing" and leave them
+    /// waiting 45 s for nothing. <paramref name="voipAllowed"/> false (cancel)
+    /// skips both VoIP routes: every VoIP push must be reported to CallKit as
+    /// a NEW call. Gateway routes need a UUID call id (the only clear
+    /// identifier the gateway accepts) when <paramref name="callId"/> is given.
+    /// </summary>
+    private RingTarget? RingRoute(RingRegistration? r, bool voipAllowed, string? callId)
     {
         if (r is null) return null;
+        var gatewayUsable = GatewayOn && r.PushKey is { Length: PushData.KeyLength }
+                            && (callId is null || GatewayPushSender.IsUuid(callId));
+        if (voipAllowed && r.VoipPushSealed is not null && gatewayUsable)
+            return new RingTarget(null, r.VoipPushSealed, SealedChannel.Voip, Sealed: true);
         if (voipAllowed && r.VoipPushToken is not null
             && _ringSenders.TryGetValue("apns", out var apns) && apns.IsConfigured)
-            return (apns, r.VoipPushToken);
+            return new RingTarget(apns, r.VoipPushToken, SealedChannel.Voip, Sealed: false);
+        if (r.PushPlatform == PushRegistration.GatewayPlatform && r.PushProviderClass == "fcm" && r.PushRingCalls
+            && r.PushToken is not null && gatewayUsable)
+            return new RingTarget(null, r.PushToken, SealedChannel.Alert, Sealed: true);
         if (r.PushPlatform == "fcm" && r.PushRingCalls && r.PushToken is not null
             && _ringSenders.TryGetValue("fcm", out var fcm) && fcm.IsConfigured)
-            return (fcm, r.PushToken);
+            return new RingTarget(fcm, r.PushToken, SealedChannel.Alert, Sealed: false);
         return null;
     }
 
     private static Task<RingRegistration?> RingRegistrationAsync(AppDbContext db, Guid deviceId) =>
         db.Devices.AsNoTracking().Where(d => d.DeviceId == deviceId)
-            .Select(d => new RingRegistration(d.VoipPushToken, d.PushToken, d.PushPlatform, d.PushRingCalls))
+            .Select(d => new RingRegistration(d.VoipPushToken, d.VoipPushSealed, d.PushToken, d.PushPlatform,
+                d.PushProviderClass, d.PushRingCalls, d.PushLocale, d.PushKey))
             .FirstOrDefaultAsync();
 
     /// <summary>
-    /// R2: true when an offer to this offline device can RING it (iOS VoIP
-    /// token, or Android registered with ringCalls). Everything else keeps
-    /// the legacy "unavailable" + alert push path. False on any error, which
-    /// is the old, safe behaviour.
+    /// R2: true when an offer to this offline device can RING it (a VoIP
+    /// registration, or Android registered with ringCalls, sealed or legacy,
+    /// whose sender is configured). Everything else keeps the legacy
+    /// "unavailable" + alert push path. False on any error, which is the old,
+    /// safe behaviour. <paramref name="callId"/>: the call that would ring;
+    /// a gateway route needs it to be a UUID.
     /// </summary>
-    public virtual async Task<bool> CanRingAsync(Guid deviceId)
+    public virtual async Task<bool> CanRingAsync(Guid deviceId, string? callId = null)
     {
         try
         {
             using var scope = _scopeFactory.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            return RingRoute(await RingRegistrationAsync(db, deviceId), voipAllowed: true) is not null;
+            return RingRoute(await RingRegistrationAsync(db, deviceId), voipAllowed: true, callId) is not null;
         }
         catch (Exception ex)
         {
@@ -210,8 +266,8 @@ public class PushNotificationService
 
     /// <summary>
     /// The ring push for a pending call: VoIP on iOS, data-only FCM on
-    /// Android. Replaces the alert incoming_call push for this device (never
-    /// both). Never throws.
+    /// Android, directly or through the gateway. Replaces the alert
+    /// incoming_call push for this device (never both). Never throws.
     /// </summary>
     public virtual Task SendRingPushAsync(Guid deviceId, PushNotification notification) =>
         SendRingCoreAsync(deviceId, notification, voipAllowed: true);
@@ -219,7 +275,8 @@ public class PushNotificationService
     /// <summary>
     /// R6: Android only. iOS gets nothing, because every VoIP push must be
     /// reported to CallKit as a NEW call; the app learns about the
-    /// cancellation from the "cancelled" signal on its next connect.
+    /// cancellation from the "cancelled" signal on its next connect. Sealed
+    /// or not, a VoIP registration never receives a cancel.
     /// </summary>
     public virtual Task SendCallCancelledPushAsync(Guid deviceId, PushNotification notification) =>
         SendRingCoreAsync(deviceId, notification, voipAllowed: false);
@@ -230,15 +287,24 @@ public class PushNotificationService
         {
             using var scope = _scopeFactory.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            if (RingRoute(await RingRegistrationAsync(db, deviceId), voipAllowed) is not { } route) return;
+            var registration = await RingRegistrationAsync(db, deviceId);
+            if (RingRoute(registration, voipAllowed, notification.CallId) is not { } route) return;
 
-            var result = await route.Sender.SendRingAsync(route.Token, notification, CancellationToken.None);
+            if (route.Sealed)
+            {
+                var gatewayResult = await _gateway!.SendRingAsync(route.Token, registration!.PushKey!, notification,
+                    registration.PushLocale, CancellationToken.None);
+                await HandleGatewayResultAsync(db, deviceId, route.Channel, route.Token, gatewayResult);
+                return;
+            }
+
+            var result = await route.Direct!.SendRingAsync(route.Token, notification, CancellationToken.None);
             if (result != PushSendResult.TokenInvalid) return;
 
             _logger.LogInformation("{Platform} ring token for device {DeviceId} is no longer valid, clearing it",
-                route.Sender.Platform, deviceId);
+                route.Direct.Platform, deviceId);
             var token = route.Token;
-            if (route.Sender.Platform == "apns")
+            if (route.Direct.Platform == "apns")
                 // Only the VoIP token: the alert token is a different token
                 // and may still be perfectly valid for messages.
                 await db.Devices.Where(d => d.DeviceId == deviceId && d.VoipPushToken == token)
@@ -252,28 +318,98 @@ public class PushNotificationService
         }
     }
 
-    private async Task DispatchAsync(AppDbContext db, Guid deviceId, string token, string? platform, string? locale,
-        PushNotification notification)
+    private async Task DispatchAsync(AppDbContext db, AlertTarget target, PushNotification notification)
     {
-        if (platform is null || !_senders.TryGetValue(platform, out var sender))
+        if (target.Platform == PushRegistration.GatewayPlatform)
         {
-            _logger.LogWarning("Unknown push platform '{Platform}' for device {DeviceId}", platform, deviceId);
+            await DispatchSealedAsync(db, target, notification);
+            return;
+        }
+
+        if (target.Platform is null || !_senders.TryGetValue(target.Platform, out var sender))
+        {
+            _logger.LogWarning("Unknown push platform '{Platform}' for device {DeviceId}", target.Platform,
+                target.DeviceId);
             return;
         }
 
         // No cancellation token on purpose: the hub call that triggered the
         // push may end (caller disconnects) while the push is still useful.
-        var result = await sender.SendAsync(token, notification, locale, CancellationToken.None);
+        var result = await sender.SendAsync(target.Token, notification, target.Locale, CancellationToken.None);
         if (result != PushSendResult.TokenInvalid) return;
 
         // Provider confirmed the token is dead. Clear only the exact token we
         // just used: if it was rotated mid-request, the new token (already
         // saved by the client's re-registration) must survive this update.
         _logger.LogInformation("{Platform} token for device {DeviceId} is no longer valid, clearing it",
-            platform, deviceId);
-        await ClearPushTokenAsync(db, deviceId, token);
+            target.Platform, target.DeviceId);
+        await ClearPushTokenAsync(db, target.DeviceId, target.Token);
     }
 
+    private async Task DispatchSealedAsync(AppDbContext db, AlertTarget target, PushNotification notification)
+    {
+        // Section 4.3: with the gateway switched off a sealed row is kept but
+        // cannot be used. Skip and count, never clear: the device registers
+        // legacy (or seals again) at its next start.
+        if (!GatewayOn || target.PushKey is not { Length: PushData.KeyLength })
+        {
+            var skipped = Interlocked.Increment(ref _skippedWhileDisabled);
+            _logger.LogWarning("Sealed push for device {DeviceId} skipped, push gateway not configured " +
+                               "({Skipped} skipped since start)", target.DeviceId, skipped);
+            return;
+        }
+
+        var result = await _gateway!.SendAlertAsync(target.Token, target.PushKey, notification, target.Locale,
+            CancellationToken.None);
+        await HandleGatewayResultAsync(db, target.DeviceId, SealedChannel.Alert, target.Token, result);
+    }
+
+    /// <summary>
+    /// Compare-and-clear (section 4.2): "dead" clears the channel that was
+    /// used, three consecutive "rejected" for the same stored value too, both
+    /// only WHERE the column still holds the exact value that was sent, so a
+    /// token the device replaced while the push was in flight survives.
+    /// "retry" and "disabled" never clear anything.
+    /// </summary>
+    private async Task HandleGatewayResultAsync(AppDbContext db, Guid deviceId, SealedChannel channel,
+        string sentValue, GatewayPushResult result)
+    {
+        var key = (deviceId, channel);
+        if (result != GatewayPushResult.Rejected)
+        {
+            if (result != GatewayPushResult.Retry && result != GatewayPushResult.Disabled)
+                _rejections.TryRemove(key, out _);
+            if (result != GatewayPushResult.Dead) return;
+        }
+        else
+        {
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(sentValue)));
+            var entry = _rejections.AddOrUpdate(key, (hash, 1),
+                (_, old) => old.ValueHash == hash ? (hash, old.Count + 1) : (hash, 1));
+            if (entry.Count < RejectedLimit) return;
+            _rejections.TryRemove(key, out _);
+        }
+
+        _logger.LogInformation("Sealed {Channel} registration of device {DeviceId} answered {Result}, clearing it",
+            channel, deviceId, result);
+        if (channel == SealedChannel.Voip)
+            await db.Devices.Where(d => d.DeviceId == deviceId && d.VoipPushSealed == sentValue)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(d => d.VoipPushSealed, (string?)null)
+                    .SetProperty(d => d.VoipGatewayKeyId, (string?)null)
+                    .SetProperty(d => d.PushKey, d => d.PushPlatform == PushRegistration.GatewayPlatform
+                        ? d.PushKey
+                        : null));
+        else
+            await ClearPushTokenAsync(db, deviceId, sentValue);
+    }
+
+    /// <summary>
+    /// Clears the alert channel, legacy or sealed, only while it still holds
+    /// <paramref name="token"/>. The push key stays when the VoIP channel is
+    /// sealed and still needs it.
+    /// </summary>
     private static Task ClearPushTokenAsync(AppDbContext db, Guid deviceId, string token) =>
         db.Devices
             .Where(d => d.DeviceId == deviceId && d.PushToken == token)
@@ -281,6 +417,9 @@ public class PushNotificationService
                 .SetProperty(d => d.PushToken, (string?)null)
                 .SetProperty(d => d.PushPlatform, (string?)null)
                 .SetProperty(d => d.PushLocale, (string?)null)
+                .SetProperty(d => d.PushProviderClass, (string?)null)
+                .SetProperty(d => d.PushGatewayKeyId, (string?)null)
+                .SetProperty(d => d.PushKey, d => d.VoipPushSealed != null ? d.PushKey : null)
                 // ringCalls describes the app behind THIS token; a new token
                 // registers it again.
                 .SetProperty(d => d.PushRingCalls, false));
