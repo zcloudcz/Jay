@@ -39,6 +39,16 @@ Future<void> main(List<String> args) async {
   }
   scrub.addAll(config.secretValues);
 
+  // `--owner-confirm <fingerprint>` (arch-delegation.md 2.1): offline, only
+  // the store and its key.
+  final confirmed = await runOwnerConfirm(
+    args,
+    storePath: config.storePath,
+    env: env,
+    out: stdout.writeln,
+  );
+  if (confirmed != null) exit(confirmed);
+
   // `--doctor` (spec arch-key-isolation 2.2) and `--probe` (used by the
   // setup script; `--write-marker` moves an old store to mode required
   // when the probe passes). Neither needs the store key.
@@ -197,6 +207,30 @@ Future<void> main(List<String> args) async {
     await bot.close();
     exit(78); // EX_CONFIG
   }
+
+  // Delegation (arch-delegation.md 2.1): the operator configuration decides
+  // in mode `legacy`; the root owner (BOT_OWNER, else the first allowed
+  // handle) is pinned for the signed list.
+  bot.delegation.operator = OperatorAccess(
+    staticOwners: allowedIds,
+    groupMembers: config.groupReplies == GroupReplies.members,
+    publicDm: config.publicDm,
+  );
+  try {
+    await enrollFromSettings(
+      bot.delegation,
+      env,
+      allowedHandles: config.allowedHandles,
+    );
+  } on DelegationConfigException catch (e) {
+    stderr.writeln('llm_bridge: ${e.message}');
+    await bot.close();
+    exit(e.exitCode);
+  }
+  log(
+    'Delegation: mode ${bot.delegation.mode.name}'
+    '${bot.delegation.root == null ? ', no root owner' : ', root owner key ${bot.delegation.root!.keyFp}${bot.delegation.root!.verified ? '' : ' (UNVERIFIED)'}'}.',
+  );
 
   final bridge = LlmBridge(
     provider: provider,

@@ -14,6 +14,8 @@ import 'package:calltype_core/network/api_client.dart';
 import '../../core/network/signalr_client.dart';
 import 'package:calltype_core/storage/database.dart';
 import '../chat/message_inbox_service.dart' show MessageProcessingQueue;
+import '../bots/bot_delegation_service.dart'
+    show botDelegationKeyPrefix, botDelegationQueuePrefix;
 import '../groups/group_topic_store.dart' show groupTopicKeyPrefix;
 import '../spaces/space_backup.dart' show deleteSpaceRows;
 import '../spaces/space_control_queue.dart' show spaceControlKeyPrefix;
@@ -325,6 +327,8 @@ class DeviceService extends ChangeNotifier {
                 s.key.like('ownsync:%') |
                 s.key.like('control:%') |
                 s.key.like('$spaceControlKeyPrefix%') |
+                s.key.like('$botDelegationKeyPrefix%') |
+                s.key.like('$botDelegationQueuePrefix%') |
                 s.key.like('sendfail:%') |
                 s.key.like('read-upto:%') |
                 s.key.like('chat-deleted:%') |
@@ -370,6 +374,8 @@ class DeviceService extends ChangeNotifier {
                   s.key.like('ownsync:%') |
                   s.key.like('control:%') |
                   s.key.like('$spaceControlKeyPrefix%') |
+                  s.key.like('$botDelegationKeyPrefix%') |
+                  s.key.like('$botDelegationQueuePrefix%') |
                   s.key.like('sendfail:%') |
                   s.key.like('read-upto:%') |
                   s.key.like('chat-deleted:%') |

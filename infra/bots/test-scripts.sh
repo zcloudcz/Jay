@@ -363,6 +363,18 @@ else
   if [ "$(grep -c 'bot-state' "$compose")" -ge 2 ]; then ok; else bad "compose: bot-state volume missing"; fi
 fi
 
+echo "== bash owner key (arch-delegation.md 2.1)"
+out=$(bash "$sh_script" --dry-run --name ok1 --owner CT-AAAA-0001,CT-BBBB-0002 --owner-key '3F2A9C4107BE55D0-a1c3 9e77 0b42 6f18' --provider anthropic --os Linux --arch x64 2>&1)
+expect_in "sh owner key" "$out" "Root owner: CT-AAAA-0001 with key 3f2a 9c41 07be 55d0 a1c3 9e77 0b42 6f18 (verified pin"
+out=$(bash "$sh_script" --dry-run --name ok2 --owner CT-AAAA-0001 --provider anthropic --os Linux --arch x64 2>&1)
+expect_in "sh owner key absent" "$out" "key pinned unverified at the first start"
+out=$(bash "$sh_script" --dry-run --name ok3 --owner CT-AAAA-0001 --owner-key nothex --provider anthropic --os Linux --arch x64 2>&1 || true)
+expect_in "sh owner key invalid" "$out" "--owner-key: not a key fingerprint"
+mkdir -p "$JAY_BOTS_DIR/keepkey"
+printf "BOT_STORE_KEY='%s'\nBOT_OWNER_KEY='%s'\n" "AAAA" "3f2a 9c41 07be 55d0 a1c3 9e77 0b42 6f18" > "$JAY_BOTS_DIR/keepkey/bot.env"
+out=$(bash "$sh_script" --dry-run --name keepkey --owner CT-AAAA-0001 --os Linux --arch x64 2>&1)
+expect_in "sh rerun keeps owner key" "$out" "with key 3f2a 9c41 07be 55d0 a1c3 9e77 0b42 6f18"
+
 echo "== bash public 1:1 (spec 2026-11-27-bot-public-dm)"
 out=$(bash "$sh_script" --dry-run --name pub --owner CT-AAAA-0001 --provider anthropic --public-dm --os Linux --arch x64 2>&1)
 label="sh public anthropic"

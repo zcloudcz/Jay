@@ -45,7 +45,11 @@ import 'features/media/media_store.dart';
 import 'features/mute/mute_controller.dart';
 import 'features/privacy/block_controller.dart';
 import 'features/settings/account_deletion.dart';
+import 'features/bots/bot_delegation_service.dart';
 import 'features/spaces/space_control_queue.dart';
+import 'package:calltype_core/devices/fanout_sender.dart';
+import 'package:calltype_core/spaces/space_control_sender.dart'
+    show HubSpaceControlSender;
 import 'features/spaces/space_controller.dart';
 import 'features/notifications/notification_directory.dart';
 import 'features/notifications/notification_platform.dart';
@@ -161,6 +165,9 @@ Future<void> _start() async {
   // Space key messages (arch-spaces-channels.md 5.4) are queued by the
   // inbox in its transaction and checked by SpaceService after the commit.
   final spaceControls = SpaceControlQueue(database: db);
+  // Bot delegation (arch-delegation.md 3.2): the bots' state answers are
+  // queued by the inbox and handled by BotDelegationService after commit.
+  final botDelegationStates = BotDelegationStateQueue(database: db);
   // Threads (arch-threads.md section 2): admin authority of rename and
   // archive, refetched when older than 60 s or after a membership event.
   final threadRoster = ThreadRoster.fromApi(
@@ -177,6 +184,7 @@ Future<void> _start() async {
     acknowledge: signalRClient.acknowledgeMessage,
     spaceControls: spaceControls,
     threadRoster: threadRoster,
+    botDelegations: botDelegationStates,
   );
   inbox.start();
   // Spaces (package S09): app-wide like the inbox, so `SpaceChanged` and
@@ -199,6 +207,36 @@ Future<void> _start() async {
     spaceChanged: signalRClient.onSpaceChanged,
   );
   await spaces.start();
+
+  // Owner-signed bot delegation (package S21): app-wide like the inbox so a
+  // state answer is handled whatever screen is open. Single-device sends go
+  // through the inbox's processing queue (shared ratchet).
+  final botDelegation = BotDelegationService(
+    database: db,
+    directory: () => devices.directory,
+    keyManager: keyManager,
+    // Lazy: a fresh install has no directory until onboarding opened it.
+    sender: () => QueuedSpaceControlSender(
+      db,
+      HubSpaceControlSender(
+        fanout: FanoutSender(
+          directory: devices.directory,
+          sessions: sessionManager,
+          apiClient: apiClient,
+        ),
+        hub: signalRClient,
+      ),
+    ),
+    resolveHandle: (handle) async =>
+        (await apiClient.findDeviceByHandle(handle))['deviceId'] as String?,
+  );
+  // Before the device is open the handler throws and the rows wait.
+  botDelegationStates.handler = botDelegation.handleState;
+  if (devices.isOpen) {
+    unawaited(
+      botDelegationStates.drain().then((_) => botDelegation.resendPending()),
+    );
+  }
 
   // Contact sync and history transfer between own devices (spec
   // 2026-11-08-contact-sync): app-wide like the inbox, so a snapshot request
@@ -531,6 +569,7 @@ Future<void> _start() async {
         Provider.value(value: authService),
         Provider.value(value: secureStorage),
         Provider.value(value: keyManager),
+        Provider.value(value: botDelegation),
         Provider.value(value: sessionManager),
         Provider.value(value: inbox),
         Provider.value(value: contactSync),

@@ -43,7 +43,7 @@ import 'space_models.dart';
 /// device that lost one (downgrade, web rollback) withdraws it, so senders
 /// stop sending it control messages it cannot read. Later packages add
 /// theirs here.
-const appCapabilities = [capabilitySpaces];
+const appCapabilities = [capabilitySpaces, capabilityDelegation];
 
 /// The objects one opened device needs for spaces.
 class SpaceRuntime {

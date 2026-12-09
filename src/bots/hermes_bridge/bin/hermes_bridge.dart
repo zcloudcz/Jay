@@ -351,6 +351,15 @@ Future<void> main(List<String> args) async {
   final warning = secretSettings.warning;
   if (warning != null) log(warning);
 
+  // `--owner-confirm <fingerprint>` (arch-delegation.md 2.1): offline.
+  final confirmed = await runOwnerConfirm(
+    args,
+    storePath: required('BOT_STORE_PATH'),
+    env: env,
+    out: stdout.writeln,
+  );
+  if (confirmed != null) exit(confirmed);
+
   // Spec arch-key-isolation 2.0 and 2.2: a local Hermes is a model process
   // with file tools. Decide BEFORE the store is opened or created: a new
   // store next to a same-user Hermes must never come into existence.
@@ -498,25 +507,33 @@ Future<void> main(List<String> args) async {
   // Hermes) hears the conversation's canvas and topic again (AC-F15).
   HermesBridge? running;
   hermes.onSessionCreated = (key) async => running?.freshSessionPreamble(key);
-  final bridge = await runBridge(
-    bot,
-    forms: forms,
-    deleteSession: hermes.deleteSession,
-    allowedHandles: parseAllowedHandles(env['ALLOWED_HANDLES']),
-    peerHandles: parseAllowedHandles(env['PEER_BOT_HANDLES']),
-    inbound: env[botInboundEnv],
-    peerTurnsCap: peerTurnsCap,
-    stream: hermes.chat,
-    approve: hermes.approve,
-    progress: progress,
-    reactions: reactionMode,
-    media: media,
-    multimodal: (text, images, {required conversationId}) =>
-        hermes.chat(text, conversationId: conversationId, images: images),
-    outgoing: outgoing,
-    ackReactions: ackReactions,
-    log: log,
-  );
+  final HermesBridge bridge;
+  try {
+    bridge = await runBridge(
+      bot,
+      delegationSettings: env,
+      forms: forms,
+      deleteSession: hermes.deleteSession,
+      allowedHandles: parseAllowedHandles(env['ALLOWED_HANDLES']),
+      peerHandles: parseAllowedHandles(env['PEER_BOT_HANDLES']),
+      inbound: env[botInboundEnv],
+      peerTurnsCap: peerTurnsCap,
+      stream: hermes.chat,
+      approve: hermes.approve,
+      progress: progress,
+      reactions: reactionMode,
+      media: media,
+      multimodal: (text, images, {required conversationId}) =>
+          hermes.chat(text, conversationId: conversationId, images: images),
+      outgoing: outgoing,
+      ackReactions: ackReactions,
+      log: log,
+    );
+  } on DelegationConfigException catch (e) {
+    stderr.writeln(e.message);
+    await bot.close();
+    exit(e.exitCode);
+  }
   running = bridge;
   if (dataNote != null &&
       await bot.setRunOptions(BotRunOptions(data: dataNote))) {

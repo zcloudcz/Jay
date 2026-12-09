@@ -63,9 +63,52 @@ Future<void> runJayGlue(
   // between two owner turns, in memory.
   final context = GroupContextBuffer();
 
+  final delegation = bot.delegation;
+  final notices = NotAllowedNotices();
+
+  /// Mode `signed` (arch-delegation.md 4.2): a human with `chat` starts a
+  /// turn; other bots never (contract D9 stays). Null = not allowed.
+  Future<String?> signedLabel(BotMessage message) async {
+    GroupInfo? group;
+    if (message.groupId != null) {
+      try {
+        group = await bot.group(message.groupId!);
+      } catch (_) {
+        return null;
+      }
+    }
+    final member = group?.member(message.senderId);
+    final isBot =
+        member?.isBot ??
+        message.senderIsBot ??
+        (await bot.peerProfile(message.senderId))?.isBot ??
+        true;
+    if (isBot) return null;
+    final scopes = await delegation.scopesOf(
+      message.senderId,
+      groupId: message.groupId,
+      groupMembers: {...?group?.members.map((m) => m.deviceId)},
+    );
+    if (!scopes.chat) {
+      if (notices.take(message.senderId)) {
+        await message.reply(notAllowedNotice);
+      }
+      return null;
+    }
+    return allowedIds[message.senderId.toLowerCase()] ??
+        member?.handle ??
+        member?.displayName ??
+        (await bot.peerProfile(message.senderId))?.handle ??
+        message.senderId;
+  }
+
   Future<void> handle(BotMessage message) async {
-    final owner = allowedIds[message.senderId.toLowerCase()];
+    final owner = delegation.signed
+        ? await signedLabel(message)
+        : allowedIds[message.senderId.toLowerCase()];
     if (owner == null) return; // belt and braces; allowSender already said no
+    // Accepted: 👀 now (manual mode, so a refused sender gets none).
+    await message.accept();
     final failed = await bridge.handle(
       // A thread has its own agent context and task (arch-threads.md 5).
       conversationId: message.conversationKey,
@@ -100,14 +143,25 @@ Future<void> runJayGlue(
     // The groups this bridge works for: an owner is a member. Only there
     // are other members' messages decrypted, for the topic and as context;
     // they never start a turn.
-    servesGroup: (groupId) async => (await bot.group(
-      groupId,
-    )).members.any((m) => allowedIds.containsKey(m.deviceId.toLowerCase())),
-    // Automatic (spec 2026-11-11-bot-ack-reactions R4): the allowlist above
-    // already decided, so every message reaching [handle] gets 👀 and then
-    // ✅ / 👍 / ❌. No model directive here: A2A agents do not know it.
-    // Reactions get no handler, so they are acked and ignored (also other
-    // bots' reactions: they never start a turn).
-    ackReactions: ackReactions ? const AckReactions() : null,
+    servesGroup: (groupId) async {
+      // Mode `legacy`: the allowlist exactly as before (AC-C5); mode
+      // `signed`: the root owner only.
+      final owners = delegation.signed
+          ? delegation.policy.groupOwnerIds
+          : allowedIds.keys.map((k) => k.toLowerCase()).toSet();
+      return (await bot.group(
+        groupId,
+      )).members.any((m) => owners.contains(m.deviceId.toLowerCase()));
+    },
+    // Manual (spec 2026-11-11-bot-ack-reactions R4): [handle] accepts after
+    // the access check, so every accepted message gets 👀 and then ✅ / 👍 /
+    // ❌, and a sender the signed list refuses gets none (arch-delegation
+    // 4.2). No model directive here: A2A agents do not know it. Reactions
+    // get no handler, so they are acked and ignored (also other bots'
+    // reactions: they never start a turn).
+    ackReactions: ackReactions ? const AckReactions(manual: true) : null,
   );
+  // Mode `signed`: the relay projection of the list (this bridge publishes
+  // no operator inbound policy, so only a signed list publishes one).
+  if (delegation.signed) await delegation.resume();
 }

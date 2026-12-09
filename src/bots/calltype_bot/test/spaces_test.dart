@@ -89,9 +89,17 @@ void main() {
     extra: {'type': type},
   );
 
-  test('publishes spaces1, threads1 and canvas1 at connect', () async {
-    expect(api.capabilities[bot.deviceId], ['canvas1', 'spaces1', 'threads1']);
-  });
+  test(
+    'publishes spaces1, threads1, canvas1 and delegation1 at connect',
+    () async {
+      expect(api.capabilities[bot.deviceId], [
+        'canvas1',
+        'delegation1',
+        'spaces1',
+        'threads1',
+      ]);
+    },
+  );
 
   group('space keys', () {
     Future<void> keyFromAlice() async =>

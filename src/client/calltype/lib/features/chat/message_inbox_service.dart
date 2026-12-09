@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:calltype_core/crypto/device_list.dart' show DeviceListException;
 import 'package:calltype_core/devices/device_directory.dart';
 import 'package:calltype_core/messaging/agent_payload.dart';
+import 'package:calltype_core/messaging/bot_delegation.dart'
+    show botDelegationStateType;
 import 'package:calltype_core/messaging/chat_deleted.dart';
 import 'package:calltype_core/messaging/contact_sync.dart';
 import 'package:calltype_core/messaging/group_topic.dart';
@@ -20,6 +22,7 @@ import '../groups/group_topic_inbox.dart';
 import '../media/media_cleanup.dart';
 import '../media/media_message.dart';
 import '../media/media_service.dart';
+import '../bots/bot_delegation_service.dart';
 import '../spaces/space_control_queue.dart';
 import '../threads/thread_inbox.dart';
 import '../threads/thread_notifications.dart';
@@ -113,7 +116,9 @@ class MessageInboxService {
     MediaService? media,
     SpaceControlQueue? spaceControls,
     ThreadRoster? threadRoster,
+    BotDelegationStateQueue? botDelegations,
   }) : _db = database,
+       _botDelegations = botDelegations,
        _threads = ThreadInbox(database: database, roster: threadRoster),
        _media = media,
        _spaceControls = spaceControls,
@@ -144,6 +149,10 @@ class MessageInboxService {
   /// Where `space-key` / `space-key-request` go (arch-spaces-channels.md
   /// 5.4); null = this build handles no spaces and drops them (acked).
   final SpaceControlQueue? _spaceControls;
+
+  /// Where `bot-delegation-state` goes (arch-delegation.md 3.2); null =
+  /// this build handles no delegation and drops it (acked).
+  final BotDelegationStateQueue? _botDelegations;
 
   /// Receiver rules of threads (arch-threads.md section 2).
   final ThreadInbox _threads;
@@ -274,6 +283,7 @@ class MessageInboxService {
       ChatDeletion? chatDeletion;
       var contactsChanged = false;
       var spaceControlQueued = false;
+      var delegationQueued = false;
       await _db.transaction(() async {
         final envelope = utf8.decode(
           base64Decode(data['encryptedBody'] as String),
@@ -318,6 +328,7 @@ class MessageInboxService {
             type != pollVoteType &&
             type != groupTopicType &&
             !spaceControlTypes.contains(type) &&
+            !botDelegationControlTypes.contains(type) &&
             !ownSyncTypes.contains(type)) {
           throw const FormatException('Unsupported message type');
         }
@@ -464,6 +475,32 @@ class MessageInboxService {
         // send (never a group fan-out). It is queued here, in this
         // transaction, and checked by SpaceService after the commit (that
         // check needs the network). No row, no unread, no notification.
+        // arch-delegation.md 3.2: a bot's delegation state is a single-device
+        // control message, queued here and checked by BotDelegationService
+        // after the commit. No row, no unread, no notification.
+        if (botDelegationControlTypes.contains(type)) {
+          final queue = _botDelegations;
+          if (queue != null &&
+              groupId == null &&
+              type == botDelegationStateType) {
+            await queue.enqueue(
+              messageId: messageId,
+              body: body,
+              senderDeviceId: senderId,
+              senderIdentityId: route.senderIdentityId,
+            );
+            delegationQueued = true;
+          }
+          await _db
+              .into(_db.backupState)
+              .insert(
+                BackupStateCompanion.insert(
+                  key: 'control:$messageId',
+                  value: '1',
+                ),
+              );
+          return;
+        }
         if (spaceControlTypes.contains(type)) {
           final queue = _spaceControls;
           if (queue != null && groupId == null) {
@@ -715,6 +752,7 @@ class MessageInboxService {
       }
       await _acknowledge?.call(senderId, messageId);
       if (spaceControlQueued) unawaited(_spaceControls!.drain());
+      if (delegationQueued) unawaited(_botDelegations!.drain());
     } catch (error) {
       // Leave failures queued on the server; never report corrupt ciphertext as delivered.
       _errors.add(error);

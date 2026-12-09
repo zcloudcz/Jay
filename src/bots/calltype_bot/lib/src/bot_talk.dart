@@ -135,6 +135,15 @@ class BotTalkPolicy {
   /// and (b) are about ANSWERING other bots and do not apply to a post.
   PeerVerdict checkOwnSend(GroupInfo group) => _count(group);
 
+  /// Replaces the owner identities (arch-delegation.md 4.2): when the bot
+  /// enters mode `signed`, only the root owner makes a group one "with an
+  /// owner"; `ALLOWED_HANDLES` beyond it no longer counts. No restart.
+  void setOwners(Iterable<String> ids) {
+    _owners
+      ..clear()
+      ..addAll({for (final id in ids) id.toLowerCase()});
+  }
+
   /// An allowed human mentioned the bot in [groupId]: counter and pause reset.
   void humanSpoke(String groupId) => _exchanges.remove(groupId.toLowerCase());
 

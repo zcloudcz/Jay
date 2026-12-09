@@ -279,6 +279,25 @@ once per version per conversation key AND provider session id (`take(key, sessio
 `setRunOptions(BotRunOptions(data: note))` publishes it (a 404 from an old server is logged and ignored; the call
 replaces the whole run-options object, so a bridge that also advertises models must send both together).
 
+### Delegation (spec 2026-12-09-spaces, arch-delegation.md)
+
+`bot.delegation` (`BotDelegation`, `lib/src/delegation.dart`) holds the pinned
+root owner, the signed list in force and its relay state, all in the encrypted
+store under `delegation:state`. A bridge sets `bot.delegation.operator`
+(`OperatorAccess`: resolved `ALLOWED_HANDLES`, `GROUP_REPLIES=members`,
+`PUBLIC_DM=on`), calls `enrollFromSettings(bot.delegation, env, ...)` (reads
+`BOT_OWNER`, `BOT_OWNER_KEY`, `BOT_OWNER_RESET`; throws
+`DelegationConfigException`, exit 78) and asks
+`bot.delegation.scopesOf(senderId, groupId: ..., groupMembers: ...)` when
+`bot.delegation.signed`. The runtime itself answers `bot-delegation-request`,
+applies `bot-delegation` (only from the pinned root owner, else silently
+dropped), publishes the relay projection (`PUT /devices/{id}/bot-policy` with
+`ownerIds`, `spaceIds`, `directSpaceIds`, `groupIds`), retries a pending
+publish with backoff and at every start, and in mode `signed` admits before
+decryption exactly what that projection admits. `runOwnerConfirm(args, ...)`
+implements `--owner-confirm <fingerprint>` for every bridge. The runtime
+publishes the capability `delegation1`.
+
 ## What the runtime guarantees
 
 - **Registration** with `isBot: true` on first start; identity is reused afterwards.

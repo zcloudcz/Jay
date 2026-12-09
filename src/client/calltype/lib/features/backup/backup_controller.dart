@@ -14,6 +14,8 @@ import 'package:calltype_core/crypto/backup_crypto.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/network/backup_api.dart';
 import 'backup_import.dart';
+import '../bots/bot_delegation_service.dart'
+    show botDelegationBackupSection, botDelegationsBackupKey;
 import '../chat/participant_colors.dart' show participantColorKeyPrefix;
 import '../groups/group_topic_store.dart';
 import '../spaces/space_backup.dart';
@@ -401,6 +403,9 @@ Future<Map<String, Object?>> buildBackupData(
         db.backupState,
       )..where((s) => s.key.like('$groupTopicKeyPrefix%'))).get(),
       await spaceBackupSections(db),
+      // Additive (arch-delegation.md section 5): the per-bot delegation
+      // records; older apps ignore the key.
+      await botDelegationBackupSection(db),
     ),
   );
   final contacts = snapshot.$1;
@@ -535,6 +540,7 @@ Future<Map<String, Object?>> buildBackupData(
     // Additive (arch-spaces-channels.md section 4): `spaces`, `spaceKeys`,
     // `spaceInvites`; older apps ignore them.
     ...snapshot.$9,
+    botDelegationsBackupKey: snapshot.$10,
   };
 }
 

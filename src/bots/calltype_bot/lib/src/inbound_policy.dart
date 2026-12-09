@@ -17,6 +17,14 @@ Future<void> publishInboundPolicy(
   String? inbound,
   required void Function(String) log,
 }) async {
+  // Mode `signed` (arch-delegation.md 4.1 step 6): the relay projection of
+  // the signed list replaces the operator policy; publishing the operator
+  // owners here would re-admit handles the owner revoked.
+  if (bot.delegation.signed) {
+    log('Inbound policy: from the signed delegation list.');
+    await bot.delegation.resume();
+    return;
+  }
   final raw = inbound?.trim().toLowerCase() ?? '';
   final open = raw == 'open';
   if (raw.isNotEmpty && !open && raw != 'owners') {

@@ -40,6 +40,14 @@ Usage: new-bot.sh --name NAME --owner CT-XXXX-XXXX[,CT-...] [options]
 
   --name NAME          bot name shown in Jay (also the folder/service name)
   --owner HANDLES      your Jay handle(s); only they can talk to the bot
+                       (the first one is the root owner who may later sign
+                       who else may command the bot, from the Jay app)
+  --owner-key FP       the root owner's key fingerprint from the Jay app
+                       (8 groups of 4 hex digits, BOT_OWNER_KEY): the bot
+                       pins exactly that key and refuses to start on a
+                       mismatch. Without it the key the server returns is
+                       pinned unverified; confirm later with
+                       <bridge> --owner-confirm FP. A rerun keeps it
   --provider P         anthropic (default) | openai | claude-cli | codex-cli | hermes
   --api URL            Jay API (default https://api.jaychat.app)
   --model ID           model id or CLI alias (default: provider's default)
@@ -130,12 +138,14 @@ model_set=0 prompt_set=0 base_url_set=0 hermes_url_set=0 group_replies_set=0
 actions='' actions_set=0 rescue='' log_file_arg='' fallback='' fallback_set=0
 os_override='' arch_override='' public_dm='' public_dm_set=0 sandbox_only=0
 model_user='' bridge_user='' bridge_user_default=0
+owner_key='' owner_key_set=0
 
 need_value() { if [ $# -lt 2 ] || [ -z "$2" ]; then die "$1 needs a value (see --help)"; fi; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --name) need_value "$@"; name=$2; shift 2 ;;
     --owner) need_value "$@"; owner=$2; shift 2 ;;
+    --owner-key) need_value "$@"; owner_key=$2; owner_key_set=1; shift 2 ;;
     --provider) need_value "$@"; provider=$2; shift 2 ;;
     --api) need_value "$@"; api=$2; shift 2 ;;
     --model) need_value "$@"; model=$2; model_set=1; shift 2 ;;
@@ -204,6 +214,13 @@ if [ "$remove" = 0 ]; then
   for h in "${owners[@]}"; do
     [[ "$h" =~ ^CT-[A-Z0-9]{4}-[A-Z0-9]{4}$ ]] || die "--owner: '$h' is not a Jay handle (CT-XXXX-XXXX)"
   done
+  if [ "$owner_key_set" = 1 ]; then
+    # arch-delegation.md 2.1: 32 hex digits; spaces, dashes and case are
+    # tolerated and normalised to the app's 'xxxx xxxx ...' form.
+    fp_hex=$(printf '%s' "$owner_key" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -d ' :-')
+    [[ "$fp_hex" =~ ^[0-9a-f]{32}$ ]] || die "--owner-key: not a key fingerprint (32 hex digits, from Jay > Settings > Bots)"
+    owner_key=$(printf '%s' "$fp_hex" | LC_ALL=C sed -e 's/\(....\)/\1 /g' -e 's/ $//')
+  fi
   case "$api" in
     https://*|http://localhost*|http://127.0.0.1*) api=${api%/} ;;
     *) die "--api must be an https:// URL" ;;
@@ -673,6 +690,7 @@ done
 [ "$provider" = openai ] || base_url=''
 [ "$group_replies_set" = 1 ] || group_replies=$(old_value GROUP_REPLIES)
 [ "$public_dm_set" = 1 ] || public_dm=$(old_value PUBLIC_DM)
+[ "$owner_key_set" = 1 ] || owner_key=$(old_value BOT_OWNER_KEY)
 [ "$provider" != hermes ] || public_dm=''
 # Limits the owner tuned by hand in bot.env survive a rerun (no options).
 public_rate=$(old_value LLM_PUBLIC_RATE)
@@ -1188,6 +1206,12 @@ elif [ "$sandbox" = 1 ] && [ "$model_proc" = 1 ]; then
 elif [ "$sandbox" = 1 ] && [ "$provider" != hermes ]; then
   say "Isolation: none needed for $chain_text (no local model process)."
 fi
+# Delegation (arch-delegation.md 2.1): which owner key the bot will pin.
+if [ -n "$owner_key" ]; then
+  say "Root owner: ${owners[0]} with key $owner_key (verified pin; the bot refuses to start if the server returns another key)."
+else
+  say "Root owner: ${owners[0]} (key pinned unverified at the first start; compare with Jay and confirm with: llm_bridge --owner-confirm <fingerprint>, or rerun with --owner-key)."
+fi
 # Spec 2026-11-27-bot-public-dm: say plainly what a public bot costs.
 if [ "$public_dm" = on ]; then
   say "Public 1:1: on (anyone can write to the bot; per stranger 20/h, all strangers 200/day, other bots 5/h; strangers never run actions or generate images; groups unchanged)."
@@ -1244,6 +1268,8 @@ write_settings() {
     emit BOT_STORE_PATH "$store_path"
     if [ "$secret_files" = 1 ]; then emit BOT_STORE_KEY_FILE "$state_dir/bot.key"; else emit BOT_STORE_KEY "$store_key"; fi
     emit ALLOWED_HANDLES "$owner"
+    # Delegation (arch-delegation.md 2.1): the pinned root owner key.
+    if [ -n "$owner_key" ]; then emit BOT_OWNER_KEY "$owner_key"; fi
     emit BOT_DISPLAY_NAME "$name"
     if [ "$provider" = hermes ]; then
       emit HERMES_URL "$hermes_url"

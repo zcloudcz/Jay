@@ -139,6 +139,7 @@ Future<void> runJayGlue(
   bool forms = true,
   String formLanguage = 'en',
   PublicDmLimiter? publicDm,
+  NotAllowedNotices? notAllowedNotices,
   required void Function(String) log,
 }) async {
   try {
@@ -170,6 +171,11 @@ Future<void> runJayGlue(
     ),
     publicDm: publicDm,
   );
+  // arch-delegation.md 4.2: in mode `signed` only the root owner makes a
+  // group one "with an owner" (bot talk, GROUP_REPLIES, served groups).
+  final delegation = bot.delegation;
+  bindBotTalkOwners(delegation, access.botTalk);
+  final notices = notAllowedNotices ?? NotAllowedNotices(now: now);
   if (publicDm != null) {
     log(
       'Public 1:1: on (per stranger ${publicDm.rate}/h, all strangers '
@@ -215,22 +221,41 @@ Future<void> runJayGlue(
         return;
       }
     }
+    // Mode `signed`: the scopes of the signed list decide (arch-delegation
+    // 4.2); mode `legacy` keeps the operator rules unchanged (AC-C5).
+    final scopes = delegation.signed
+        ? await delegation.scopesOf(
+            message.senderId,
+            groupId: groupId,
+            senderIsBot:
+                group?.member(message.senderId)?.isBot ??
+                message.senderIsBot ??
+                false,
+            groupMembers: {...?group?.members.map((m) => m.deviceId)},
+          )
+        : null;
     // P8/P10: a stranger of a public bot needs its bot flag for the limits
     // and gets one log line (handle, never content).
     final stranger =
-        groupId == null && access.isPublicStranger(message.senderId);
+        groupId == null &&
+        (scopes == null
+            ? access.isPublicStranger(message.senderId)
+            : scopes.publicOnly && access.publicDm != null);
     bool? directIsBot;
     var who = message.senderId;
-    if (stranger) {
+    if (stranger || (scopes != null && groupId == null && !scopes.chat)) {
       final profile = await bot.peerProfile(message.senderId);
       directIsBot = profile?.isBot;
       who = profile?.handle ?? message.senderId;
     }
-    final decision = access.decide(
-      message.senderId,
-      group,
-      directIsBot: directIsBot,
-    );
+    final decision = scopes == null
+        ? access.decide(message.senderId, group, directIsBot: directIsBot)
+        : access.decideSigned(
+            message.senderId,
+            group,
+            scopes,
+            directIsBot: directIsBot,
+          );
     if (stranger) {
       final kind = switch (directIsBot) {
         true => 'bot',
@@ -242,11 +267,21 @@ Future<void> runJayGlue(
         PublicLimitNotice(:final daily) =>
           'limit notice (${daily ? 'daily cap' : 'hourly limit'})',
         Ignore(:final reason) => 'dropped: $reason',
-        BotLimitNotice() => 'dropped',
+        BotLimitNotice() || NotAllowed() => 'dropped',
       };
       log('Public 1:1: $who ($kind): $outcome');
     }
     switch (decision) {
+      case NotAllowed():
+        // No 👀 and no turn; the notice at most once per sender per hour,
+        // never to a bot (an unknown 1:1 sender counts as a bot).
+        final isBot = groupId == null
+            ? directIsBot ?? true
+            : group?.member(message.senderId)?.isBot ?? true;
+        if (!isBot && notices.take(message.senderId)) {
+          await message.reply(notAllowedNotice);
+        }
+        return;
       case PublicLimitNotice(:final daily):
         // No 👀: nothing was accepted, the model is not called.
         await message.reply(
@@ -271,9 +306,18 @@ Future<void> runJayGlue(
       case Answer(:final label):
         // Spec A7: actions only for an owner's own 1:1 chat; groups and
         // peer bots never run them.
+        // Mode `signed`: actions need the `actions` scope, secret forms the
+        // `secrets` scope, both still 1:1 only (4.2, AC-C3).
         final actionsAllowed =
-            groupId == null && access.ownerHandle(message.senderId) != null;
-        final actionsAllowedForForms = actionsAllowed;
+            groupId == null &&
+            (scopes == null
+                ? access.ownerHandle(message.senderId) != null
+                : scopes.scopes.contains(BotScope.actions));
+        final actionsAllowedForForms =
+            groupId == null &&
+            (scopes == null
+                ? actionsAllowed
+                : scopes.scopes.contains(BotScope.secrets));
         // `ask:` (arch-canvas-search-ask.md 3.3): only the question is the
         // user turn, the excerpt travels as a context item, and the turn is
         // read only (see [LlmBridge.handle]).
@@ -353,13 +397,29 @@ Future<void> runJayGlue(
         return;
       }
     }
-    final decision = access.decide(response.senderId, group);
+    final scopes = delegation.signed
+        ? await delegation.scopesOf(
+            response.senderId,
+            groupId: groupId,
+            senderIsBot: group?.member(response.senderId)?.isBot ?? false,
+            groupMembers: {...?group?.members.map((m) => m.deviceId)},
+          )
+        : null;
+    final decision = scopes == null
+        ? access.decide(response.senderId, group)
+        : access.decideSigned(response.senderId, group, scopes);
     if (decision is! Answer) {
       log('Form answer ${response.formId} from ${response.senderId} ignored.');
       return;
     }
     final owner =
-        groupId == null && access.ownerHandle(response.senderId) != null;
+        groupId == null &&
+        (scopes == null
+            ? access.ownerHandle(response.senderId) != null
+            : scopes.scopes.contains(BotScope.actions));
+    final secrets =
+        groupId == null &&
+        (scopes == null ? owner : scopes.scopes.contains(BotScope.secrets));
     await bridge.handleFormResponse(
       conversationId: response.conversationId,
       response: response,
@@ -367,7 +427,7 @@ Future<void> runJayGlue(
       senderLabel: decision.label,
       actionsAllowed: owner,
       formsAllowed: forms,
-      sensitiveFormsAllowed: forms && owner,
+      sensitiveFormsAllowed: forms && secrets,
       groupTopic: groupId == null
           ? null
           : (await bot.groupTopic(groupId))?.topic,

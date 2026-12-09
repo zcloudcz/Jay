@@ -173,6 +173,37 @@ want a bot for more people or for heavy use, use an API key (`anthropic` or
 Exit codes: 78 configuration (nothing to retry; the services do not restart
 on it), 69 Jay API unreachable, 73 history file not writable.
 
+## Owner-signed delegation (spec `2026-12-09-spaces/arch-delegation.md`)
+
+The first `ALLOWED_HANDLES` entry (or `BOT_OWNER`) is the **root owner**. From
+the Jay app (Settings > Bots > the bot) the root owner signs a list of who may
+command the bot and what each may do (`chat`, `steer`, `model`, `actions`,
+`approve`, `agent`, `secrets`; per person, space or group, optionally limited
+to some channels and with an expiry). The bot verifies the signature with the
+pinned owner key; the bot identity never changes.
+
+- Mode `legacy` (no list yet): everything works exactly as before.
+- Mode `signed` (after the first list): grants come ONLY from the list.
+  `ALLOWED_HANDLES` beyond the root owner no longer grant anything (so a
+  revocation in the app really revokes); `GROUP_REPLIES=members` and
+  `PUBLIC_DM=on` stay in force only while the list keeps them on. The server
+  inbound policy becomes the list's relay projection (identity, space and
+  group ids; never the scopes).
+
+| Variable | Meaning |
+|---|---|
+| `BOT_OWNER` | Handle of the root owner; default the first `ALLOWED_HANDLES` entry. |
+| `BOT_OWNER_KEY` | The owner key fingerprint shown in the app (8 groups of 4 hex digits). The bot pins exactly that key and exits 78 on a mismatch. Without it the key the server returns is pinned unverified, and lists may not give third parties `agent`, `actions`, `secrets` or `approve`. |
+| `BOT_OWNER_RESET=1` | Start once with it to clear the pin and the list (back to mode `legacy`, the version floor is kept); remove it afterwards. |
+
+Confirm an unverified pin offline, after comparing it with the app:
+`<bridge> --owner-confirm "3f2a 9c41 07be 55d0 a1c3 9e77 0b42 6f18"` (Linux and
+macOS: the binary in the bot folder; Windows: `llm_bridge.exe`).
+
+In mode `signed` turns need `chat`, actions need `actions` (1:1 only), secret
+forms need `secrets` (1:1 only). A person addressing the bot without `chat`
+gets one notice per hour, no turn.
+
 ## Public bot (`PUBLIC_DM`, spec `2026-11-27-bot-public-dm`)
 
 `PUBLIC_DM=on` (setup script: `--public-dm`, PowerShell `-PublicDm`) makes

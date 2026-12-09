@@ -3,12 +3,17 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:calltype_bot/calltype_bot.dart'
+    show BotDelegation, BotDelegationState;
+import 'package:calltype_core/crypto/bot_delegation.dart';
 import 'package:calltype_core/crypto/device_list.dart';
 import 'package:calltype_core/crypto/key_manager.dart';
 import 'package:calltype_core/crypto/space_crypto.dart';
 import 'package:calltype_core/crypto/session_manager.dart';
 import 'package:calltype_core/media/media_crypto.dart';
 import 'package:calltype_core/media/media_info.dart';
+import 'package:calltype_core/messaging/bot_delegation.dart'
+    show BotDelegationMessage;
 import 'package:calltype_core/messaging/canvas.dart';
 import 'package:calltype_core/messaging/space_key.dart';
 import 'package:calltype_core/network/hub_transport.dart';
@@ -827,3 +832,49 @@ class TestSpace {
     want: [SpaceKeyWant(scopeId: spaceId, epoch: epoch)],
   ).encode();
 }
+
+
+/// Delegation for bridge tests (arch-delegation.md): pins [owner] as the
+/// verified root owner of [delegation] (the handle must be in
+/// `FakeApi.handles` and the bundle in `FakeApi.keyBundles`).
+Future<void> enrollOwner(
+  BotDelegation delegation,
+  FakeUser owner,
+  String handle,
+) async {
+  final fp = ownerKeyFingerprint(
+    (await (await owner.keys.getSigningKeyPair()).extractPublicKey()).bytes,
+  );
+  await delegation.enroll(ownerHandle: handle, ownerKey: fp);
+}
+
+/// Applies a list signed by [owner] directly (what a `bot-delegation`
+/// message from the owner's primary does) and returns the answer.
+Future<BotDelegationState?> applySignedList(
+  BotDelegation delegation,
+  FakeUser owner,
+  List<BotGrant> grants, {
+  required int version,
+  bool groupMembers = false,
+  bool publicDm = false,
+}) async {
+  final signed = await signBotDelegation(
+    BotDelegationList(
+      botId: delegation.botId.toLowerCase(),
+      ownerId: owner.id,
+      version: version,
+      issuedAt: DateTime.now().millisecondsSinceEpoch,
+      policy: BotDelegationPolicy(
+        groupMembers: groupMembers,
+        publicDm: publicDm,
+      ),
+      grants: grants,
+    ),
+    await owner.keys.getSigningKeyPair(),
+  );
+  return delegation.applyList(BotDelegationMessage(signed).encode());
+}
+
+/// One `identity` grant.
+BotGrant identityGrant(String id, Set<BotScope> scopes) =>
+    BotGrant(kind: GranteeKind.identity, granteeId: id, scopes: scopes);

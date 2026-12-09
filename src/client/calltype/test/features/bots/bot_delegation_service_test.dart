@@ -1,0 +1,472 @@
+import 'dart:async';
+
+import 'package:calltype/features/backup/backup_controller.dart'
+    show buildBackupData;
+import 'package:calltype/features/backup/backup_import.dart';
+import 'package:calltype/features/bots/bot_delegation_service.dart';
+import 'package:calltype_core/crypto/bot_delegation.dart';
+import 'package:calltype_core/messaging/bot_delegation.dart';
+import 'package:calltype_core/spaces/space_control_sender.dart';
+import 'package:calltype_core/storage/database.dart';
+import 'package:calltype_core/storage/drift_protocol_store.dart';
+import 'package:drift/drift.dart' show StringExpressionOperators;
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../helpers/test_device.dart';
+
+/// BotDelegationService (arch-delegation.md 5, 7): request correlation,
+/// first-list proposal, publish, per-device acks and the derived status,
+/// verification of returned lists, the companion view and the backup
+/// section. The bot side is played by building its state answers.
+const botId = '77f00000-0000-4000-8000-0000000000b0';
+const bot2 = '77f00000-0000-4000-8000-0000000000b1';
+const ownerId = '8a1d0000-0000-4000-8000-000000000001';
+const x = 'c3d40000-0000-4000-8000-000000000002';
+
+class RecordingSender implements SpaceControlSender {
+  final sent = <({String deviceId, String type, String body})>[];
+  void Function(String deviceId, String type, String body)? onSend;
+  bool fail = false;
+
+  @override
+  Future<void> send({
+    required String deviceId,
+    required String toIdentity,
+    required String type,
+    required String body,
+  }) async {
+    if (fail) throw StateError('offline');
+    sent.add((deviceId: deviceId, type: type, body: body));
+    onSend?.call(deviceId, type, body);
+  }
+}
+
+void main() {
+  late TestDevice owner;
+  late RecordingSender sender;
+  late BotDelegationService service;
+  late String fp;
+  var clock = DateTime.fromMillisecondsSinceEpoch(1765270800000);
+
+  BotDelegationService build(TestDevice device) => BotDelegationService(
+    database: device.db,
+    directory: () => device.directory,
+    keyManager: device.keys,
+    sender: () => sender,
+    resolveHandle: (h) async => switch (h) {
+      'CT-ROOT-0001' => ownerId,
+      'CT-XXXX-0002' => x,
+      _ => null,
+    },
+    now: () => clock,
+    requestTimeout: const Duration(milliseconds: 300),
+  );
+
+  BotRootOwner root({String? keyFp, bool verified = true}) =>
+      BotRootOwner(ownerId: ownerId, keyFp: keyFp ?? fp, verified: verified);
+
+  String stateBody({
+    required String device,
+    required BotDelegationStatus status,
+    String? requestId,
+    SignedBotDelegation? list,
+    int version = 0,
+    BotRelayState? relay,
+    String? relayError,
+    String? reason,
+    String? detail,
+    BotRootOwner? rootOwner,
+  }) => BotDelegationState(
+    deviceId: device,
+    status: status,
+    requestId: requestId,
+    mode: list == null ? BotDelegationMode.legacy : BotDelegationMode.signed,
+    version: list == null ? 0 : version,
+    payloadHash: list == null ? null : botDelegationPayloadHash(list),
+    appliedAt: list == null ? null : clock.millisecondsSinceEpoch,
+    relay: list == null ? null : relay ?? BotRelayState.published,
+    relayError: relayError,
+    reason: reason,
+    detail: detail,
+    root: rootOwner ?? root(),
+    list: list,
+    legacy: const BotLegacyConfig(
+      staticHandles: ['CT-ROOT-0001', 'CT-XXXX-0002', 'CT-GONE-0003'],
+      groupMembers: true,
+      publicDm: false,
+    ),
+    isolation: const BotIsolationStatus(
+      mode: BotIsolationMode.unisolated,
+      backend: 'none',
+    ),
+    botTime: clock.millisecondsSinceEpoch,
+  ).encode();
+
+  Future<void> answer(String device, String body) => service.handleState(
+    body: body,
+    senderDeviceId: device,
+    senderIdentityId: botId,
+  );
+
+  /// load() with the bot answering `current` from [devices].
+  Future<BotDelegationSnapshot> loadAnswered(List<String> devices) {
+    sender.onSend = (device, type, body) {
+      if (type != botDelegationRequestType || !devices.contains(device)) {
+        return;
+      }
+      final requestId = BotDelegationRequest.decode(body)!.requestId;
+      scheduleMicrotask(
+        () => answer(
+          device,
+          stateBody(
+            device: device,
+            status: BotDelegationStatus.current,
+            requestId: requestId,
+          ),
+        ),
+      );
+    };
+    return service.load(botId);
+  }
+
+  SignedBotDelegation lastSentList() => BotDelegationMessage.decode(
+    sender.sent.lastWhere((s) => s.type == botDelegationType).body,
+  )!.list;
+
+  setUp(() async {
+    owner = await TestDevice.create(ownerId);
+    sender = RecordingSender();
+    service = build(owner);
+    fp = ownerKeyFingerprint(
+      (await (await owner.keys.getSigningKeyPair()).extractPublicKey()).bytes,
+    );
+  });
+
+  tearDown(() async {
+    await owner.db.close();
+  });
+
+  test('load: request with a fresh requestId; a stale answer is ignored; '
+      'the root and the isolation mode arrive (AC-C15, AC-D13)', () async {
+    sender.onSend = (device, type, body) {
+      // A stale answer (another requestId) first, then nothing.
+      scheduleMicrotask(
+        () => answer(
+          device,
+          stateBody(
+            device: device,
+            status: BotDelegationStatus.current,
+            requestId: '00000000-0000-4000-8000-000000000999',
+          ),
+        ),
+      );
+    };
+    final stale = await service.load(botId);
+    expect(sender.sent.single.type, botDelegationRequestType);
+    expect(stale.answered, isFalse);
+    expect(stale.isMine, isFalse);
+
+    final s = await loadAnswered([botId]);
+    expect(s.answered, isTrue);
+    expect(s.isMine, isTrue);
+    expect(s.canSign, isTrue);
+    expect(s.ownFingerprint, fp);
+    expect(s.mode, BotDelegationMode.legacy);
+    expect(s.isolation?.mode, BotIsolationMode.unisolated);
+    expect(s.status, isNull);
+  });
+
+  test('a matching id with another key is a warning, never "mine"', () async {
+    sender.onSend = (device, type, body) => scheduleMicrotask(
+      () => answer(
+        device,
+        stateBody(
+          device: device,
+          status: BotDelegationStatus.current,
+          requestId: BotDelegationRequest.decode(body)!.requestId,
+          rootOwner: root(keyFp: '0000 1111 2222 3333 4444 5555 6666 7777'),
+        ),
+      ),
+    );
+    final s = await service.load(botId);
+    expect(s.isMine, isFalse);
+    expect(s.keyMismatch, isTrue);
+    await expectLater(
+      service.publish(
+        botId,
+        policy: const BotDelegationPolicy(groupMembers: false, publicDm: false),
+        grants: const [],
+      ),
+      throwsA(isA<BotDelegationRefused>()),
+    );
+  });
+
+  test('first-list proposal from the legacy state', () async {
+    await loadAnswered([botId]);
+    final p = (await service.proposeFirstList(botId))!;
+    expect(p.policy.groupMembers, isTrue);
+    expect(p.policy.publicDm, isFalse);
+    expect(p.grants.single.granteeId, x);
+    expect(p.grants.single.scopes, BotScope.values.toSet());
+    expect(p.unresolvedHandles, ['CT-GONE-0003']);
+  });
+
+  test('publish: pending, then applied; delivery pending; rejected keeps '
+      'the previous list (AC-C13)', () async {
+    await loadAnswered([botId]);
+    var s = await service.publish(
+      botId,
+      policy: const BotDelegationPolicy(groupMembers: false, publicDm: false),
+      grants: [
+        BotGrant(
+          kind: GranteeKind.identity,
+          granteeId: x,
+          scopes: {BotScope.chat},
+        ),
+      ],
+    );
+    expect(s.status, BotDelegationProgress.pending);
+    expect(s.sent?.version, 1);
+    final v1 = lastSentList();
+    await answer(
+      botId,
+      stateBody(
+        device: botId,
+        status: BotDelegationStatus.applied,
+        list: v1,
+        version: 1,
+        relay: BotRelayState.pending,
+      ),
+    );
+    s = await service.snapshot(botId);
+    expect(s.status, BotDelegationProgress.appliedDeliveryPending);
+    expect(s.relay, BotRelayState.pending);
+    expect(s.inForce?.version, 1);
+    await answer(
+      botId,
+      stateBody(
+        device: botId,
+        status: BotDelegationStatus.applied,
+        list: v1,
+        version: 1,
+      ),
+    );
+    expect(
+      (await service.snapshot(botId)).status,
+      BotDelegationProgress.applied,
+    );
+
+    clock = clock.add(const Duration(minutes: 1));
+    s = await service.revokeAll(botId);
+    expect(s.sent?.version, 2);
+    expect(s.sent?.grants, isEmpty);
+    clock = clock.add(const Duration(seconds: 1));
+    await answer(
+      botId,
+      stateBody(
+        device: botId,
+        status: BotDelegationStatus.rejected,
+        list: v1,
+        version: 1,
+        reason: 'invalid_grant',
+        detail: 'not_a_member',
+      ),
+    );
+    s = await service.snapshot(botId);
+    expect(s.status, BotDelegationProgress.rejected);
+    expect(s.reason, 'invalid_grant');
+    expect(s.detail, 'not_a_member');
+    expect(s.inForce?.version, 1);
+  });
+
+  test(
+    'two bot devices, one lagging: partial, never applied (AC-C16)',
+    () async {
+      await owner.db
+          .into(owner.db.knownDeviceListMembers)
+          .insert(
+            KnownDeviceListMembersCompanion.insert(
+              deviceId: bot2,
+              primaryDeviceId: botId,
+            ),
+          );
+      await loadAnswered([botId, bot2]);
+      await service.publish(
+        botId,
+        policy: const BotDelegationPolicy(groupMembers: false, publicDm: false),
+        grants: const [],
+      );
+      expect(
+        sender.sent
+            .where((s) => s.type == botDelegationType)
+            .map((s) => s.deviceId),
+        [botId, bot2],
+      );
+      final v1 = lastSentList();
+      await answer(
+        botId,
+        stateBody(
+          device: botId,
+          status: BotDelegationStatus.applied,
+          list: v1,
+          version: 1,
+        ),
+      );
+      var s = await service.snapshot(botId);
+      expect(s.status, BotDelegationProgress.partial);
+      expect(s.devicesApplied, 1);
+      expect(s.devicesTotal, 2);
+      await answer(
+        bot2,
+        stateBody(
+          device: bot2,
+          status: BotDelegationStatus.applied,
+          list: v1,
+          version: 1,
+        ),
+      );
+      s = await service.snapshot(botId);
+      expect(s.status, BotDelegationProgress.applied);
+    },
+  );
+
+  test('a lost answer is repaired by resend with the same bytes', () async {
+    await loadAnswered([botId]);
+    await service.publish(
+      botId,
+      policy: const BotDelegationPolicy(groupMembers: false, publicDm: false),
+      grants: const [],
+    );
+    final first = sender.sent.last.body;
+    await service.resend(botId);
+    expect(sender.sent.last.body, first);
+    await service.resendPending();
+    expect(sender.sent.last.body, first);
+  });
+
+  test('a returned list that does not verify with the own key is never '
+      'shown (AC-C10); states from other identities are ignored', () async {
+    await loadAnswered([botId]);
+    final other = await TestDevice.create(x);
+    final forged = await signBotDelegation(
+      BotDelegationList(
+        botId: botId,
+        ownerId: ownerId,
+        version: 7,
+        issuedAt: clock.millisecondsSinceEpoch,
+        policy: const BotDelegationPolicy(groupMembers: true, publicDm: true),
+        grants: const [],
+      ),
+      await other.keys.getSigningKeyPair(),
+    );
+    await answer(
+      botId,
+      stateBody(
+        device: botId,
+        status: BotDelegationStatus.applied,
+        list: forged,
+        version: 7,
+      ),
+    );
+    final s = await service.snapshot(botId);
+    expect(s.inForce, isNull);
+    expect(s.acks[botId]?.version, 0);
+    await service.handleState(
+      body: stateBody(device: x, status: BotDelegationStatus.applied),
+      senderDeviceId: x,
+      senderIdentityId: x,
+    );
+    expect((await service.snapshot(x)).answered, isFalse);
+    await other.db.close();
+  });
+
+  test('a companion sees the list read only and verifies with the primary '
+      'key', () async {
+    const companionId = '8a1d0000-0000-4000-8000-0000000000c1';
+    final companion = await TestDevice.create(companionId);
+    await companion.db
+        .into(companion.db.knownDeviceListMembers)
+        .insert(
+          KnownDeviceListMembersCompanion.insert(
+            deviceId: companionId,
+            primaryDeviceId: ownerId,
+          ),
+        );
+    final bundle = await owner.keys.getSignedIdentityBundle();
+    await DriftProtocolStore(
+      companion.db,
+    ).pinIdentity(ownerId, '${bundle['identityKey']}|${bundle['signingKey']}');
+    await companion.directory.load();
+    service = build(companion);
+    final s = await loadAnswered([botId]);
+    expect(s.isMine, isTrue);
+    expect(s.canSign, isFalse);
+    expect(s.ownFingerprint, fp);
+    await expectLater(
+      service.publish(
+        botId,
+        policy: const BotDelegationPolicy(groupMembers: false, publicDm: false),
+        grants: const [],
+      ),
+      throwsA(
+        isA<BotDelegationRefused>().having(
+          (e) => e.reason,
+          'reason',
+          BotDelegationRefusal.notPrimary,
+        ),
+      ),
+    );
+    await companion.db.close();
+  });
+
+  test('backup round trip of the botDelegations section', () async {
+    await loadAnswered([botId]);
+    await service.publish(
+      botId,
+      policy: const BotDelegationPolicy(groupMembers: false, publicDm: false),
+      grants: const [],
+    );
+    final data = await buildBackupData(owner.db);
+    expect(data[botDelegationsBackupKey], hasLength(1));
+    final restored = await TestDevice.create(ownerId);
+    await importBackup(restored.db, Map<String, dynamic>.from(data));
+    service = build(restored);
+    final s = await service.snapshot(botId);
+    expect(s.sent?.version, 1);
+    expect(s.root?.ownerId, ownerId);
+    await restored.db.close();
+  });
+
+  test(
+    'the state queue hands rows over after commit and keeps failures',
+    () async {
+      final queue = BotDelegationStateQueue(database: owner.db);
+      final seen = <String>[];
+      var fail = true;
+      queue.handler =
+          ({
+            required body,
+            required senderDeviceId,
+            required senderIdentityId,
+          }) async {
+            if (fail) throw StateError('closed');
+            seen.add(body);
+          };
+      await queue.enqueue(
+        messageId: 'm1',
+        body: '{}',
+        senderDeviceId: botId,
+        senderIdentityId: botId,
+      );
+      await queue.drain();
+      expect(seen, isEmpty);
+      fail = false;
+      await queue.drain();
+      expect(seen, ['{}']);
+      final left = await (owner.db.select(
+        owner.db.backupState,
+      )..where((s) => s.key.like('$botDelegationQueuePrefix%'))).get();
+      expect(left, isEmpty);
+    },
+  );
+}

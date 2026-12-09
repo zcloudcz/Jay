@@ -5,6 +5,8 @@ import 'package:calltype_core/messaging/contact_sync.dart';
 import 'package:calltype_core/messaging/group_topic.dart' show groupTopicType;
 
 import 'package:calltype_core/storage/database.dart';
+import '../bots/bot_delegation_service.dart'
+    show botDelegationsBackupKey, importBotDelegations;
 import '../contacts/contact_sync.dart';
 import '../chat/participant_colors.dart';
 import '../chat/polls.dart';
@@ -331,6 +333,7 @@ Future<void> importBackup(
       batch.insertAll(db.messages, messages, mode: InsertMode.insertOrIgnore);
     });
     await spaceImport.write(db);
+    await importBotDelegations(db, input[botDelegationsBackupKey]);
     await importThreadBackup(
       db,
       input[threadsBackupKey],

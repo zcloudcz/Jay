@@ -14,8 +14,7 @@ import 'package:calltype_core/media/media_info.dart';
 import 'package:calltype_core/network/media_api.dart';
 import 'package:calltype_core/messaging/agent_payload.dart';
 import 'package:calltype_core/messaging/ask.dart' show askKey;
-import 'package:calltype_core/messaging/bot_delegation.dart'
-    show BotIsolationStatus;
+import 'package:calltype_core/messaging/bot_delegation.dart';
 import 'package:calltype_core/messaging/form.dart';
 import 'package:calltype_core/messaging/group_topic.dart';
 import 'package:calltype_core/messaging/poll.dart';
@@ -27,7 +26,12 @@ import 'package:calltype_core/network/bot_dtos.dart';
 import 'package:calltype_core/network/channel_dtos.dart' show parseErrorCode;
 import 'package:calltype_core/network/hub_transport.dart';
 import 'package:calltype_core/network/signalr_client.dart';
-import 'package:calltype_core/spaces/space_api.dart' show DioSpaceApi;
+import 'package:calltype_core/spaces/space_api.dart'
+    show DioSpaceApi, SpaceApiException;
+import 'package:calltype_core/spaces/capabilities.dart'
+    show capabilityDelegation;
+import 'package:calltype_core/spaces/space_control_sender.dart'
+    show newSpaceUuid;
 import 'package:calltype_core/storage/database.dart';
 import 'package:calltype_core/storage/drift_protocol_store.dart';
 import 'package:dio/dio.dart';
@@ -38,6 +42,7 @@ import 'src/ack_reactions.dart';
 import 'src/attachment.dart';
 import 'src/bot_context.dart';
 import 'src/bot_spaces.dart';
+import 'src/delegation.dart';
 import 'src/encrypted_file_store.dart';
 import 'src/secret_files.dart';
 import 'src/forms.dart';
@@ -105,7 +110,19 @@ export 'src/child_env.dart';
 export 'src/isolation.dart';
 // The owner-visible isolation status (arch-delegation 3.2).
 export 'package:calltype_core/messaging/bot_delegation.dart'
-    show BotIsolationMode, BotIsolationStatus;
+    show
+        BotIsolationMode,
+        BotIsolationStatus,
+        BotDelegationMode,
+        BotDelegationState,
+        BotDelegationStatus,
+        BotRelayState,
+        botDelegationType,
+        botDelegationRequestType,
+        botDelegationStateType;
+export 'package:calltype_core/crypto/bot_delegation.dart'
+    show BotScope, GranteeKind, BotGrant, BotDelegationList, ownerKeyFingerprint;
+export 'src/delegation.dart';
 export 'src/model_launcher.dart';
 export 'src/windows_isolation.dart';
 export 'src/secret_files.dart';
@@ -707,6 +724,16 @@ class CallTypeBot {
       log: _log,
       canvasContextChars: canvasContextChars,
     );
+    delegation = BotDelegation(
+      store: _store,
+      botId: deviceId,
+      server: _RuntimeDelegationServer(this),
+      identities: DriftProtocolStore(_db),
+      log: _log,
+    );
+    delegation.isolation = () => isolationStatus;
+    delegation.onRelayChanged = (state) =>
+        unawaited(_sendDelegationState(state, requester: null));
   }
 
   final AppDatabase _db;
@@ -742,10 +769,14 @@ class CallTypeBot {
   /// CanvasReader on the encrypted store).
   late final BotSpaces _spaces;
 
+  /// Owner-signed delegation (arch-delegation.md): modes, the decision
+  /// policy the bridges ask, root enrollment and the relay projection.
+  late final BotDelegation delegation;
+
   /// Capabilities published at every connect (A20, complete list). A bridge
   /// that supports more (run state, delegation) adds to it BEFORE
   /// [onMessage].
-  final capabilities = <String>{...botRuntimeCapabilities};
+  final capabilities = <String>{...botRuntimeCapabilities, capabilityDelegation};
 
   final _keyDroppedHandlers = <void Function(String conversationKey)>[];
 
@@ -976,7 +1007,7 @@ class CallTypeBot {
       selfIdentityKey: keys.getPublicIdentityKey,
     );
     await directory.load();
-    return CallTypeBot._(
+    final bot = CallTypeBot._(
       db,
       api,
       sessions,
@@ -1015,6 +1046,8 @@ class CallTypeBot {
       threadKeys,
       contextChars,
     );
+    await bot.delegation.load();
+    return bot;
   }
 
   /// Resolves a `CT-XXXX-XXXX` handle to a device id (null if unknown).
@@ -1098,6 +1131,7 @@ class CallTypeBot {
         // event. A `members` change also changes who is a group admin.
         _signalR.onSpaceChanged.listen((event) {
           if (event['reason'] == 'members') invalidateGroups();
+          delegation.invalidateSpaces();
           unawaited(_spaces.onSpaceChanged(event));
         }),
       ]);
@@ -1751,6 +1785,10 @@ class CallTypeBot {
       _conversations.values,
     ).timeout(const Duration(seconds: 10), onTimeout: () => const []);
     await _spaces.close();
+    await delegation.close();
+    await Future.wait(
+      _delegationSends,
+    ).timeout(const Duration(seconds: 10), onTimeout: () => const []);
     await _db.close();
   }
 
@@ -1805,8 +1843,24 @@ class CallTypeBot {
     if (!allowed && groupId == null && directCheck != null) {
       allowed = directCheck(identity);
     }
+    // Mode `signed` (arch-delegation.md 4.2): the pre-decrypt admission is
+    // exactly the relay projection of the list in force; the bridge's
+    // operator allowlist no longer grants anything (AC-C11). Fail closed.
+    final signedMode = delegation.signed;
+    if (signedMode) {
+      try {
+        allowed = await delegation.admits(identity, groupId);
+      } catch (_) {
+        allowed = false;
+      }
+    }
+    // The root owner's delegation messages are read even when the operator
+    // allowlist does not name it (BOT_OWNER outside ALLOWED_HANDLES);
+    // anything else from it is dropped below.
+    final rootOnly =
+        !allowed && groupId == null && delegation.isRootIdentity(identity);
     final groupCheck = _allowGroupSender;
-    if (!allowed && groupId != null && groupCheck != null) {
+    if (!allowed && !signedMode && groupId != null && groupCheck != null) {
       // WHY this may hit the network inside the crypto queue: it runs only
       // for senders the cheap check refused, the answer is cached per group,
       // and nothing is decrypted yet. The outer groupId is the server's
@@ -1853,7 +1907,7 @@ class CallTypeBot {
         spaceOnly = false; // fail closed
       }
     }
-    if (!allowed && !contextOnly && !formOnly && !spaceOnly) {
+    if (!allowed && !contextOnly && !formOnly && !spaceOnly && !rootOnly) {
       await _ack(senderId, messageId);
       return;
     }
@@ -1946,6 +2000,29 @@ class CallTypeBot {
     final payload = result.payload;
     final route = result.route;
     final controlType = payload['type'];
+    if (controlType == botDelegationType ||
+        controlType == botDelegationRequestType ||
+        controlType == botDelegationStateType) {
+      // Single-device 1:1 control messages (arch-delegation.md 3.2), never
+      // a turn. Handled off the crypto queue (the answer needs it, and a
+      // list may need membership lookups); a stranger gets no answer.
+      if (groupId == null && controlType != botDelegationStateType) {
+        _trackDelegationSend(
+          _onDelegationControl(
+            controlType as String,
+            payload['body'] as String,
+            senderDeviceId: senderId,
+            identity: route.senderIdentityId,
+          ),
+        );
+      }
+      await _ack(senderId, messageId);
+      return;
+    }
+    if (rootOnly && !allowed && !spaceOnly && !formOnly && !contextOnly) {
+      await _ack(senderId, messageId);
+      return;
+    }
     if (controlType == spaceKeyType || controlType == spaceKeyRequestType) {
       // Never in a group; from anybody else than an admitted sender or a
       // space peer it is dropped. SpaceService checks membership against a
@@ -3453,6 +3530,86 @@ class CallTypeBot {
   }
 
   /// Runs [action] in the crypto queue (see [_crypto]) and returns its result.
+  // -- Delegation (arch-delegation.md 3.2, 4.1) -----------------------------
+
+  final _delegationSends = <Future<void>>{};
+  final _untrustedDelegationLogged = <String>{};
+
+  void _trackDelegationSend(Future<void> f) {
+    final tracked = f.catchError((Object e) {
+      _log('Delegation message failed: $e');
+    });
+    _delegationSends.add(tracked);
+    tracked.whenComplete(() => _delegationSends.remove(tracked));
+  }
+
+  Future<void> _onDelegationControl(
+    String type,
+    String body, {
+    required String senderDeviceId,
+    required String identity,
+  }) async {
+    // AC-C1: only the pinned root owner whose session key has the pinned
+    // fingerprint; anybody else is dropped without an answer (no oracle).
+    if (!await delegation.trusts(identity)) {
+      if (_untrustedDelegationLogged.add(identity.toLowerCase())) {
+        _log('Dropped a delegation message from $identity: not the pinned '
+            'root owner (or its key differs from the pin).');
+      }
+      return;
+    }
+    final state = type == botDelegationType
+        ? await delegation.applyList(body)
+        : delegation.answerRequest(body);
+    if (state == null) return;
+    await _sendDelegationState(state, requester: senderDeviceId);
+  }
+
+  /// Sends [state] to [requester] and to the root owner's other devices that
+  /// published `delegation1` (an old companion is never sent a copy).
+  Future<void> _sendDelegationState(
+    BotDelegationState state, {
+    required String? requester,
+  }) async {
+    final owner = delegation.root?.ownerId;
+    if (owner == null) return;
+    final targets = <String>{?requester?.toLowerCase()};
+    try {
+      final devices = await _directory.devicesOf(owner);
+      targets.addAll(
+        await _spaces.capabilities.withCapability(
+          devices,
+          capabilityDelegation,
+        ),
+      );
+    } catch (e) {
+      _log('Owner devices for the delegation state unknown: $e');
+    }
+    final body = state.encode();
+    for (final device in targets) {
+      try {
+        final id = newSpaceUuid();
+        final payload = jsonEncode({
+          'v': 1,
+          'id': id,
+          'type': botDelegationStateType,
+          'body': body,
+          'groupId': null,
+          'to': owner,
+          'createdAt': DateTime.now().toUtc().toIso8601String(),
+        });
+        final envelopes = await _inCrypto(
+          () => _db.transaction(() => _fanout.encryptTo([device], payload)),
+        );
+        for (final e in envelopes.entries) {
+          await _signalR.sendMessage(e.key, e.value, messageId: id, silent: true);
+        }
+      } catch (e) {
+        _log('Delegation state to $device not sent: $e');
+      }
+    }
+  }
+
   Future<T> _inCrypto<T>(Future<T> Function() action) {
     final result = _crypto.then((_) => action());
     _crypto = result.then<void>((_) {}, onError: (Object _) {});
@@ -3542,6 +3699,92 @@ class _FormEntry {
       return entry;
     } catch (_) {
       return null;
+    }
+  }
+}
+
+
+/// [DelegationServer] over the runtime's REST client and caches.
+class _RuntimeDelegationServer implements DelegationServer {
+  _RuntimeDelegationServer(this._bot);
+  final CallTypeBot _bot;
+
+  @override
+  Future<String?> identityOfHandle(String handle) =>
+      _bot.deviceIdForHandle(handle);
+
+  @override
+  Future<Map<String, dynamic>?> keyBundle(String deviceId) async {
+    try {
+      return await _bot._api.getKeyBundle(deviceId);
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) return null;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> publishRelay(RelayProjection p) async {
+    try {
+      await _bot._api.setBotPolicy(
+        _bot.deviceId,
+        mode: p.mode,
+        ownerIds: p.open ? const [] : p.ownerIds,
+        spaceIds: p.open ? const [] : p.spaceIds,
+        directSpaceIds: p.open ? const [] : p.directSpaceIds,
+        groupIds: p.open ? const [] : p.groupIds,
+      );
+    } on DioException catch (e) {
+      final status = e.response?.statusCode;
+      if (status != null && status >= 400 && status < 500 && status != 408 &&
+          status != 429) {
+        throw RelayRefused(
+          parseErrorCode(e.response?.data) ??
+              (status == 404 ? 'not_supported' : 'http_$status'),
+        );
+      }
+      rethrow;
+    }
+  }
+
+  @override
+  Future<DelegationSpaceView?> space(String spaceId) async {
+    try {
+      final dto = await DioSpaceApi(_bot._api).getSpace(spaceId);
+      return DelegationSpaceView(
+        members: {for (final m in dto.members) m.deviceId.toLowerCase()},
+        channels: {
+          for (final c in dto.channels)
+            c.groupId.toLowerCase(): c.visibility == 'open',
+        },
+      );
+    } on SpaceApiException catch (e) {
+      if (e.status == 403 || e.status == 404) return null;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<bool> botInGroup(String groupId) async {
+    _bot.invalidateGroups(groupId);
+    try {
+      return (await _bot.group(groupId)).isMember(_bot.deviceId);
+    } on DioException catch (e) {
+      final status = e.response?.statusCode;
+      if (status == 403 || status == 404) return false;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<Set<String>> groupMembers(String groupId) async {
+    try {
+      return {
+        for (final m in (await _bot.group(groupId)).members)
+          m.deviceId.toLowerCase(),
+      };
+    } catch (_) {
+      return const {};
     }
   }
 }

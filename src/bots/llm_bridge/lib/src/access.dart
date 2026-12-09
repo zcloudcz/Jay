@@ -47,6 +47,13 @@ class BotLimitNotice extends AccessDecision {
   const BotLimitNotice();
 }
 
+/// Mode `signed` (arch-delegation.md 4.2): an addressed human without
+/// `chat`. The glue posts [notAllowedNotice] at most once per sender per
+/// hour; no receipt reaction, no turn.
+class NotAllowed extends AccessDecision {
+  const NotAllowed();
+}
+
 /// A stranger in a public 1:1 chat hit a limit (spec 2026-11-27-bot-public-dm
 /// P6/P7): post the one notice of this hour, no answer. [daily]: the global
 /// daily cap, else the sender's own hourly limit.
@@ -155,6 +162,49 @@ class LlmAccess {
     // A human addressing the bot re-arms bot talk, like an owner does.
     botTalk.humanSpoke(group.groupId);
     return Answer(_name(member, senderId));
+  }
+
+  /// The decision in mode `signed`: [scopes] from the delegation policy
+  /// replace the owner checks (AC-C2, AC-C11). Bot talk counting and the
+  /// public limits stay as in [decide].
+  AccessDecision decideSigned(
+    String senderId,
+    GroupInfo? group,
+    ScopeResult scopes, {
+    bool? directIsBot,
+  }) {
+    if (group == null) {
+      if (scopes.chat && !scopes.publicOnly) return const Answer(null);
+      final limiter = publicDm;
+      if (!scopes.publicOnly || limiter == null) return const NotAllowed();
+      return switch (limiter.check(senderId, isBot: directIsBot ?? true)) {
+        PublicVerdict.allow => const Answer(null),
+        PublicVerdict.senderLimitNotice => const PublicLimitNotice(
+          daily: false,
+        ),
+        PublicVerdict.dailyLimitNotice => const PublicLimitNotice(daily: true),
+        PublicVerdict.drop => const Ignore('public limit reached'),
+      };
+    }
+    final member = group.member(senderId);
+    if (member == null) return const Ignore('not a group member');
+    if (member.isBot) {
+      // A grant naming the bot gives it `chat`; otherwise bot talk decides
+      // exactly as today (4.2).
+      if (scopes.chat) return Answer('${_name(member, senderId)} (bot)');
+      return switch (botTalk.checkIncoming(group, senderId)) {
+        PeerVerdict.allow => Answer('${_name(member, senderId)} (bot)'),
+        PeerVerdict.notify => const BotLimitNotice(),
+        PeerVerdict.drop => const Ignore('bot talk not allowed here'),
+      };
+    }
+    if (!scopes.chat) return const NotAllowed();
+    botTalk.humanSpoke(group.groupId);
+    return Answer(
+      scopes.root
+          ? ownerHandle(senderId) ?? _name(member, senderId)
+          : _name(member, senderId),
+    );
   }
 
   static String _name(GroupMember m, String id) =>

@@ -29,6 +29,12 @@ curl -fsSL https://app.jaychat.app/bots/new-bot.sh | bash -s -- --name 'My bot' 
 & ([scriptblock]::Create((irm https://app.jaychat.app/bots/new-bot.ps1))) -Name 'My bot' -Owner CT-XXXX-XXXX -Provider anthropic
 ```
 
+`--owner` is unchanged: the handles that may talk to the bot, the first one
+being the root owner who can later sign a delegation list in the app
+(arch-delegation.md). `--owner-key FP` (`-OwnerKey` on Windows) adds the root
+owner's key fingerprint from the app as `BOT_OWNER_KEY`: the bot then pins
+exactly that key and refuses to start on a mismatch. A rerun keeps it.
+
 What it sets up (per bot, `~/.jay-bots/<name>/`, Windows
 `%USERPROFILE%\.jay-bots\<name>\`):
 

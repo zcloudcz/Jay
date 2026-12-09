@@ -35,6 +35,11 @@
 param(
   [string]$Name,
   [string]$Owner,
+  # The root owner's key fingerprint from the Jay app (BOT_OWNER_KEY,
+  # arch-delegation.md 2.1): the bot pins exactly that key and refuses to
+  # start on a mismatch. Without it the server's key is pinned unverified.
+  # A rerun keeps it.
+  [string]$OwnerKey,
   [ValidateSet('anthropic', 'openai', 'claude-cli', 'codex-cli', 'hermes')]
   [string]$Provider = 'anthropic',
   [string]$Api = 'https://api.jaychat.app',
@@ -125,6 +130,11 @@ if (-not $Remove) {
   if (-not $Owner) { Fail '-Owner is required (your handle: Jay > Settings > Identity)' }
   $owners = @($Owner.ToUpperInvariant() -replace '\s', '' -split ',' | Where-Object { $_ })
   if ($owners.Count -eq 0) { Fail '-Owner is empty' }
+  if ($OwnerKey) {
+    $fpHex = ($OwnerKey.ToLowerInvariant() -replace '[\s:-]', '')
+    if ($fpHex -notmatch '^[0-9a-f]{32}$') { Fail '-OwnerKey: not a key fingerprint (32 hex digits, from Jay > Settings > Bots)' }
+    $OwnerKey = (($fpHex -split '(.{4})' | Where-Object { $_ }) -join ' ')
+  }
   foreach ($h in $owners) {
     if ($h -notmatch '^CT-[A-Z0-9]{4}-[A-Z0-9]{4}$') { Fail "-Owner: '$h' is not a Jay handle (CT-XXXX-XXXX)" }
   }
@@ -382,6 +392,7 @@ if (-not $PSBoundParameters.ContainsKey('BaseUrl')) { $BaseUrl = Get-Old $old 'O
 # would make the bridge refuse to start (spec F3).
 if ($Provider -ne 'openai') { $BaseUrl = '' }
 if (-not $PSBoundParameters.ContainsKey('GroupReplies')) { $GroupReplies = Get-Old $old 'GROUP_REPLIES' }
+if (-not $OwnerKey) { $OwnerKey = Get-Old $old 'BOT_OWNER_KEY' }
 $publicDmOn = if ($PSBoundParameters.ContainsKey('PublicDm')) { [bool]$PublicDm } else { (Get-Old $old 'PUBLIC_DM') -eq 'on' }
 if ($Provider -eq 'hermes' -or $RescueHermes) { $publicDmOn = $false }
 if ($Provider -eq 'hermes') {
@@ -543,6 +554,12 @@ if ($clis.Count -gt 0) {
     Write-Host "WARNING: $cliNames uses your personal subscription; the vendors' terms cover your own use, not strangers. Use an API key (-Provider anthropic or openai) for a public bot." -ForegroundColor Yellow
   }
 }
+# Delegation (arch-delegation.md 2.1): which owner key the bot will pin.
+if ($OwnerKey) {
+  Write-Host "Root owner: $($owners[0]) with key $OwnerKey (verified pin; the bot refuses to start if the server returns another key)."
+} else {
+  Write-Host "Root owner: $($owners[0]) (key pinned unverified at the first start; confirm with: llm_bridge.exe --owner-confirm <fingerprint>, or rerun with -OwnerKey)."
+}
 # Spec 2026-11-27-bot-public-dm: say plainly what a public bot costs.
 if ($publicDmOn) {
   Write-Host 'Public 1:1: on (anyone can write to the bot; per stranger 20/h, all strangers 200/day, other bots 5/h; strangers never run actions or generate images; groups unchanged).'
@@ -663,6 +680,7 @@ $settings = [ordered]@{
   ALLOWED_HANDLES  = ($owners -join ',')
   BOT_DISPLAY_NAME = $Name
 }
+if ($OwnerKey) { $settings.BOT_OWNER_KEY = $OwnerKey }
 if ($secretFiles) {
   $settings.BOT_STORE_KEY_FILE = Join-Path $stateDir 'bot.key'
   $keyFiles[$settings.BOT_STORE_KEY_FILE] = $storeKey

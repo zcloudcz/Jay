@@ -680,6 +680,60 @@ class HermesBridge {
 
   String? _owner(String id) => _allowedIds[id.toLowerCase()];
 
+  /// The addressed-but-not-allowed notice, once per sender per hour.
+  final _notAllowed = NotAllowedNotices();
+
+  /// Mode `signed` (arch-delegation.md 4.2): the scopes of [senderId] in
+  /// [group] (null in 1:1); null in mode `legacy`, where the operator
+  /// allowlist decides exactly as before (AC-C5).
+  Future<ScopeResult?> _signedScopes(String senderId, GroupInfo? group) async {
+    final d = bot.delegation;
+    if (!d.signed) return null;
+    return d.scopesOf(
+      senderId,
+      groupId: group?.groupId,
+      senderIsBot: group?.member(senderId)?.isBot ?? false,
+      groupMembers: {...?group?.members.map((m) => m.deviceId)},
+    );
+  }
+
+  /// The group of [groupId], null in 1:1 or when unreadable.
+  Future<GroupInfo?> _groupOrNull(String? groupId) async {
+    if (groupId == null) return null;
+    try {
+      return await bot.group(groupId);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The label of a person: handle, name, else the id.
+  Future<String> _labelOf(String senderId, GroupInfo? group) async {
+    final member = group?.member(senderId);
+    if (member != null) {
+      return member.handle ?? member.displayName ?? senderId;
+    }
+    return _owner(senderId) ??
+        (await bot.peerProfile(senderId))?.handle ??
+        senderId;
+  }
+
+  /// The person (label) who may do [scope] here: an owner in mode
+  /// `legacy`, a human with [scope] in mode `signed`; null = not allowed.
+  Future<String?> _personWith(
+    BotScope scope,
+    String senderId,
+    String? groupId,
+  ) async {
+    if (!bot.delegation.signed) return _owner(senderId);
+    final group = await _groupOrNull(groupId);
+    if (groupId != null && group == null) return null;
+    if (group?.member(senderId)?.isBot ?? false) return null;
+    final scopes = await _signedScopes(senderId, group);
+    if (scopes == null || !scopes.scopes.contains(scope)) return null;
+    return _labelOf(senderId, group);
+  }
+
   /// Cheap pre-decrypt check: the owners only. Bots get their second chance
   /// in [_admitGroupBot].
   bool _allowSender(String id) => _owner(id) != null;
@@ -734,8 +788,30 @@ class HermesBridge {
   }
 
   Future<void> _handle(BotMessage message) async {
-    final human = _owner(message.senderId);
     final groupId = message.groupId;
+    var human = _owner(message.senderId);
+    // Mode `signed`: a human with `chat` is answered like an owner was; a
+    // human without it gets the notice (once per hour), never a turn.
+    ScopeResult? scopes;
+    if (bot.delegation.signed) {
+      final group = await _groupOrNull(groupId);
+      if (groupId != null && group == null) return;
+      final isBot = group != null
+          ? group.member(message.senderId)?.isBot ?? true
+          : message.senderIsBot ??
+                (await bot.peerProfile(message.senderId))?.isBot ??
+                true;
+      scopes = await _signedScopes(message.senderId, group);
+      human = null;
+      if (!isBot && scopes!.chat) {
+        human = await _labelOf(message.senderId, group);
+      } else if (!isBot) {
+        if (_notAllowed.take(message.senderId)) {
+          await message.reply(notAllowedNotice);
+        }
+        return;
+      }
+    }
     if (groupId != null) {
       _lastReceived[groupId.toLowerCase()] = message.id;
     } else if (human != null) {
@@ -754,7 +830,10 @@ class HermesBridge {
             : '$reactDirectiveHint\n$filesDirectiveHint\n$label';
         // Secrets only in the owner's own 1:1 chat (spec F5).
         if (forms != null) {
-          final sensitive = groupId == null && forms!.allowsSecrets;
+          final sensitive =
+              groupId == null &&
+              forms!.allowsSecrets &&
+              (scopes == null || scopes.scopes.contains(BotScope.secrets));
           label = '${HermesForms.hint(sensitive: sensitive)}\n$label';
         }
       }
@@ -874,7 +953,11 @@ class HermesBridge {
   /// in progress). Only owners' reactions reach Hermes: a peer bot's would
   /// feed bot-to-bot loops, and removals carry no feedback.
   Future<void> _onReaction(BotReaction reaction) async {
-    final human = _owner(reaction.senderId);
+    final human = await _personWith(
+      BotScope.chat,
+      reaction.senderId,
+      reaction.groupId,
+    );
     if (human == null || reaction.removed) return;
     final line = '[from $human] ${reactionNote(reaction)}';
     switch (_reactionMode) {
@@ -1226,6 +1309,17 @@ class HermesBridge {
         );
         continue;
       }
+      if (form.sensitive &&
+          bot.delegation.signed &&
+          !(await bot.delegation.scopesOf(
+            message.senderId,
+          )).scopes.contains(BotScope.secrets)) {
+        _log('Sensitive form ${form.id} refused: no secrets scope.');
+        await message.reply(
+          '(Form not sent: you may not be asked for secrets by this bot)',
+        );
+        continue;
+      }
       if (form.sensitive && message.groupId != null) {
         _log('Sensitive form ${form.id} refused in a group.');
         await message.reply(
@@ -1249,7 +1343,11 @@ class HermesBridge {
   /// never leave [HermesForms.describe]'s store.
   Future<void> _onFormResponse(BotFormResponse response) async {
     final f = forms;
-    final human = _owner(response.senderId);
+    final human = await _personWith(
+      BotScope.chat,
+      response.senderId,
+      response.groupId,
+    );
     if (f == null || human == null) {
       // Hermes serves its owners only; a group member's answer is dropped.
       _log('Form answer ${response.formId} from a non-owner ignored.');
@@ -1369,7 +1467,12 @@ class HermesBridge {
       // Not an approval: an ordinary button of ours, handled like a message.
       return _handle(press);
     }
-    final human = _owner(press.senderId);
+    // Mode `signed`: approvals need the `approve` scope (AC-C3).
+    final human = await _personWith(
+      BotScope.approve,
+      press.senderId,
+      press.groupId,
+    );
     if (human == null) {
       // WHY reply instead of silence: a group member who pressed sees why
       // nothing happened. Allowlisted owners are the only humans that can
@@ -1692,6 +1795,7 @@ Future<HermesBridge> runBridge(
   bool ackReactions = true,
   HermesForms? forms,
   Future<void> Function(String conversationKey)? deleteSession,
+  Map<String, String>? delegationSettings,
   required void Function(String) log,
 }) async {
   if (stream == null && backend == null) {
@@ -1731,6 +1835,18 @@ Future<HermesBridge> runBridge(
     );
   }
 
+  // Delegation (arch-delegation.md 2.1): the operator allowlist decides in
+  // mode `legacy`; the root owner is pinned for the signed list. Throws
+  // DelegationConfigException (exit 78) on an owner key mismatch.
+  bot.delegation.operator = OperatorAccess(staticOwners: allowedIds);
+  if (delegationSettings != null) {
+    await enrollFromSettings(
+      bot.delegation,
+      delegationSettings,
+      allowedHandles: allowedHandles,
+    );
+  }
+
   // A3: the server keeps strangers away too (env BOT_INBOUND=open turns it
   // off). Resolved handles only: the server refuses unknown ones.
   await publishInboundPolicy(
@@ -1763,6 +1879,8 @@ Future<HermesBridge> runBridge(
     outgoing,
     ackReactions ? const AckReactions(manual: true) : null,
   );
+  // Mode `signed`: only the root owner makes a group one with an owner.
+  bindBotTalkOwners(bot.delegation, bridge.policy);
   // Before onMessage: that call connects, and queued presses arrive at once.
   bridge.forms = forms;
   if (forms != null) bot.onFormResponse(bridge._onFormResponse);

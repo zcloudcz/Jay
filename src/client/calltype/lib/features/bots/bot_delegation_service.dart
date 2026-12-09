@@ -1,0 +1,963 @@
+// ---------------------------------------------------------------------------
+// bot_delegation_service.dart - the owner's side of owner-signed bot
+// delegation (package S21; no widgets, screens are S22)
+// ---------------------------------------------------------------------------
+// Contract: docs/superpowers/specs/2026-12-09-spaces/arch-delegation.md
+// sections 3.2, 5, 7 and 8.
+//
+// Rules, and why:
+// - Only the PRIMARY device of the root owner signs (it holds the identity
+//   signing key). Companions read the same data and get `canSign: false`.
+// - The state of a version is derived from the acks of EVERY bot device in
+//   the bot's verified device list (D29): one device acking does not make a
+//   list applied while another still honours the old one.
+// - A state answer is accepted only from a device of the bot identity, only
+//   for a bot this device requested (matching requestId) or sent a list to,
+//   and a returned list is shown only when it verifies with the owner's OWN
+//   key (AC-C10): a bot cannot invent a list.
+// - The record lives in `backup_state` under `bot-delegation:<botId>` (no
+//   schema change), travels in backups and history transfer as the
+//   additive `botDelegations` section and is deleted by wipe.
+// - Incoming states are queued durably by the inbox inside its transaction
+//   ([BotDelegationStateQueue]), like the space control messages, and
+//   handled after the commit.
+// ---------------------------------------------------------------------------
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:calltype_core/crypto/bot_delegation.dart';
+import 'package:calltype_core/crypto/key_manager.dart';
+import 'package:calltype_core/devices/device_directory.dart';
+import 'package:calltype_core/messaging/bot_delegation.dart';
+import 'package:calltype_core/spaces/space_control_sender.dart';
+import 'package:calltype_core/storage/database.dart';
+import 'package:calltype_core/storage/drift_protocol_store.dart';
+import 'package:drift/drift.dart';
+
+/// `backup_state` key prefix of the per-bot record (section 5).
+const botDelegationKeyPrefix = 'bot-delegation:';
+
+/// `backup_state` key prefix of queued `bot-delegation-state` messages.
+/// Not exported by backups, deleted by wipe and resetForLinking.
+const botDelegationQueuePrefix = 'botdelegctl:';
+
+/// Top-level key of the backup / history transfer section.
+const botDelegationsBackupKey = 'botDelegations';
+
+/// The control types of epic C; the app receives only the state, the other
+/// two are acked and dropped if they ever arrive.
+const botDelegationControlTypes = {
+  botDelegationType,
+  botDelegationRequestType,
+  botDelegationStateType,
+};
+
+/// Status of the newest list this device sent (section 5 table, section 7).
+enum BotDelegationProgress {
+  /// No bot device answered for this version yet.
+  pending,
+
+  /// Some bot devices applied it, others not yet.
+  partial,
+
+  /// Every bot device applied it and every relay is published.
+  applied,
+
+  /// Every device applied it, but a relay is pending or failed: the grants
+  /// are in force on the bot, some grantees cannot reach it yet.
+  appliedDeliveryPending,
+
+  /// A bot device refused it (reason, detail); the previous list stays.
+  rejected,
+}
+
+/// Why [BotDelegationService.publish] refused to sign.
+enum BotDelegationRefusal {
+  /// This is a companion: only the primary holds the signing key.
+  notPrimary,
+
+  /// No state answer names this identity and key as the bot's root owner.
+  notRootOwner,
+
+  /// The list breaks a rule every bot would reject (shape, limits).
+  invalidList,
+}
+
+class BotDelegationRefused implements Exception {
+  const BotDelegationRefused(this.reason, [this.detail]);
+  final BotDelegationRefusal reason;
+  final String? detail;
+  @override
+  String toString() => 'BotDelegationRefused(${reason.name}, $detail)';
+}
+
+/// What one bot device last reported.
+class BotDelegationDeviceAck {
+  const BotDelegationDeviceAck({
+    required this.status,
+    required this.version,
+    required this.at,
+    this.payloadHash,
+    this.relay,
+    this.relayError,
+    this.reason,
+    this.detail,
+  });
+
+  final BotDelegationStatus status;
+  final int version;
+  final String? payloadHash;
+  final BotRelayState? relay;
+  final String? relayError;
+  final String? reason;
+  final String? detail;
+
+  /// Ms since epoch this device received the answer.
+  final int at;
+
+  Map<String, dynamic> toJson() => {
+    'status': status.name,
+    'version': version,
+    'payloadHash': payloadHash,
+    'relay': relay?.name,
+    'relayError': relayError,
+    'reason': reason,
+    'detail': detail,
+    'at': at,
+  };
+
+  static BotDelegationDeviceAck? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final status = BotDelegationStatus.values.asNameMap()[raw['status']];
+    final version = raw['version'], at = raw['at'];
+    if (status == null || version is! int || at is! int) return null;
+    String? text(Object? v) => v is String ? v : null;
+    return BotDelegationDeviceAck(
+      status: status,
+      version: version,
+      at: at,
+      payloadHash: text(raw['payloadHash']),
+      relay: BotRelayState.values.asNameMap()[raw['relay']],
+      relayError: text(raw['relayError']),
+      reason: text(raw['reason']),
+      detail: text(raw['detail']),
+    );
+  }
+}
+
+/// The stored record of one bot (section 5).
+class _Record {
+  SignedBotDelegation? signed;
+  int? sentAt;
+  String? requestId;
+  final acks = <String, BotDelegationDeviceAck>{};
+  BotRootOwner? root;
+  BotIsolationStatus? isolation;
+  BotLegacyConfig? legacy;
+  BotDelegationMode? mode;
+  SignedBotDelegation? inForce;
+  int? appliedAt;
+  BotDelegationProgress? status;
+  String? reason;
+  String? detail;
+
+  bool get known => signed != null || requestId != null || root != null;
+
+  Map<String, dynamic> toJson() => {
+    'signed': signed?.toJson(),
+    'sentAt': sentAt,
+    'requestId': requestId,
+    'status': status?.name,
+    'reason': reason,
+    'detail': detail,
+    'acks': {for (final e in acks.entries) e.key: e.value.toJson()},
+    'root': root?.toJson(),
+    'isolation': isolation?.toJson(),
+    'legacy': legacy?.toJson(),
+    'mode': mode?.name,
+    'inForce': inForce?.toJson(),
+    'appliedAt': appliedAt,
+  };
+
+  static _Record parse(String? raw) {
+    final r = _Record();
+    if (raw == null) return r;
+    Object? json;
+    try {
+      json = jsonDecode(raw);
+    } on FormatException {
+      return r;
+    }
+    if (json is! Map) return r;
+    r.signed = SignedBotDelegation.fromJson(json['signed']);
+    r.sentAt = json['sentAt'] is int ? json['sentAt'] as int : null;
+    r.requestId = json['requestId'] is String
+        ? json['requestId'] as String
+        : null;
+    final acks = json['acks'];
+    if (acks is Map) {
+      for (final e in acks.entries) {
+        final ack = BotDelegationDeviceAck.fromJson(e.value);
+        if (e.key is String && ack != null) r.acks[e.key as String] = ack;
+      }
+    }
+    r.root = BotRootOwner.fromJson(json['root']);
+    r.isolation = BotIsolationStatus.fromJson(json['isolation']);
+    r.legacy = BotLegacyConfig.fromJson(json['legacy']);
+    r.mode = BotDelegationMode.values.asNameMap()[json['mode']];
+    r.inForce = SignedBotDelegation.fromJson(json['inForce']);
+    r.appliedAt = json['appliedAt'] is int ? json['appliedAt'] as int : null;
+    r.status = BotDelegationProgress.values.asNameMap()[json['status']];
+    r.reason = json['reason'] is String ? json['reason'] as String : null;
+    r.detail = json['detail'] is String ? json['detail'] as String : null;
+    return r;
+  }
+}
+
+/// Everything the delegation screen needs for one bot (section 8).
+class BotDelegationSnapshot {
+  const BotDelegationSnapshot({
+    required this.botId,
+    required this.answered,
+    required this.isMine,
+    required this.keyMismatch,
+    required this.canSign,
+    required this.isPrimary,
+    required this.devicesTotal,
+    required this.devicesApplied,
+    required this.acks,
+    this.ownFingerprint,
+    this.root,
+    this.mode,
+    this.legacy,
+    this.inForce,
+    this.sent,
+    this.status,
+    this.reason,
+    this.detail,
+    this.relay,
+    this.relayError,
+    this.isolation,
+    this.appliedAt,
+  });
+
+  final String botId;
+
+  /// A state answer was ever received (an old runtime never answers: no
+  /// delegation UI, section 5).
+  final bool answered;
+
+  /// The bot pinned this identity AND this key (AC-C15).
+  final bool isMine;
+
+  /// The bot pinned this identity with ANOTHER key: show the warning.
+  final bool keyMismatch;
+
+  /// [isMine] on the primary device.
+  final bool canSign;
+  final bool isPrimary;
+  final String? ownFingerprint;
+  final BotRootOwner? root;
+  final BotDelegationMode? mode;
+
+  /// The operator configuration (static handles and switches); in mode
+  /// `legacy` it decides, in mode `signed` it grants nothing.
+  final BotLegacyConfig? legacy;
+
+  /// The list the bot reports in force, verified with the own key.
+  final BotDelegationList? inForce;
+
+  /// The newest list this device signed.
+  final BotDelegationList? sent;
+  final BotDelegationProgress? status;
+  final String? reason;
+  final String? detail;
+
+  /// Bot devices in the verified device list, and how many applied [sent].
+  final int devicesTotal;
+  final int devicesApplied;
+  final Map<String, BotDelegationDeviceAck> acks;
+
+  /// The worst relay state over the devices that applied [sent].
+  final BotRelayState? relay;
+  final String? relayError;
+
+  /// Epic D status (AC-D13); null = unknown (old runtime).
+  final BotIsolationStatus? isolation;
+  final int? appliedAt;
+}
+
+/// The first list proposed from the operator configuration (section 5,
+/// "Migration from mode legacy"): reviewed and confirmed by the owner.
+class BotDelegationProposal {
+  const BotDelegationProposal({
+    required this.policy,
+    required this.grants,
+    required this.unresolvedHandles,
+  });
+
+  final BotDelegationPolicy policy;
+  final List<BotGrant> grants;
+
+  /// Static handles the server did not know (shown, not granted).
+  final List<String> unresolvedHandles;
+}
+
+/// The app-wide delegation service (section 5).
+class BotDelegationService {
+  BotDelegationService({
+    required AppDatabase database,
+    required DeviceDirectory Function() directory,
+    required KeyManager keyManager,
+    required SpaceControlSender Function() sender,
+    Future<String?> Function(String handle)? resolveHandle,
+    DateTime Function()? now,
+    this.requestTimeout = const Duration(seconds: 10),
+  }) : _db = database,
+       _directory = directory,
+       _keys = keyManager,
+       _sender = sender,
+       _resolveHandle = resolveHandle,
+       _now = now ?? DateTime.now;
+
+  final AppDatabase _db;
+  final DeviceDirectory Function() _directory;
+  final KeyManager _keys;
+  final SpaceControlSender Function() _sender;
+  final Future<String?> Function(String handle)? _resolveHandle;
+  final DateTime Function() _now;
+
+  /// How long [load] waits for the bot's `current` answers.
+  final Duration requestTimeout;
+
+  final _changes = StreamController<String>.broadcast();
+  final _waiters = <String, Completer<void>>{};
+
+  /// Bot devices that answered a request, by requestId (for [load]).
+  final _answered = <String, Set<String>>{};
+
+  /// Bot ids whose record changed (an answer arrived, a list was sent).
+  Stream<String> get changes => _changes.stream;
+
+  String _key(String botId) => '$botDelegationKeyPrefix${botId.toLowerCase()}';
+
+  Future<_Record> _read(String botId) async => _Record.parse(
+    (await (_db.select(
+      _db.backupState,
+    )..where((s) => s.key.equals(_key(botId)))).getSingleOrNull())?.value,
+  );
+
+  Future<void> _write(String botId, _Record r) => _db
+      .into(_db.backupState)
+      .insertOnConflictUpdate(
+        BackupStateCompanion.insert(
+          key: _key(botId),
+          value: jsonEncode(r.toJson()),
+        ),
+      );
+
+  bool get _isPrimary {
+    final d = _directory();
+    return d.selfDeviceId == d.selfIdentityId;
+  }
+
+  /// The identity signing key of this user: the own key on the primary, the
+  /// primary's pinned key on a companion.
+  Future<List<int>?> _ownSigningKey() async {
+    final d = _directory();
+    if (_isPrimary) {
+      return (await (await _keys.getSigningKeyPair()).extractPublicKey()).bytes;
+    }
+    final pin = await DriftProtocolStore(_db).pinnedIdentity(d.selfIdentityId);
+    final parts = pin?.split('|');
+    if (parts == null || parts.length != 2) return null;
+    try {
+      final key = base64Decode(parts[1]);
+      return key.length == 32 ? key : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// The owner key fingerprint of this user ("your owner key", section 2.1).
+  Future<String?> ownFingerprint() async {
+    final key = await _ownSigningKey();
+    return key == null ? null : ownerKeyFingerprint(key);
+  }
+
+  Future<List<String>> _botDevices(String botId) async =>
+      (await _directory().devicesOf(
+        botId.toLowerCase(),
+      )).map((d) => d.toLowerCase()).toList();
+
+  /// The current data of [botId] from the local record.
+  Future<BotDelegationSnapshot> snapshot(String botId) async {
+    final id = botId.toLowerCase();
+    final r = await _read(id);
+    final devices = await _botDevices(id);
+    final fp = await ownFingerprint();
+    final self = _directory().selfIdentityId;
+    final root = r.root;
+    final isMine = root != null && root.ownerId == self && root.keyFp == fp;
+    final sent = r.signed == null
+        ? null
+        : parseBotDelegationPayload(r.signed!.payload);
+    final derived = _derive(r, devices);
+    return BotDelegationSnapshot(
+      botId: id,
+      answered: r.acks.isNotEmpty,
+      isMine: isMine,
+      keyMismatch: root != null && root.ownerId == self && root.keyFp != fp,
+      canSign: isMine && _isPrimary,
+      isPrimary: _isPrimary,
+      ownFingerprint: fp,
+      root: root,
+      mode: r.mode,
+      legacy: r.legacy,
+      inForce: r.inForce == null
+          ? null
+          : parseBotDelegationPayload(r.inForce!.payload),
+      sent: sent,
+      status: derived.status,
+      reason: derived.reason,
+      detail: derived.detail,
+      devicesTotal: devices.length,
+      devicesApplied: derived.applied,
+      acks: Map.unmodifiable(r.acks),
+      relay: derived.relay,
+      relayError: derived.relayError,
+      isolation: r.isolation,
+      appliedAt: r.appliedAt,
+    );
+  }
+
+  /// Section 5 table over every bot device.
+  ({
+    BotDelegationProgress? status,
+    String? reason,
+    String? detail,
+    int applied,
+    BotRelayState? relay,
+    String? relayError,
+  })
+  _derive(_Record r, List<String> devices) {
+    final signed = r.signed;
+    if (signed == null) {
+      return (
+        status: null,
+        reason: null,
+        detail: null,
+        applied: 0,
+        relay: null,
+        relayError: null,
+      );
+    }
+    final version = parseBotDelegationPayload(signed.payload)?.version;
+    final hash = botDelegationPayloadHash(signed);
+    var applied = 0;
+    BotDelegationDeviceAck? rejected;
+    BotRelayState? relay = BotRelayState.published;
+    String? relayError;
+    for (final d in devices) {
+      final ack = r.acks[d];
+      if (ack == null) continue;
+      final hasIt =
+          ack.status != BotDelegationStatus.rejected &&
+          ack.version == version &&
+          ack.payloadHash == hash;
+      if (hasIt) {
+        applied++;
+        if (ack.relay == BotRelayState.failed) {
+          relay = BotRelayState.failed;
+          relayError = ack.relayError;
+        } else if (ack.relay != BotRelayState.published &&
+            relay != BotRelayState.failed) {
+          relay = BotRelayState.pending;
+        }
+      } else if (ack.status == BotDelegationStatus.rejected &&
+          ack.at >= (r.sentAt ?? 0)) {
+        rejected = ack;
+      }
+    }
+    final BotDelegationProgress status;
+    if (rejected != null) {
+      status = BotDelegationProgress.rejected;
+    } else if (applied == 0) {
+      status = BotDelegationProgress.pending;
+    } else if (applied < devices.length) {
+      status = BotDelegationProgress.partial;
+    } else if (relay == BotRelayState.published) {
+      status = BotDelegationProgress.applied;
+    } else {
+      status = BotDelegationProgress.appliedDeliveryPending;
+    }
+    return (
+      status: status,
+      reason: rejected?.reason,
+      detail: rejected?.detail,
+      applied: applied,
+      relay: applied == 0 ? null : relay,
+      relayError: relayError,
+    );
+  }
+
+  /// Asks every bot device for its state (fresh requestId), waits up to
+  /// [requestTimeout] for all `current` answers, then returns what is known
+  /// (the local copy when nobody answered).
+  Future<BotDelegationSnapshot> load(String botId) async {
+    final id = botId.toLowerCase();
+    final requestId = newSpaceUuid();
+    final r = await _read(id);
+    r.requestId = requestId;
+    await _write(id, r);
+    final devices = await _botDevices(id);
+    final waiter = Completer<void>();
+    _waiters[requestId] = waiter;
+    final body = BotDelegationRequest(requestId).encode();
+    for (final d in devices) {
+      try {
+        await _sender().send(
+          deviceId: d,
+          toIdentity: id,
+          type: botDelegationRequestType,
+          body: body,
+        );
+      } catch (_) {
+        // An unreachable device simply does not answer; the local copy
+        // stays what the screen shows.
+      }
+    }
+    try {
+      await waiter.future.timeout(requestTimeout);
+    } on TimeoutException {
+      // Old runtime or offline bot: the local copy.
+    } finally {
+      _waiters.remove(requestId);
+      _answered.remove(requestId);
+    }
+    return snapshot(id);
+  }
+
+  /// A queued `bot-delegation-state` (section 5): accepted only from a
+  /// device of the bot identity, for a bot this device requested or sent a
+  /// list to; a list that does not verify with the own key is dropped
+  /// (AC-C10). Returns normally when handled or dropped.
+  Future<void> handleState({
+    required String body,
+    required String senderDeviceId,
+    required String senderIdentityId,
+  }) {
+    // Serialized: two bot devices answering at once must not overwrite each
+    // other's ack in the read-modify-write of the record.
+    final run = _states.then(
+      (_) => _handleState(
+        body: body,
+        senderDeviceId: senderDeviceId,
+        senderIdentityId: senderIdentityId,
+      ),
+    );
+    _states = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  Future<void> _states = Future.value();
+
+  Future<void> _handleState({
+    required String body,
+    required String senderDeviceId,
+    required String senderIdentityId,
+  }) async {
+    final state = BotDelegationState.decode(body);
+    if (state == null) return;
+    final botId = senderIdentityId.toLowerCase();
+    if (state.deviceId != senderDeviceId.toLowerCase()) return;
+    if (!(await _botDevices(botId)).contains(state.deviceId)) return;
+    final r = await _read(botId);
+    if (!r.known) return;
+    if (state.status == BotDelegationStatus.current &&
+        (r.requestId == null || state.requestId != r.requestId)) {
+      return; // a stale answer to an older request
+    }
+    final list = state.list;
+    BotDelegationList? verified;
+    if (list != null) {
+      verified = await _verify(botId, list);
+      if (verified == null ||
+          botDelegationPayloadHash(list) != state.payloadHash) {
+        return;
+      }
+    }
+    r.root = state.root;
+    r.isolation = state.isolation ?? r.isolation;
+    r.legacy = state.legacy ?? r.legacy;
+    r.mode = state.mode;
+    r.acks[state.deviceId] = BotDelegationDeviceAck(
+      status: state.status,
+      version: state.version,
+      payloadHash: state.payloadHash,
+      relay: state.relay,
+      relayError: state.relayError,
+      reason: state.reason,
+      detail: state.detail,
+      at: _now().millisecondsSinceEpoch,
+    );
+    if (verified != null) {
+      final current = r.inForce == null
+          ? null
+          : parseBotDelegationPayload(r.inForce!.payload);
+      if (current == null || verified.version >= current.version) {
+        r.inForce = list;
+        r.appliedAt = state.appliedAt;
+      }
+    }
+    final derived = _derive(r, await _botDevices(botId));
+    r.status = derived.status;
+    r.reason = derived.reason;
+    r.detail = derived.detail;
+    await _write(botId, r);
+    _changes.add(botId);
+    // Every bot device answered this request: [load] may return.
+    final requestId = state.requestId;
+    final waiter = requestId == null ? null : _waiters[requestId];
+    if (waiter != null && !waiter.isCompleted) {
+      final answered = _answered.putIfAbsent(requestId!, () => {})
+        ..add(state.deviceId);
+      final devices = await _botDevices(botId);
+      if (devices.every(answered.contains) && !waiter.isCompleted) {
+        waiter.complete();
+      }
+    }
+  }
+
+  Future<BotDelegationList?> _verify(
+    String botId,
+    SignedBotDelegation list,
+  ) async {
+    final key = await _ownSigningKey();
+    if (key == null) return null;
+    try {
+      // Authorship only: the version floor and the clock are the bot's
+      // checks, so they are relaxed here.
+      return await verifyBotDelegation(
+        list,
+        ownerSigningKey: key,
+        expectedBotId: botId,
+        expectedOwnerId: _directory().selfIdentityId,
+        minVersion: 1,
+        nowMs: _now().add(const Duration(days: 3650)).millisecondsSinceEpoch,
+      );
+    } on BotDelegationException {
+      return null;
+    }
+  }
+
+  /// The proposed first list from the operator configuration: one
+  /// `identity` grant per static handle (never the own identity: the root
+  /// owner has every scope anyway) and the two legacy switches. While the
+  /// root key is unverified the privileged scopes are left out, because
+  /// the bot would reject them (`root_unverified`).
+  Future<BotDelegationProposal?> proposeFirstList(String botId) async {
+    final r = await _read(botId.toLowerCase());
+    final legacy = r.legacy;
+    if (legacy == null) return null;
+    final self = _directory().selfIdentityId;
+    final scopes = {
+      ...BotScope.values.where(
+        (s) => (r.root?.verified ?? false) || !BotScope.privileged.contains(s),
+      ),
+    };
+    final grants = <BotGrant>[];
+    final unresolved = <String>[];
+    final seen = <String>{};
+    for (final handle in legacy.staticHandles) {
+      String? id;
+      try {
+        id = (await _resolveHandle?.call(handle))?.toLowerCase();
+      } catch (_) {
+        id = null;
+      }
+      if (id == null) {
+        unresolved.add(handle);
+        continue;
+      }
+      if (id == self || !seen.add(id)) continue;
+      grants.add(
+        BotGrant(
+          kind: GranteeKind.identity,
+          granteeId: id,
+          scopes: scopes,
+          label: handle.length <= 40 ? handle : null,
+        ),
+      );
+    }
+    return BotDelegationProposal(
+      policy: BotDelegationPolicy(
+        groupMembers: legacy.groupMembers,
+        publicDm: legacy.publicDm,
+      ),
+      grants: grants,
+      unresolvedHandles: unresolved,
+    );
+  }
+
+  /// Signs and sends a new version: max(local, every bot device) + 1.
+  /// Throws [BotDelegationRefused].
+  Future<BotDelegationSnapshot> publish(
+    String botId, {
+    required BotDelegationPolicy policy,
+    required List<BotGrant> grants,
+  }) async {
+    final id = botId.toLowerCase();
+    final current = await snapshot(id);
+    if (!current.isPrimary) {
+      throw const BotDelegationRefused(BotDelegationRefusal.notPrimary);
+    }
+    if (!current.isMine) {
+      throw const BotDelegationRefused(BotDelegationRefusal.notRootOwner);
+    }
+    final r = await _read(id);
+    var version = 0;
+    for (final v in [
+      current.sent?.version,
+      current.inForce?.version,
+      ...r.acks.values.map((a) => a.version),
+    ]) {
+      if (v != null && v > version) version = v;
+    }
+    final list = BotDelegationList(
+      botId: id,
+      ownerId: _directory().selfIdentityId,
+      version: version + 1,
+      issuedAt: _now().millisecondsSinceEpoch,
+      policy: policy,
+      grants: grants,
+    );
+    final SignedBotDelegation signed;
+    try {
+      signed = await signBotDelegation(list, await _keys.getSigningKeyPair());
+    } on BotDelegationException catch (e) {
+      throw BotDelegationRefused(
+        BotDelegationRefusal.invalidList,
+        e.detail ?? e.reason,
+      );
+    }
+    r.signed = signed;
+    r.sentAt = _now().millisecondsSinceEpoch;
+    r.status = BotDelegationProgress.pending;
+    r.reason = null;
+    r.detail = null;
+    await _write(id, r);
+    _changes.add(id);
+    await _sendList(id, signed);
+    return snapshot(id);
+  }
+
+  Future<void> _sendList(String botId, SignedBotDelegation signed) async {
+    final body = BotDelegationMessage(signed).encode();
+    for (final d in await _botDevices(botId)) {
+      try {
+        await _sender().send(
+          deviceId: d,
+          toIdentity: botId,
+          type: botDelegationType,
+          body: body,
+        );
+      } catch (_) {
+        // Stays pending; [resend] / [resendPending] repeats the same bytes.
+      }
+    }
+  }
+
+  /// The list a change starts from: the newest sent one, else the one the
+  /// bot reports in force.
+  Future<BotDelegationList?> _base(String botId) async {
+    final s = await snapshot(botId);
+    return s.sent ?? s.inForce;
+  }
+
+  /// A new version without [grant] (matched by its canonical JSON).
+  Future<BotDelegationSnapshot> revoke(String botId, BotGrant grant) async {
+    final base = await _base(botId);
+    final drop = jsonEncode(grant.toJson());
+    return publish(
+      botId,
+      policy:
+          base?.policy ??
+          const BotDelegationPolicy(groupMembers: false, publicDm: false),
+      grants: [
+        for (final g in base?.grants ?? const <BotGrant>[])
+          if (jsonEncode(g.toJson()) != drop) g,
+      ],
+    );
+  }
+
+  /// A new version with no grants (the policy switches are kept).
+  Future<BotDelegationSnapshot> revokeAll(String botId) async {
+    final base = await _base(botId);
+    return publish(
+      botId,
+      policy:
+          base?.policy ??
+          const BotDelegationPolicy(groupMembers: false, publicDm: false),
+      grants: const [],
+    );
+  }
+
+  /// Sends the newest list again: same version, same bytes (idempotent on
+  /// the bot; repairs a lost answer).
+  Future<void> resend(String botId) async {
+    final id = botId.toLowerCase();
+    final r = await _read(id);
+    final signed = r.signed;
+    if (signed == null) return;
+    await _sendList(id, signed);
+  }
+
+  /// Resends every list that is still `pending` or `partial` (the automatic
+  /// resend of a transient send failure, run at start and reconnect).
+  Future<void> resendPending() async {
+    if (!_isPrimary) return;
+    final rows = await (_db.select(
+      _db.backupState,
+    )..where((s) => s.key.like('$botDelegationKeyPrefix%'))).get();
+    for (final row in rows) {
+      final r = _Record.parse(row.value);
+      if (r.signed == null) continue;
+      if (r.status != BotDelegationProgress.pending &&
+          r.status != BotDelegationProgress.partial) {
+        continue;
+      }
+      await _sendList(
+        row.key.substring(botDelegationKeyPrefix.length),
+        r.signed!,
+      );
+    }
+  }
+
+  Future<void> close() => _changes.close();
+}
+
+/// Durable hand-off of `bot-delegation-state` from the inbox (same pattern
+/// as SpaceControlQueue): written in the inbox transaction, handled after
+/// the commit, again at every start; a row is deleted once handled.
+class BotDelegationStateQueue {
+  BotDelegationStateQueue({required AppDatabase database, this.handler})
+    : _db = database;
+
+  final AppDatabase _db;
+
+  /// Null until the device is open; rows wait until then.
+  Future<void> Function({
+    required String body,
+    required String senderDeviceId,
+    required String senderIdentityId,
+  })?
+  handler;
+
+  Future<void>? _draining;
+  bool _again = false;
+
+  Future<void> enqueue({
+    required String messageId,
+    required String body,
+    required String senderDeviceId,
+    required String senderIdentityId,
+  }) => _db
+      .into(_db.backupState)
+      .insertOnConflictUpdate(
+        BackupStateCompanion.insert(
+          key: '$botDelegationQueuePrefix$messageId',
+          value: jsonEncode({
+            'body': body,
+            'device': senderDeviceId.toLowerCase(),
+            'identity': senderIdentityId.toLowerCase(),
+          }),
+        ),
+      );
+
+  Future<void> drain() {
+    if (_draining != null) {
+      _again = true;
+      return _draining!;
+    }
+    final run = _drain().whenComplete(() => _draining = null);
+    _draining = run;
+    return run;
+  }
+
+  Future<void> _drain() async {
+    do {
+      _again = false;
+      final handle = handler;
+      if (handle == null) return;
+      final rows =
+          await (_db.select(_db.backupState)
+                ..where((s) => s.key.like('$botDelegationQueuePrefix%'))
+                ..orderBy([(s) => OrderingTerm.asc(s.rowId)]))
+              .get();
+      for (final row in rows) {
+        Map? entry;
+        try {
+          final decoded = jsonDecode(row.value);
+          if (decoded is Map) entry = decoded;
+        } on FormatException {
+          entry = null;
+        }
+        final body = entry?['body'], device = entry?['device'];
+        final identity = entry?['identity'];
+        if (body is String && device is String && identity is String) {
+          try {
+            await handle(
+              body: body,
+              senderDeviceId: device,
+              senderIdentityId: identity,
+            );
+          } catch (_) {
+            continue; // kept for the next drain
+          }
+        }
+        await (_db.delete(
+          _db.backupState,
+        )..where((s) => s.key.equals(row.key))).go();
+      }
+    } while (_again);
+  }
+}
+
+/// The `botDelegations` backup section: every per-bot record as stored.
+Future<List<Map<String, Object?>>> botDelegationBackupSection(
+  AppDatabase db,
+) async => [
+  for (final row in await (db.select(
+    db.backupState,
+  )..where((s) => s.key.like('$botDelegationKeyPrefix%'))).get())
+    if (jsonDecode(row.value) case final Map<String, dynamic> record)
+      {
+        'botId': row.key.substring(botDelegationKeyPrefix.length),
+        'record': record,
+      },
+];
+
+/// Imports a `botDelegations` section leniently: a malformed entry is
+/// skipped; an existing record on this device wins (it is newer).
+Future<void> importBotDelegations(AppDatabase db, Object? section) async {
+  if (section is! List) return;
+  final uuid = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+  );
+  for (final e in section) {
+    if (e is! Map) continue;
+    final botId = e['botId'], record = e['record'];
+    if (botId is! String || !uuid.hasMatch(botId) || record is! Map) continue;
+    await db
+        .into(db.backupState)
+        .insert(
+          BackupStateCompanion.insert(
+            key: '$botDelegationKeyPrefix$botId',
+            value: jsonEncode(_Record.parse(jsonEncode(record)).toJson()),
+          ),
+          mode: InsertMode.insertOrIgnore,
+        );
+  }
+}

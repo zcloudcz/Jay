@@ -266,6 +266,35 @@ Exact matching of a signed grant (not expired):
   per hour, the notice "You are not allowed to command this bot." (cs + en like other notices). Never for
   bot senders.
 
+As implemented in package S21 (`calltype_bot/lib/src/delegation.dart`, the three bridges), deviations
+and additions to 4.1 and 4.2:
+
+- The pre-decrypt admission in mode `signed` is done by the runtime itself (`BotDelegation.admits`, the
+  relay projection: owner ids in 1:1, members of a `directSpaceIds` space, anyone when `open`; in groups a
+  listed group, an open channel of a listed space, or a group with an owner id as member). The bridges'
+  `allowSender` callbacks decide only in mode `legacy`. Delegation messages from the pinned root owner are
+  decrypted even when `ALLOWED_HANDLES` does not name it (`BOT_OWNER` outside the list); anything else
+  from such a sender is dropped.
+- Step 4: when a membership lookup fails (network), the list is neither applied nor answered; the owner's
+  resend (same bytes) retries. No new reason code.
+- Step 6: the projection is published again at EVERY start in mode `signed` (not only with a `pending`
+  marker), like the operator policy before, so a server that lost it is repaired. A 4xx refusal is
+  `failed` with the server code (`not_supported` for 404, `http_<status>` without a code); 408, 429, 5xx
+  and network errors stay `pending` and are retried (5 s, 30 s, 2 min, 10 min, then every 30 min).
+- Enrollment: an unknown handle or a network failure leaves the bot unenrolled (no `root`, no answers;
+  retried at the next start). The key bundle is fetched once (it consumes one one-time pre-key of the
+  owner) and the owner's identity is pinned in the session store too, so a later X3DH with another key
+  fails. With a pin present, `BOT_OWNER` is not resolved again; changing the owner needs
+  `BOT_OWNER_RESET=1`.
+- `notAllowedNotice` is Czech first, then English (`Tohoto bota nemůžete ovládat. / You are not allowed to
+  command this bot.`), like the other bridge notices. `llm_bridge` and `a2a_bridge` look a 1:1 sender up
+  (`GET /devices/{id}/profile`) to never send it to a bot; an unknown sender counts as a bot.
+- `a2a_bridge` now uses manual acknowledgement reactions (accepted after its access check), so a sender
+  the list refuses gets no reaction; in mode `legacy` the visible behaviour is unchanged. It publishes
+  no operator inbound policy (as before), only the relay projection in mode `signed`.
+- Bot talk (`BotTalkPolicy.setOwners`): in mode `signed` only the root owner makes a group one "with an
+  owner" for bot talk, `GROUP_REPLIES` and served groups.
+
 ## 5. App rules
 
 - Only the PRIMARY device of the root owner can sign (it holds the identity signing key,
@@ -301,6 +330,30 @@ Exact matching of a signed grant (not expired):
   pinned a different owner key"). Listed in `legacy.static` only: the delegation data is read only. An old
   bot runtime never answers: the delegation UI is not offered.
 - Part of backup and history transfer (`botDelegations` section); wipe clears it.
+
+As implemented in package S21 (`calltype/lib/features/bots/bot_delegation_service.dart`, no widgets):
+
+- `BotDelegationService`: `load(botId)` (fresh requestId to every bot device, waits up to 10 s for a
+  `current` answer from each, else the local copy), `snapshot(botId)` (`BotDelegationSnapshot`: `answered`,
+  `isMine`, `keyMismatch`, `canSign`, `isPrimary`, `ownFingerprint`, `root`, `mode`, `legacy`, `inForce`,
+  `sent`, `status`, `reason`, `detail`, `devicesTotal`, `devicesApplied`, `acks`, `relay`, `relayError`,
+  `isolation`, `appliedAt`), `proposeFirstList`, `publish`, `revoke`, `revokeAll`, `resend`,
+  `resendPending` (run at start), `ownFingerprint`, `changes` (bot ids). Status enum
+  `BotDelegationProgress { pending, partial, applied, appliedDeliveryPending, rejected }`; refusals
+  `BotDelegationRefused(notPrimary | notRootOwner | invalidList)`.
+- A `rejected` answer counts against the newest sent list only when it arrived after that list was sent
+  (the answer names the device's old version, not the refused one).
+- The first-list proposal leaves the privileged scopes (`actions`, `approve`, `agent`, `secrets`) out
+  while `root.verified` is false, because the bot would reject them (`root_unverified`); static handles
+  the server does not know are returned as `unresolvedHandles`, never granted.
+- A returned list is verified for authorship only (own identity signing key: the own key on the primary,
+  the primary's pinned key on a companion; bot id, owner id); the version floor and the clock are the
+  bot's checks. An answer whose list does not verify, or whose `payloadHash` differs, is dropped whole.
+- Inbox: `bot-delegation-state` is queued in `backup_state` (`botdelegctl:<messageId>`) inside the inbox
+  transaction and handled after the commit (`BotDelegationStateQueue`); `bot-delegation` and
+  `bot-delegation-request` are acked and dropped. The app publishes `delegation1` (`appCapabilities`).
+  Backup and history transfer carry `botDelegations: [{botId, record}]`; wipe and resetForLinking
+  delete `bot-delegation:` and `botdelegctl:` rows.
 
 ## 6. Server (migration `ExtendBotInboundPolicy`, additive)
 

@@ -37,6 +37,14 @@ Future<void> main(List<String> args) async {
     );
   }
   if (config.secretWarning != null) log(config.secretWarning!);
+  // `--owner-confirm <fingerprint>` (arch-delegation.md 2.1): offline.
+  final confirmed = await runOwnerConfirm(
+    args,
+    storePath: config.storePath,
+    env: Platform.environment,
+    out: stdout.writeln,
+  );
+  if (confirmed != null) exit(confirmed);
 
   final client = A2aClient(
     agentUrl: config.agentUrl,
@@ -103,6 +111,21 @@ Future<void> main(List<String> args) async {
     stderr.writeln(e.message);
     await bot.close();
     exit(78); // EX_CONFIG
+  }
+
+  // Delegation (arch-delegation.md 2.1): the allowlist decides in mode
+  // `legacy`; the root owner is pinned for the signed list.
+  bot.delegation.operator = OperatorAccess(staticOwners: allowedIds);
+  try {
+    await enrollFromSettings(
+      bot.delegation,
+      Platform.environment,
+      allowedHandles: config.allowedHandles,
+    );
+  } on DelegationConfigException catch (e) {
+    stderr.writeln(e.message);
+    await bot.close();
+    exit(e.exitCode);
   }
 
   final bridge = A2aBridge(
