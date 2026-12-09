@@ -175,7 +175,16 @@ class _DeviceChangeLine extends StatelessWidget {
 }
 
 class ChatScreen extends StatelessWidget {
-  const ChatScreen({super.key, required this.contactId});
+  const ChatScreen({
+    super.key,
+    required this.contactId,
+    this.spaceChannelTitle,
+    this.spaceReadOnlyMessage,
+    this.spaceDetailsRoute,
+  });
+  final String? spaceChannelTitle;
+  final String? spaceReadOnlyMessage;
+  final String? spaceDetailsRoute;
   final String contactId;
 
   bool _business(BuildContext context) => context
@@ -997,6 +1006,7 @@ class ChatScreen extends StatelessWidget {
     // expires (decision F11). A sensitive form in a group is never offered.
     final settledForGood = summary != null && summary.sensitive;
     final canAnswer =
+        spaceReadOnlyMessage == null &&
         !expired &&
         !settledForGood &&
         controller.isCurrentForm(message) &&
@@ -1070,7 +1080,7 @@ class ChatScreen extends StatelessWidget {
     final file = message.type == 'file' && !message.deleted
         ? _attachmentOf(message)
         : null;
-    final canReact = controller.canReact(
+    final canReact = spaceReadOnlyMessage == null && controller.canReact(
       message,
       business: business,
     );
@@ -1163,7 +1173,7 @@ class ChatScreen extends StatelessWidget {
           edited: message.editedAt != null,
           // Only under a RECEIVED message of a bot: a human
           // (or this user's own copy) never gets buttons.
-          buttons: !mine &&
+          buttons: spaceReadOnlyMessage == null && !mine &&
                   isBotSender(
                     message.senderId,
                     members: controller.groupMembers,
@@ -1189,7 +1199,7 @@ class ChatScreen extends StatelessWidget {
                   textColor: mine
                       ? colors.onPrimaryContainer
                       : colors.onSurface,
-                  onVote: controller.canVote(message, business: business)
+                  onVote: spaceReadOnlyMessage == null && controller.canVote(message, business: business)
                       ? (options) =>
                             _vote(context, controller, message, options)
                       : null,
@@ -1245,7 +1255,7 @@ class ChatScreen extends StatelessWidget {
             contacts: allContacts,
             canReact: canReact,
           ),
-          actions: _actions(
+          actions: spaceReadOnlyMessage != null ? const [] : _actions(
             context,
             controller,
             message,
@@ -1256,7 +1266,7 @@ class ChatScreen extends StatelessWidget {
             colors: participantColors,
           ),
         ),
-        if (mine)
+        if (mine && spaceReadOnlyMessage == null)
           Padding(
             padding: const EdgeInsets.symmetric(
               horizontal: 16,
@@ -1316,7 +1326,7 @@ class ChatScreen extends StatelessWidget {
         .conversations
         .where((c) => c.id == contactId);
     final conversation = conversations.isEmpty ? null : conversations.first;
-    final group = conversation?.type == 'group';
+    final group = spaceChannelTitle != null || conversation?.type == 'group';
     final contact = contacts.isEmpty ? null : contacts.first;
     // A 1:1 peer that is not a contact yet: its public profile instead of the
     // raw device id (spec 2026-11-09-contacts-from-replies, C4).
@@ -1358,6 +1368,15 @@ class ChatScreen extends StatelessWidget {
     final l10n = context.l10n;
     // The sender's language for media fallback texts and quotes.
     controller.localizations = l10n;
+    if (controller.takeSpaceSendError() case final code?) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted) return;
+        final message = code == 'channel_archived'
+            ? l10n.spaceArchivedSend
+            : l10n.spaceDeviceLimit;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+      });
+    }
     if (controller.consumeAuditRecipientMissing()) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!context.mounted) return;
@@ -1403,11 +1422,13 @@ class ChatScreen extends StatelessWidget {
     }
     return Scaffold(
       appBar: AppBar(
-        title: group
+        title: group || spaceChannelTitle != null
             ? GroupHeaderTitle(
                 conversationId: contactId,
-                name: name,
+                name: spaceChannelTitle ?? name,
                 topic: controller.groupTopic,
+                detailsRoute: spaceDetailsRoute,
+                interactive: spaceChannelTitle == null || spaceDetailsRoute != null,
               )
             : NameWithBotBadge(name: name, isBot: isBot),
         actions: [
@@ -1469,7 +1490,13 @@ class ChatScreen extends StatelessWidget {
           // Group ids and 1:1 ids (the peer's identity) are both the
           // conversation id, so one button serves both kinds of chat.
           MuteButton(conversationId: contactId, group: group),
-          if (group)
+          if (spaceDetailsRoute case final details?)
+            IconButton(
+              tooltip: l10n.groupInfoTitle,
+              onPressed: () => context.push(details),
+              icon: const Icon(Icons.info_outline),
+            ),
+          if (group && spaceChannelTitle == null)
             PopupMenuButton<void>(
               key: const ValueKey('chat-group-menu'),
               itemBuilder: (_) => [
@@ -1578,7 +1605,8 @@ class ChatScreen extends StatelessWidget {
                 allContacts,
               ),
               onJump: (message) => controller.jumpTo(message.id),
-              onUnpin: conversation?.organizationId != null
+              onUnpin: spaceReadOnlyMessage != null ||
+                      conversation?.organizationId != null
                   ? null
                   : (message) => _togglePin(context, controller, message),
             ),
@@ -1605,7 +1633,12 @@ class ChatScreen extends StatelessWidget {
           // v1: business conversations stay on the primary (KB2 auditor rules
           // are defined over member devices). A companion says why it cannot
           // write here instead of failing on send.
-          if (organizationName != null && controller.isCompanion)
+          if (spaceReadOnlyMessage case final message?)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(message, textAlign: TextAlign.center),
+            )
+          else if (organizationName != null && controller.isCompanion)
             Padding(
               padding: const EdgeInsets.all(16),
               child: Text(

@@ -221,6 +221,34 @@ On first launch after upgrade select Home, or honor a pending external intent. U
 
 The supported legacy floor is Jay 1.0.0 build 10. Legacy apps retain standalone chat/group and Updates routes. Advertise capability requirements before invites or commands that only work in new clients. Where the thread codec deliberately supplies a legacy-compatible text/quote envelope, old apps show it in the parent chat and new apps place it in the thread. Gate features when safe fallback cannot preserve audience or delivery. New clients connecting to an older server or bot keep ordinary chat flows and explain unsupported actions without pretending a grant, canvas update or model override worked. No plaintext fallback for encrypted metadata. The epic contracts include database migrations. Ops must back up the database before release. This UI document specifies the recovery states for the client and adds no migration.
 
+### S11 implementation with the S09 controller boundary
+
+- S11 uses `/spaces/:spaceId/channels/:groupId` for space chats and keeps `/chats/:id`
+  for direct and standalone chats. The companion can open invite previews and view the
+  management surfaces with primary-device guidance. Channel details use the main pane
+  with the channel list alongside at wide widths. The extra panel slot is reserved for
+  later thread and canvas packages.
+- On web, an incoming `/join/<id>#<secret>` is replaced in the current history entry with
+  the application's secret-free hash route. The pending invite is held in memory through
+  onboarding. A reload of the sanitized route requires the original link again.
+- The migration gate opens the existing store through the S07 typed opener. A
+  `MigrationFailure` takes over startup before chat services start. Retry reopens the same
+  store. Copy diagnostic exports only the four fields in `toDiagnosticJson()`. This package
+  adds no database migration.
+- S09 exposes neither A13 placement nor membership edits for an existing channel
+  (architecture section 8). Group placement, its role preview and count-specific refusal
+  screens, and adding or removing a bot in an existing channel wait for controller support.
+  S11 can add bots to the space roster and choose bots independently at channel creation.
+  Channel topic editing also has no S09 action. The existing encrypted topic is displayed in
+  the channel chat header.
+- Category placement uses the separate category and order editor after a channel is created.
+  After an uncertain create response, Retry sync resumes S09's durable operation without
+  issuing a second create. The outbox exposes no pending destination ID to S11, so the user
+  returns to the list after sync. Key rotation and stale invite re-wrapping run in the
+  existing controller sync path.
+- S11 does not persist a first-upgrade tour marker. Home starts with the Spaces tab or rail
+  entry once the server supports Spaces.
+
 ## 9. Component reuse
 
 Paths below are relative to `src/client/calltype/lib`.

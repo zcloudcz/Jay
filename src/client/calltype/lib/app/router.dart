@@ -55,6 +55,13 @@ import '../features/organization/emergency/emergency_enroll_screen.dart';
 import '../features/organization/emergency/emergency_screen.dart';
 import '../features/organization/organization_controller.dart';
 import '../features/organization/organization_screen.dart';
+import '../features/spaces/space_controller.dart';
+import '../features/spaces/space_directory.dart';
+import '../features/spaces/space_invite_screens.dart';
+import '../features/spaces/space_management.dart';
+import '../features/spaces/space_models.dart';
+import '../l10n/l10n.dart';
+import '../features/spaces/space_ui.dart';
 import '../features/onboarding/onboarding_controller.dart';
 import '../features/onboarding/onboarding_screen.dart';
 import '../features/notifications/notifications_screen.dart';
@@ -73,28 +80,36 @@ import '../features/settings/identity_screen.dart';
 /// of truth for all services and proper lifecycle management.
 ///
 /// Route hierarchy:
-///   /onboarding        — first-run device setup
+///   /onboarding       . first-run device setup
 ///   /onboarding?link=1 - link this device to a phone (link UX)
-///   /chats             — main conversation list (initial location)
-///   /chats/:id         — single conversation view
+///   /chats            . main conversation list (initial location)
+///   /chats/:id        . single conversation view
 ///   /chats/:id/search  - search inside that conversation (pops the hit id)
 ///   /search            - message search over all conversations
-///   /contacts           — contact list / discovery
-///   /contacts/scan      — QR code scanner for adding contacts
-///   /updates            — followed channels ("Updates" tab)
-///   /channels/…         — create, profile/:handle, feed/:id, admins/:id, blocked
-///   /groups/create      — create a new group chat
-///   /call/:id           — active voice/video call screen
-///   /settings           — app settings root
-///   /settings/lock      — PIN / biometric lock configuration
+///   /contacts          . contact list / discovery
+///   /contacts/scan     . QR code scanner for adding contacts
+///   /updates           . followed channels ("Updates" tab)
+///   /channels/…        . create, profile/:handle, feed/:id, admins/:id, blocked
+///   /groups/create     . create a new group chat
+///   /call/:id          . active voice/video call screen
+///   /settings          . app settings root
+///   /settings/lock     . PIN / biometric lock configuration
 ///   /settings/notifications - notifications on/off, preview, test
-///   /settings/account   — account registration & management
-///   /settings/backup    — encrypted backup settings
-final router = GoRouter(
-  initialLocation: '/chats',
+///   /settings/account  . account registration & management
+///   /settings/backup   . encrypted backup settings
+final spaceInviteIntent = SpaceInviteIntent();
+final router = createAppRouter(inviteIntent: spaceInviteIntent);
+
+GoRouter createAppRouter({
+  String initialLocation = '/chats',
+  required SpaceInviteIntent inviteIntent,
+}) => GoRouter(
+  initialLocation: initialLocation,
   redirect: (context, state) async {
+    final inviteRoute = inviteIntent.capture(state.uri);
+    if (inviteRoute != null) return inviteRoute;
     // Deep link / QR: calltype://channel/<handle> arrives here as a URI with
-    // a custom scheme, which matches no route — map it to the profile route.
+    // a custom scheme, which matches no route. Map it to the profile route.
     // The onboarding check still applies on the next redirect pass.
     final channelHandle = parseChannelLink(state.uri.toString());
     if (channelHandle != null) {
@@ -126,6 +141,25 @@ final router = GoRouter(
         await storage.getAccountId() == null) {
       return '/settings/account';
     }
+    if (!context.mounted) return null;
+    if (inviteIntent.resumeRoute case final resume?
+        when state.uri.path == '/chats') {
+      return resume;
+    }
+    final segments = state.uri.pathSegments;
+    if (segments.length == 2 && segments.first == 'chats') {
+      final chats = context.read<ChatListController?>();
+      // A cold legacy link may resolve before Home has subscribed to drift.
+      if (chats != null && chats.conversations.isEmpty) {
+        await chats.loadConversations();
+      }
+      final row = chats?.conversations
+          .where((c) => c.id == segments[1])
+          .firstOrNull;
+      if (row?.spaceId case final spaceId?) {
+        return spaceChannelPath(spaceId, segments[1]);
+      }
+    }
     return null;
   },
   routes: [
@@ -139,7 +173,7 @@ final router = GoRouter(
           create: (ctx) => OnboardingController(
             apiClient: ctx.read<ApiClient>(),
             secureStorage: ctx.read<SecureStorage>(),
-            // KeyManager is cheap to construct — it's a thin wrapper over
+            // KeyManager is cheap to construct. It is a thin wrapper over
             // SecureStorage, so a route-scoped instance is fine here.
             keyManager: KeyManager(secureStorage: ctx.read<SecureStorage>()),
             onRegistered: (id) async {
@@ -162,124 +196,148 @@ final router = GoRouter(
         );
       },
     ),
-    GoRoute(
-      path: '/chats',
-      builder: (context, state) => const ChatListScreen(),
+    ShellRoute(
+      builder: (context, state, child) =>
+          SpaceShell(uri: state.uri, child: child),
       routes: [
         GoRoute(
-          path: ':id',
-          builder: (context, state) {
-            final id = state.pathParameters['id']!;
-            // ChatController is scoped to this route — it subscribes to the
-            // SignalR message stream for ONE conversation and must cancel
-            // that subscription when the user navigates away (auto-dispose
-            // via ChangeNotifierProvider).
-            return ChangeNotifierProvider(
-              create: (ctx) {
-                final devices = ctx.read<DeviceService>();
-                final contacts = ctx.read<ContactsController>();
-                final controller = ChatController(
-                  database: ctx.read<AppDatabase>(),
-                  signalRClient: ctx.read<SignalRClient>(),
-                  sessionManager: ctx.read<SessionManager>(),
-                  inbox: ctx.read<MessageInboxService>(),
-                  apiClient: ctx.read<ApiClient>(),
-                  conversationId: id,
-                  directory: devices.directory,
-                  // Replying in a 1:1 chat adds the peer as a contact (spec
-                  // 2026-11-09-contacts-from-replies). Fire-and-forget from
-                  // the root zone: it must never delay or fail the send.
-                  onOwnSend: (messageId) => Zone.root.run(
-                    () => unawaited(contacts.addPeerOnReply(messageId)),
-                  ),
-                  // Never takes the processing queue, so fire-and-forget is
-                  // safe from inside a send.
-                  onMissingOwnDevice: (d) =>
-                      unawaited(devices.reportVanishedCompanions([d])),
-                  onStale: devices.reportStaleFanout,
-                  // Absent in widget tests that build the router alone.
-                  resend: ctx.read<ResendService?>(),
-                  readSync: ctx.read<ReadStateService?>(),
-                );
-                // Forward: the message to forward arrives as route `extra`.
-                // `create` runs once per route, so it is sent exactly once,
-                // by the controller of the chat the user is now looking at.
-                final draft = state.extra;
-                if (draft is ForwardDraft) {
-                  controller
-                      .sendForwarded(body: draft.body, type: draft.type)
-                      .catchError((_) {});
-                }
-                // Bot deep link: only pre-filled, the user sends it.
-                if (draft is ComposerDraft) {
-                  controller.initialDraft = draft.text;
-                }
-                // Search result: open scrolled to that message.
-                if (draft is JumpToMessage) controller.jumpTo(draft.messageId);
-                return controller;
-              },
-              child: ChatScreen(contactId: id),
-            );
-          },
+          path: '/chats',
+          builder: (context, state) => const ChatListScreen(),
           routes: [
-            // Search in this chat: the chat screen awaits the tapped hit's
-            // message id and jumps there itself (its controller is not
-            // reachable from this sibling page).
             GoRoute(
-              path: 'search',
-              builder: (context, state) => _searchScreen(
-                context,
-                conversationId: state.pathParameters['id']!,
-                onOpen: (hit) => context.pop(hit.message.id),
-              ),
-            ),
-            // Group "Bot conversation" setting. Its own route-scoped
-            // controller: it listens to GroupChanged hints only while open.
-            GoRoute(
-              path: 'bot-talk',
-              builder: (context, state) {
-                final id = state.pathParameters['id']!;
-                return ChangeNotifierProvider(
-                  create: (ctx) => BotTalkController(
-                    apiClient: ctx.read<ApiClient>(),
-                    groupId: id,
-                    // THIS device (not the identity): admin rights belong
-                    // to member rows, and a companion has none.
-                    selfDeviceId: ctx
-                        .read<DeviceService>()
-                        .directory
-                        .selfDeviceId,
-                    groupChanged: ctx.read<SignalRClient>().onGroupChanged,
+              path: ':id',
+              builder: (context, state) =>
+                  _buildChat(state.pathParameters['id']!, state.extra),
+              routes: [
+                // Search in this chat: the chat screen awaits the tapped hit's
+                // message id and jumps there itself (its controller is not
+                // reachable from this sibling page).
+                GoRoute(
+                  path: 'search',
+                  builder: (context, state) => _searchScreen(
+                    context,
+                    conversationId: state.pathParameters['id']!,
+                    onOpen: (hit) => context.pop(hit.message.id),
                   ),
-                  child: const BotTalkScreen(),
-                );
-              },
-            ),
-            // Group info (spec 2026-11-13-group-topics row 12): topic,
-            // members and roles; own controller, listens to GroupChanged
-            // only while open (like bot-talk).
-            GoRoute(
-              path: 'info',
-              builder: (context, state) {
-                final id = state.pathParameters['id']!;
-                return ChangeNotifierProvider(
-                  create: (ctx) {
-                    final directory = ctx.read<DeviceService>().directory;
-                    return GroupInfoController(
-                      database: ctx.read<AppDatabase>(),
-                      apiClient: ctx.read<ApiClient>(),
-                      groupId: id,
-                      selfDeviceId: directory.selfDeviceId,
-                      selfIdentityId: directory.selfIdentityId,
-                      topics: ctx.read<GroupTopicService?>(),
-                      groupChanged: ctx.read<SignalRClient>().onGroupChanged,
+                ),
+                // Group "Bot conversation" setting. Its own route-scoped
+                // controller: it listens to GroupChanged hints only while open.
+                GoRoute(
+                  path: 'bot-talk',
+                  builder: (context, state) {
+                    final id = state.pathParameters['id']!;
+                    return ChangeNotifierProvider(
+                      create: (ctx) => BotTalkController(
+                        apiClient: ctx.read<ApiClient>(),
+                        groupId: id,
+                        // THIS device (not the identity): admin rights belong
+                        // to member rows, and a companion has none.
+                        selfDeviceId: ctx
+                            .read<DeviceService>()
+                            .directory
+                            .selfDeviceId,
+                        groupChanged: ctx.read<SignalRClient>().onGroupChanged,
+                      ),
+                      child: const BotTalkScreen(),
                     );
                   },
-                  child: const GroupInfoScreen(),
-                );
-              },
+                ),
+                // Group info (spec 2026-11-13-group-topics row 12): topic,
+                // members and roles; own controller, listens to GroupChanged
+                // only while open (like bot-talk).
+                GoRoute(
+                  path: 'info',
+                  builder: (context, state) {
+                    final id = state.pathParameters['id']!;
+                    return ChangeNotifierProvider(
+                      create: (ctx) {
+                        final directory = ctx.read<DeviceService>().directory;
+                        return GroupInfoController(
+                          database: ctx.read<AppDatabase>(),
+                          apiClient: ctx.read<ApiClient>(),
+                          groupId: id,
+                          selfDeviceId: directory.selfDeviceId,
+                          selfIdentityId: directory.selfIdentityId,
+                          topics: ctx.read<GroupTopicService?>(),
+                          groupChanged: ctx
+                              .read<SignalRClient>()
+                              .onGroupChanged,
+                        );
+                      },
+                      child: const GroupInfoScreen(),
+                    );
+                  },
+                ),
+              ],
             ),
           ],
+        ),
+        GoRoute(
+          path: '/updates',
+          builder: (context, state) => const UpdatesScreen(),
+        ),
+        GoRoute(
+          path: '/spaces',
+          builder: (context, state) => const SpaceDirectory(),
+          routes: [
+            GoRoute(
+              path: ':spaceId',
+              builder: (context, state) => SpaceChannelList(
+                key: ValueKey(state.pathParameters['spaceId']),
+                spaceId: state.pathParameters['spaceId']!,
+              ),
+              routes: [
+                for (final (segment, page) in [
+                  ('settings', SpaceManagementPage.settings),
+                  ('members', SpaceManagementPage.members),
+                ])
+                  GoRoute(
+                    path: segment,
+                    builder: (context, state) => SpaceManagement(
+                      spaceId: state.pathParameters['spaceId']!,
+                      page: page,
+                    ),
+                  ),
+                GoRoute(
+                  path: 'invites',
+                  builder: (context, state) => SpaceInvitesScreen(
+                    spaceId: state.pathParameters['spaceId']!,
+                  ),
+                ),
+                GoRoute(
+                  path: 'channels/:groupId/details',
+                  builder: (context, state) => SpaceManagement(
+                    spaceId: state.pathParameters['spaceId']!,
+                    groupId: state.pathParameters['groupId']!,
+                    page: SpaceManagementPage.channel,
+                  ),
+                ),
+                GoRoute(
+                  path: 'channels/:groupId',
+                  builder: (context, state) => _SpaceChatRoute(
+                    key: ValueKey(state.pathParameters['groupId']),
+                    spaceId: state.pathParameters['spaceId']!,
+                    groupId: state.pathParameters['groupId']!,
+                    draft: state.extra,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+    ),
+    GoRoute(
+      path: '/join',
+      builder: (context, state) => const SpaceJoinScreen(),
+      routes: [
+        GoRoute(
+          path: ':inviteId',
+          builder: (context, state) => _IncomingSpaceInvite(
+            key: ValueKey(state.pathParameters['inviteId']),
+            intent: inviteIntent,
+            id: state.pathParameters['inviteId']!,
+          ),
         ),
       ],
     ),
@@ -334,10 +392,6 @@ final router = GoRouter(
     ),
     // Channels (public, NOT end-to-end encrypted). ChannelsController is
     // app-wide (main.dart), so these routes need no scoped providers.
-    GoRoute(
-      path: '/updates',
-      builder: (context, state) => const UpdatesScreen(),
-    ),
     GoRoute(
       path: '/channels/create',
       builder: (context, state) => const ChannelCreateScreen(),
@@ -395,7 +449,7 @@ final router = GoRouter(
         GoRoute(
           path: 'lock',
           builder: (context, state) {
-            // AppLock is in the provider tree — the settings screen reads it.
+            // AppLock is in the provider tree. The settings screen reads it.
             return const AppLockSettingsScreen();
           },
         ),
@@ -587,4 +641,162 @@ Widget _searchScreen(
     senderName: (id) => senderLabel(id, members: const [], contacts: contacts),
     onOpen: onOpen,
   );
+}
+
+Widget _buildChat(
+  String id,
+  Object? draft, {
+  String? channelTitle,
+  String? readOnlyMessage,
+  String? detailsRoute,
+}) {
+  // ChatController is scoped to this route because it subscribes to the
+  // SignalR message stream for ONE conversation and must cancel
+  // that subscription when the user navigates away (auto-dispose
+  // via ChangeNotifierProvider).
+  return ChangeNotifierProvider(
+    create: (ctx) {
+      final devices = ctx.read<DeviceService>();
+      final contacts = ctx.read<ContactsController>();
+      final controller = ChatController(
+        database: ctx.read<AppDatabase>(),
+        signalRClient: ctx.read<SignalRClient>(),
+        sessionManager: ctx.read<SessionManager>(),
+        inbox: ctx.read<MessageInboxService>(),
+        apiClient: ctx.read<ApiClient>(),
+        conversationId: id,
+        directory: devices.directory,
+        // Replying in a 1:1 chat adds the peer as a contact (spec
+        // 2026-11-09-contacts-from-replies). Fire-and-forget from
+        // the root zone: it must never delay or fail the send.
+        onOwnSend: (messageId) =>
+            Zone.root.run(() => unawaited(contacts.addPeerOnReply(messageId))),
+        // Never takes the processing queue, so fire-and-forget is
+        // safe from inside a send.
+        onMissingOwnDevice: (d) =>
+            unawaited(devices.reportVanishedCompanions([d])),
+        onStale: devices.reportStaleFanout,
+        // Absent in widget tests that build the router alone.
+        resend: ctx.read<ResendService?>(),
+        readSync: ctx.read<ReadStateService?>(),
+      );
+      // Forward: the message to forward arrives as route `extra`.
+      // `create` runs once per route, so it is sent exactly once,
+      // by the controller of the chat the user is now looking at.
+      if (draft is ForwardDraft) {
+        controller
+            .sendForwarded(body: draft.body, type: draft.type)
+            .catchError((_) {});
+      }
+      // Bot deep link: only pre-filled, the user sends it.
+      if (draft is ComposerDraft) {
+        controller.initialDraft = draft.text;
+      }
+      // Search result: open scrolled to that message.
+      if (draft is JumpToMessage) controller.jumpTo(draft.messageId);
+      return controller;
+    },
+    child: ChatScreen(
+      contactId: id,
+      spaceChannelTitle: channelTitle,
+      spaceReadOnlyMessage: readOnlyMessage,
+      spaceDetailsRoute: detailsRoute,
+    ),
+  );
+}
+
+class _IncomingSpaceInvite extends StatefulWidget {
+  const _IncomingSpaceInvite({
+    super.key,
+    required this.intent,
+    required this.id,
+  });
+  final SpaceInviteIntent intent;
+  final String id;
+
+  @override
+  State<_IncomingSpaceInvite> createState() => _IncomingSpaceInviteState();
+}
+
+class _IncomingSpaceInviteState extends State<_IncomingSpaceInvite> {
+  late final _link = widget.intent.take(widget.id);
+
+  @override
+  Widget build(BuildContext context) =>
+      SpaceJoinScreen(incomingLink: _link, invalid: _link == null);
+}
+
+class _SpaceChatRoute extends StatefulWidget {
+  const _SpaceChatRoute({
+    super.key,
+    required this.spaceId,
+    required this.groupId,
+    this.draft,
+  });
+  final String spaceId;
+  final String groupId;
+  final Object? draft;
+
+  @override
+  State<_SpaceChatRoute> createState() => _SpaceChatRouteState();
+}
+
+class _SpaceChatRouteState extends State<_SpaceChatRoute> {
+  late final Future<SpaceDetail?> _load;
+
+  @override
+  void initState() {
+    super.initState();
+    final controller = context.read<SpaceController>();
+    final id = widget.spaceId;
+    _load = Future.microtask(
+      () => controller.detail(id) ?? controller.loadDetail(id),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = context.watch<SpaceController>();
+    final l = context.l10n;
+    return FutureBuilder(
+      future: _load,
+      builder: (context, snapshot) {
+        final space = controller.detail(widget.spaceId);
+        final row = space?.channels
+            .where((row) => row.groupId == widget.groupId)
+            .firstOrNull;
+        final removed = spaceIsRemoved(controller, widget.spaceId);
+        final history = context
+            .watch<ChatListController?>()
+            ?.conversations
+            .where((c) => c.id == widget.groupId && c.spaceId == widget.spaceId)
+            .firstOrNull;
+        if ((!removed && row?.isMember == true) || history != null) {
+          return _buildChat(
+            widget.groupId,
+            widget.draft,
+            channelTitle: row?.isMember == true
+                ? channelTitle(l, row!)
+                : history?.title ?? l.spaceChannel,
+            readOnlyMessage: removed || row?.isMember != true
+                ? l.spaceRemoved
+                : row!.archived
+                ? l.spaceArchived
+                : null,
+            detailsRoute: removed || row?.isMember != true
+                ? null
+                : '${spaceChannelPath(widget.spaceId, widget.groupId)}/details',
+          );
+        }
+        return Scaffold(
+          appBar: AppBar(),
+          body: Center(
+            child: snapshot.connectionState != ConnectionState.done
+                ? const CircularProgressIndicator()
+                : Text(l.spaceUnavailable),
+          ),
+        );
+      },
+    );
+  }
 }

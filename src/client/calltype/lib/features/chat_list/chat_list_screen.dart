@@ -24,7 +24,9 @@ import 'chat_list_controller.dart';
 
 /// Live conversations from the device database, including offline history.
 class ChatListScreen extends StatefulWidget {
-  const ChatListScreen({super.key});
+  const ChatListScreen({super.key, this.selectedId});
+
+  final String? selectedId;
   @override
   State<ChatListScreen> createState() => _ChatListScreenState();
 }
@@ -88,7 +90,7 @@ class _ChatListScreenState extends State<ChatListScreen> {
     // screens pumped without it still build.
     final blocks = context.watch<BlockController?>();
     final rows = [
-      for (final c in controller.conversations)
+      for (final c in controller.homeConversations)
         if (c.type != 'direct' || !(blocks?.isBlocked(c.id) ?? false)) c,
     ];
     // Optional so screens pumped without it (older tests) still build.
@@ -98,38 +100,47 @@ class _ChatListScreenState extends State<ChatListScreen> {
     // click works too); phones use long press and swipe (spec D1).
     final wide = MediaQuery.sizeOf(context).width >= 600;
     final l10n = context.l10n;
+    final wideNavigation = SpaceWideNavigation.of(context);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Jay'),
+        automaticallyImplyLeading: widget.selectedId == null,
+        title: widget.selectedId == null ? const Text('Jay') : Text(l10n.spaceHome),
         actions: [
-          // Spec 2026-11-08-chat-extras: searches this device's history.
-          IconButton(
-            key: const ValueKey('chat-list-search'),
-            icon: const Icon(Icons.search_rounded),
-            tooltip: l10n.searchMessagesTooltip,
-            onPressed: () => context.push('/search'),
-          ),
-          // A companion would become a group member on its own; groups are
-          // created from the primary (the server refuses it too).
-          if (!devices.isCompanion)
+          if (widget.selectedId == null) ...[
+            // Spec 2026-11-08-chat-extras: searches this device's history.
+            IconButton(
+              key: const ValueKey('chat-list-search'),
+              icon: const Icon(Icons.search_rounded),
+              tooltip: l10n.searchMessagesTooltip,
+              onPressed: () => context.push('/search'),
+            ),
+            // A companion would become a group member on its own; groups are
+            // created from the primary (the server refuses it too).
+            if (!devices.isCompanion)
+              IconButton(
+                icon: const Icon(Icons.group_add_outlined),
+                tooltip: l10n.chatListNewGroup,
+                onPressed: () => context.push('/groups/create'),
+              ),
+            // Link UX A2: linking the web or a computer was three levels deep
+            // in Settings; it is what people look for on this screen.
+            const LinkWebButton(),
+            IconButton(
+              icon: const Icon(Icons.qr_code),
+              tooltip: l10n.chatListMyIdentity,
+              onPressed: () => context.push('/settings/identity'),
+            ),
+            IconButton(
+              icon: const Icon(Icons.settings_outlined),
+              tooltip: l10n.settingsTitle,
+              onPressed: () => context.push('/settings'),
+            ),
+          ] else if (!devices.isCompanion)
             IconButton(
               icon: const Icon(Icons.group_add_outlined),
               tooltip: l10n.chatListNewGroup,
               onPressed: () => context.push('/groups/create'),
             ),
-          // Link UX A2: linking the web or a computer was three levels deep
-          // in Settings; it is what people look for on this screen.
-          const LinkWebButton(),
-          IconButton(
-            icon: const Icon(Icons.qr_code),
-            tooltip: l10n.chatListMyIdentity,
-            onPressed: () => context.push('/settings/identity'),
-          ),
-          IconButton(
-            icon: const Icon(Icons.settings_outlined),
-            tooltip: l10n.settingsTitle,
-            onPressed: () => context.push('/settings'),
-          ),
         ],
       ),
       body: Column(
@@ -290,7 +301,17 @@ class _ChatListScreenState extends State<ChatListScreen> {
                               ),
                           ],
                         ),
-                        onTap: () => context.push('/chats/${row.id}'),
+                        selected: widget.selectedId == row.id,
+                        onTap: widget.selectedId == row.id
+                            ? null
+                            : () {
+                                final route = '/chats/${row.id}';
+                                if (wideNavigation) {
+                                  context.go(route);
+                                } else {
+                                  context.push(route);
+                                }
+                              },
                         // Mute, delete, leave, delete contact (spec
                         // 2026-11-09-delete-chats-contacts D1).
                         onLongPress: hasActions ? actions : null,

@@ -28,6 +28,7 @@ class QrScannerScreen extends StatefulWidget {
   const QrScannerScreen({
     super.key,
     this.deviceLink = false,
+    this.spaceInvite = false,
     this.historyTransfer = false,
   });
 
@@ -36,6 +37,7 @@ class QrScannerScreen extends StatefulWidget {
   /// accepts no contact invites), so neither scan can be mistaken for the
   /// other.
   final bool deviceLink;
+  final bool spaceInvite;
 
   /// History transfer between own devices: accept ONLY
   /// `calltype://history-transfer` codes, returned as {'history': raw}.
@@ -85,6 +87,8 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
                       ? context.l10n.historyScanHint
                       : widget.deviceLink
                       ? context.l10n.devicesScanHint
+                      : widget.spaceInvite
+                      ? context.l10n.spaceScanHint
                       : context.l10n.qrScanHint,
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: Colors.white,
@@ -110,7 +114,9 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
       final raw = barcode.rawValue;
       if (raw == null) continue;
 
-      final result = widget.historyTransfer
+      final result = widget.spaceInvite
+          ? {'space': raw}
+          : widget.historyTransfer
           ? (HistoryTransferCode.parse(raw) == null ? null : {'history': raw})
           : widget.deviceLink
           ? (LinkCode.parse(raw) == null ? null : {'link': raw})

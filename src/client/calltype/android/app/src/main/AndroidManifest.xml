@@ -66,6 +66,12 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="calltype" android:host="bot"/>
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="calltype" android:host="space"/>
+            </intent-filter>
         </activity>
         <!-- Server pushes (FCM "notification" messages) shown by the system
              while the app is in the background use this icon and land in the

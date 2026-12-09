@@ -115,11 +115,15 @@ class GroupHeaderTitle extends StatelessWidget {
     required this.conversationId,
     required this.name,
     required this.topic,
+    this.detailsRoute,
+    this.interactive = true,
   });
 
   final String conversationId;
   final String name;
   final String topic;
+  final String? detailsRoute;
+  final bool interactive;
 
   @override
   Widget build(BuildContext context) {
@@ -128,7 +132,9 @@ class GroupHeaderTitle extends StatelessWidget {
     final firstLine = topic.trim().split('\n').first;
     return InkWell(
       key: const ValueKey('chat-group-header'),
-      onTap: () => context.push('/chats/$conversationId/info'),
+      onTap: interactive
+          ? () => context.push(detailsRoute ?? '/chats/$conversationId/info')
+          : null,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,

@@ -6,6 +6,9 @@ import 'package:provider/provider.dart';
 
 import 'app/app.dart';
 import 'app/router.dart';
+import 'app/theme.dart';
+import 'app/space_invite_url.dart';
+import 'features/spaces/migration_recovery_screen.dart';
 import 'core/auth/app_lock.dart';
 import 'package:calltype_core/auth/auth_service.dart';
 import 'package:calltype_core/crypto/key_manager.dart';
@@ -61,9 +64,30 @@ import 'l10n/l10n.dart';
 /// The initialization is async because we need the device ID from secure
 /// storage before constructing SignalR (it's used as a query parameter
 /// for connection identity).
-void main() async {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  configureSpaceInviteUrl(spaceInviteIntent.capture);
 
+  await _start();
+}
+
+Future<void> _start() async {
+  // Resolve the migration before any service reads from the database.
+  final result = await openAppDatabase('calltype');
+  if (result is MigrationFailure) {
+    runApp(
+      MaterialApp(
+        title: 'Jay',
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        theme: AppTheme.light,
+        darkTheme: AppTheme.dark,
+        home: MigrationRecoveryScreen(failure: result, retry: _start),
+      ),
+    );
+    return;
+  }
+  final db = (result as AppDatabaseOpened).database;
   final secureStorage = SecureStorage();
 
   // Retrieve the device ID set during onboarding. Empty string is a safe
@@ -77,8 +101,6 @@ void main() async {
     'API_BASE_URL',
     defaultValue: 'http://localhost:8080',
   );
-
-  final db = openAppDatabase('calltype');
 
   // AuthService exchanges the device secret (stored at registration) for
   // short-lived JWTs. ApiClient attaches them as Bearer headers; SignalR

@@ -129,6 +129,9 @@ void main() {
           l10n.channelFollowers(count),
           l10n.groupSelectedCount(count),
           l10n.sizeBytes(count),
+          l10n.spaceMembersCount(count),
+          l10n.spaceCreateCapacity(count, count),
+          l10n.spaceRetryDelay(count),
         ]) {
           expect(text.trim(), isNotEmpty, reason: '$locale / $count');
           expect(text, isNot(contains('{')), reason: '$locale / $count');

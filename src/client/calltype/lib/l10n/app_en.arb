@@ -2763,5 +2763,214 @@
   "notificationForm": "Form",
   "@notificationForm": {
     "description": "Notification preview label for a bot form message."
-  }
+  },
+  "spaceDirectory": "Spaces",
+  "spacePlaceholder": "Space",
+  "spaceChannel": "Channel",
+  "spacePrivate": "Private channel",
+  "spaceOpen": "Open to people in this space",
+  "spaceCreate": "Create space",
+  "spaceEdit": "Edit space",
+  "spaceName": "Space name",
+  "spaceEmoji": "Emoji",
+  "spaceWelcome": "Welcome",
+  "spaceEmpty": "Create a space or join with an invite.",
+  "spaceMoveUp": "Move up",
+  "spaceMoveDown": "Move down",
+  "spaceCreateChannel": "Create channel",
+  "spaceSelectedMembers": "Selected members",
+  "spaceAudienceHistory": "New members receive messages from the time they join. Former members keep any copies they received.",
+  "spaceChangeDefault": "Change default channel",
+  "spaceDefault": "Default channel",
+  "spaceArchived": "Archived channel",
+  "spaceArchive": "Archive channel",
+  "spaceRestore": "Restore channel",
+  "spaceArchiveWarning": "Archived channels are read-only.",
+  "spaceVisibility": "Change visibility",
+  "spaceCloseWarning": "People who lose access may keep the name and canvas they already received.",
+  "spaceOrganize": "Organize channels",
+  "spaceCategory": "Category",
+  "spaceCategoryWarning": "Channels in this category will move to Uncategorized.",
+  "spaceUncategorized": "Uncategorized",
+  "spaceMembersCreate": "Members can create channels",
+  "spaceMembersInvite": "Members can create invites",
+  "spaceCanvasMembers": "Members can edit the canvas",
+  "spaceCanvasBots": "Bots can edit the canvas",
+  "spacePeople": "People",
+  "spaceMemberRole": "Member",
+  "spaceAddMember": "Add a person or bot",
+  "spaceNoContacts": "No eligible contacts. Add a person or bot to Contacts first.",
+  "spaceNameLoading": "Name is loading",
+  "spaceRemoveMember": "Remove member",
+  "spaceRemoveWarning": "This member will lose access to the space and its channels.",
+  "spaceTransfer": "Transfer ownership",
+  "spaceTransferWarning": "This member will become the space owner. You will remain an admin.",
+  "spaceTransferFirst": "Transfer ownership before leaving the space.",
+  "spaceLeave": "Leave space",
+  "spaceLeaveWarning": "You will lose access to new messages and shared canvases. Your local history remains available.",
+  "spaceDelete": "Delete space",
+  "spaceDeleteWarning": "Members will lose access. Local copies of messages remain on their devices.",
+  "spaceRemoved": "You are no longer a member.",
+  "spaceUnavailable": "This destination is unavailable.",
+  "spaceHistoryBoundary": "Messages from before you joined are not available.",
+  "spaceCompanion": "Do this on your primary device.",
+  "spaceSyncNames": "Names are syncing.",
+  "spaceRekey": "Key rotation is pending. Changes to encrypted details and new invites are paused.",
+  "spaceRekeyHint": "Keep an eligible member’s primary device connected, then retry sync.",
+  "spaceFull": "This space has reached its limit of 100 members.",
+  "spaceDeviceLimit": "Too many devices in this channel. The limit is 256.",
+  "spaceBotsDenied": "Ask for an invite that allows bots.",
+  "spaceLimit": "You can own up to 20 spaces and join up to 50.",
+  "spaceChannelLimit": "Archive a channel before adding another. The limit is 50 active channels.",
+  "spaceInviteLimit": "Revoke an invite before creating another. The limit is 50 active invites.",
+  "spaceRateLimit": "Too many requests. Try again shortly.",
+  "spaceRetryDelay": "Try again in {count} seconds.",
+  "@spaceRetryDelay": {
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "format": "decimalPattern"
+      }
+    }
+  },
+  "spaceInvalidInput": "Check the values and try again.",
+  "spaceJoin": "Join space",
+  "spacePreview": "Preview invite",
+  "spaceInvitedBy": "Invited by {name}",
+  "@spaceInvitedBy": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "spaceScanHint": "Scan a Jay space invite code.",
+  "spaceInvalidLink": "Enter a valid Jay space invite link.",
+  "spaceInvalidInvite": "This invite is no longer valid.",
+  "spaceInvites": "Invites",
+  "spaceCreateInvite": "Create invite",
+  "spaceAdmitBots": "Allow bots",
+  "spaceNoExpiry": "No expiry",
+  "spaceExpiryDays": "Expires in days",
+  "spaceMaxUses": "Maximum uses",
+  "spaceInviteQr": "Show invite QR code",
+  "spaceRevoke": "Revoke invite",
+  "spaceRevokeWarning": "This link will immediately stop allowing people to join.",
+  "spaceStaleInvite": "Paused until the creator refreshes the link.",
+  "spaceNoSecret": "Invite link unavailable on this device.",
+  "spaceBotWarning": "The bot can access content in channels it joins and any applicable shared canvas. A model provider may process that content.",
+  "spaceRecoveryTitle": "Could not finish updating your chats",
+  "spaceRecoveryBody": "Jay could not open or upgrade your local data. Retry to open the same database, or copy a diagnostic for support.",
+  "spaceExportDiagnostic": "Copy diagnostic",
+  "spaceDiagnosticCopied": "Diagnostic copied",
+  "spaceCount": "{count}",
+  "@spaceCount": {
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "format": "decimalPattern"
+      }
+    }
+  },
+  "spaceMembersCount": "Members: {count}",
+  "@spaceMembersCount": {
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "format": "decimalPattern"
+      }
+    }
+  },
+  "spaceMembersLeft": "Remaining member slots: {count}",
+  "@spaceMembersLeft": {
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "format": "decimalPattern"
+      }
+    }
+  },
+  "spaceChannelsLeft": "Remaining channel slots: {count}",
+  "@spaceChannelsLeft": {
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "format": "decimalPattern"
+      }
+    }
+  },
+  "spaceInvitesLeft": "Remaining invite slots: {count}",
+  "@spaceInvitesLeft": {
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "format": "decimalPattern"
+      }
+    }
+  },
+  "spaceInviteUses": "Uses: {count}",
+  "@spaceInviteUses": {
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "format": "decimalPattern"
+      }
+    }
+  },
+  "spaceInviteUsage": "Uses: {count} / {max}",
+  "@spaceInviteUsage": {
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "format": "decimalPattern"
+      },
+      "max": {
+        "type": "int",
+        "format": "decimalPattern"
+      }
+    }
+  },
+  "spaceCreateCapacity": "Remaining spaces you can own: {owned}. Remaining spaces you can join: {joined}.",
+  "@spaceCreateCapacity": {
+    "placeholders": {
+      "owned": {
+        "type": "int",
+        "format": "decimalPattern"
+      },
+      "joined": {
+        "type": "int",
+        "format": "decimalPattern"
+      }
+    }
+  },
+  "spaceHome": "Home",
+  "spaceBusinessRequired": "This identity can only join business spaces.",
+  "spaceArchivedSend": "This channel was archived. It is now read-only.",
+  "spaceJoinOpenChannels": "Joining gives you access to all open channels.",
+  "spaceInviteNone": "There are no invites to show.",
+  "spaceCategoryAdd": "Add category",
+  "spaceChannelDevices": "Devices in this channel: {count} / 256",
+  "@spaceChannelDevices": {
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "format": "decimalPattern"
+      }
+    }
+  },
+  "spaceFind": "Find a space",
+  "spaceNoResults": "No spaces match this search.",
+  "spaceCreateOrJoin": "Create or join a space",
+  "spaceReorder": "Drag to reorder",
+  "spaceNoChannels": "No channels are available. Retry sync.",
+  "spaceUnreadCount": "Unread: {count}",
+  "@spaceUnreadCount": {
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "format": "decimalPattern"
+      }
+    }
+  },
+  "spacePendingCreate": "Creation may still be pending. Retry sync before starting another creation."
 }

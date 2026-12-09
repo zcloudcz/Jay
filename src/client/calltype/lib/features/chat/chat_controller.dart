@@ -464,6 +464,15 @@ class ChatController extends ChangeNotifier {
   /// [auditRecipientMissing]/[auditorUnavailable] this is not a failure to
   /// retry, it's a redirect: the UI offers to open/create the business
   /// conversation instead (see [createBusinessConversationWithPeer]).
+  String? _spaceSendError;
+
+  /// The screen localizes the latest channel refusal once.
+  String? takeSpaceSendError() {
+    final error = _spaceSendError;
+    _spaceSendError = null;
+    return error;
+  }
+
   bool _businessConversationRequired = false;
   bool get businessConversationRequired => _businessConversationRequired;
 
@@ -1374,6 +1383,11 @@ class ChatController extends ChangeNotifier {
       _auditorUnavailable = true;
     } else if (error.contains('business_conversation_required')) {
       _businessConversationRequired = true;
+    }
+    if (outcome.reason == 'fanout_too_many_devices' || error.contains('space_device_limit')) {
+      _spaceSendError = 'space_device_limit';
+    } else if (error.contains('channel_archived')) {
+      _spaceSendError = 'channel_archived';
     }
     if (outcome.error != null && !_disposed) notifyListeners();
     _resend?.attempted(messageId, outcome);
