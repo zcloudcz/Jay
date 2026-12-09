@@ -1,5 +1,6 @@
 // Regenerates the committed test vectors from the current implementation:
-// test/vectors/session_v2.json and test/vectors/device_list_v1.json.
+// test/vectors/session_v2.json, test/vectors/device_list_v1.json and
+// test/vectors/space_v1.json.
 //
 //   dart run tool/generate_vectors.dart [output dir]
 //
@@ -13,6 +14,7 @@ import 'dart:io';
 import 'package:calltype_protocol/testing/device_list_vector_scenario.dart';
 import 'package:calltype_protocol/testing/memory_vector_device.dart';
 import 'package:calltype_protocol/testing/session_vector_scenario.dart';
+import 'package:calltype_protocol/testing/space_vector_scenario.dart';
 
 Future<void> main(List<String> args) async {
   String out(String file) =>
@@ -30,4 +32,8 @@ Future<void> main(List<String> args) async {
   final deviceList = await buildDeviceListVectors();
   File(out(deviceListVectorFile)).writeAsStringSync(encodeVectors(deviceList));
   stdout.writeln('wrote ${out(deviceListVectorFile)}');
+
+  final space = await buildSpaceVectors();
+  File(out(spaceVectorFile)).writeAsStringSync(encodeVectors(space));
+  stdout.writeln('wrote ${out(spaceVectorFile)}');
 }

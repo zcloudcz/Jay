@@ -5,12 +5,15 @@ The Jay (CallType) end-to-end protocol as a small, pure Dart package:
 - `lib/crypto/`: X3DH + Double Ratchet sessions (`SessionManager`), the
   primitives (`SignalProtocol`: X25519, Ed25519, HKDF-SHA256,
   AES-256-GCM, HMAC-SHA256), long-term keys (`KeyManager`), signed device
-  lists, pairwise group fan-out (`GroupCipher`) and backup encryption.
+  lists, pairwise group fan-out (`GroupCipher`), backup encryption and
+  space crypto (`space_crypto.dart`: space and channel keys, key
+  commitments, sealed `state`/`canvas` blobs, invite grants).
 - `lib/store/`: the only state the protocol keeps, as interfaces
   (`ProtocolStore` = sessions + identity pins + one-time pre-key markers,
   `SecretStore` for key material) plus `MemoryProtocolStore`.
 - `lib/messaging/`: payload codecs carried inside encrypted messages
-  (agent payload, reactions, pins, polls, bot forms, contact sync, history transfer).
+  (agent payload, reactions, pins, polls, bot forms, contact sync, history
+  transfer, space state, canvas content, space key messages, invite links).
 - `lib/testing/`: test support only (the deterministic vector scenario),
   so `calltype_core` can replay the same vectors over its drift store.
 
@@ -36,7 +39,8 @@ dart analyze
 dart test
 ```
 
-`test/vectors/session_v2.json` and `test/vectors/device_list_v1.json` hold
+`test/vectors/session_v2.json`, `test/vectors/device_list_v1.json` and
+`test/vectors/space_v1.json` hold
 deterministic test vectors (fixed keys, recorded random draws, exact
 envelopes and signatures; format in `docs/protocol/vectors.md`). Regenerate
 them only on purpose with `dart run tool/generate_vectors.dart`; a test

@@ -172,6 +172,49 @@ Spec: `docs/superpowers/specs/2026-11-08-contact-sync.md`.
   `docs/superpowers/specs/2026-11-09-delete-chats-contacts.md`, code
   `lib/messaging/chat_deleted.dart`.
 
+### Space key messages (control, single-device sends to capable devices)
+
+Sent with `SendReliableMessageSilent` to each device of ONE identity that
+published the capability `spaces1`, never by group fan-out; `groupId` is
+null and `to` is the target identity. Never exported, never forwarded; the
+app stores a `control:<id>` marker only. Spec:
+`docs/superpowers/specs/2026-12-09-spaces/arch-spaces-channels.md` 5.4, code
+`lib/messaging/space_key.dart`, key layout in crypto.md "Spaces".
+
+- `space-key`: `body` = JSON string `{"v": 1, "spaceId": "...", "keys":
+  [{"scopeId": "...", "epoch": <int >= 1>, "key": "<base64 32 bytes>",
+  "commitment": "<base64 32 bytes>"}]}`. 1..64 entries, one per (scope,
+  epoch), body at most 16 KiB. Each `commitment` must equal the one
+  recomputed from `key`; otherwise the whole message is dropped. Decoding
+  never makes a key usable: the receiver checks membership and the
+  server-listed signed commitment first (unlisted epoch = kept as `staged`).
+- `space-key-request`: `body` = JSON string `{"v": 1, "spaceId": "...",
+  "want": [{"scopeId": "...", "epoch": <int >= 1>}]}`, 1..64 entries
+  (repeats collapse).
+
+### Space blob contents (not messages)
+
+Sealed in server-stored blobs (crypto.md "Spaces"), listed here because
+they are payload shapes. Unknown keys are ignored; `v` must be 1.
+
+- Space `state` (`SpaceState`, `lib/messaging/space_state.dart`), at most
+  32 KiB canonical JSON: `{"v":1,"name","description","emoji"?,
+  "categories":[{"id","name"}],"order":[{"id","category"}]}`. `name` 1..80
+  characters after trim, `description` 0..500, `emoji` one emoji grapheme,
+  at most 20 categories (id `^[a-z0-9]{1,8}$`, unique; name 1..40), `order`
+  = channel ids (canonical UUIDs) in display order with a category id or
+  null. An order entry naming an unknown category is uncategorized, a
+  repeated id keeps its first position; listed channels missing from
+  `order` follow by creation time.
+- Channel `state` (`ChannelState`), at most 8 KiB: `{"v":1,"name",
+  "description"}` with the same name and description rules.
+- `canvas` (`CanvasContent`, `lib/messaging/canvas.dart`): `{"v":1,
+  "format":"markdown","text","editedAt","editor","summary"?}`. `text` at
+  most 196608 UTF-8 bytes, the canonical JSON at most 245760 bytes (escapes
+  count), `editedAt` ms >= 0, `editor` identity id, `summary` 0..120
+  characters and at most 480 bytes. Another `format` is shown as plain
+  text.
+
 ## Idempotence
 
 A message id is processed at most once per device: the receiver commits the

@@ -368,8 +368,22 @@ Future<SpaceKeyProof> commitSpaceKey({required List<int> scopeKey, required Stri
     required String scopeId, required int epoch, required SimpleKeyPair signingKey});
 Future<bool> verifySpaceKey({required List<int> scopeKey, required String spaceId, required String scopeId,
     required int epoch, required List<int> commitment, required List<int> signature,
-    required List<int> signerSigningKey});
+    required List<int> signerSigningKey, String? signerRole});
+// With the reason (S01): every receiver check of this section in one call.
+Future<SpaceBlobOpenResult> openSpaceBlobChecked({..., int storedVersion = 0, String? expectedAuthor,
+    String? authorRole, String canvasEdit = 'admins', bool botsEditCanvas = false});
+enum SpaceBlobError { rollback, unchanged, badSlot, oversize, decrypt, badEnvelope, badPadding,
+    wrongAuthor, roleNotAllowed, unknownAuthor, signerMismatch, badSignature, invalidContent }
 ```
+
+Implementation notes (package S01): `openSpaceBlob` takes the same optional checks and returns null on
+any refusal. The role table the receiver applies (`spaceBlobWriteAllowed`): space `state` = `owner`,
+`admin`; channel `state` = `owner`, `admin`, `manager`; `canvas` = `owner`, `admin`, plus `member` and
+`manager` when `canvasEdit = members`, plus `bot` when `botsEditCanvas`. The key signer role
+(`spaceKeySignerRoleAllowed`): space key `owner`, `admin`; private channel key `owner`, `admin`,
+`manager`. The sealer refuses (throws) content a receiver would refuse and ciphertext over the slot
+limit. Channel `state` content is limited to 8 KiB of canonical JSON, `order` to 500 entries (the 32 KiB
+byte limit is the real bound).
 
 Space `state` content (`SpaceState`), serialized content at most 32 KiB:
 
@@ -417,7 +431,9 @@ The grant authenticates the inviter's signing key to the joiner through the link
 joiner's only trust root. The web host must serve `/join/*` from the Flutter app without logging the
 fragment (fragments are never sent). Dart: `class SpaceInviteLink { inviteId, secret; String toUri();
 static SpaceInviteLink? parse(String) }`, `deriveInviteAuthToken`, `wrapInviteGrant`, `unwrapInviteGrant`
-(null on failure).
+(null on failure). The parser also accepts the legacy host `jay.zcloud.cz` (old alias of the same web
+app), lower-cases the invite id and refuses a fragment that is not exactly the unpadded base64url of 32
+bytes. `inviteAuthTokenHash(authToken)` computes the `authTokenHash` of A14.
 
 Invites and removals: a link is a bearer capability, so the invites a removed member created are revoked
 in the removal transaction (A7). Other members' links stay valid but become stale at the rotation that

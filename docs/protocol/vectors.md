@@ -7,11 +7,12 @@ Deterministic vectors generated from the Dart implementation, committed in
 |---|---|
 | `session_v2.json` | X3DH with a one-time pre-key, two pre-key messages, replies, out-of-order delivery over skipped keys, two DH ratchet steps, two rejected header tamperings |
 | `device_list_v1.json` | Device-link consents, the canonical list payload and the primary's signature |
+| `space_v1.json` | Space key derivation, key commitments and signatures, three sealed blobs (space state, open channel state, private channel canvas), invite link, auth token and wrapped grant, key messages |
 
 Generator: `dart run tool/generate_vectors.dart [out dir]` in
 `calltype_protocol`. Replays: `test/vectors/*_test.dart` (memory store) and
 `calltype_core/test/vectors/session_vectors_test.dart` (drift store). The
-tests also regenerate both files and require them byte for byte, so a change
+tests also regenerate all files and require them byte for byte, so a change
 of the wire format or the key schedule cannot slip in unnoticed.
 
 All binary values are standard base64 with padding.
@@ -78,3 +79,28 @@ An implementation must reproduce `consentSig`, `payloadText` and
 `signature` exactly (Ed25519 is deterministic), accept the list with
 `expectedPrimaryDeviceId = primary.deviceId`, and reject it with
 `minVersion` 4 or with any payload byte flipped.
+
+## space_v1.json
+
+Layout: crypto.md, section "Spaces". Fixed values come from labelled
+SHA-256 seeds; AES-GCM nonces are fixed here ONLY for the vectors
+(production draws a random nonce per seal).
+
+- `ids`: space, one open and one private channel, the owner (author and
+  signer) and the invite id.
+- `owner`: Ed25519 `signingSeed` and public `signingKey`.
+- `keys.space` / `keys.privateChannel`: `epoch`, `key`, `commitment`,
+  `signature`, `signerRole`; `keys.openChannel.derivedKey` = the open
+  channel key derived from the space key.
+- `blobs.*`: `aad` fields and `aadText` (the exact AAD bytes as text),
+  `authorRole`, `blobKey`, `canonicalContent` (signed content, with
+  non-ASCII text and escapes), `nonce`, `ciphertext`.
+- `invite`: `secret`, `link`, `appLink`, `authToken`, `authTokenHash`,
+  `wrapKey`, `keyEpoch`, `nonce`, `wrappedKey`.
+- `messages`: the `space-key` and `space-key-request` bodies.
+
+An implementation must reproduce the derived keys, commitments, signatures,
+`aadText`, ciphertexts and `wrappedKey` exactly, verify both keys with
+`signerRole`, open every blob with its own key only, and unwrap the grant
+with the link's secret. `test/vectors/space_vectors_test.dart` also checks
+the derivations against an independent HKDF written from RFC 5869.

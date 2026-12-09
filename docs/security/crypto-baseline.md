@@ -35,7 +35,7 @@ dokumentu — cílem je auditovatelnost (N07), ne externí audit.
 | Zprávy (AEAD) | AES-256-GCM, nonce 12 B náhodný, tag 16 B | `signal_protocol.dart:35,212-247` |
 | KDF po X3DH a v DH ratchetu (KDF_RK) | HKDF-SHA256 | `signal_protocol.dart:187-200`, `session_manager.dart:602-615` |
 | KDF v symetrickém ratchetu (KDF_CK) | HMAC-SHA256, konstanty `0x01`/`0x02` | `signal_protocol.dart:249-258`, `session_manager.dart:76-79` |
-| Domain-separation stringy (doslovně) | `"CallType-X3DH-v1"`, `"CallType-DR-Root-v1"`, `"CallType-session-v2\|..."`, `"CallType-SignedIdentity-v1\0"` | `session_manager.dart:73-74,620-622`, `key_manager.dart:62` |
+| Domain-separation stringy (doslovně) | `"CallType-X3DH-v1"`, `"CallType-DR-Root-v1"`, `"CallType-session-v2\|..."`, `"CallType-SignedIdentity-v1\0"`; prostory: `"CallType-SpaceChannel-v1\0"`, `"CallType-SpaceBlob-v1\0"`, `"CallType-SpaceKeyCommit-v1\0"`, `"CallType-SpaceKeySig-v1\0"`, `"CallType-SpaceBlobSig-v1\0"`, `"CallType-SpaceInvite-v1\0"` | `session_manager.dart:73-74,620-622`, `key_manager.dart:62` |
 | Zdroj náhodnosti (klient) | `Random.secure()` (Dart) resp. `RandomNumberGenerator` pod `cryptography` package interně pro klíče | `signal_protocol.dart:37,260-267` |
 | Group messaging | žádný skupinový klíč — per-recipient fan-out, N samostatných pairwise obálek | `group_cipher.dart:15-34` |
 | Přílohy (1:1 chat) | uvnitř stejné AES-GCM zprávy jako text, limit 256 KiB | `src/client/calltype/lib/features/chat/attachment.dart:4,13-17` |
@@ -49,6 +49,10 @@ dokumentu — cílem je auditovatelnost (N07), ne externí audit.
 | Audit hash chain (Business mode) | SHA-256(PrevHash ‖ kanonický záznam), separátor `\x1f` | `src/server/CallType.Audit/Application/HashChain.cs:22,39-63` |
 | Emergency kód (uchovaný jako hash) | 128 b náhodnosti (Crockford base32), hash SHA-256, bez stretchingu | `src/server/CallType.Audit/Emergency/EmergencyCodes.cs:9-11,22,59-64` |
 | Bot encrypted file store | AES-256-GCM (`BackupCrypto` reused), klíč z env `BOT_STORE_KEY` (32 B) | `src/bots/calltype_bot/lib/src/encrypted_file_store.dart:9-22,29-48` |
+| Prostory (spaces): klíč prostoru, klíč soukromého kanálu | 32 B náhodných (`Random.secure()`), klíč otevřeného kanálu = HKDF-SHA256 ze klíče prostoru | `calltype_protocol/lib/crypto/space_crypto.dart` (`newSpaceKey`, `deriveOpenChannelKey`) |
+| Prostory: závazek ke klíči a jeho podpis | HMAC-SHA256 pod klíčem scope, podpis Ed25519 generujícího zařízení | `space_crypto.dart` (`computeSpaceKeyCommitment`, `commitSpaceKey`, `verifySpaceKey`) |
+| Prostory: šifrované bloby (`state`, `canvas`) | AES-256-GCM, nonce 12 B náhodný, AAD = slot (`sb2`), klíč HKDF podle druhu, podpis autora Ed25519, padding na 1 KiB | `space_crypto.dart` (`sealSpaceBlob`, `openSpaceBlobChecked`) |
+| Prostory: pozvánka | tajemství 32 B ve fragmentu URL; HKDF na `authToken` a `wrapKey`; server ukládá SHA-256(`authToken`); grant AES-256-GCM, 256 B | `space_crypto.dart` (`wrapInviteGrant`), `lib/messaging/space_invite.dart` |
 | Channel media (kanály) | **beze šifrování** — nešifrovaný obrázek v Blob kontejneru `channel-media`, limit `Channels:MaxImageBytes` (2 MiB výchozí) | `src/server/CallType.Api/Configuration/ChannelsOptions.cs:28`, `src/server/CallType.Api/appsettings.json:33`, `src/server/CallType.Api/Endpoints/ChannelEndpoints.cs:592-640` |
 
 ### X3DH — vstupy a odvození
@@ -129,6 +133,38 @@ Meze (viz též sekci 4):
 - Companion, který se přeinstaluje s novými klíči, je protějšky odmítán, dokud
   se starý pin neresetuje.
 
+### Prostory (spaces)
+
+Prostor (skupina skupinových chatů) drží jména, kategorie, pořadí kanálů a
+plátno (canvas) v šifrovaných blobech na serveru, aby je přečetl i člen,
+který vstoupí později, když jsou ostatní offline. Server bloby ukládá, ale
+nečte je. Přesný formát: `docs/protocol/crypto.md`, sekce "Spaces"; návrh:
+`docs/superpowers/specs/2026-12-09-spaces/arch-spaces-channels.md` sekce 5;
+test vectors `calltype_protocol/test/vectors/space_v1.json`.
+
+| Co | Definice | Zdroj v kódu |
+|---|---|---|
+| Klíč prostoru / soukromého kanálu | 32 B náhodných na epochu; mění se rotací po odebrání člena | `space_crypto.dart` |
+| Klíč otevřeného kanálu | HKDF-SHA256(klíč prostoru, info `"CallType-SpaceChannel-v1" 0x00 uuid(groupId)`), epocha = epocha prostoru | `deriveOpenChannelKey` |
+| Závazek (commitment) | HMAC-SHA256(klíč scope, `"CallType-SpaceKeyCommit-v1" 0x00 uuid(space) uuid(scope) u32be(epoch)`); serveru nic neprozradí, protože je klíčovaný tajemstvím | `computeSpaceKeyCommitment` |
+| Podpis klíče | Ed25519 zařízení, které klíč vygenerovalo, nad závazkem a slotem; role podepisujícího (prostor: owner/admin, soukromý kanál: owner/admin/manager) | `commitSpaceKey`, `verifySpaceKey`, `spaceKeySignerRoleAllowed` |
+| Blob | AES-256-GCM pod HKDF(klíč scope, `"CallType-SpaceBlob-v1" 0x00 kind`), AAD = `["sb2", space, scope, kind, keyKind, epoch, version]`, uvnitř podpis autora nad SHA-256 kanonického obsahu, padding na násobek 1024 B | `sealSpaceBlob`, `openSpaceBlobChecked` |
+| Kontrola příjemce | verze vyšší než uložená (jinak rollback), AEAD, autor = `updatedBy` serveru, role autora zapsaná serverem smí daný druh psát, podpis, obsah | `openSpaceBlobChecked` (`SpaceBlobError`) |
+| Pozvánka | tajemství 32 B jen ve fragmentu URL (server ho nikdy nedostane); `authToken`/`wrapKey` přes HKDF; server ukládá jen SHA-256 tokenu; grant (klíč prostoru + podpisový klíč zvoucího) zabalený AES-256-GCM s AAD `spaceId|epoch` | `space_crypto.dart`, `space_invite.dart` |
+| Zprávy s klíči | `space-key` / `space-key-request`, jen pairwise na zařízení s capability `spaces1`; dekodér zahodí zprávu, kde závazek nesedí s klíčem | `lib/messaging/space_key.dart` |
+
+Meze (viz též sekci 4):
+- Role autora blobu je pravda serveru v okamžiku zápisu: člen s klíčem, který
+  se domluví se serverem, může prosadit zápis, který server měl odmítnout.
+  Bez klíče scope blob nikdo nepodvrhne (AEAD).
+- Bot (i člověk) v prostoru drží klíč prostoru, takže umí odvodit klíč
+  každého otevřeného kanálu, i toho, kde není členem; bloby takového kanálu
+  mu server nevydá.
+- Rotace nevezme zpět to, co si odebrané zařízení už stáhlo a dešifrovalo;
+  chrání jen to, co se zapíše potom.
+- Metadata viditelná serveru (sloty, verze, epochy, autoři, velikost po
+  1 KiB): tabulka v `docs/superpowers/specs/2026-12-09-spaces/README.md`.
+
 ## 3. Životní cyklus klíčů
 
 | Klíč | Generování | Úložiště / platforma | Rotace | Mazání |
@@ -158,6 +194,7 @@ rozsah tohoto dokumentu.
 | Group messaging bez Sender Keys | Odesílání do skupiny stojí O(počet členů) šifrování a serverových zpráv — funkční mez, ne bezpečnostní díra, ale je to zdokumentovaný kompromis v `group_cipher.dart`. |
 | Skipped-key limit (256/512) | Zprávy doručené s velkým zpožděním nebo mimo pořadí za hranicí limitu se stanou trvale nedešifrovatelnými. |
 | Žádná rotace signed pre-key ani identity key | Kompromitace dlouhodobého klíče není časově omezena rotací — jen ruční re-registrace zařízení. |
+| Prostory: role autora blobu a členství určuje server | Server s pomocí člena, který drží klíč, může prosadit zápis jména nebo plátna v roli, kterou autor neměl; člen prostoru (i bot) umí odvodit klíč otevřeného kanálu, kde není členem. Podrobnosti v sekci 2, "Prostory". |
 | Multi-device: seznam zařízení podepisuje jen primární zařízení | Server může zadržet aktualizaci seznamu, počet zařízení je viditelný protějškům i serveru, bez cross-signingu nelze po ztrátě primárního zařízení seznam změnit. Podrobnosti v sekci 2, "Seznam zařízení". |
 
 ## 5. Mapování na doporučení NÚKIB pro kryptografické algoritmy

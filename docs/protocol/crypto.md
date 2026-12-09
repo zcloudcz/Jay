@@ -149,6 +149,107 @@ very old out-of-order message can become unreadable.
 A failed decryption (tampered header or ciphertext, wrong key) leaves the
 stored state untouched, so a valid retry still works.
 
+## Spaces: keys, commitments, blobs, invites
+
+Source of truth: `src/client/calltype_protocol/lib/crypto/space_crypto.dart`
+(keys, commitments, blob AEAD, invite grant),
+`lib/messaging/space_state.dart` and `lib/messaging/canvas.dart` (blob
+contents), `lib/messaging/space_key.dart` (key messages, payloads.md) and
+`lib/messaging/space_invite.dart` (link codec). Design and server contract:
+`docs/superpowers/specs/2026-12-09-spaces/arch-spaces-channels.md` section 5
+and `arch-canvas-search-ask.md` section 1.1. Vectors: `space_v1.json`
+(vectors.md).
+
+`uuid_bytes(id)` = the 16 bytes of a canonical (lower-case, dashed) UUID, as
+in devices.md; any other spelling is refused. `u32be` = 4-byte big-endian
+unsigned. `||` = concatenation; strings are UTF-8; `0x00` is one zero byte.
+
+### Keys and commitments
+
+```
+spaceKey(e)       = 32 random bytes per space and space epoch e
+channelKey open   = HKDF(spaceKey(e), salt = empty,
+                         info = "CallType-SpaceChannel-v1" 0x00 uuid_bytes(groupId), 32)
+channelKey priv   = 32 random bytes per private channel and channel epoch
+blobKey           = HKDF(scopeKey, salt = empty, info = "CallType-SpaceBlob-v1" 0x00 kind, 32)
+                    kind = "state" | "canvas"
+commitment        = HMAC(scopeKey, "CallType-SpaceKeyCommit-v1" 0x00
+                         uuid_bytes(spaceId) uuid_bytes(scopeId) u32be(epoch))
+keySig            = Sign(SK_sig of the generating device, "CallType-SpaceKeySig-v1" 0x00
+                         uuid_bytes(spaceId) uuid_bytes(scopeId) u32be(epoch) commitment)
+```
+
+`scopeKey` is the space key for the space scope (`scopeId = spaceId`) and
+the channel key for a channel scope (`scopeId = groupId`). An empty HKDF
+salt equals 32 zero bytes (RFC 5869). Key kinds bound into every blob:
+`s` (space key, space scope only), `o` (open channel, derived; its epoch is
+the space epoch), `p` (private channel key; its own epoch).
+
+A key is usable only after `verifySpaceKey`: the recomputed commitment equals
+the server-listed one (constant-time compare), `keySig` verifies with the
+signer's signing key (resolved and pinned by the client, never taken from
+the server unverified), and the signer's recorded role may sign that scope
+(space: `owner`, `admin`; private channel: `owner`, `admin`, `manager`).
+Open channel keys have no commitment of their own.
+
+### Blob (`state`, `canvas`)
+
+```
+aad        = UTF-8(compact JSON ["sb2", spaceId, scopeId, kind, keyKind, keyEpoch, version])
+plaintext  = UTF-8(JSON {"v":1,"author":"<device id>","sig":"<base64 64 bytes>",
+                         "content":{...},"pad":"000..."})
+sig        = Sign(author SK_sig, "CallType-SpaceBlobSig-v1" 0x00 || aad || SHA-256(canonical(content)))
+ciphertext = nonce(12) || AES-256-GCM(blobKey, nonce, plaintext, aad) || tag(16)
+```
+
+- `version` = the server's `baseVersion + 1`, so the AAD binds slot, kind,
+  key kind, epoch and version. Ids are canonical UUIDs; epoch and version
+  are integers >= 1.
+- `canonical(content)` = the compact JSON of `content` as the Dart encoder
+  writes it: keys in insertion order, non-ASCII characters as UTF-8 (never
+  `\u` escapes), `"`, `\` and control characters escaped. The receiver
+  re-encodes the PARSED content and verifies over that, so the sender must
+  write content that survives a parse and re-encode unchanged.
+- `pad` is a string of ASCII `0` that makes the plaintext a multiple of
+  1024 bytes (the shortest such pad). A receiver refuses any other length or
+  pad character.
+- Limits (bytes of ciphertext): `state` 64 KiB, `canvas` 256 KiB. Content
+  limits: space state 32 KiB, channel state 8 KiB, canvas content 240 KiB of
+  canonical JSON with at most 192 KiB of `text` (payloads.md has the content
+  shapes).
+
+Receiver order (any failure keeps the stored state, error `SpaceBlobError`):
+1. slot valid; `version` > stored version (lower = `rollback`, equal =
+   `unchanged`); size within the limit;
+2. AEAD opens with the key of `keyKind` and `keyEpoch` (`decrypt`);
+3. plaintext a multiple of 1024 and `pad` only zeros (`badPadding`),
+   envelope v1 with a canonical `author` and a 64-byte `sig`
+   (`badEnvelope`); `author` equals the server's `updatedBy`
+   (`wrongAuthor`); the server's `authorRole` may write the kind
+   (`roleNotAllowed`: space `state` owner/admin; channel `state`
+   owner/admin/manager; `canvas` owner/admin, `member`/`manager` when the
+   space allows members, `bot` when it allows bots); the signature verifies
+   with the author's resolved signing key (`unknownAuthor`, `badSignature`);
+4. content validates for the slot (`invalidContent`).
+
+### Invite grant
+
+```
+link       = https://app.jaychat.app/join/<inviteId>#<secret>   (QR: calltype://space/<inviteId>#<secret>)
+secret     = base64url(32 random bytes), no padding (43 characters), only in the URL fragment
+authToken  = HKDF(secret, salt = empty, info = "CallType-SpaceInvite-v1" 0x00 "auth", 32)
+wrapKey    = HKDF(secret, salt = empty, info = "CallType-SpaceInvite-v1" 0x00 "wrap", 32)
+authTokenHash = SHA-256("CallType-SpaceInvite-v1" 0x00 authToken)      (stored by the server)
+grant      = UTF-8(JSON {"v":1,"key":"<base64 spaceKey>","inviter":"<identity id>",
+                         "inviterSigKey":"<base64 32 bytes>","pad":"000..."}), exactly 256 bytes
+wrappedKey = nonce(12) || AES-256-GCM(wrapKey, nonce, grant, aad = UTF-8(spaceId "|" keyEpoch)) || tag(16)
+```
+
+`wrappedKey` is always 284 bytes. The link parser accepts the web form (also
+on the legacy host `jay.zcloud.cz`) and the app form, lower-cases the invite
+id, and refuses a fragment that is not exactly the unpadded encoding of 32
+bytes (so one secret has one spelling).
+
 ## Persistence and atomicity
 
 The protocol keeps exactly three kinds of state (`lib/store/protocol_store.dart`):
