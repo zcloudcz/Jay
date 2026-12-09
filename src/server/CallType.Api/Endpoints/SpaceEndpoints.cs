@@ -4,7 +4,7 @@
 // Contract: docs/superpowers/specs/2026-12-09-spaces/arch-spaces-channels.md
 // section 3.2. All routes: auth, rate policy "api", JSON, errors {error, code}.
 // 404 space_not_found = unknown, deleted or not a member (no existence oracle).
-// Invites, blobs and the staged rekey (A14-A19) are package S05.
+// Invites, blobs and the staged rekey (A14-A19, S05): SpaceEndpoints.Keys.cs.
 // ---------------------------------------------------------------------------
 
 using System.Security.Claims;
@@ -36,6 +36,7 @@ public static partial class SpaceEndpoints
         app.MapPut("/groups/{groupId:guid}/space", MoveGroup).RequireAuthorization().RequireRateLimiting("api");
         app.MapPut("/devices/{deviceId:guid}/capabilities", PutCapabilities).RequireAuthorization().RequireRateLimiting("api");
         app.MapPost("/devices/capabilities/query", QueryCapabilities).RequireAuthorization().RequireRateLimiting("api");
+        MapSpaceKeyEndpoints(app);
         return app;
     }
 

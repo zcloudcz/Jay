@@ -49,7 +49,9 @@ public class DatabaseSchemaTests : IntegrationTestBase
             "Channels", "ChannelAdmins", "ChannelPosts", "ChannelFollowers",
             "ChannelReactions", "ChannelPollVotes", "ChannelReports",
             // Spaces (arch-spaces-channels.md 3.1, migration AddSpaces).
-            "Spaces", "SpaceMembers", "SpaceKeyEpochs", "SpaceBlobs"
+            "Spaces", "SpaceMembers", "SpaceKeyEpochs", "SpaceBlobs",
+            // Migration AddSpaceInvitesAndRekey (S05).
+            "SpaceInvites", "SpaceRekeys", "SpaceRekeyBlobs"
         };
 
         foreach (var table in expectedTables)

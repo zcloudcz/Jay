@@ -51,6 +51,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<SpaceMember> SpaceMembers => Set<SpaceMember>();
     public DbSet<SpaceKeyEpoch> SpaceKeyEpochs => Set<SpaceKeyEpoch>();
     public DbSet<SpaceBlob> SpaceBlobs => Set<SpaceBlob>();
+    public DbSet<SpaceInvite> SpaceInvites => Set<SpaceInvite>();
+    public DbSet<SpaceRekey> SpaceRekeys => Set<SpaceRekey>();
+    public DbSet<SpaceRekeyBlob> SpaceRekeyBlobs => Set<SpaceRekeyBlob>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -310,6 +313,45 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             // stays readable (the client shows "unknown author" until the
             // next write or rotation, arch 5.2 step 4).
             entity.HasOne<Space>().WithMany().HasForeignKey(b => b.SpaceId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // Invites, staged rekeys (migration AddSpaceInvitesAndRekey, S05).
+        modelBuilder.Entity<SpaceInvite>(entity =>
+        {
+            entity.HasKey(i => i.InviteId);
+            entity.Property(i => i.InviteId).ValueGeneratedNever();
+            entity.Property(i => i.AuthTokenHash).HasMaxLength(32);
+            entity.Property(i => i.WrappedKey).HasMaxLength(SpaceInvite.MaxWrappedKeyBytes);
+            entity.Property(i => i.AllowBots).HasDefaultValue(false);
+            // Listing and the 50-active limit read by space; the A7
+            // revocation reads by (space, creator).
+            entity.HasIndex(i => new { i.SpaceId, i.CreatedBy });
+            // CreatedBy has no FK on purpose: device deletion deletes the
+            // creator's invites explicitly (PrivacyEndpoints), and the leave
+            // rules revoke them before that.
+            entity.HasOne<Space>().WithMany().HasForeignKey(i => i.SpaceId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SpaceRekey>(entity =>
+        {
+            entity.HasKey(r => r.RekeyId);
+            entity.Property(r => r.RekeyId).ValueGeneratedNever();
+            entity.Property(r => r.Commitment).HasMaxLength(32);
+            entity.Property(r => r.Signature).HasMaxLength(64);
+            entity.Property(r => r.TargetVisibility).HasMaxLength(10);
+            // "Is a rekey of this scope in progress" at begin.
+            entity.HasIndex(r => new { r.SpaceId, r.ScopeId });
+            // The cleanup deletes expired rows.
+            entity.HasIndex(r => r.ExpiresAt);
+            entity.HasOne<Space>().WithMany().HasForeignKey(r => r.SpaceId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SpaceRekeyBlob>(entity =>
+        {
+            entity.HasKey(b => new { b.RekeyId, b.ScopeId, b.Kind });
+            entity.Property(b => b.Kind).HasMaxLength(6);
+            entity.HasOne(b => b.Rekey).WithMany(r => r.Blobs).HasForeignKey(b => b.RekeyId)
+                  .OnDelete(DeleteBehavior.Cascade);
         });
 
         // -----------------------------------------------------------------

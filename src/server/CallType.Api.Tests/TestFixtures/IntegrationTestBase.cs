@@ -21,6 +21,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Azure.Storage.Blobs;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -150,6 +151,8 @@ public abstract class IntegrationTestBase : IAsyncLifetime
                     services.AddSingleton(_ =>
                         new BlobServiceClient(_azuriteConnectionString));
                 });
+
+                ConfigureTestHost(builder);
             });
 
         Client = Factory.CreateClient();
@@ -165,6 +168,13 @@ public abstract class IntegrationTestBase : IAsyncLifetime
             await auditDb.Database.EnsureCreatedAsync();
         }
     }
+
+    /// <summary>
+    /// Hook for a test class that needs one more host setting for all of its
+    /// tests (for example a raised rate limit). Runs after the base setup,
+    /// so it can override it; the default does nothing.
+    /// </summary>
+    protected virtual void ConfigureTestHost(IWebHostBuilder builder) { }
 
     /// <summary>
     /// Registers a new device, obtains a JWT, and sets the Bearer header on Client.

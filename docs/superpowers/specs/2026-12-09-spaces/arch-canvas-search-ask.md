@@ -53,7 +53,9 @@ of the channel; a bot member only when `botsEditCanvas` is true (and the same me
 companion device may publish a canvas (the role of its identity decides; the author is that device, epic A
 5.2). The server records the role it enforced as `authorRole` (`owner`, `admin`, `member`, `bot`);
 receivers check that this role may write a canvas under the settings they hold, and the signature, as for
-any blob.
+any blob. As built (S05): a rotation or visibility change re-seals the canvas under the rotator's
+signature and records its role; for a plain channel manager that is `manager` (see the open point in
+`arch-spaces-channels.md` "As built (S05)" for the receiver rule).
 
 Markdown is rendered as text with formatting only: no remote images, no HTML, links open through the
 existing link confirmation (`2026-11-10-clickable-links.md`).

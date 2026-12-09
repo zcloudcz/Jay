@@ -96,7 +96,7 @@ checked against `OrgCommunicationPolicy`, section 3.5.
 | `Groups.RekeyPending`, `RekeyPendingSince?` | bool, timestamptz | Private channels |
 | `SpaceKeyEpochs (SpaceId, ScopeId, Epoch)` | PK | One row per random key: `Commitment bytea(32)`, `Signature bytea(64)`, `SignerDeviceId uuid`, `SignerRole varchar(10)`, `CreatedAt` |
 | `SpaceInvites.InviteId` | uuid PK | Client generated |
-| `SpaceInvites.SpaceId`, `CreatedBy`, `CreatedAt`, `ExpiresAt?`, `MaxUses?`, `Uses`, `RevokedAt?`, `AllowBots` | | Revoked, expired and used-up rows are purged 30 days later |
+| `SpaceInvites.SpaceId`, `CreatedBy`, `CreatedAt`, `ExpiresAt?`, `MaxUses?`, `Uses`, `LastUsedAt?`, `RevokedAt?`, `AllowBots` | | Revoked, expired and used-up rows are purged 30 days later (`LastUsedAt` dates the used-up case, as built S05) |
 | `SpaceInvites.AuthTokenHash` | bytea(32) | SHA-256 of the link's auth token (section 5.3) |
 | `SpaceInvites.WrappedKey`, `KeyEpoch` | bytea(<= 320), int | Invite grant wrapped by the link (opaque) |
 | `SpaceBlobs (SpaceId, ScopeId, Kind)` | PK | `Kind` = `state` or `canvas`; `ScopeId` = space id or group id |
@@ -182,6 +182,56 @@ As built (S04), additions to the table above:
 - `SpaceDto.members[]` carries `addedBy` and `inviteId` for owner and admin callers only (null otherwise);
   channel rows also carry `rekeyPendingSince` and `archivedAt`; every blob summary has the full
   `{version, keyKind, keyEpoch, updatedBy, authorRole, updatedAt}`.
+
+As built (S05), additions for A14-A19:
+
+- A14: 400 `invalid_invite` (hash not 32 bytes, `wrappedKey` not 29..320 bytes, `maxUses` outside 1..1000,
+  `expiresAt` not in (now, now + 30 days]); a plain member without `membersCanInvite`, a bot member, and a
+  plain member asking for no expiry get 403 `not_allowed`. Check order under the lock: role, `rekey_pending`,
+  `stale_key_epoch`, `invite_exists`, `invite_limit` (counts alive invites, stale ones included).
+- A15: the invite row never carries `authTokenHash` or `wrappedKey`. An invite the caller may not see (a
+  plain member and another member's invite) answers 404 `invite_not_found`; revoking is idempotent (204);
+  re-wrap by an owner or admin who did not create it is 403 `not_allowed`, of a revoked invite 404
+  `invite_not_found`, with a bad `wrappedKey` 400 `invalid_invite`; it is also refused while `RekeyPending`.
+- A16: a malformed `authToken` is a wrong token and a deleted space is a missing invite (same 404 body).
+  `bots_not_allowed` is answered on preview too, only after the usable check. A companion may preview (a
+  read); join answers it 403 `companion_cannot_manage_groups`. A link join stores `InviteId` and no
+  `AddedBy` on the member row and sets `LastUsedAt`. The invite is re-read under the space row lock, so two
+  joins cannot both take the last use. A5 revokes the space's invites; A7 revokes the removed member's.
+- A17 begin: for `targetVisibility: "open"` the body's `epoch` is the current SPACE epoch (the blobs move
+  to the derived key `o`) and `key` must be absent (400 `invalid_key`); `Groups.KeyEpoch` is kept, so the
+  next conversion to private targets `KeyEpoch + 1`. A `targetVisibility` equal to the current one, or any
+  on the space scope, is 400 `invalid_visibility`; an open channel without `targetVisibility` is 400
+  `invalid_request` (it has no key of its own); private to open while the space key is pending is 409
+  `rekey_pending` (at begin and at commit). 403 `not_allowed` for a caller who may not rotate, 404
+  `channel_not_found` for a private channel the caller may not list. A bot channel manager may change the
+  visibility but not rotate a private key (section 2 table). The same device beginning again replaces its
+  earlier attempt (crash recovery); another device's attempt older than 10 minutes is kept and loses at
+  commit with `stale_key_epoch`.
+- A17 stage: only the rotator device; 204. Unknown, foreign or expired rekey 404 `rekey_not_found`; a slot
+  outside the rekey's scope (or not existing) 400 `invalid_slot`; a `baseVersion` behind the stored blob 409
+  `version_conflict` with `current` (early; the commit checks again).
+- A17 commit: the slot set is computed again at commit, so a slot created after begin (a first canvas, a
+  new open channel) answers `rekey_incomplete`. `version_conflict` carries `scopeId`, `kind`, `current`.
+  `invites` is accepted on the space scope only (400 `invalid_request` otherwise); entries for invites the
+  caller did not create, or that are revoked, are ignored. Private to open bumps `MemberVersion` (its
+  audience changed). Events: a key commit sends `key` to the scope's audience; open to private sends `key`
+  to the private audience plus `GroupChanged`; private to open sends `channels` to every member plus
+  `GroupChanged`. Expired rekeys are deleted by `SpaceCleanupService` (hourly), which also purges dead
+  invites 30 days after they died.
+- `AuthorRole` of re-sealed slots: the rotator's space role when it is `owner` or `admin`, else `manager`
+  (`bot` for a canvas re-sealed by a bot manager). OPEN POINT for the client (S08): with `canvasEdit =
+  admins`, `spaceBlobWriteAllowed` refuses a canvas that a plain channel manager re-sealed during a private
+  channel rotation or a visibility change. The server records the role honestly instead of borrowing the
+  previous author's; the receiver should accept such a canvas as a re-seal when its `keyEpoch` is newer
+  than the stored one and its author is the verified signer of that key epoch.
+- A18: a scope the caller is not a member of answers 404 `channel_not_found` (also an open channel a bot
+  was not added to). A19: 400 `invalid_kind`, 400 `invalid_request` (missing `baseVersion`/`keyEpoch`), a
+  first write uses `baseVersion: 0`; `stale_key_epoch` carries the current `keyEpoch`. Check order under
+  the lock: scope membership (404), role gate (403), blob shape (400/413), `rekey_pending`,
+  `stale_key_epoch`, `version_conflict`.
+- GDPR: device deletion deletes the identity's invites and staged rekeys (after the leave rules); the
+  export lists `spaces.invitesCreated` (no key material) and `spaces.rekeysStarted`.
 
 `KeyDto` = `{epoch, commitment, signature, signer, signerRole}`. `SpaceDto`:
 

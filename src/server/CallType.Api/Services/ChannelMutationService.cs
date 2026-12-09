@@ -147,10 +147,12 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
     /// Adds an identity to the space and, for a human, to every open channel,
     /// after the admission and capacity checks of EVERY channel it enters.
     /// A bot gets only the space row (decision D11: bots are added per
-    /// channel). Used by A6 and by the join by invite (S05).
+    /// channel), except a bot that joins by an invite with allowBots: it
+    /// lands in the default channel (A16), so it is never a member without
+    /// any channel. Used by A6 and by the join by invite (S05).
     /// </summary>
     public async Task<SpaceMember> AddSpaceMemberAsync(Space space, Guid identity, bool isBot, Guid? addedBy,
-        Guid? inviteId, SpaceChangeBatch batch, CancellationToken ct)
+        Guid? inviteId, SpaceChangeBatch batch, CancellationToken ct, bool botEntersDefaultChannel = false)
     {
         if (await db.SpaceMembers.AnyAsync(m => m.SpaceId == space.SpaceId && m.DeviceId == identity, ct))
             throw new SpaceException(409, "already_member");
@@ -169,9 +171,10 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
         db.SpaceMembers.Add(member);
 
         var entered = new List<Guid>();
-        if (!isBot)
+        if (!isBot || botEntersDefaultChannel)
         {
-            var open = await db.Groups.Where(g => g.SpaceId == space.SpaceId && g.Visibility == Group.VisibilityOpen)
+            var open = await db.Groups.Where(g => g.SpaceId == space.SpaceId && g.Visibility == Group.VisibilityOpen
+                    && (!isBot || g.GroupId == space.DefaultChannelId))
                 .Select(g => new { g.GroupId, g.CreatedBy }).ToListAsync(ct);
             var members = await MembersOfAsync(open.Select(g => g.GroupId).ToList(), ct);
             await EnsureAdmissionAsync([identity], members.Values.SelectMany(m => m).Distinct().ToList(), ct);
@@ -202,7 +205,7 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
     /// a private channel that lost its last manager gets one (or is archived
     /// when no human is left); RekeyPending is set on the space and on every
     /// private channel the identity was in; MemberVersion grows. Invites the
-    /// member created are revoked by S05 in this same method.
+    /// member created are revoked in the same transaction (S05).
     /// </summary>
     public async Task RemoveSpaceMemberAsync(Space space, Guid identity, SpaceChangeBatch batch, CancellationToken ct)
     {
@@ -226,6 +229,12 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
             .ExecuteDeleteAsync(ct);
         await GroupBotTalkPruning.PruneAsync(db, identity, channelIds, ct);
         db.SpaceMembers.Remove(member);
+        // 5.3: a link is a bearer capability, so the links the member created
+        // die with its membership (other members' links go stale at the
+        // rotation that follows and are re-wrapped by their creators).
+        DateTimeOffset? revokedAt = clock.GetUtcNow();
+        await db.SpaceInvites.Where(i => i.SpaceId == space.SpaceId && i.CreatedBy == identity && i.RevokedAt == null)
+            .ExecuteUpdateAsync(u => u.SetProperty(i => i.RevokedAt, revokedAt), ct);
         MarkRekeyPending(space);
         foreach (var channel in channels.Where(g => g.Visibility == Group.VisibilityPrivate))
             MarkRekeyPending(channel);
@@ -464,6 +473,11 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
         await db.SpaceBlobs.Where(b => b.SpaceId == space.SpaceId && b.ScopeId == group.GroupId).ExecuteDeleteAsync(ct);
         await db.SpaceKeyEpochs.Where(k => k.SpaceId == space.SpaceId && k.ScopeId == group.GroupId)
             .ExecuteDeleteAsync(ct);
+        // Staged rotations of the channel, and the channel's slots staged by
+        // a space rotation (its staged blobs cascade with the rekey rows).
+        await db.SpaceRekeys.Where(r => r.SpaceId == space.SpaceId && r.ScopeId == group.GroupId).ExecuteDeleteAsync(ct);
+        await db.SpaceRekeyBlobs.Where(b => b.ScopeId == group.GroupId && b.Rekey.SpaceId == space.SpaceId)
+            .ExecuteDeleteAsync(ct);
         // GroupMembers and ConversationMutes cascade in the database.
         await db.Groups.Where(g => g.GroupId == group.GroupId).ExecuteDeleteAsync(ct);
         space.MemberVersion++;
@@ -525,6 +539,31 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
         await AddChannelEventAsync(space.SpaceId, group, "channels", batch, ct);
         batch.GroupsChanged.Add(group.GroupId);
         return group;
+    }
+
+    /// <summary>
+    /// Private to open (commit of A17 with targetVisibility "open"): every
+    /// human space member enters the channel, after the admission and
+    /// capacity checks; one refusal throws and the caller's transaction
+    /// writes nothing (6.6). Roles are derived as for any channel.
+    /// </summary>
+    public async Task<List<Guid>> EnterAllHumansAsync(Space space, Group group, CancellationToken ct)
+    {
+        var current = (await MembersOfAsync([group.GroupId], ct))[group.GroupId];
+        var humans = await db.SpaceMembers.Where(m => m.SpaceId == space.SpaceId && !m.Device.IsBot)
+            .Select(m => new { m.DeviceId, m.Role }).ToListAsync(ct);
+        var entering = humans.Select(h => h.DeviceId).Except(current).ToList();
+        if (entering.Count == 0) return entering;
+        await EnsureAdmissionAsync(entering, current, ct);
+        await EnsureCapacityAsync(space.SpaceId, [current.Concat(entering).ToList()], ct);
+        var now = clock.GetUtcNow();
+        foreach (var identity in entering)
+            db.GroupMembers.Add(new GroupMember
+            {
+                GroupId = group.GroupId, DeviceId = identity, JoinedAt = now,
+                Role = DeriveGroupRole(identity, group.CreatedBy, humans.Single(h => h.DeviceId == identity).Role)
+            });
+        return entering;
     }
 
     // -----------------------------------------------------------------------

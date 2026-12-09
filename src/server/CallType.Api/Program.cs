@@ -61,6 +61,11 @@ builder.Services.AddScoped<ConversationMuteService>();
 // that changes a channel group, used by the space AND the group endpoints.
 builder.Services.AddScoped<ChannelMutationService>();
 builder.Services.AddScoped<SpaceService>();
+// Invites, blobs and the staged rekey (S05). SpaceCleanupService purges dead
+// invites 30 days after they died and staged rekeys after their 24 hours.
+builder.Services.AddScoped<SpaceInviteService>();
+builder.Services.AddScoped<SpaceKeyService>();
+builder.Services.AddHostedService<SpaceCleanupService>();
 
 // PushNotificationService is a singleton — it is stateless (reads config once)
 // and uses IServiceScopeFactory to create short-lived DbContext scopes for

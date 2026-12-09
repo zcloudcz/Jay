@@ -78,4 +78,32 @@ public class SpacePrivacyTests : SpaceTestBase
         spaces.GetProperty("keysSigned").GetArrayLength().Should().Be(1);
         export.GetProperty("capabilities")[0].GetProperty("capabilities")[0].GetString().Should().Be("spaces1");
     }
+
+    [Fact]
+    public async Task Device_deletion_and_export_cover_invites_and_staged_rekeys()
+    {
+        var owner = await DeviceAsync();
+        var admin = await DeviceAsync();
+        var space = await CreateSpaceAsync(owner.Http);
+        await AddMemberAsync(owner.Http, space.SpaceId, admin.Id);
+        (await owner.Http.PutAsJsonAsync($"/spaces/{space.SpaceId}/members/{admin.Id}/role", new { role = "admin" }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        var invite = await CreateInviteAsync(admin.Http, space.SpaceId, maxUses: 3);
+        await BeginRekeyAsync(admin.Http, space.SpaceId, space.SpaceId, 2);
+
+        var export = await admin.Http.GetFromJsonAsync<JsonElement>($"/devices/{admin.Id}/export");
+        var spaces = export.GetProperty("spaces");
+        var row = spaces.GetProperty("invitesCreated").EnumerateArray().Single();
+        row.GetProperty("inviteId").GetGuid().Should().Be(invite.InviteId);
+        row.GetProperty("maxUses").GetInt32().Should().Be(3);
+        // Key material is never exported.
+        row.TryGetProperty("wrappedKey", out _).Should().BeFalse();
+        row.TryGetProperty("authTokenHash", out _).Should().BeFalse();
+        spaces.GetProperty("rekeysStarted").EnumerateArray().Single().GetProperty("epoch").GetInt32().Should().Be(2);
+
+        (await admin.Http.DeleteAsync($"/devices/{admin.Id}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await QueryDbAsync(db => db.SpaceInvites.AnyAsync())).Should().BeFalse();
+        (await QueryDbAsync(db => db.SpaceRekeys.AnyAsync())).Should().BeFalse();
+        (await QueryDbAsync(db => db.SpaceRekeyBlobs.AnyAsync())).Should().BeFalse();
+    }
 }

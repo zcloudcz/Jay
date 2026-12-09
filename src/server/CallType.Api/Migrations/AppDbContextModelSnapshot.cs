@@ -920,6 +920,60 @@ namespace CallType.Api.Migrations
                     b.ToTable("SpaceBlobs");
                 });
 
+            modelBuilder.Entity("CallType.Api.Models.SpaceInvite", b =>
+                {
+                    b.Property<Guid>("InviteId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("AllowBots")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<byte[]>("AuthTokenHash")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("bytea");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CreatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("KeyEpoch")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("LastUsedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("MaxUses")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("SpaceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Uses")
+                        .HasColumnType("integer");
+
+                    b.Property<byte[]>("WrappedKey")
+                        .IsRequired()
+                        .HasMaxLength(320)
+                        .HasColumnType("bytea");
+
+                    b.HasKey("InviteId");
+
+                    b.HasIndex("SpaceId", "CreatedBy");
+
+                    b.ToTable("SpaceInvites");
+                });
+
             modelBuilder.Entity("CallType.Api.Models.SpaceKeyEpoch", b =>
                 {
                     b.Property<Guid>("SpaceId")
@@ -984,6 +1038,77 @@ namespace CallType.Api.Migrations
                     b.HasIndex("DeviceId");
 
                     b.ToTable("SpaceMembers");
+                });
+
+            modelBuilder.Entity("CallType.Api.Models.SpaceRekey", b =>
+                {
+                    b.Property<Guid>("RekeyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<byte[]>("Commitment")
+                        .HasMaxLength(32)
+                        .HasColumnType("bytea");
+
+                    b.Property<int>("Epoch")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ScopeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<byte[]>("Signature")
+                        .HasMaxLength(64)
+                        .HasColumnType("bytea");
+
+                    b.Property<Guid>("SpaceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("StartedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("TargetVisibility")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.HasKey("RekeyId");
+
+                    b.HasIndex("ExpiresAt");
+
+                    b.HasIndex("SpaceId", "ScopeId");
+
+                    b.ToTable("SpaceRekeys");
+                });
+
+            modelBuilder.Entity("CallType.Api.Models.SpaceRekeyBlob", b =>
+                {
+                    b.Property<Guid>("RekeyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ScopeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Kind")
+                        .HasMaxLength(6)
+                        .HasColumnType("character varying(6)");
+
+                    b.Property<long>("BaseVersion")
+                        .HasColumnType("bigint");
+
+                    b.Property<byte[]>("Ciphertext")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<DateTimeOffset>("StagedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("RekeyId", "ScopeId", "Kind");
+
+                    b.ToTable("SpaceRekeyBlobs");
                 });
 
             modelBuilder.Entity("CallType.Api.Models.UserBlock", b =>
@@ -1402,6 +1527,15 @@ namespace CallType.Api.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("CallType.Api.Models.SpaceInvite", b =>
+                {
+                    b.HasOne("CallType.Api.Models.Space", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("CallType.Api.Models.SpaceKeyEpoch", b =>
                 {
                     b.HasOne("CallType.Api.Models.Space", null)
@@ -1428,6 +1562,26 @@ namespace CallType.Api.Migrations
                     b.Navigation("Device");
 
                     b.Navigation("Space");
+                });
+
+            modelBuilder.Entity("CallType.Api.Models.SpaceRekey", b =>
+                {
+                    b.HasOne("CallType.Api.Models.Space", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("CallType.Api.Models.SpaceRekeyBlob", b =>
+                {
+                    b.HasOne("CallType.Api.Models.SpaceRekey", "Rekey")
+                        .WithMany("Blobs")
+                        .HasForeignKey("RekeyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Rekey");
                 });
 
             modelBuilder.Entity("CallType.Api.Models.UserBlock", b =>
@@ -1488,6 +1642,11 @@ namespace CallType.Api.Migrations
             modelBuilder.Entity("CallType.Api.Models.Space", b =>
                 {
                     b.Navigation("Members");
+                });
+
+            modelBuilder.Entity("CallType.Api.Models.SpaceRekey", b =>
+                {
+                    b.Navigation("Blobs");
                 });
 #pragma warning restore 612, 618
         }

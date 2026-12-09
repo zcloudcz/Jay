@@ -121,6 +121,12 @@ public static class PrivacyEndpoints
         try { await spaces.LeaveAllSpacesAsync(deviceIds, spaceEvents, ct); }
         catch (SpaceException ex) { return ex.ToResult(); }
 
+        // The leave rules above revoked the identity's invites; the rows
+        // themselves name it (CreatedBy has no FK), so they go now instead of
+        // after the 30-day purge. Its staged rekeys can never commit.
+        await db.SpaceInvites.Where(i => deviceIds.Contains(i.CreatedBy)).ExecuteDeleteAsync(ct);
+        await db.SpaceRekeys.Where(r => deviceIds.Contains(r.StartedBy)).ExecuteDeleteAsync(ct);
+
         // Channel.FollowerCount is denormalized (see the WARNING comment on
         // ChannelFollower in AppDbContext.OnModelCreating) — a plain cascade
         // delete of ChannelFollower rows would leave it too high. Decrement it
@@ -535,6 +541,20 @@ public static class PrivacyEndpoints
             .Where(s => primaries.Contains(s.CreatedBy))
             .Select(s => new { spaceId = s.SpaceId, createdAt = s.CreatedAt, deletedAt = s.DeletedAt })
             .ToListAsync(ct);
+        // Invite links the identity created (ids, limits and times; never the
+        // auth token hash or the wrapped grant, which are key material) and
+        // staged rotations it started.
+        var spaceInvitesCreated = await db.SpaceInvites.AsNoTracking()
+            .Where(i => primaries.Contains(i.CreatedBy))
+            .Select(i => new { inviteId = i.InviteId, spaceId = i.SpaceId, createdAt = i.CreatedAt,
+                expiresAt = i.ExpiresAt, maxUses = i.MaxUses, uses = i.Uses, revokedAt = i.RevokedAt,
+                allowBots = i.AllowBots })
+            .ToListAsync(ct);
+        var spaceRekeysStarted = await db.SpaceRekeys.AsNoTracking()
+            .Where(r => deviceIds.Contains(r.StartedBy))
+            .Select(r => new { rekeyId = r.RekeyId, spaceId = r.SpaceId, scopeId = r.ScopeId, epoch = r.Epoch,
+                startedAt = r.StartedAt, expiresAt = r.ExpiresAt })
+            .ToListAsync(ct);
         var capabilities = await db.Devices.AsNoTracking()
             .Where(d => deviceIds.Contains(d.DeviceId) && d.Capabilities != null)
             .Select(d => new { deviceId = d.DeviceId, capabilities = d.Capabilities })
@@ -567,7 +587,8 @@ public static class PrivacyEndpoints
             ["spaces"] = new
             {
                 memberships = spaceMemberships, created = spacesCreated, blobsAuthored = spaceBlobsAuthored,
-                keysSigned = spaceKeysSigned
+                keysSigned = spaceKeysSigned, invitesCreated = spaceInvitesCreated,
+                rekeysStarted = spaceRekeysStarted
             },
             ["capabilities"] = capabilities
         };

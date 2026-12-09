@@ -321,6 +321,12 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
         await db.SpaceMembers.Where(m => m.SpaceId == spaceId).ExecuteDeleteAsync(ct);
         await db.SpaceBlobs.Where(b => b.SpaceId == spaceId).ExecuteDeleteAsync(ct);
         await db.SpaceKeyEpochs.Where(k => k.SpaceId == spaceId).ExecuteDeleteAsync(ct);
+        // A5: invites are revoked (the dead rows are purged 30 days later),
+        // staged rekeys go at once.
+        DateTimeOffset? revokedAt = clock.GetUtcNow();
+        await db.SpaceInvites.Where(i => i.SpaceId == spaceId && i.RevokedAt == null)
+            .ExecuteUpdateAsync(u => u.SetProperty(i => i.RevokedAt, revokedAt), ct);
+        await db.SpaceRekeys.Where(r => r.SpaceId == spaceId).ExecuteDeleteAsync(ct);
         space.DeletedAt = clock.GetUtcNow();
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);

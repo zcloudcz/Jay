@@ -14,6 +14,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -246,4 +247,111 @@ public abstract class SpaceTestBase : IntegrationTestBase
     }
 
     protected static string Payload => Convert.ToBase64String([0x01, 0x02, 0x03]);
+
+    // ----- S05: invites, blobs, staged rekey -----
+
+    /// <summary>
+    /// Invite tests preview and join many times per test; the production
+    /// "auth" limit (10 per minute per IP, every test client shares one
+    /// address) is pinned separately in SpaceInvitesTests.
+    /// </summary>
+    protected override void ConfigureTestHost(IWebHostBuilder builder) =>
+        builder.UseSetting("RateLimiting:AuthPermitLimit", "10000");
+
+    protected sealed record TestInvite(Guid InviteId, byte[] AuthToken)
+    {
+        public object Access => new { inviteId = InviteId, authToken = Convert.ToBase64String(AuthToken) };
+    }
+
+    /// <summary>Computed here independently of the server, so the domain separator of 5.3 is pinned.</summary>
+    protected static string AuthTokenHashOf(byte[] token) => Convert.ToBase64String(
+        SHA256.HashData([.. Encoding.UTF8.GetBytes("CallType-SpaceInvite-v1"), 0x00, .. token]));
+
+    /// <summary>nonce(12) + 256-byte padded grant + tag(16), opaque to the server.</summary>
+    protected static string WrappedGrant() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(284));
+
+    protected static Task<HttpResponseMessage> PostInviteAsync(HttpClient who, Guid spaceId, TestInvite invite,
+        int keyEpoch = 1, int? maxUses = null, bool allowBots = false, DateTimeOffset? expiresAt = null,
+        bool noExpiry = false) =>
+        who.PostAsJsonAsync($"/spaces/{spaceId}/invites", new
+        {
+            inviteId = invite.InviteId, authTokenHash = AuthTokenHashOf(invite.AuthToken), wrappedKey = WrappedGrant(),
+            keyEpoch, maxUses, allowBots,
+            expiresAt = noExpiry ? (DateTimeOffset?)null : expiresAt ?? DateTimeOffset.UtcNow.AddDays(7)
+        });
+
+    protected static TestInvite NewInvite() => new(Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+
+    protected static async Task<TestInvite> CreateInviteAsync(HttpClient who, Guid spaceId, int keyEpoch = 1,
+        int? maxUses = null, bool allowBots = false)
+    {
+        var invite = NewInvite();
+        var response = await PostInviteAsync(who, spaceId, invite, keyEpoch, maxUses, allowBots);
+        response.StatusCode.Should().Be(HttpStatusCode.Created, await response.Content.ReadAsStringAsync());
+        return invite;
+    }
+
+    protected static Task<HttpResponseMessage> PreviewInviteAsync(HttpClient who, TestInvite invite) =>
+        who.PostAsJsonAsync("/spaces/invites/preview", invite.Access);
+
+    protected static Task<HttpResponseMessage> JoinByInviteAsync(HttpClient who, TestInvite invite) =>
+        who.PostAsJsonAsync("/spaces/join", invite.Access);
+
+    protected static Task<HttpResponseMessage> PutBlobAsync(HttpClient who, Guid spaceId, Guid scopeId, string kind,
+        long baseVersion, int keyEpoch, string? ciphertext = null) =>
+        who.PutAsJsonAsync($"/spaces/{spaceId}/blobs/{scopeId}/{kind}",
+            new { baseVersion, keyEpoch, ciphertext = ciphertext ?? SealedName("edited") });
+
+    protected static Task<HttpResponseMessage> BeginRekeyRawAsync(HttpClient who, Guid spaceId, Guid scopeId, int epoch,
+        string? targetVisibility = null, bool withKey = true) =>
+        who.PostAsJsonAsync($"/spaces/{spaceId}/rekey",
+            new { scopeId, epoch, key = withKey ? KeyProof() : null, targetVisibility });
+
+    protected static async Task<JsonElement> BeginRekeyAsync(HttpClient who, Guid spaceId, Guid scopeId, int epoch,
+        string? targetVisibility = null, bool withKey = true)
+    {
+        var response = await BeginRekeyRawAsync(who, spaceId, scopeId, epoch, targetVisibility, withKey);
+        response.StatusCode.Should().Be(HttpStatusCode.Created, await response.Content.ReadAsStringAsync());
+        return await response.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
+    protected static Task<HttpResponseMessage> StageAsync(HttpClient who, Guid spaceId, JsonElement begun, Guid scopeId,
+        string kind, long baseVersion, string? ciphertext = null) =>
+        who.PutAsJsonAsync(
+            $"/spaces/{spaceId}/rekey/{begun.GetProperty("rekeyId").GetGuid()}/blobs/{scopeId}/{kind}",
+            new { baseVersion, ciphertext = ciphertext ?? SealedName("resealed") });
+
+    /// <summary>Stages every slot the begin response lists (optionally all but one).</summary>
+    protected static async Task StageAllAsync(HttpClient who, Guid spaceId, JsonElement begun,
+        Func<JsonElement, bool>? skip = null)
+    {
+        foreach (var slot in begun.GetProperty("slots").EnumerateArray())
+        {
+            if (skip?.Invoke(slot) == true) continue;
+            var response = await StageAsync(who, spaceId, begun, slot.GetProperty("scopeId").GetGuid(),
+                slot.GetProperty("kind").GetString()!, slot.GetProperty("version").GetInt64());
+            response.StatusCode.Should().Be(HttpStatusCode.NoContent, await response.Content.ReadAsStringAsync());
+        }
+    }
+
+    protected static Task<HttpResponseMessage> CommitRekeyAsync(HttpClient who, Guid spaceId, JsonElement begun,
+        long? memberVersion = null, object[]? invites = null) =>
+        who.PostAsJsonAsync($"/spaces/{spaceId}/rekey/{begun.GetProperty("rekeyId").GetGuid()}/commit",
+            new { memberVersion = memberVersion ?? begun.GetProperty("memberVersion").GetInt64(), invites });
+
+    /// <summary>A whole rotation: begin, stage every slot, commit (200).</summary>
+    protected static async Task<JsonElement> RotateAsync(HttpClient who, Guid spaceId, Guid scopeId, int epoch,
+        string? targetVisibility = null, object[]? invites = null)
+    {
+        var begun = await BeginRekeyAsync(who, spaceId, scopeId, epoch, targetVisibility,
+            withKey: targetVisibility != "open");
+        await StageAllAsync(who, spaceId, begun);
+        var response = await CommitRekeyAsync(who, spaceId, begun, invites: invites);
+        response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+        return await response.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
+    protected Task<SpaceBlob?> BlobRowAsync(Guid spaceId, Guid scopeId, string kind) =>
+        QueryDbAsync(db => db.SpaceBlobs.AsNoTracking()
+            .SingleOrDefaultAsync(b => b.SpaceId == spaceId && b.ScopeId == scopeId && b.Kind == kind));
 }
