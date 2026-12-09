@@ -1,0 +1,312 @@
+[
+  {
+    "id": "S01",
+    "title": "Protocol: space crypto, key commitments, blobs, invite grant, key messages, canvas content",
+    "owner": "opus",
+    "depends": [],
+    "spec": "arch-spaces-channels.md sections 5.1-5.4; arch-canvas-search-ask.md section 1.1 (CanvasContent, byte limits); README.md metadata table",
+    "scope": "src/client/calltype_protocol only: lib/crypto/space_crypto.dart (key derivation, key kinds, commitSpaceKey/verifySpaceKey, sealSpaceBlob/openSpaceBlob with AAD sb2, wrapInviteGrant/unwrapInviteGrant), lib/messaging/space_state.dart (SpaceState with order, ChannelState), lib/messaging/canvas.dart (encodedBytes), lib/messaging/space_key.dart (space-key with commitment, space-key-request), lib/messaging/space_invite.dart (link codec, auth token). Vector file test/vectors/space_v1.json. THIS package is the single owner of the shared files that S02 also needs: the re-exports in calltype_core/lib/{crypto,messaging}, docs/protocol/{crypto,payloads}.md and docs/security/crypto-baseline.md get their new sections and file layout here; S02 only adds to them afterwards (it depends on S01). No network, no drift, no Flutter (dependency_rule_test must stay green).",
+    "acceptance": ["AC-A5 (protocol part)", "AC-A20 (verifySpaceKey part)", "AC-F1 (blob opens only with the scope key)", "AC-F12 (codec part)", "Vectors reproduce byte for byte", "No CallType-* domain separator of existing code is changed"],
+    "tests": "dart test in calltype_protocol: round trips, every refusal case of 5.2 (wrong key, slot, key kind, version, author, signature, padding, size), derivation, commitment and invite grant vectors, key message codec limits and commitment mismatch, canonical content encoding with non-ASCII and escaped text, canvas byte limits; dart analyze clean."
+  },
+  {
+    "id": "S02",
+    "title": "Protocol: thread, run, run state, ask, read-state v2, bot delegation, push seal",
+    "owner": "opus",
+    "depends": ["S01"],
+    "spec": "arch-threads.md sections 1 and 4 (read-state v2); arch-steering-model.md sections 2.1, 2.3; arch-canvas-search-ask.md section 3.2; arch-delegation.md section 3; arch-private-push.md section 3",
+    "scope": "src/client/calltype_protocol: lib/messaging/thread.dart (with seq), run_options.dart (with runId), run_state.dart (bot-run-state, bot-run-query), ask.dart, bot_delegation.dart (three control codecs, state with root, relay, isolation), read_state.dart (v2 with threadRoot), lib/crypto/bot_delegation.dart (canonical encoder with policy and direct, sign, verify with reason codes, grantee limits, ownerKeyFingerprint), lib/crypto/push_seal.dart (sealPushToken, PushDataCipher, pushCollapse). Vector files bot_delegation_v1.json and push_seal_v1.json. Adds its exports and document sections to the files S01 created (serialized after S01, never in parallel).",
+    "acceptance": ["AC-B2 (codec part: unknown keys and invalid objects never throw)", "AC-C9", "AC-C4 (reason codes)", "AC-C12 (limits in the verifier)", "AC-H4 (collapse function)", "ReadStatePayload v1 behaviour unchanged"],
+    "tests": "dart test in calltype_protocol: parse tables for thread (seq rules), run (runId), run state and query, ask (8 KiB, 20 sources); delegation sign/verify, every reject reason, canonical bytes, limits, fingerprint; push seal round trip and tamper; vectors; dart analyze clean."
+  },
+  {
+    "id": "S03",
+    "title": "Compatibility harness: frozen 1.0.0 build 10 receiver, schema floor fixtures, old importer",
+    "owner": "opus",
+    "depends": [],
+    "spec": "README.md sections Backward compatibility (How compatibility is proven) and Migration of existing data",
+    "scope": "Test assets only, no product code: (1) src/client/calltype/test/compat/v1_0_0_b10/: a vendored, frozen copy of the inbox decode and apply code and of the backup importer at the release commit of 1.0.0 build 10 (commit recorded in a README there), wrapped so that later packages can feed it payloads and backup files written by NEW code; (2) src/client/calltype_core/test/fixtures/schema/: a drift schema snapshot (drift_dev schema dump) and a small data fixture (contacts with isBot, group conversations with bot members, topics, messages) for every schema version that shipped from 1.0.0 build 10 on and for every older version the upgrade chain still handles; (3) a helper that opens a fixture at its version; (4) a baseline test that the frozen receiver processes today's payloads and skips an unknown control type without blocking later messages. Later packages ADD cases to this harness; they do not replace it with fixtures only the new parser reads.",
+    "acceptance": ["The frozen receiver and importer run under flutter test and are byte-identical to the release commit named in the README", "A fixture exists for every supported schema version up to 10", "Baseline: an unknown control type queued for the old receiver does not block the messages after it"],
+    "tests": "flutter test test/compat in src/client/calltype; dart test for the fixture helper in calltype_core."
+  },
+  {
+    "id": "S04",
+    "title": "Server: spaces, members, channels, derived roles, admission, capacity, events, capabilities (migration AddSpaces part 1)",
+    "owner": "opus",
+    "depends": ["S01"],
+    "spec": "arch-spaces-channels.md sections 2, 3.1, 3.2 (A1-A13, A20, A21, group endpoints on channels), 3.3, 3.4, 3.5; README.md Buzz regression table",
+    "scope": "src/server/CallType.Api: Models (Space, SpaceMember, SpaceKeyEpoch, SpaceBlob; Group and Device columns), Data/AppDbContext.cs, EF migration AddSpaces (ADDITIVE; say so in the commit, ops must back up the DB before release), Endpoints/SpaceEndpoints.cs (A1-A13 with the name blobs and key commitments stored in the creating transaction, A20, A21), Services/SpaceService.cs and Services/ChannelMutationService.cs (the ONE place for channel mutations, used by SpaceEndpoints and by GroupEndpoints for groups with SpaceId: derived roles, manager promotion, MemberVersion, RekeyPending), GroupEndpoints.cs changes (open_channel, not_a_space_member, derived_role, space field in GET /groups/{id}, non_primary_members on move), admission checks for every implicit membership edge, device capacity checks including DeviceListEndpoints (space_device_limit), hub: SpaceChanged with the recipient table and channel_archived, GDPR paths (device delete, account export) for the new tables. Update the endpoint and entity tables in AGENTS.md and CLAUDE.md. No client code. Blob GET/PUT, invites and rekey are S05.",
+    "acceptance": ["AC-A1", "AC-A3", "AC-A4", "AC-A9", "AC-A10", "AC-A12", "AC-A13", "AC-A18", "AC-A19 (server part)", "AC-A21", "AC-A22", "AC-A23", "Buzz regression: bots visible to all members (same bot rows for every member, also a later joiner)"],
+    "tests": "dotnet test (SharedContainers): one test class per endpoint group with every error code; atomic create (no space or channel without a state blob); identical bot roster; removal cascade, manager promotion, RekeyPending; role lock race; old group endpoints on channels (role refused, open channel membership, private removal sets pending); move of a group including a companion member row; admission refusal leaves no row; capacity at add and at device linking; event recipients (tombstone, private scope filtering); archived channel send refused; capabilities; DatabaseSchemaTests updated; name-scan test for AC-A4."
+  },
+  {
+    "id": "S05",
+    "title": "Server: invites, blobs, staged rekey, visibility change (migration AddSpaces part 2)",
+    "owner": "opus",
+    "depends": ["S04"],
+    "spec": "arch-spaces-channels.md section 3.2 (A14-A19), 5.3 (invite rules), 6.4, 6.6; arch-canvas-search-ask.md section 1.1 (canvas role gate); arch-agent-api.md section 3.1 note (allowBots)",
+    "scope": "src/server/CallType.Api: Models SpaceInvite, SpaceRekey, SpaceRekeyBlob (same additive migration series, named AddSpaceInvitesAndRekey; say ADDITIVE in the commit), SpaceEndpoints A14-A19: invites (usable only at the current key epoch, stale flag, revocation of a removed member's invites, purge of dead rows after 30 days), preview and join (atomic, admission and capacity through S04's service, generic 404), blob GET/PUT with the role gate, AuthorRole, KeyKind, version and epoch checks, rekey_pending refusals, canvas gate for companions and bots; staged rekey (begin, stage, commit in one transaction under the space row lock, membership_changed, rekey_incomplete, rekey_in_progress, expiry) including the visibility change with atomic member addition. No client code.",
+    "acceptance": ["AC-A14", "AC-A16 (server part)", "AC-A17", "AC-A24 (server part)", "AC-F4 (server part)", "AC-G9", "Buzz regression: invited member has channels (join is one transaction into the default and every open channel)"],
+    "tests": "dotnet test (SharedContainers): invites (every unusable case answers the same 404, stale after rotation, re-wrap, limits, bots), join atomicity, blob version and epoch conflicts, size limits, role gates per slot and kind, writes refused while pending, staged rekey (incomplete, membership changed by add and by removal, version conflict, two rotators, expiry, commit atomicity under a failure injected mid-commit), visibility both ways and repeated, canvas gates."
+  },
+  {
+    "id": "S06",
+    "title": "Server: bot run options and extended bot inbound policy (migrations)",
+    "owner": "opus",
+    "depends": ["S04"],
+    "spec": "arch-steering-model.md section 2.2; arch-delegation.md section 6",
+    "scope": "src/server/CallType.Api: Device.BotRunOptionsJson (with the data note), PUT /devices/{id}/bot-run-options, additive run field in GET /devices/{id}/bot-commands; BotInboundSpaceIds, BotInboundDirectSpaceIds, BotInboundGroupIds, ownerIds, limit 50 in PUT /devices/{id}/bot-policy, Services/BotInboundPolicy.cs rules (open channels only for a space, private channel only by its own id, direct messages of space members). Migrations AddBotRunOptions and ExtendBotInboundPolicy (ADDITIVE). calltype_core: bot_dtos.dart (BotRunOptions, BotMenu), ApiClient methods. AGENTS.md/CLAUDE.md endpoint rows.",
+    "acceptance": ["AC-E9", "AC-C7 (only policy ids reach the server)", "Old bot-policy and bot-commands bodies behave exactly as before"],
+    "tests": "dotnet test: run options validation matrix, non-bot and foreign device, clear; policy with ownerIds/spaceIds/directSpaceIds/groupIds delivered vs dropped silently, a private channel of an allowed space dropped, limits, unknown ids, not_a_member; dart test for the calltype_core DTOs."
+  },
+  {
+    "id": "S07",
+    "title": "Core: drift schema 11, migration from every supported schema, MigrationFailure",
+    "owner": "opus",
+    "depends": ["S01", "S02", "S03"],
+    "spec": "arch-spaces-channels.md section 4 (tables); arch-threads.md section 3; arch-canvas-search-ask.md section 1.2 (tables); README.md section Migration of existing data",
+    "scope": "src/client/calltype_core: storage/tables.dart + database.dart (THE ONLY schema bump: version 11 with Spaces, SpaceMembers, SpaceKeys, SpaceInvitesLocal, SpaceOutbox, Threads, Canvases, CanvasVersions, new Conversations and Messages columns, indexes), one transactional migration, MigrationFailure as a typed result of opening the database (schema from, to, step, error class) with the rule that a failed or interrupted migration leaves the old file intact and never creates an empty database. Domain code only: this package exposes the failure OBJECT; the recovery screen, its strings and widget tests are S11. Later packages must NOT bump the schema.",
+    "acceptance": ["AC-A11", "Buzz regression: upgrade keeps agents (bot contacts, groups with bot members and topics survive from every fixture version)", "An injected error and a migration killed mid-way both leave the old data readable at the next open"],
+    "tests": "dart test in calltype_core: migration from each S03 fixture version to 11 with row-by-row comparison, forced failure at each step, interrupted migration (transaction rolled back), no code path that deletes or recreates the file (asserted on the file and on the opener); dart analyze."
+  },
+  {
+    "id": "S08",
+    "title": "Core: space API client, SpaceService, signer resolution, key handling, rotation, shared canvas reader",
+    "owner": "opus",
+    "depends": ["S04", "S05", "S07"],
+    "spec": "arch-spaces-channels.md sections 4 (services), 5.2 (SignerResolver), 5.4, 6, 7; arch-canvas-search-ask.md section 1.1 (read path only)",
+    "scope": "src/client/calltype_core: lib/spaces/space_api.dart (DTOs, ApiClient A1-A21), space_service.dart (create through the outbox, join by link, add, remove, channel create, visibility, staged rotation with crash resume, key message and key request rules with staged keys and commitments, refresh and reconcile), signer_resolver.dart, space_key_store.dart (drift implementation), canvas_reader.dart (the SHARED canvas read layer: fetch, verify, cache; used by the app in S19 and by the bots in S17/S18, so the bot context never depends on the editing package), network/signalr_client.dart (SpaceChanged), capability publishing (full list at every start). Pure Dart, no Flutter widgets.",
+    "acceptance": ["AC-A2 (service level)", "AC-A5", "AC-A6", "AC-A7", "AC-A15", "AC-A16", "AC-A20", "AC-F11 (reader level)", "Buzz regression: invited member has channels (joinByLink from an empty identity store, nobody online, returns channels with real names)"],
+    "tests": "dart test in calltype_core: SpaceService against a fake API and fake hub: create, add, join by link from an empty identity store with every peer offline (also after a rotation and after the state author left), member-created channel visible to a later joiner, rotation after removal, rotator crash at every step and resume, concurrent removal during rotation, write during pending, forged key for an unlisted epoch, delayed own-device key after removal, key request/answer rules, rollback refusal, conflict retry, canvas reader verify paths."
+  },
+  {
+    "id": "S09",
+    "title": "App state: spaces and channels in the inbox, controllers, backup (no screens, no strings)",
+    "owner": "opus",
+    "depends": ["S08"],
+    "spec": "arch-spaces-channels.md sections 6, 8; README.md backward compatibility table",
+    "scope": "src/client/calltype/lib, files under features/chat (message_inbox_service.dart: space-key types as control types), features/spaces/space_controller.dart and providers (space list with the local order, Home, channel list, roster, invites with hasSecret and stale, join preview, capacity, rekeyPending, isCompanion, SpaceError enum), backup/export/history transfer sections (spaces, spaceKeys, spaceInvites), wipe/resetForLinking. Extend test/helpers/fake_multi_device_server.dart with spaces, blobs, invites, rekey, capabilities, SpaceChanged. Boundary: controllers, services and enums only. No widget, no ARB key, no router change, no user-visible text here; those are S11.",
+    "acceptance": ["AC-A2", "AC-A8", "AC-A9 (flow)", "Buzz regression: invited member has channels (app flow) and bots visible to all (three members and a companion see the same roster)"],
+    "tests": "flutter test in src/client/calltype: controller tests, backup round trip (and a new backup read by the frozen old importer of S03), channel message through the frozen 1.0.0 receiver, FakeMultiDeviceServer flows (create, join by link with nobody online, three members + companion, removal and rotation, mixed old and new devices)."
+  },
+  {
+    "id": "S10",
+    "title": "App state: threads (inbox rules, split fan-out, ThreadService, read sync v2, notification decisions)",
+    "owner": "opus",
+    "depends": ["S07", "S09"],
+    "spec": "arch-threads.md sections 2, 3, 4, 6, 7 (app bounds)",
+    "scope": "src/client/calltype/lib: features/chat/message_inbox_service.dart (thread key apply, registers, thread-event rows, provisional bound, unread table), message_sender.dart (thread key, unarchive before a reply into an archived thread, split loud/silent fan-out with skipped empty legs and the membership-change retry rule, single-call fallback without the silent twin), features/threads/thread_service.dart, read sync v2, the notification DECISION per message as data (show or not, tag, which limit applies), backup section threads. Boundary: no widget and no ARB key; the notification TEXTS, thread screens and their tests are S12.",
+    "acceptance": ["AC-B1", "AC-B2", "AC-B3", "AC-B4", "AC-B5", "AC-B6", "AC-B7", "AC-B10", "AC-B11", "AC-B12"],
+    "tests": "flutter test: inbox apply tables and all event permutations over three devices, roster freshness, provisional bound, unread and notification decision tables, split fan-out capture (empty legs, membership change between legs, old server), read-state v2 rules, backup round trip, thread payloads through the frozen 1.0.0 receiver; server integration test with fake push providers for two threads in one channel (dotnet test)."
+  },
+  {
+    "id": "S11",
+    "title": "UI: navigation shell, space management screens, companion and capacity states, migration recovery surface",
+    "owner": "codex",
+    "depends": ["S09"],
+    "spec": "ui.md (Codex); data and actions from arch-spaces-channels.md section 8; README.md Migration (MigrationFailure)",
+    "scope": "ALL presentation code of epic A: src/client/calltype/lib/app/router.dart, shared/widgets, features/spaces/* screens and widgets: adaptive shell for desktop/web and mobile, space list, channel list with categories, Home with existing chats, create/edit space, settings, create/edit channel, visibility, default channel, members and roles, add bot, invites (create, copy, QR, revoke, stale and no-secret states), join by link preview and its error states, move group into space, leave/delete, read-only states on a companion, capacity and rekey-pending hints, and the migration recovery surface that renders MigrationFailure (retry, export diagnostic). All new strings in the 19 ARB files; deep links /join/<id>#secret and calltype://space/. Uses only the controllers of S09 and the failure object of S07; adds no domain logic.",
+    "acceptance": ["AC-A2 (visible in the app)", "Existing 1:1 chats and groups open from Home exactly as before", "A MigrationFailure shows the recovery surface, never an empty app", "No hard-coded strings (test/l10n guards green)", "cs / de / ar / unsupported locale screens pump"],
+    "tests": "flutter test: widget tests with localized_app.dart for each new screen (wide and narrow layout), companion read-only, join error states, recovery surface, router tests for deep links, arb_consistency_test, no_hardcoded_strings_test."
+  },
+  {
+    "id": "S12",
+    "title": "UI: threads (thread view, thread list, start/rename/archive, unread, notification texts)",
+    "owner": "codex",
+    "depends": ["S10", "S11"],
+    "spec": "ui.md (Codex); data and actions from arch-threads.md section 6",
+    "scope": "src/client/calltype/lib/features/chat and features/threads widgets: thread summary under a root message, thread view (panel on wide layouts, screen on mobile), thread list per channel, start-thread dialog, rename, archive/reopen (replying reopens), notify mode with the stated offline limits, system lines for thread events, provisional and untitled threads, unread badges, and the local notification texts and tap targets for thread messages (rendering the decisions S10 produces). ARB strings in 19 languages.",
+    "acceptance": ["AC-B1 and AC-B5 visible in the UI", "A thread reply never appears twice (main timeline and thread)", "The notify mode screen states the offline limits of AC-B11", "l10n guards green"],
+    "tests": "flutter test: thread summary, thread view send/reply, permissions (rename hidden for a plain member), archived state and reopen on reply, narrow and wide layouts, notification rendering, locale pumps."
+  },
+  {
+    "id": "S13",
+    "title": "Key isolation core: environment allowlist, key files, layout, launcher, probe, modes, Linux sandbox, Docker",
+    "owner": "opus",
+    "depends": [],
+    "spec": "arch-key-isolation.md sections 1, 2.0, 2.1, 2.2 (llm_bridge, actions, a2a, archiver, Docker rows), 3.1, 5",
+    "scope": "src/bots/calltype_bot/lib/src/child_env.dart, model_launcher.dart (one seam, K10 plan check), isolation.dart (modes required/unisolated/not_applicable, isolation-epoch marker, protectedPaths(config), probe); llm_bridge os_process.dart, cli_providers.dart, actions.dart, config.dart (*_FILE settings, work dir default, per-bot login folder); a2a_bridge, jay_archiver config (*_FILE, file modes); EncryptedFileStore file mode; --doctor; infra/bots/jay-new-bot.sh (state/, work/ and login/ layout, key file, sandbox.sh with the explicit filesystem allowlist and no --ro-bind of the root, always-split, migration of the old layout), infra/bots/test-scripts.sh, Dockerfiles (model user + sudoers), infra/bots/README.md and bridge READMEs. Do NOT stop or restart hermes-gateway, jay-bridge, brain-sync or jay-bot-* services while testing; use throwaway bot folders.",
+    "acceptance": ["AC-D1", "AC-D2", "AC-D3", "AC-D4", "AC-D5", "AC-D6", "AC-D7", "AC-D8", "AC-D11", "AC-D12", "Buzz regression: an existing bot store on a host that cannot isolate still starts, in mode unisolated"],
+    "tests": "dart test in calltype_bot and llm_bridge: allowlist, launch seam, mode decision, probe logic per protected path, K10, *_FILE precedence, file modes, log scrubbing; Linux integration test with the REAL launcher and real bwrap: a fake CLI tries every protected path, a nested path, a folder listing, another bot folder, a write outside work/, the bridge /proc entries (must fail inside, succeed outside); installer dry-run matrix (configuration coverage only) and layout migration with a store fixture; Docker image runs the real probe."
+  },
+  {
+    "id": "S14",
+    "title": "Key isolation: macOS mechanism",
+    "owner": "opus",
+    "depends": ["S13"],
+    "spec": "arch-key-isolation.md sections 3.2, 5 (per OS status)",
+    "scope": "infra/bots/jay-new-bot.sh (macOS: generated sandbox-exec profile, fallback dedicated user), the macOS launch plan in model_launcher.dart, docs/acceptance/key-isolation.md row for macOS. Status rule: verified only when the real launcher passed the real probe on a real macOS machine (recorded with OS and CLI versions); otherwise the row is refused and CLI providers do not start in mode required on macOS. A profile generator test or a dry run is configuration coverage, not verification.",
+    "acceptance": ["AC-D9 (macOS row has an explicit status: verified or refused)", "AC-D3 on the macOS launch plan (unit level)"],
+    "tests": "dart test: macOS profile generator and launch plan through the HostOs seam; installer dry run; the real probe when a macOS machine is available, else the row stays refused and says so."
+  },
+  {
+    "id": "S15",
+    "title": "Key isolation: Windows mechanism",
+    "owner": "opus",
+    "depends": ["S13"],
+    "spec": "arch-key-isolation.md sections 3.3, 5 (per OS status)",
+    "scope": "infra/bots/jay-new-bot.ps1 (dedicated model account, ACLs, DPAPI-protected password, per-bot login folder) and the Windows launch path in model_launcher.dart (dart:ffi CreateProcessWithLogonW), docs/acceptance/key-isolation.md row for Windows. Same status rule as S14: verified only by the real probe on a real Windows machine, otherwise refused.",
+    "acceptance": ["AC-D9 (Windows row has an explicit status: verified or refused)", "AC-D1 and AC-D3 on the Windows launch plan (unit level)"],
+    "tests": "dart test: Windows launch plan and environment through the HostOs seam; PowerShell script dry run (configuration coverage only); the real probe when a Windows machine is available, else refused."
+  },
+  {
+    "id": "S16",
+    "title": "Key isolation: Hermes user separation and owner-visible isolation status",
+    "owner": "opus",
+    "depends": ["S13"],
+    "spec": "arch-key-isolation.md sections 2.0, 2.2 (hermes row), 4; arch-delegation.md section 3.2 (isolation field)",
+    "scope": "hermes_bridge: detection of a local Hermes under the same OS user, fail closed on a new store (exit 78), mode unisolated for an existing store, --bridge-user in infra/bots/jay-new-bot.sh and a compose recipe with separate volumes, K2/K6 for hermes_bridge, the isolation status object every bridge reports (consumed by the delegation state in S21). docs/acceptance/key-isolation.md row for Hermes. Never stop or restart the running hermes-gateway or jay-bridge services; test with a fake Hermes process and throwaway folders.",
+    "acceptance": ["AC-D10", "AC-D13 (bridge side: the status object exists for every bridge)"],
+    "tests": "dart test in hermes_bridge: same-user fake Hermes on a new store exits 78, on an old store starts unisolated with tools and secrets off, remote URL reports not_applicable; installer dry run for --bridge-user; compose recipe lint."
+  },
+  {
+    "id": "S17",
+    "title": "Bot runtime: spaces, keys, threads, per-key queues and budgets in calltype_bot",
+    "owner": "opus",
+    "depends": ["S08"],
+    "spec": "arch-threads.md sections 5 (runtime), 7 (bot bounds); arch-spaces-channels.md section 5.4 (bots answer key requests); arch-canvas-search-ask.md section 1.3 (runtime API: BotCanvas, BotContextItem)",
+    "scope": "src/bots/calltype_bot only: space key store on EncryptedFileStore, SpaceService and canvas_reader wiring, SpaceChanged handling, capabilities (spaces1, threads1, canvas1), BotMessage.thread/conversationKey, per-key handler queue with BOT_MAX_PARALLEL_RUNS, BOT_MAX_PARALLEL_RUNS_PER_GROUP and BOT_MAX_THREAD_KEYS_PER_GROUP, no state for unaddressed unknown roots, bot thread rule, startThread, send(threadRoot), typed context items (BotContextItem), BotAsk parsing. test/helpers.dart FakeApi with spaces and blobs. No bridge code: prompts and adapters are S18.",
+    "acceptance": ["AC-B9", "AC-B13", "AC-F5 (runtime part: the canvas item is on the message)", "Buzz regression: a bot store written by the previous runtime starts and keeps identity, topics and forms"],
+    "tests": "dart test in calltype_bot: per-thread queue concurrency and budgets, least recently used key eviction, unknown roots create no state, reply stays in thread, bot thread addressing, events not handed over, key request answered only for members and only with a verified key, canvas item per version, old-store fixture test."
+  },
+  {
+    "id": "S18",
+    "title": "Bot adapters: thread, canvas and ask context in llm_bridge, hermes_bridge, a2a_bridge, jay_archiver",
+    "owner": "opus",
+    "depends": ["S17", "S13", "S16"],
+    "spec": "arch-threads.md section 5 (bridges table); arch-canvas-search-ask.md sections 1.3, 3.3",
+    "scope": "llm_bridge: history keys per conversationKey, typed context block outside the operator prompt, thread line, ask handling (read-only turn: no tools, no actions; excerpt never stored). hermes_bridge: session name per thread, ContextAnnouncer keyed by conversation key and provider session id (re-announce after a session reset), BOT_DATA_PROCESSING/BOT_DATA_RETENTION. a2a_bridge: state per conversationKey, announcer. jay_archiver: pin that the extra keys are ignored. READMEs. Lands only after the isolation core (S13) and the Hermes rules (S16): this is the first package that puts other people's text into a model's context.",
+    "acceptance": ["AC-B8", "AC-F5", "AC-F9", "AC-F15", "AC-F14 (ask turn has no tools)"],
+    "tests": "dart test in each bridge package: per-thread history and session, canvas in the typed block and announced once per version and again after a session reset, truncation, ask excerpt not stored in history, queue or log, ask turn offers no tools or actions, archiver ignores the keys; Docker builds of the three bridge images."
+  },
+  {
+    "id": "S19",
+    "title": "Core and app state: canvas editing, search filters, ask builder (no screens, no strings)",
+    "owner": "opus",
+    "depends": ["S08", "S10"],
+    "spec": "arch-canvas-search-ask.md parts 1.2, 2, 3.1, 3.2, 3.4",
+    "scope": "src/client/calltype_core: lib/spaces/canvas_service.dart (draft, publish, three-way merge, byte limit, rekeyPending result; reading stays in S08's canvas_reader), lib/search/search_query.dart (parser, SearchScope preset), lib/search/message_search.dart (moved from the app, MessageSource interface, SQL pre-filters), lib/search/ask_builder.dart (deterministic budget, AskPreview with items, boundaries, default selection, send-time enforcement). App: controllers/providers for canvas, search and ask, ChatController send of ask messages, default ask bot setting, exclusion of business and sensitive rows. Boundary: data and enums only; the canvas, search and ask screens, their strings and widget tests are S20.",
+    "acceptance": ["AC-F2", "AC-F3", "AC-F4 (receiver part)", "AC-F6", "AC-F7", "AC-F8", "AC-F10", "AC-F11", "AC-F12", "AC-F13"],
+    "tests": "dart test in calltype_core: parser table, matcher over in-memory drift, merge cases, byte limits, excerpt budget (51st message, 21st source, 16 KiB, Unicode) and format, boundaries, send-time drop; flutter test in the app: canvas flow with FakeMultiDeviceServer (concurrent edits, conflict, forbidden author, companion publish, late joiner, pending rotation), ask preview and selection, exclusion tests."
+  },
+  {
+    "id": "S20",
+    "title": "UI: canvas viewer/editor, search with filters, ask review and disclosure confirmation",
+    "owner": "codex",
+    "depends": ["S19", "S11"],
+    "spec": "ui.md (Codex); data and actions from arch-canvas-search-ask.md sections 1.4, 2.2 (end), 3.1, 3.4",
+    "scope": "src/client/calltype/lib/features/canvas/*, features/search/* widgets and screens: canvas view (Markdown without remote content), editor with draft, byte limit hint, publish note, merged and conflict states, version list, pending rotation state; search field with filter suggestions and problem hints, results grouped with conversation and thread titles, thread-scoped search; ask flow (bot picker, default bot, review of the actual lines, sources with their boundary switched on or off, the bot's data note, the disclosure confirmation, the list of what is never sent). ARB strings in 19 languages.",
+    "acceptance": ["AC-F3 (conflict visible, nothing overwritten)", "AC-F8 (the lines and the confirmation are shown before sending; a source that is off stays off)", "Markdown renders no remote images or HTML", "l10n guards green"],
+    "tests": "flutter test: canvas states (synced, editing, merged, conflict, locked, read only, too long, pending rotation), search suggestions and results, ask review with each boundary, confirmation required, locale pumps."
+  },
+  {
+    "id": "S21",
+    "title": "Delegation: bot policy and modes, relay projection, enrollment, bridges, app service (no screens)",
+    "owner": "opus",
+    "depends": ["S02", "S06", "S16", "S17"],
+    "spec": "arch-delegation.md sections 2, 2.1, 4, 5, 6 (projection), 7",
+    "scope": "src/bots/calltype_bot/lib/src/delegation.dart (modes legacy/signed, DelegationPolicy with exact matching, apply/reject with idempotent replay, relay projection derive/validate/publish with the pending marker and retry, root enrollment with fingerprint, --owner-confirm, reset, bot-delegation-state answers with root, relay and isolation); llm_bridge (LlmAccess on scopes), hermes_bridge (approvals, turns), a2a_bridge; config BOT_OWNER, BOT_OWNER_KEY, BOT_OWNER_RESET; READMEs and infra/bots scripts (--owner unchanged, --owner-key added). App: features/bots/bot_delegation_service.dart (load with requestId, first-list proposal, publish, revoke, resend, per-device acks and derived status, verification of returned lists, fingerprint), inbox handling of bot-delegation-state, capability delegation1, backup section. Boundary: the app part is a service with enums; screens and strings are S22.",
+    "acceptance": ["AC-C1", "AC-C2", "AC-C3", "AC-C4", "AC-C5", "AC-C6", "AC-C8", "AC-C10", "AC-C11", "AC-C12", "AC-C13", "AC-C14", "AC-C15", "AC-C16", "AC-D13 (app receives the isolation mode)"],
+    "tests": "dart test in calltype_bot: policy matrix in both modes, overlaps, public bot switches, relay projection table, overflow, apply and reject paths, replay, crash between store and publish, expiry, enrollment paths; bridge tests for every replaced owner check; all existing bridge tests green without a list (AC-C5); flutter test for the app service (pending, partial with two bot devices, delivery pending, rejected, lost answer, stale requestId); one flow with a real CallTypeBot and an app-side sender over the fake hub."
+  },
+  {
+    "id": "S22",
+    "title": "UI: bot delegation management and isolation status",
+    "owner": "codex",
+    "depends": ["S21", "S11"],
+    "spec": "ui.md (Codex); data and actions from arch-delegation.md section 8",
+    "scope": "src/client/calltype/lib/features/bots/* screens: for a bot the user owns, root owner and fingerprints, the proposed first list, signed grants, add/edit grant (contact, space or channel; scopes; models; limit; direct; expiry), policy switches, revoke one, revoke all, resend, status per device (pending, partial, applied, delivery pending, rejected with reason and detail), isolation status of the bot, companion read-only view. ARB strings in 19 languages (reason codes mapped to text by a widget, no global singleton).",
+    "acceptance": ["AC-C4 (reason shown to the user)", "The screen is not offered for bots the user does not own or whose pinned key differs", "l10n guards green"],
+    "tests": "flutter test: grant list, first-list review, editor validation, each status and reason, isolation states, read-only on a companion, locale pumps."
+  },
+  {
+    "id": "S23",
+    "title": "Steering, queue, stop, run state and per-message model in the runtime and bridges; app state",
+    "owner": "opus",
+    "depends": ["S02", "S06", "S13", "S17", "S21"],
+    "spec": "arch-steering-model.md sections 2.3, 3, 4 (state only), 5",
+    "scope": "src/bots/calltype_bot: RunHandle with RunAuthority, RunControl, BusyPolicy, busy decision outside the conversation queue, runId rules, re-authorization at dequeue and after restart, serialized cancel/completion with sideEffects, durable encrypted queue file, run state and query messages (recipients, coalescing, capability runs1), AckReactions additions, /stop and Stop button with results, setRunOptions. llm_bridge: provider SteerSupport with the verifiedNativeSteer spike (record versions and transcript fixtures; an empty list is a valid result), codex queue, HTTP restart, LLM_MODELS/LLM_EFFORTS, per-run model/effort, notes. hermes_bridge: HERMES_STEER (verify the Hermes API before using any endpoint), a2a_bridge: queue + CancelTask. App: ChatController run request with runId, BotBusyState from the run state with the reaction fallback, query on open and reconnect, BotMenu.run cache. Boundary: the app part is state only; picker, busy and stop widgets and strings are S24.",
+    "acceptance": ["AC-E1", "AC-E2", "AC-E3", "AC-E4", "AC-E5", "AC-E6", "AC-E7", "AC-E8", "AC-E10", "AC-E11", "AC-E12", "AC-E13", "AC-E14", "AC-E15"],
+    "tests": "dart test in calltype_bot: state machine per support level and outcome, permissions and the authority rule, runId mismatch and late /stop, dequeue re-authorization, restart replay, cancel/completion races, stop results, run state recipients and bounds, reactions off; llm_bridge fake CLI (reads a second stdin line / does not), recorded fixtures, fake HTTP restart; hermes/a2a queue, cancel and detached; flutter test for run attachment and busy state (other member's run, reactions off, stale, reconnect); flow with two people and a revoke while queued."
+  },
+  {
+    "id": "S24",
+    "title": "UI: model and effort picker, busy state, send mode, stop, run results",
+    "owner": "codex",
+    "depends": ["S23", "S11"],
+    "spec": "ui.md (Codex); data and actions from arch-steering-model.md section 4",
+    "scope": "src/client/calltype/lib/features/chat composer and message widgets: per-message model/effort picker when the addressed bot advertises options, busy indicator from BotBusyState (exact or approximate), send mode choice (steer, queue, interrupt) while busy, Stop control, after-the-fact results of the user's own messages (steered, restarted, queued with position, interrupted, refused, dropped with the reason, model choice ignored), stop results, rendering of the reactions as states. ARB strings in 19 languages.",
+    "acceptance": ["AC-E5 (choice resets after one message, visible)", "AC-E14 (visible with reactions off)", "No picker for bots without options", "l10n guards green"],
+    "tests": "flutter test: picker present/absent, reset after send, busy and queued states from run state and from reactions, each result and reason, stop action and its results, locale pumps."
+  },
+  {
+    "id": "S25",
+    "title": "Agent API: jay_agent daemon, socket, method table, RPC authorization, history store",
+    "owner": "opus",
+    "depends": ["S17", "S19", "S21", "S23"],
+    "spec": "arch-agent-api.md sections 2.1, 2.2, 2.3, 2.4, 3, 4",
+    "scope": "New package src/bots/jay_agent: lib/src/methods.dart (single method table with class, schemas, CLI mapping, MCP flag), agent_service.dart, socket server (Unix socket, Windows named pipe), operator and run tokens, RunScope checks on every request, hit and event (audience, data, min(bot, initiator) for management), token revocation on run end and authorization change, confirmation flow (AGENT_CONFIRM), AGENT_ALLOW default deny for management, rate limit, audit log, bytes-not-paths for run tokens and the safe operator path open, history store (encrypted, MessageSource for search), events with cursor, poll and subscribe. calltype_bot additions needed for parity (createGroup, members, mute, pin, polls, spaces through SpaceService). No MCP server, no bridge wiring and no model exposure here: S26.",
+    "acceptance": ["AC-G4", "AC-G5", "AC-G6", "AC-G7", "AC-G8 (daemon level: every row tested by direct RPC)", "AC-G9", "AC-G10 (direct RPC)", "AC-G11", "AC-G12", "AC-G13"],
+    "tests": "dart test in jay_agent: method table completeness and generated schemas, default deny, allow patterns, RunScope matrix, per-hit and per-event filtering, token lifetime, confirmation, file rules, rate limit, audit, history store, cursor expiry; each method end to end by direct JSON-RPC against the fake hub/API."
+  },
+  {
+    "id": "S26",
+    "title": "Agent API: jay CLI, MCP server, bridge wiring and tool exposure (gated on verified isolation)",
+    "owner": "opus",
+    "depends": ["S25", "S13", "S14", "S15", "S16", "S18"],
+    "spec": "arch-agent-api.md sections 2 (isolation gate), 5, 6, 7, 8",
+    "scope": "src/bots/jay_agent: bin/jay.dart (init, run, noun-verb commands, events, mcp, doctor), MCP stdio server (pinned revision, tools from the method table, list_changed), README with the exclusion list and the tested CLI versions. Embedding in llm_bridge (AGENT_TOOLS, per-run token, mcp config for CLI providers; verify CLI flags), hermes_bridge (/rpc on the loopback endpoint), a2a_bridge. Installer support for a plain agent (jay run service). Exposure rule in code: a run token is minted and AGENT_TOOLS can be on only where S13-S16 report isolation verified for that platform and bridge; on a platform whose status is refused, and in mode unisolated, the switch is refused with a clear message.",
+    "acceptance": ["AC-G1 (against fakes, with the stated profile)", "AC-G2", "AC-G3", "AC-G10 (through MCP)", "AC-G14", "AC-F14 (canvas turn asks for confirmation)", "Tools cannot be enabled in mode unisolated or on a refused platform"],
+    "tests": "dart test in jay_agent: CLI exit codes, MCP initialize for each revision, tools/list, tools/call and list_changed over stdio with a fake daemon; every scope test of S25 repeated through MCP; llm_bridge test with a fake CLI calling a tool through the real jay mcp binary inside the real Linux sandbox (refused without agent, no cross-channel search hit, canvas injection leads to a confirmation request); exposure refused in unisolated mode."
+  },
+  {
+    "id": "S27",
+    "title": "Private push: shared sender library, gateway service, C# seal and data crypto",
+    "owner": "opus",
+    "depends": ["S02"],
+    "spec": "arch-private-push.md sections 2.1, 3, 5",
+    "scope": "New projects src/server/CallType.Push (senders moved from Services/Push, behaviour unchanged) and src/server/CallType.PushGateway (POST /v1/push, stateless: app tuple allowlist, kind and platform checks, Web Push host allowlist, ring payloads with clear callId, log and telemetry redaction) + tests; C# PushSeal.Open with the shared vectors. infra/push-gateway.bicep as a file only (NOT deployed). No API or client change here.",
+    "acceptance": ["AC-H3", "AC-H8", "AC-H12", "Existing push tests of CallType.Api stay green after the move of the senders"],
+    "tests": "dotnet test: gateway with fake provider handlers (each kind and platform, allowlists, mismatch, dead-token mapping, bad API key, unopenable token), redaction across application logs, HTTP client logs, exception text and failed-request diagnostics, cross-language vectors."
+  },
+  {
+    "id": "S28",
+    "title": "Private push: API registration and dispatch (migration AddSealedPush), ring and cancel routes, rollback",
+    "owner": "opus",
+    "depends": ["S27"],
+    "spec": "arch-private-push.md sections 4.1, 4.2, 4.3",
+    "scope": "src/server/CallType.Api: migration AddSealedPush (ADDITIVE; say so in the commit), GET /push/gateway-key, gateway bodies of PUT /devices/{id}/push-token and /voip-token with atomic replacement in both directions, GatewayPushSender as alert and ring sender, RingRoute order with cancel only to FCM routes, compare-and-clear for dead and rejected tokens, disable and rollback behaviour, ProductionConfigurationValidator rules, C# PushData (encrypt, collapse). AGENTS.md/CLAUDE.md rows. Feature is off unless Push:Gateway:Url is set.",
+    "acceptance": ["AC-H1", "AC-H2", "AC-H4", "AC-H6", "AC-H7", "AC-H9", "AC-H13 (server part)", "AC-H14 (server part)"],
+    "tests": "dotnet test (SharedContainers, fake gateway handler): registration errors, atomic replacement for both channels, independent VoIP registration, captured gateway request without identifiers, every ring route including mixed installations, cancel never to VoIP, CanRing false without a configured route, compare-and-clear with a token replaced in flight, disable and re-enable, legacy devices unchanged."
+  },
+  {
+    "id": "S29",
+    "title": "Private push: client registration and reception (Dart, web service worker, Android and iOS native handlers)",
+    "owner": "opus",
+    "depends": ["S28"],
+    "spec": "arch-private-push.md sections 3.1 (pinned keys), 6.1, 6.2, 7",
+    "scope": "calltype_core: pinned gateway keys, ApiClient methods, PushDataCipher use. App core/network/push: sealed registration for the alert token and, independently, the VoIP token; key storage readable by native handlers; v2 data decrypt with v1 kept; web service worker decrypt; Android ring and cancel from the clear callId; iOS PushKit handler that reports to CallKit inside the callback and decrypts natively. Service and native handler code only: where a tap must navigate, this package returns the decoded target; router wiring, settings copy and their tests are S30. docs/security and privacy docs (threat scope table), docs/acceptance/private-push.md with a status per row.",
+    "acceptance": ["AC-H5 (decrypt and target decoding automated)", "AC-H10", "AC-H11", "AC-H13 (client part)", "AC-H14 (client part)"],
+    "tests": "dart test in calltype_core (pinned key selection, sealing); flutter test: registration flow (pinned, not pinned, 404, token change, key id change, VoIP first), v2 decrypt and target, v1 still handled, service worker decrypt; native unit tests where the platform targets exist (iOS synchronous CallKit report with and without a readable key, Android ring and cancel), otherwise the row is recorded as unverified."
+  },
+  {
+    "id": "S30",
+    "title": "UI: push settings state and notification tap routing",
+    "owner": "codex",
+    "depends": ["S29", "S11"],
+    "spec": "ui.md (Codex); arch-private-push.md sections 2.1 (what may be claimed), 6.2",
+    "scope": "src/client/calltype/lib: settings surface for the push transport state (sealed through the gateway or standard) with wording limited to the threat scope table, router wiring of a decoded push target (conversation, thread, call) on Android, iOS and web including the fallback to the chat list, generic caller text for a ring without a readable key. ARB strings in 19 languages.",
+    "acceptance": ["AC-H5 (tap opens the right conversation in widget and router tests)", "The settings text claims nothing beyond AC-H10", "l10n guards green"],
+    "tests": "flutter test: router tests for each target kind and the fallback, settings states, locale pumps."
+  },
+  {
+    "id": "S31",
+    "title": "Integrated gate: cross-epic flows, Buzz regressions again, live compose run, manual status sign-off, docs",
+    "owner": "opus",
+    "depends": ["S03", "S09", "S10", "S11", "S12", "S13", "S14", "S15", "S16", "S18", "S19", "S20", "S21", "S22", "S23", "S24", "S25", "S26", "S27", "S28", "S29", "S30"],
+    "spec": "README.md (Buzz regression table, backward compatibility, metadata table); every arch file's Tests and Acceptance sections",
+    "scope": "Tests only plus docs. The three Buzz regressions were already tested in their owning packages (S04, S05, S07, S08, S09, S13, S17); here they run AGAIN on the integrated branch. (1) App flow suite on FakeMultiDeviceServer covering the whole story: create space, invite by link (joiner with peers offline), bot added and visible to all, member-created channel, removal and rotation, thread with a bot, canvas edit seen by the bot, ask: with a source switched on, delegation grant and revoke, steer, queue and stop; (2) live E2E in src/bots (pattern of jay_archiver/test/e2e, gated by JAY_E2E_API, local docker compose only, NEVER beta or production): jay CLI agent + a second identity through the real server and hub, respecting the 10 auth calls per minute limit; (3) Flutter integration test on web/Linux if feasible (add integration_test only when it runs in this environment; otherwise record why not); (4) the full S03 compatibility suite against the finished code (frozen receiver, old importer, schema fixtures, mixed versions, capability withdrawal, push rollback); (5) manual checks: collect the status of every manual row (AC-D9 from S14/S15, Hermes from S16, AC-H5 and the ring rows from S29/S30, AC-E1 real provider from S23) into docs/acceptance/*.md as verified, unverified, refused or platform-disabled with who and when; no row may be blank at sign-off, and an unverified row is listed in the release notes; (6) docs/acceptance/{spaces,threads,delegation,key-isolation,steering,canvas-search,agent-api,private-push}.md, AGENTS.md and CLAUDE.md updates, docs/protocol and docs/security final pass (metadata ledger with audience and retention), release notes listing every migration for the ops agent.",
+    "acceptance": ["AC-A2", "AC-A9", "AC-A11", "AC-A15", "AC-B8", "AC-C2", "AC-E2", "AC-F5", "AC-F8", "AC-G1 (live)", "All three Buzz regression tests exist in their owning packages and pass again here", "Every manual acceptance row has an explicit status", "Every migration is listed with a backup note"],
+    "tests": "flutter test (flow and compat suites), dart test test/e2e with JAY_E2E_API=http://localhost:8080 after docker compose up -d --build api, dotnet test full run, dart test in calltype_protocol, calltype_core and every bot package, dart analyze / flutter analyze / dart format checks in every package, no U+2014 in added lines (grep)."
+  }
+]
