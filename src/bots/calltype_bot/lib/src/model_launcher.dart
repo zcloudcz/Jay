@@ -14,6 +14,7 @@ import 'dart:io';
 
 import 'child_env.dart';
 import 'secret_files.dart' show restrictMode;
+import 'windows_isolation.dart' show windowsRealPathKey, windowsWithin;
 
 /// Starts a process (a seam: tests record the call instead).
 typedef ProcessStarter =
@@ -378,17 +379,25 @@ bool _within(String path, String dir) =>
 
 /// K10: every mount whose (real) source is a protected path, a parent of
 /// one, or lies below [stateDir]. Pure apart from resolving symlinks.
+///
+/// [windows] compares Windows paths (`\`, drive letters, no case; a
+/// mount there is an ACL grant of the installer or a folder handed to the
+/// model account), so the check also holds when it runs on another host
+/// (unit tests of the Windows plan).
 List<MountViolation> checkMounts(
   List<Mount> mounts, {
   required Iterable<String> protectedPaths,
   required String stateDir,
+  bool windows = false,
 }) {
-  final state = realPathOf(stateDir);
-  final protected = {for (final p in protectedPaths) realPathOf(p)};
+  final real = windows ? windowsRealPathKey : realPathOf;
+  final within = windows ? windowsWithin : _within;
+  final state = real(stateDir);
+  final protected = {for (final p in protectedPaths) real(p)};
   final out = <MountViolation>[];
   for (final m in mounts) {
-    final src = realPathOf(m.source);
-    if (_within(src, state)) {
+    final src = real(m.source);
+    if (within(src, state)) {
       out.add(MountViolation(m, state, 'lies in the state folder'));
       continue;
     }
@@ -397,7 +406,7 @@ List<MountViolation> checkMounts(
         out.add(MountViolation(m, p, 'is the protected path'));
         break;
       }
-      if (_within(p, src)) {
+      if (within(p, src)) {
         out.add(MountViolation(m, p, 'is a parent of the protected path'));
         break;
       }
@@ -448,6 +457,7 @@ class ModelLauncher {
       ],
       protectedPaths: protectedPaths,
       stateDir: state,
+      windows: windows,
     );
     if (bad.isNotEmpty) {
       throw IsolationException(

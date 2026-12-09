@@ -10,6 +10,12 @@ import 'package:llm_bridge/src/jay_glue.dart';
 /// as a user service, in Docker or by hand, and no secret lands in an
 /// argument list or shell history.
 Future<void> main(List<String> args) async {
+  // Windows key isolation (spec arch-key-isolation 3.3): the bridge starts
+  // itself as the helper that launches a model child under the model
+  // account. Nothing else runs in that mode (no settings, no store).
+  if (args.isNotEmpty && args.first == logonLaunchFlag) {
+    exit(runLogonLaunch(args.sublist(1)));
+  }
   // K6: every file this process creates is owner-only (600/700).
   restrictProcessUmask();
   final env = Platform.environment;

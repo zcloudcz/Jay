@@ -81,6 +81,7 @@ export 'src/encrypted_file_store.dart';
 export 'src/child_env.dart';
 export 'src/isolation.dart';
 export 'src/model_launcher.dart';
+export 'src/windows_isolation.dart';
 export 'src/secret_files.dart';
 export 'src/group_context.dart';
 export 'src/inbound_policy.dart';

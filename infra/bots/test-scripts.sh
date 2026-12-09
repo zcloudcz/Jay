@@ -592,6 +592,13 @@ else
     "; then ok; else bad "PowerShell parse/analyzer"; fi
 
   echo "== PowerShell dry-run matrix"
+  # Spec arch-key-isolation 3.3: a NEW bot with a CLI provider or actions is
+  # refused on Windows until the model account is verified, so the existing
+  # CLI cases below run as reruns of existing bots (an old data\ store).
+  for s in pepa-s-test-bot x rescue pub fb npm keeppubps; do
+    mkdir -p "$JAY_BOTS_DIR/$s/data"
+    : > "$JAY_BOTS_DIR/$s/data/bot.store"
+  done
   for provider in anthropic openai claude-cli codex-cli hermes; do
     label="ps1 $provider"
     set +e
@@ -616,6 +623,58 @@ else
   expect_in "ps1 codex members" "$out" "no sandbox on Windows"
   out=$(USERPROFILE="$work/profile" pwsh -NoProfile -Command "& '$ps_script' -DryRun -Remove -Name x -Arch AMD64" 2>&1)
   expect_in "ps1 remove" "$out" "would unregister the Scheduled Task 'Jay bot x'"
+
+  echo "== PowerShell key isolation (spec arch-key-isolation 3.3; configuration only, not verification)"
+  ps_iso() { USERPROFILE="$work/profile" CLAUDE_BIN="$fk/win-claude/claude.exe" pwsh -NoProfile -Command "& '$ps_script' -DryRun -Owner CT-AAAA-0001 -Arch AMD64 $1" 2>&1; }
+  mkdir -p "$fk/win-claude" "$work/profile/AppData/Roaming/npm"
+  printf 'MZ' > "$fk/win-claude/claude.exe"
+  for args in "-Name newcli -Provider claude-cli" "-Name newact -Provider anthropic -Actions 'ping=ping.exe -n 1 127.0.0.1'"; do
+    set +e; out=$(ps_iso "$args"); rc=$?; set -e
+    if [ "$rc" != 0 ]; then ok; else bad "ps1 new isolated bot ($args) must be refused"; fi
+    expect_in "ps1 refuse new ($args)" "$out" "cannot be isolated from the bot's keys on Windows yet"
+    expect_not "ps1 refuse new ($args)" "$out" "would download"
+  done
+  if [ ! -e "$JAY_BOTS_DIR/newcli" ]; then ok; else bad "ps1 refused bot left a folder"; fi
+  out=$(ps_iso "-Name pepa-s-test-bot -Provider claude-cli")
+  expect_in "ps1 existing CLI bot" "$out" "WARNING: this bot runs UNISOLATED: a CLI provider (claude) can read the bot's keys"
+  expect_in "ps1 existing CLI bot" "$out" "would move $JAY_BOTS_DIR/pepa-s-test-bot/data to $JAY_BOTS_DIR/pepa-s-test-bot/state (same identity)"
+  expect_in "ps1 existing CLI bot" "$out" "bot.key (only you, values hidden); no secret in"
+  expect_not "ps1 existing CLI bot" "$out" "would create the local account"
+  set +e; out=$(ps_iso "-Name isoapi -Provider anthropic -IsolationOnly"); rc=$?; set -e
+  if [ "$rc" != 0 ]; then ok; else bad "ps1 -IsolationOnly without a model process must fail"; fi
+  expect_in "ps1 -IsolationOnly api" "$out" "-IsolationOnly needs a CLI provider"
+  set +e; out=$(ps_iso "-Name iso -Provider claude-cli -IsolationOnly"); rc=$?; set -e
+  label="ps1 -IsolationOnly claude-cli"
+  if [ "$rc" = 0 ]; then ok; else bad "$label: exit $rc"; printf '%s\n' "$out" | sed 's/^/    /' >&2; fi
+  for needle in \
+    "Setting up the key isolation of bot 'iso'" \
+    "would set the ACL of $JAY_BOTS_DIR/iso (you and SYSTEM only) and of $JAY_BOTS_DIR/iso/state (only you)" \
+    "would create the local account jaymodel_iso (administrator rights, one prompt)" \
+    "would write $JAY_BOTS_DIR/iso/state/model.pwd (its random password, DPAPI-protected for you)" \
+    "would deny jaymodel_iso all access to $JAY_BOTS_DIR/iso/state, $JAY_BOTS_DIR/iso/bot.env.json and $JAY_BOTS_DIR/iso/run.ps1" \
+    "would grant jaymodel_iso Modify on $JAY_BOTS_DIR/iso/work" \
+    "would grant jaymodel_iso Modify on $JAY_BOTS_DIR/iso/login/claude (its own claude login, K9)" \
+    "ISOLATION_BACKEND=windows-user MODEL_USER=jaymodel_iso"; do
+    expect_in "$label" "$out" "$needle"
+  done
+  expect_not "$label" "$out" "would register the Scheduled Task"
+  expect_not "$label" "$out" "would grant jaymodel_iso read on $fk"
+  for secret in LEAKCHECK-1 LEAKCHECK-2 LEAKCHECK-3; do expect_not "$label" "$out" "$secret"; done
+  # A CLI inside the user's profile gets a read grant; the name of a long
+  # slug is cut to the 20 characters of a local account.
+  mkdir -p "$work/profile/AppData/Roaming/npm"
+  printf 'MZ' > "$work/profile/AppData/Roaming/npm/claude.exe"
+  out=$(USERPROFILE="$work/profile" CLAUDE_BIN="$work/profile/AppData/Roaming/npm/claude.exe" pwsh -NoProfile -Command "& '$ps_script' -DryRun -Owner CT-AAAA-0001 -Arch AMD64 -Name 'A very long bot name for isolation' -Provider claude-cli -IsolationOnly" 2>&1)
+  label="ps1 isolation profile CLI"
+  expect_in "$label" "$out" "would grant jaymodel_a-very_"
+  expect_in "$label" "$out" "read on $work/profile/AppData/Roaming/npm"
+  acct=$(printf '%s\n' "$out" | sed -n 's/.*MODEL_USER=\(jaymodel_[^ ]*\).*/\1/p' | head -n 1)
+  if [ -n "$acct" ] && [ "${#acct}" -le 20 ]; then ok; else bad "$label: account name '$acct' longer than 20"; fi
+  mkdir -p "$JAY_BOTS_DIR/rmiso"
+  printf '{"BOT_STORE_KEY":"AAAA","MODEL_USER":"jaymodel_rmiso","SANDBOX_RO_PATHS":"C:/Users/m/AppData/Roaming/npm"}' > "$JAY_BOTS_DIR/rmiso/bot.env.json"
+  out=$(USERPROFILE="$work/profile" pwsh -NoProfile -Command "& '$ps_script' -DryRun -Remove -Yes -Name rmiso -Arch AMD64" 2>&1)
+  expect_in "ps1 remove isolated" "$out" "would remove the grant of jaymodel_rmiso on C:/Users/m/AppData/Roaming/npm"
+  expect_in "ps1 remove isolated" "$out" "would remove the local account jaymodel_rmiso (administrator rights)"
 
   echo "== PowerShell actions and Hermes rescue presets (spec 2026-11-12 A5)"
   ps_run() { USERPROFILE="$work/profile" pwsh -NoProfile -Command "& '$ps_script' -DryRun -Owner CT-AAAA-0001 -Arch AMD64 $1" 2>&1; }

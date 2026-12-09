@@ -4,7 +4,9 @@
 #
 # Spec: docs/superpowers/specs/2026-11-09-bot-factory.md (B6). The Jay app
 # (Settings > Bots > New bot) prints this command with your handle filled in.
-# Windows PowerShell 5.1 and PowerShell 7 both work; no admin rights needed.
+# Windows PowerShell 5.1 and PowerShell 7 both work; no admin rights needed,
+# except ONE elevation prompt when a bot with a CLI provider or actions gets
+# its separate model account (key isolation, see below).
 #
 # What it does: downloads the bot bundle to %USERPROFILE%\.jay-bots\<name>\,
 # generates the bot's store key (never printed), asks for the provider API
@@ -17,6 +19,18 @@
 #
 # The bot's private keys are created on THIS computer and never leave it.
 # The bot runs only while this computer runs and you are logged on.
+#
+# Key isolation (spec docs/superpowers/specs/2026-12-09-spaces/
+# arch-key-isolation.md 3.3): the bot folder holds state\ (store, bot.key,
+# provider keys; readable only by you), work\ and login\<cli>\. A CLI
+# provider or an action runs as a separate local account (jaymodel_<slug>)
+# that may write only work\ and login\<cli>\ and is denied state\ and the
+# settings; its random password is kept with DPAPI for you (state\model.pwd).
+# That mechanism has not passed the isolation probe on a real Windows machine
+# yet ($WindowsIsolationVerified = 0): until then a NEW bot with a CLI
+# provider or actions is refused and an existing one keeps running visibly
+# unisolated. -IsolationOnly sets the account up without starting the bot,
+# for that verification (llm_bridge/test/isolation_windows_test.dart).
 [CmdletBinding()]
 param(
   [string]$Name,
@@ -54,12 +68,23 @@ param(
   [switch]$Remove,
   [switch]$Yes,
   [switch]$DryRun,
+  # Set up the bot folder, the separate model account and its ACLs, but do
+  # not register or start the bot: for verifying the key isolation on this
+  # computer (see the header). Needs a CLI provider or -Actions.
+  [switch]$IsolationOnly,
   # Test hook for the dry-run matrix.
   [string]$Arch
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
+
+# Spec arch-key-isolation 5 / AC-D9: set to 1 only in the commit that records
+# a passing run of llm_bridge/test/isolation_windows_test.dart on a real
+# Windows machine in docs/acceptance/key-isolation.md, together with
+# windowsModelUserVerified in calltype_bot. A dry run never counts.
+$WindowsIsolationVerified = 0
+$IsWindowsHost = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 
 function Fail([string]$message) {
   Write-Host "jay-new-bot: $message" -ForegroundColor Red
@@ -84,6 +109,13 @@ if (-not $slug) { Fail '-Name must contain at least one letter or digit (a-z, 0-
 $taskName = "Jay bot $slug"
 $botDir = Join-Path $botsDir $slug
 $settingsFile = Join-Path $botDir 'bot.env.json'
+# K3 layout: state\ (store and key files, only you), work\ (the only folder
+# the model writes), login\<cli>\ (the model's own CLI login).
+$stateDir = Join-Path $botDir 'state'
+$oldDataDir = Join-Path $botDir 'data'
+$workDir = Join-Path $botDir 'work'
+$loginDir = Join-Path $botDir 'login'
+$pwdFile = Join-Path $stateDir 'model.pwd'
 $botLogFile = Join-Path $botDir 'bot.log'
 $errFile = Join-Path $botDir 'bot.err.log'
 $bridge = if ($Provider -eq 'hermes') { 'hermes_bridge' } else { 'llm_bridge' }
@@ -148,6 +180,47 @@ function Get-Old($settings, [string]$key) {
   return [string]$p.Value
 }
 
+function Read-OldFile([string]$path) {
+  if (Test-Path -LiteralPath $path -PathType Leaf) { return ([IO.File]::ReadAllText($path)).Trim() }
+  return ''
+}
+# Secret files: UTF-8 without BOM (5.1's Set-Content -Encoding UTF8 writes
+# one, which would become part of the key). They inherit state\'s ACL.
+function Write-SecretFile([string]$path, [string]$value) {
+  [IO.File]::WriteAllText($path, $value, (New-Object Text.UTF8Encoding $false))
+}
+# A local account name has at most 20 characters: long slugs are cut and get
+# a short hash, so two long names cannot share an account.
+function Get-ModelUserName([string]$s) {
+  $n = "jaymodel_$s"
+  if ($n.Length -le 20) { return $n }
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { $h = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($s))[0..1] | ForEach-Object { $_.ToString('x2') }) }
+  finally { $sha.Dispose() }
+  return "jaymodel_$($s.Substring(0, 6).TrimEnd('-'))_$h"
+}
+function Test-Elevated {
+  if (-not $IsWindowsHost) { return $false }
+  $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+  return ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+# Runs $script as administrator: in this process when it is elevated, else
+# in ONE elevated Windows PowerShell (UAC prompt). The script carries names
+# and paths only; a password travels in a file, never in a command line.
+function Invoke-Elevated([string]$script, [string]$what) {
+  if (Test-Elevated) { & ([scriptblock]::Create($script)); return }
+  $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("`$ErrorActionPreference = 'Stop'`n$script"))
+  Write-Host "Windows asks for administrator rights once: $what."
+  $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -WindowStyle Hidden `
+    -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded)
+  if ($p.ExitCode -ne 0) { Fail "$what failed in the elevated PowerShell (exit $($p.ExitCode))" }
+}
+function Invoke-AclTool([string[]]$icaclsArgs) {
+  & icacls.exe @icaclsArgs | Out-Null
+  if ($LASTEXITCODE -ne 0) { Fail "icacls $($icaclsArgs -join ' ') failed (exit $LASTEXITCODE)" }
+}
+function Q([string]$v) { return "'" + ($v -replace "'", "''") + "'" }
+
 function Stop-Bot {
   if ($DryRun) {
     Note "would stop the Scheduled Task '$taskName' and the bot process"
@@ -182,6 +255,22 @@ if ($Remove) {
     $delete = $answer -match '^(y|yes|a|ano)$'
   }
   if ($delete) {
+    # The model account goes with the identity (spec arch-key-isolation
+    # 3.3): its read grants on the CLI folders first, then the account.
+    $rmOld = Get-OldSetting
+    $rmUser = Get-Old $rmOld 'MODEL_USER'
+    if ($rmUser) {
+      $rmGrants = @((Get-Old $rmOld 'SANDBOX_RO_PATHS') -split ';' | Where-Object { $_ })
+      if ($DryRun) {
+        foreach ($d in $rmGrants) { Note "would remove the grant of $rmUser on $d" }
+        Note "would remove the local account $rmUser (administrator rights)"
+      } else {
+        foreach ($d in $rmGrants) { & icacls.exe $d /remove:g $rmUser /T /C /Q | Out-Null }
+        $userList = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
+        Invoke-Elevated ("Remove-LocalUser -Name $(Q $rmUser) -ErrorAction SilentlyContinue`n" +
+          "Remove-ItemProperty -Path $(Q $userList) -Name $(Q $rmUser) -ErrorAction SilentlyContinue") "removing the model account $rmUser"
+      }
+    }
     if ($DryRun) { Note "would delete $botDir" } else { Remove-Item -Recurse -Force -LiteralPath $botDir -ErrorAction SilentlyContinue }
     Write-Host "Deleted. The bot's identity is gone."
   } else {
@@ -221,7 +310,10 @@ if ($fallbackList) {
 }
 
 # --- secrets ---------------------------------------------------------------------
+# K2: the key lives in state\bot.key; an older install kept it in the
+# settings. Either keeps the identity.
 $storeKey = Get-Old $old 'BOT_STORE_KEY'
+if (-not $storeKey) { $storeKey = Read-OldFile (Join-Path $stateDir 'bot.key') }
 if ($storeKey) {
   Note 'keeps the existing BOT_STORE_KEY (same identity)'
 } elseif ($DryRun) {
@@ -249,6 +341,15 @@ foreach ($p in $chain) {
   $role = if ($p -ne $Provider) { " for -Fallback $p" } else { '' }
   $apiKey = [Environment]::GetEnvironmentVariable($keyVar)
   if (-not $apiKey) { $apiKey = Get-Old $old $keyVar }
+  if (-not $apiKey -and $p -ne 'hermes') {
+    # provider.key belongs to the stored primary only: a switched provider
+    # must not inherit another vendor's key.
+    if ($p -eq $Provider) {
+      if ((Get-Old $old 'LLM_PROVIDER') -eq $p) { $apiKey = Read-OldFile (Join-Path $stateDir 'provider.key') }
+    } else {
+      $apiKey = Read-OldFile (Join-Path $stateDir "$p.key")
+    }
+  }
   if (-not $apiKey) {
     # A local OpenAI-compatible server (Ollama, LM Studio) needs no key.
     $optional = ($p -eq $Provider -and $p -eq 'openai' -and $BaseUrl)
@@ -445,7 +546,55 @@ if ($publicDmOn) {
   Write-Host "WARNING: every stranger's message is answered from YOUR key or plan. Change the limits in $settingsFile (LLM_PUBLIC_RATE, LLM_PUBLIC_DAILY, LLM_PUBLIC_BOT_RATE; kept on a rerun)." -ForegroundColor Yellow
 }
 
-Write-Host "Setting up bot '$Name' for $($owners -join ',') ($chainText, Scheduled Task) in $botDir"
+# --- key isolation (spec arch-key-isolation 2.0, 3.3) ------------------------------
+# A model process (CLI provider or action) runs as the separate model account
+# once that mechanism is verified. Until then a NEW bot with one is refused
+# (the bridge would refuse to start it anyway, exit 78) and an existing bot
+# keeps running unisolated, visibly, instead of silently stopping.
+$hasModelProcess = ($clis.Count -gt 0) -or [bool]$Actions
+$oldStore = (Test-Path -LiteralPath (Join-Path $stateDir 'bot.store')) -or (Test-Path -LiteralPath (Join-Path $oldDataDir 'bot.store'))
+if ($IsolationOnly -and -not $hasModelProcess) { Fail '-IsolationOnly needs a CLI provider (claude-cli, codex-cli) or -Actions' }
+$isolate = $hasModelProcess -and (($WindowsIsolationVerified -eq 1) -or $IsolationOnly)
+if ($hasModelProcess -and -not $isolate) {
+  $what = @()
+  if ($clis.Count -gt 0) { $what += 'a CLI provider (' + (@($clis | ForEach-Object { $_.Cli }) -join ', ') + ')' }
+  if ($Actions) { $what += 'actions' }
+  $what = $what -join ' and '
+  if (-not $oldStore) {
+    Fail "$what cannot be isolated from the bot's keys on Windows yet (the separate model account has not passed the isolation probe on a real Windows machine), so a new bot with them is refused. Use an API provider (-Provider anthropic or openai) without -Actions, or run the bot on Linux (see infra/bots/README.md, 'Key isolation')."
+  }
+  Write-Host "WARNING: this bot runs UNISOLATED: $what can read the bot's keys (the Windows model account is not verified yet). Agent tools and model-driven secrets stay off." -ForegroundColor Yellow
+}
+$modelUser = ''
+$roGrants = @()
+if ($isolate) {
+  $modelUser = Get-Old $old 'MODEL_USER'
+  if (-not $modelUser) { $modelUser = Get-ModelUserName $slug }
+  # Read access for the model account to the CLI and interpreter folders in
+  # your profile (Program Files is readable by every user already). The
+  # bridge refuses a grant that covers state\ (K10).
+  $profileRoot = $env:USERPROFILE.TrimEnd('\', '/')
+  foreach ($d in @($prefixDirs | Select-Object -Unique)) {
+    $dirs = @($d)
+    $item = Get-Item -LiteralPath $d -ErrorAction SilentlyContinue
+    if ($item -and $item.PSObject.Properties['Target'] -and $item.Target) { $dirs += @($item.Target) }
+    foreach ($c in $clis) {
+      $ci = Get-Item -LiteralPath $c.Path -ErrorAction SilentlyContinue
+      if ($ci -and (Split-Path -Parent $c.Path) -eq $d -and $ci.PSObject.Properties['Target'] -and $ci.Target) {
+        $dirs += @($ci.Target | ForEach-Object { Split-Path -Parent $_ })
+      }
+    }
+    foreach ($x in $dirs) {
+      if ($x -and $x.StartsWith("$profileRoot", [StringComparison]::OrdinalIgnoreCase) -and $roGrants -notcontains $x) { $roGrants += $x }
+    }
+  }
+}
+
+if ($IsolationOnly) {
+  Write-Host "Setting up the key isolation of bot '$Name' ($chainText, no Scheduled Task) in $botDir"
+} else {
+  Write-Host "Setting up bot '$Name' for $($owners -join ',') ($chainText, Scheduled Task) in $botDir"
+}
 
 # --- bundle -----------------------------------------------------------------------
 $asset = "jay-$($bridge -replace '_', '-')-windows-x64.zip"
@@ -486,12 +635,24 @@ if ($DryRun) {
 }
 
 # --- settings + start wrapper -----------------------------------------------------------
+# K2: llm_bridge reads its secrets from files in state\ (bot.key,
+# provider.key for -Provider, <provider>.key for a fallback); the settings
+# file holds none. hermes_bridge keeps them inline until it reads *_FILE
+# settings (package S16).
+$secretFiles = $Provider -ne 'hermes'
+$keyFiles = [ordered]@{}
 $settings = [ordered]@{
   CALLTYPE_API_URL = $Api
-  BOT_STORE_PATH   = (Join-Path $botDir 'data\bot.store')
-  BOT_STORE_KEY    = $storeKey
+  BOT_STORE_PATH   = (Join-Path $stateDir 'bot.store')
   ALLOWED_HANDLES  = ($owners -join ',')
   BOT_DISPLAY_NAME = $Name
+}
+if ($secretFiles) {
+  $settings.BOT_STORE_KEY_FILE = Join-Path $stateDir 'bot.key'
+  $keyFiles[$settings.BOT_STORE_KEY_FILE] = $storeKey
+  $settings.JAY_BOT_DIR = $botDir
+} else {
+  $settings.BOT_STORE_KEY = $storeKey
 }
 if ($Provider -eq 'hermes') {
   $settings.HERMES_URL = $HermesUrl
@@ -501,11 +662,32 @@ if ($Provider -eq 'hermes') {
   if ($fallbackList) { $settings.LLM_FALLBACK = $fallbackList }
   if ($Model) { $settings.LLM_MODEL = $Model }
   if ($Prompt) { $settings.LLM_SYSTEM_PROMPT = $Prompt }
-  foreach ($k in $keys.Keys) { if ($keys[$k]) { $settings[$k] = $keys[$k] } }
+  foreach ($k in $keys.Keys) {
+    if (-not $keys[$k]) { continue }
+    $prov = if ($k -eq 'ANTHROPIC_API_KEY') { 'anthropic' } else { 'openai' }
+    if ($prov -eq $Provider) {
+      $settings.LLM_API_KEY_FILE = Join-Path $stateDir 'provider.key'
+      $keyFiles[$settings.LLM_API_KEY_FILE] = $keys[$k]
+    } else {
+      $f = Join-Path $stateDir "$prov.key"
+      $settings["$($k)_FILE"] = $f
+      $keyFiles[$f] = $keys[$k]
+    }
+  }
   if ($BaseUrl) { $settings.OPENAI_BASE_URL = $BaseUrl }
   if ($GroupReplies) { $settings.GROUP_REPLIES = $GroupReplies }
   foreach ($c in $clis) { $settings[$c.Var] = $c.Path }
   if ($Actions) { $settings.LLM_ACTIONS = $Actions }
+  # An operator's own ISOLATION choice survives a rerun; the script never
+  # writes ISOLATION=unisolated by itself (spec 2.0).
+  $isolationSetting = Get-Old $old 'ISOLATION'
+  if ($isolationSetting) { $settings.ISOLATION = $isolationSetting }
+  if ($isolate) {
+    $settings.ISOLATION_BACKEND = 'windows-user'
+    $settings.MODEL_USER = $modelUser
+    $settings.MODEL_PASSWORD_FILE = $pwdFile
+    if ($roGrants.Count -gt 0) { $settings.SANDBOX_RO_PATHS = $roGrants -join ';' }
+  }
   if ($publicDmOn) {
     $settings.PUBLIC_DM = 'on'
     # Limits the owner tuned by hand in the settings survive a rerun.
@@ -519,13 +701,98 @@ if ($Provider -eq 'hermes') {
 $runFile = Join-Path $botDir 'run.ps1'
 $exeName = "$bridge.exe"
 if ($DryRun) {
+  if ((Test-Path -LiteralPath $oldDataDir) -and -not (Test-Path -LiteralPath $stateDir)) { Note "would move $oldDataDir to $stateDir (same identity)" }
+  Note "would set the ACL of $botDir (you and SYSTEM only) and of $stateDir (only you)"
+  if ($secretFiles) {
+    Note "would write $(Join-Path $stateDir 'bot.key')$(if ($keyFiles.Count -gt 1) { ' and the API key files' }) (only you, values hidden); no secret in $settingsFile"
+  }
+  if ($isolate) {
+    Note "would create the local account $modelUser (administrator rights, one prompt): member of Users, hidden from the sign-in screen, password never expires, profile never loaded"
+    Note "would write $pwdFile (its random password, DPAPI-protected for you)"
+    Note "would deny $modelUser all access to $stateDir, $settingsFile and $runFile"
+    Note "would grant $modelUser Modify on $workDir"
+    foreach ($c in $clis) { Note "would grant $modelUser Modify on $(Join-Path $loginDir $c.Cli) (its own $($c.Cli) login, K9)" }
+    foreach ($d in $roGrants) { Note "would grant $modelUser read on $d" }
+    Note "ISOLATION_BACKEND=windows-user MODEL_USER=$modelUser"
+  }
   Note "would write $settingsFile (readable only by you): settings and secrets, values hidden"
   Note "would write $runFile (loads the settings, starts app\bin\$exeName, restarts it unless the settings are wrong$(if ($servicePrefix) { ", PATH starts with $servicePrefix" }))"
 } else {
-  New-Item -ItemType Directory -Force -Path (Join-Path $botDir 'data') | Out-Null
+  # K3: an older install kept the store in data\.
+  if ((Test-Path -LiteralPath $oldDataDir) -and -not (Test-Path -LiteralPath $stateDir)) {
+    Move-Item -LiteralPath $oldDataDir -Destination $stateDir
+  }
+  foreach ($d in @($stateDir, $workDir)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+  # K6 on Windows: the bot folder for you and SYSTEM, state\ for you only.
+  $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  Invoke-AclTool @($botDir, '/inheritance:r', '/grant:r', "*$($me):(OI)(CI)F", '*S-1-5-18:(OI)(CI)F')
+  Invoke-AclTool @($stateDir, '/inheritance:r', '/grant:r', "*$($me):(OI)(CI)F")
+  foreach ($f in $keyFiles.Keys) { Write-SecretFile $f $keyFiles[$f] }
+  if ($isolate) {
+    # The model account (spec 3.3): created or reset only when it or its
+    # password file is missing, so a rerun asks for no elevation.
+    $exists = [bool](Get-LocalUser -Name $modelUser -ErrorAction SilentlyContinue)
+    if (-not $exists -or -not (Test-Path -LiteralPath $pwdFile)) {
+      $bytes = New-Object byte[] 24
+      $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+      $rng.GetBytes($bytes)
+      $rng.Dispose()
+      # Base64 plus one of each class: passes the complexity policy.
+      $password = [Convert]::ToBase64String($bytes) + 'a1A!'
+      $handoff = Join-Path $stateDir ('account-' + [Guid]::NewGuid() + '.tmp')
+      try {
+        Write-SecretFile $handoff $password
+        # The elevated PowerShell may run as another administrator account:
+        # it reads the password from this file (you and Administrators,
+        # deleted right after), never from its command line.
+        Invoke-AclTool @($handoff, '/grant', '*S-1-5-32-544:(R,D)')
+        $userList = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
+        Invoke-Elevated (@(
+            "`$pw = ConvertTo-SecureString ([IO.File]::ReadAllText($(Q $handoff))) -AsPlainText -Force",
+            "Remove-Item -Force -LiteralPath $(Q $handoff)",
+            "`$u = Get-LocalUser -Name $(Q $modelUser) -ErrorAction SilentlyContinue",
+            "if (`$u) { Set-LocalUser -Name $(Q $modelUser) -Password `$pw -PasswordNeverExpires `$true -AccountNeverExpires }",
+            "else { New-LocalUser -Name $(Q $modelUser) -Password `$pw -PasswordNeverExpires -UserMayNotChangePassword -AccountNeverExpires -Description 'Jay bot model account (jay-new-bot.ps1)' | Out-Null }",
+            # CreateProcessWithLogonW logs on interactively: the Users group
+            # carries that right by default.
+            "try { Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $(Q $modelUser) } catch { if (`$_.FullyQualifiedErrorId -notlike 'MemberExists*') { throw } }",
+            "New-Item -Path $(Q $userList) -Force | Out-Null",
+            "New-ItemProperty -Path $(Q $userList) -Name $(Q $modelUser) -Value 0 -PropertyType DWord -Force | Out-Null"
+          ) -join "`n") "creating the model account $modelUser"
+        # DPAPI (CurrentUser): only you can decrypt it; the bridge's logon
+        # helper reads it, the model account cannot.
+        ConvertTo-SecureString $password -AsPlainText -Force | ConvertFrom-SecureString | Set-Content -LiteralPath $pwdFile -Encoding Ascii
+      } finally {
+        Remove-Item -Force -LiteralPath $handoff -ErrorAction SilentlyContinue
+        $password = $null
+      }
+    }
+    Invoke-AclTool @($stateDir, '/deny', "$($modelUser):(OI)(CI)F")
+    Invoke-AclTool @($workDir, '/grant', "$($modelUser):(OI)(CI)M")
+    foreach ($c in $clis) {
+      # K9: the model's own CLI login, never your profile's. First setup
+      # copies only the credential file of your own login.
+      $ld = Join-Path $loginDir $c.Cli
+      $fresh = -not (Test-Path -LiteralPath $ld)
+      New-Item -ItemType Directory -Force -Path $ld | Out-Null
+      Invoke-AclTool @($ld, '/grant', "$($modelUser):(OI)(CI)M")
+      $src = if ($c.Cli -eq 'claude') { Join-Path $env:USERPROFILE '.claude\.credentials.json' }
+      else { Join-Path $(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }) 'auth.json' }
+      $var = if ($c.Cli -eq 'claude') { 'CLAUDE_CONFIG_DIR' } else { 'CODEX_HOME' }
+      if ($fresh -and (Test-Path -LiteralPath $src)) {
+        Copy-Item -LiteralPath $src -Destination (Join-Path $ld (Split-Path -Leaf $src))
+        Write-Host "$($c.Cli): copied your login into $ld (the model's own login folder)."
+      } elseif ($fresh) {
+        $signIn = if ($c.Cli -eq 'claude') { 'claude' } else { 'codex login' }
+        Write-Host "$($c.Cli): sign the bot in once: `$env:$var = '$ld'; $signIn" -ForegroundColor Yellow
+      }
+    }
+    foreach ($d in $roGrants) { Invoke-AclTool @($d, '/grant', "$($modelUser):(OI)(CI)RX") }
+  }
   $settings | ConvertTo-Json | Set-Content -LiteralPath $settingsFile -Encoding UTF8
-  # Only the current user may read the secrets (no inherited access).
+  # Only the current user may read the settings (no inherited access).
   & icacls.exe $settingsFile /inheritance:r /grant:r "$($env:USERNAME):(F)" | Out-Null
+  if ($isolate) { Invoke-AclTool @($settingsFile, '/deny', "$($modelUser):F") }
   $quotedDir = $botDir -replace "'", "''"
   # The CLI providers start a CLI (and node for an npm .cmd shim): put the
   # folders checked above in front of the task's PATH.
@@ -546,6 +813,14 @@ while (`$true) {
   Start-Sleep -Seconds 10
 }
 "@ | Set-Content -LiteralPath $runFile -Encoding UTF8
+  if ($isolate) { Invoke-AclTool @($runFile, '/deny', "$($modelUser):F") }
+}
+
+if ($IsolationOnly) {
+  Write-Host ''
+  Write-Host "Key isolation for '$Name' is set up; the bot was not registered or started."
+  Write-Host "Verify it (src/bots/llm_bridge): `$env:JAY_WINDOWS_BOT_DIR = '$botDir'; dart test test/isolation_windows_test.dart"
+  return
 }
 
 # --- Scheduled Task ------------------------------------------------------------------------

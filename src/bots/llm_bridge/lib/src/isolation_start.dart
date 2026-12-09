@@ -51,18 +51,21 @@ bool hasModelProcess(LlmConfig config) =>
     cliChain(config).isNotEmpty || config.actions.isNotEmpty;
 
 /// The launcher for [config] with [backend], K10 checked against the
-/// actual protected paths.
+/// actual protected paths. [os] (default the host) decides the Windows
+/// rules: environment allowlist, path comparison, PowerShell probe.
 ModelLauncher launcherFor(
   LlmConfig config,
   Map<String, String> env,
   IsolationBackend backend, {
   ProcessStarter? starter,
+  HostOs? os,
 }) => ModelLauncher(
   backend: backend,
   protectedPaths: protectedPaths(config.layout, env),
   stateDir: config.layout.stateDir,
   parentEnvironment: env,
   starter: starter,
+  windows: (os ?? HostOs.current).isWindows,
 );
 
 /// The isolation backend of this host for [config]: the settings of
@@ -137,7 +140,7 @@ Future<IsolationSetup> prepareIsolation(
   } on StateError catch (e) {
     throw IsolationStartException(e.message);
   }
-  final launcher = launcherFor(config, env, b, starter: starter);
+  final launcher = launcherFor(config, env, b, starter: starter, os: os);
   final model = hasModelProcess(config);
   final probes = <LaunchView, ProbeReport>{};
   if (model) {
@@ -204,7 +207,11 @@ Future<IsolationSetup> prepareIsolation(
     // Unisolated keeps the old behaviour: the model already sees the
     // state, so children start directly, with the K1 environment only.
     launcher: decision.isUnisolated
-        ? ModelLauncher(parentEnvironment: env, starter: starter)
+        ? ModelLauncher(
+            parentEnvironment: env,
+            starter: starter,
+            windows: (os ?? HostOs.current).isWindows,
+          )
         : launcher,
     excluded: excluded,
     warnings: warnings,

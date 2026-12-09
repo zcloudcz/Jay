@@ -40,7 +40,8 @@ What it sets up (per bot, `~/.jay-bots/<name>/`, Windows
   by `BOT_STORE_KEY_FILE`, `LLM_API_KEY_FILE`, `<NAME>_API_KEY_FILE`. The store
   key is generated once and never printed; the API key comes from the
   environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `HERMES_API_KEY`) or a
-  hidden prompt, never from an argument. Docker, Windows and `hermes_bridge`
+  hidden prompt, never from an argument. Windows (`llm_bridge`) does the same
+  with `state\bot.key` and `state\provider.key`. Docker and `hermes_bridge`
   still keep them in the settings file (the plain variables keep working
   with one warning line at start).
 - `state/` (700): the bot identity (`bot.store`), sessions
@@ -94,10 +95,30 @@ status per OS in `docs/acceptance/key-isolation.md`):
   Ubuntu's default AppArmor rule against unprivileged user namespaces blocks
   mounts in user units (`226/NAMESPACE`, or the option is silently ignored);
   Ubuntu ships an AppArmor profile for bwrap. The unit adds `NoNewPrivileges=yes`.
-- Without bubblewrap and on Windows nothing isolates a CLI yet: a NEW bot
-  with a CLI provider or actions is refused (use an API provider, or Linux);
-  an existing one keeps running unisolated. Docker: the CLI would run as the
-  separate user `model`, which cannot read `/data`.
+- Without bubblewrap nothing isolates a CLI: a NEW bot with a CLI provider or
+  actions is refused (use an API provider, or Linux); an existing one keeps
+  running unisolated. Docker: the CLI would run as the separate user `model`,
+  which cannot read `/data`.
+- Windows: CLIs and actions run as a separate local account
+  `jaymodel_<slug>` (at most 20 characters; long names are cut and get a
+  short hash). `jay-new-bot.ps1` creates it with ONE elevation prompt (member
+  of Users, hidden from the sign-in screen, profile never loaded), keeps its
+  random password DPAPI-protected for you in `state\model.pwd`, sets the bot
+  folder to you and SYSTEM, `state\` to you only with an explicit deny for
+  the account, and grants the account Modify on `work\` and `login\<cli>\`
+  and read on the CLI/interpreter folders in your profile
+  (`SANDBOX_RO_PATHS`, `;`-separated). The bridge starts each child through
+  itself as a helper (`llm_bridge.exe --jay-logon-launch`,
+  `CreateProcessWithLogonW`, a kill-on-close job object) with the account's
+  profile variables pointing into `work\` (`ISOLATION_BACKEND=windows-user`,
+  `MODEL_USER`, `MODEL_PASSWORD_FILE`). This has NOT passed the probe on a
+  real Windows machine yet (status `refused`): a NEW Windows bot with a CLI
+  provider or actions is refused and an existing one runs unisolated, and the
+  script only creates the account with `-IsolationOnly` (no bot started), for
+  that verification: run `dart test test/isolation_windows_test.dart` in
+  `src/bots/llm_bridge` with `JAY_WINDOWS_BOT_DIR` set and record it in
+  `docs/acceptance/key-isolation.md`. `-Remove -Yes` removes the account
+  and its grants.
 - macOS: the script writes `~/.jay-bots/<name>/model.sb`, a `sandbox-exec`
   profile (no read or write of the home folder, the CLI and its interpreter
   read-only, `state/` and the settings denied last); the bridge adds the

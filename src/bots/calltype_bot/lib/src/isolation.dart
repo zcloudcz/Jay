@@ -10,6 +10,7 @@ import 'dart:io';
 import 'child_env.dart';
 import 'model_launcher.dart';
 import 'secret_files.dart';
+import 'windows_isolation.dart';
 
 /// The version of the isolation layout a store was created or verified
 /// under. A store WITHOUT the marker was created by an older runtime.
@@ -157,6 +158,10 @@ List<String> protectedPaths(BotLayout layout, Map<String, String> env) {
     _join(st, 'agent.token'),
     _join(st, 'agent.sock'),
     _join(st, 'agent-audit.log'),
+    // Windows (spec 3.3): the DPAPI-protected password of the model account.
+    _join(st, 'model.pwd'),
+    if ((env['MODEL_PASSWORD_FILE']?.trim() ?? '').isNotEmpty)
+      env['MODEL_PASSWORD_FILE']!.trim(),
     for (final name in secretFileSettings)
       if ((env[name]?.trim() ?? '').isNotEmpty) env[name]!.trim(),
     if ((env['A2A_STATE_PATH']?.trim() ?? '').isNotEmpty)
@@ -165,6 +170,10 @@ List<String> protectedPaths(BotLayout layout, Map<String, String> env) {
     _join(b, 'run.sh'),
     _join(b, 'bot.log'),
     _join(b, 'bot.log.1'),
+    // The Windows layout of jay-new-bot.ps1.
+    _join(b, 'bot.env.json'),
+    _join(b, 'run.ps1'),
+    _join(b, 'bot.err.log'),
     st,
   ];
   final seen = <String>{};
@@ -372,18 +381,30 @@ Future<ProbeReport> runIsolationProbe({
   }.toList();
   try {
     await Directory(workingDirectory).create(recursive: true);
-    final plan = LaunchPlan(
-      '/bin/sh',
-      probeArguments(
-        bridgePid: bridgePid ?? pid,
-        nonce: nonce,
-        listTargets: [layout.stateDir],
-        writeTargets: writeTargets,
-        protected: targets,
-      ),
-      writable: writable,
-      view: view,
-    );
+    // Windows has no /bin/sh: the same checks as a PowerShell script.
+    final plan = launcher.windows
+        ? windowsProbePlan(
+            systemRoot: _systemRoot(launcher.parentEnvironment),
+            bridgePid: bridgePid ?? pid,
+            nonce: nonce,
+            listTargets: [layout.stateDir],
+            writeTargets: writeTargets,
+            protected: targets,
+            writable: writable,
+            view: view,
+          )
+        : LaunchPlan(
+            '/bin/sh',
+            probeArguments(
+              bridgePid: bridgePid ?? pid,
+              nonce: nonce,
+              listTargets: [layout.stateDir],
+              writeTargets: writeTargets,
+              protected: targets,
+            ),
+            writable: writable,
+            view: view,
+          );
     final Process p;
     try {
       p = await launcher.start(plan, workingDirectory: workingDirectory);
@@ -435,6 +456,15 @@ Future<ProbeReport> runIsolationProbe({
       // Left for the next start.
     }
   }
+}
+
+String _systemRoot(Map<String, String> env) {
+  for (final e in env.entries) {
+    if (e.key.toUpperCase() == 'SYSTEMROOT' && e.value.trim().isNotEmpty) {
+      return e.value.trim();
+    }
+  }
+  return r'C:\Windows';
 }
 
 /// The decision of 2.0 for one bridge start.
@@ -570,9 +600,12 @@ IsolationDecision decideIsolation({
 /// The backend from the environment: `ISOLATION_BACKEND` = `bwrap`
 /// (`SANDBOX_SCRIPT`, default `<bot>/sandbox.sh`), `sandbox-exec` (macOS,
 /// `SANDBOX_PROFILE`, default `<bot>/model.sb`), `sudo` (`MODEL_USER`,
-/// default `model`) or `none`. Unset: `bwrap` when the sandbox script
-/// exists on Linux, `sandbox-exec` when the profile exists on macOS, else
-/// `none`.
+/// default `model`), `windows-user` (Windows, `MODEL_USER` required,
+/// `MODEL_PASSWORD_FILE`, default `<state>/model.pwd`) or `none`. Unset:
+/// `bwrap` when the sandbox script exists on Linux, `sandbox-exec` when the
+/// profile exists on macOS, `windows-user` when `MODEL_USER` is set on
+/// Windows, else `none`. `SANDBOX_RO_PATHS` is `;`-separated on Windows
+/// (`:` is part of a drive letter there).
 ///
 /// [os] (`linux`, `macos`, `windows`; default the host) is the seam that
 /// decides which mechanism applies and whether it is [IsolationBackend.
@@ -594,7 +627,9 @@ IsolationBackend isolationBackendFromEnvironment(
 
   final script = opt('SANDBOX_SCRIPT') ?? _join(layout.botDir, 'sandbox.sh');
   final ro = [
-    for (final p in (opt('SANDBOX_RO_PATHS') ?? '').split(':'))
+    for (final p in (opt('SANDBOX_RO_PATHS') ?? '').split(
+      host == 'windows' ? ';' : ':',
+    ))
       if (p.trim().isNotEmpty) p.trim(),
   ];
   final profile = opt('SANDBOX_PROFILE') ?? _join(layout.botDir, 'model.sb');
@@ -604,7 +639,9 @@ IsolationBackend isolationBackendFromEnvironment(
           ? 'bwrap'
           : (host == 'macos' && File(profile).existsSync()
                 ? 'sandbox-exec'
-                : 'none'));
+                : (host == 'windows' && opt('MODEL_USER') != null
+                      ? 'windows-user'
+                      : 'none')));
   return switch (kind) {
     'bwrap' => BwrapIsolation(script, readOnly: ro, verified: host == 'linux'),
     'sandbox-exec' => SandboxExecIsolation(
@@ -618,10 +655,22 @@ IsolationBackend isolationBackendFromEnvironment(
       user: opt('MODEL_USER') ?? 'model',
       verified: host == 'linux' || (host == 'macos' && macosModelUserVerified),
     ),
+    'windows-user' => WindowsLogonIsolation(
+      user:
+          opt('MODEL_USER') ??
+          (throw StateError(
+            'ISOLATION_BACKEND=windows-user needs MODEL_USER (the model '
+            'account); rerun the setup command.',
+          )),
+      passwordFile:
+          opt('MODEL_PASSWORD_FILE') ?? _join(layout.stateDir, 'model.pwd'),
+      readOnly: ro,
+      verified: host == 'windows' && windowsModelUserVerified,
+    ),
     'none' => const NoIsolation(),
     _ => throw StateError(
-      'ISOLATION_BACKEND must be bwrap, sandbox-exec, sudo or none, got '
-      '"$kind".',
+      'ISOLATION_BACKEND must be bwrap, sandbox-exec, sudo, windows-user or '
+      'none, got "$kind".',
     ),
   };
 }
