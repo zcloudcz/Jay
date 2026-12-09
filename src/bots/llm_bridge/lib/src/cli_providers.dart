@@ -10,6 +10,7 @@ import 'package:calltype_bot/calltype_bot.dart'
         SteerSupport,
         restrictMode;
 
+import 'agent_tools.dart';
 import 'http_providers.dart' show normalizeTurns;
 import 'os_process.dart';
 import 'provider.dart';
@@ -131,14 +132,17 @@ abstract class CliProvider implements LlmProvider, SteerCapable {
     Future<void> run() async {
       try {
         await Directory(workDir).create(recursive: true);
-        await prepare(system);
+        // AGENT_TOOLS (arch-agent-api.md 6): this run's jay tools, if any.
+        final tools = agentTools;
+        final sys = tools == null ? system : '$system\n\n${tools.promptBlock}';
+        await prepare(sys);
         final images = currentImages(conversation);
         if (imagesAsFiles) imageFiles.addAll(await _writeImages(images));
         // A model running as another OS user (Docker) must read them.
         for (final f in [...preparedFiles, ...imageFiles]) {
           await launcher.share(f);
         }
-        final args = arguments(system, images: images, imageFiles: imageFiles);
+        final args = arguments(sys, images: images, imageFiles: imageFiles);
         final LaunchPlan plan;
         try {
           plan = launchPlan(args);
@@ -148,12 +152,15 @@ abstract class CliProvider implements LlmProvider, SteerCapable {
         final login = loginDir;
         try {
           process = await launcher.start(
-            login == null
-                ? plan
-                : plan.copyWith(
-                    environment: {...plan.environment, loginEnvName: login},
-                    writable: [login],
-                  ),
+            plan.copyWith(
+              environment: {
+                ...plan.environment,
+                loginEnvName: ?login,
+                // The run token and the socket: the only Jay variables.
+                ...?tools?.environment,
+              },
+              writable: login == null ? plan.writable : [login],
+            ),
             workingDirectory: workDir,
           );
         } on IsolationException catch (e) {
@@ -194,7 +201,7 @@ abstract class CliProvider implements LlmProvider, SteerCapable {
               .then((_) => lines.toString());
         }
         final err = p.stderr.transform(processOutputDecoder).join();
-        p.stdin.add(utf8.encode(stdinText(conversation, system)));
+        p.stdin.add(utf8.encode(stdinText(conversation, sys)));
         if (steer == null) {
           await closeStdin();
         } else {
@@ -245,6 +252,10 @@ abstract class CliProvider implements LlmProvider, SteerCapable {
     );
     return controller.stream;
   }
+
+  /// The agent tools of the turn in progress for this CLI's work folder,
+  /// or null (tools off, an `ask` turn, no socket here).
+  AgentToolsView? get agentTools => currentAgentTools?.view(workDir);
 
   /// How one run starts on [os] (public for tests): directly, or a
   /// Windows `.cmd`/`.bat` through cmd.exe (see [planLaunch]).
@@ -520,6 +531,9 @@ class ClaudeCliProvider extends CliProvider {
     _systemFile,
     '--tools',
     '',
+    // AGENT_TOOLS: the jay MCP server and ONLY its tools; the variadic
+    // flags are followed by another flag so nothing else is swallowed.
+    ...?agentTools?.claudeArgs,
     '--no-session-persistence',
     '--disable-slash-commands',
     // A per-message choice (3.5) wins for this run.
@@ -663,6 +677,8 @@ class CodexCliProvider extends CliProvider {
       'model_reasoning_effort="$e"',
     ],
     for (final file in imageFiles) '--image=$file',
+    // AGENT_TOOLS: the jay MCP server as per-run config overrides.
+    ...?agentTools?.codexArgs,
     '-',
   ];
 

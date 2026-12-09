@@ -9,6 +9,8 @@ WORKDIR /src
 COPY client/calltype_protocol client/calltype_protocol
 COPY client/calltype_core client/calltype_core
 COPY bots/calltype_bot bots/calltype_bot
+# The embedded agent service (arch-agent-api.md 2).
+COPY bots/jay_agent bots/jay_agent
 COPY bots/a2a_bridge bots/a2a_bridge
 
 # The drift schema's *.g.dart is not committed, generate it first.

@@ -236,6 +236,17 @@ Future<void> main(List<String> args) async {
     '${bot.delegation.root == null ? ', no root owner' : ', root owner key ${bot.delegation.root!.keyFp}${bot.delegation.root!.verified ? '' : ' (UNVERIFIED)'}'}.',
   );
 
+  // AGENT_TOOLS (arch-agent-api.md 6): only with isolation verified for
+  // this platform; otherwise one line says why and no token is minted.
+  final agentTools = await LlmAgentTools.start(
+    config: config,
+    env: env,
+    decision: isolation.decision,
+    bot: bot,
+    launcher: isolation.launcher,
+    log: log,
+  );
+
   final bridge = LlmBridge(
     provider: provider,
     history: history,
@@ -271,6 +282,7 @@ Future<void> main(List<String> args) async {
           )
         : null,
     runOptions: config.runOptions(steer),
+    agentTools: agentTools,
     log: log,
   );
   log(
@@ -292,6 +304,7 @@ Future<void> main(List<String> args) async {
   // killing mid-write.
   Future<void> shutdown(ProcessSignal _) async {
     log('Shutting down.');
+    await agentTools?.close();
     await bot.close();
     await provider.close();
     await imageGenerator?.close();

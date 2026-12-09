@@ -10,6 +10,8 @@ WORKDIR /src
 COPY client/calltype_protocol client/calltype_protocol
 COPY client/calltype_core client/calltype_core
 COPY bots/calltype_bot bots/calltype_bot
+# The embedded agent service (arch-agent-api.md 2).
+COPY bots/jay_agent bots/jay_agent
 COPY bots/llm_bridge bots/llm_bridge
 
 # The drift schema's *.g.dart is not committed, generate it first.
@@ -23,6 +25,12 @@ RUN cd client/calltype_core \
 RUN cd bots/llm_bridge \
  && dart pub get \
  && dart build cli -o /out
+# The `jay` agent CLI next to the bridge: AGENT_TOOLS starts `jay mcp`
+# from /app/bin/jay inside the model's view (arch-agent-api.md 6).
+RUN cd bots/jay_agent \
+ && dart pub get \
+ && dart build cli -o /jayout \
+ && cp /jayout/bundle/bin/jay /out/bundle/bin/jay
 
 # glibc base: the AOT binary and the bundled libsqlite3 are dynamically linked.
 # Two users (spec 2026-12-09-spaces/arch-key-isolation 2.2, Docker row):
@@ -46,7 +54,7 @@ RUN apt-get update \
  && chown bot:jaywork /work && chmod 2770 /work \
  && printf '%s\n' \
    'Defaults:bot !requiretty' \
-   'bot ALL=(model) NOPASSWD:SETENV: /bin/sh, /usr/bin/sh, /usr/local/bin/claude, /usr/local/bin/codex' \
+   'bot ALL=(model) NOPASSWD:SETENV: /bin/sh, /usr/bin/sh, /usr/local/bin/claude, /usr/local/bin/codex, /app/bin/jay' \
    > /etc/sudoers.d/jay-model \
  && chmod 440 /etc/sudoers.d/jay-model
 COPY --from=build /out/bundle /app

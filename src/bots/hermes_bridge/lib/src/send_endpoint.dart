@@ -87,6 +87,10 @@ typedef LocalReact =
 /// Largest accepted request body. A chat message, not a file upload.
 const maxSendBodyBytes = 256 * 1024;
 
+/// One JSON-RPC request of the agent API in, the response out (null for a
+/// notification). See [startSendEndpoint] `rpc`.
+typedef LocalRpc = Future<Map<String, Object?>?> Function(Object? request);
+
 /// Starts `POST /send` (and `POST /react` when [react] is given) on
 /// 127.0.0.1:[port] so local tools and cron jobs can post into Jay through
 /// the bridge.
@@ -103,25 +107,36 @@ const maxSendBodyBytes = 256 * 1024;
 /// `/react {"to", "messageId"?, "emoji"}`: 202 reacted, 400 bad body,
 /// invalid emoji or bad target, 401, 403 target not allowed, 404 no known
 /// message to react to, 502 delivery failed.
+///
+/// `/rpc` (arch-agent-api.md 2.1, only with [rpc], i.e. AGENT_TOOLS on):
+/// the agent API's JSON-RPC for RUN tokens; the token in the request's
+/// `auth` field is the authentication, so it needs no `BRIDGE_SEND_KEY`
+/// (Hermes never gets that key). 200 with the JSON-RPC response; a body up
+/// to [rpcMaxBodyBytes].
 Future<HttpServer?> startSendEndpoint({
   required String? key,
   required LocalSend send,
   LocalSendMedia? sendMedia,
   LocalReact? react,
+  LocalRpc? rpc,
+  int rpcMaxBodyBytes = 70 * 1024 * 1024,
   required void Function(String) log,
   int port = 8650,
 }) async {
-  if (key == null || key.trim().isEmpty) return null;
-  final expected = utf8.encode('Bearer ${key.trim()}');
+  final keyed = key != null && key.trim().isNotEmpty;
+  if (!keyed && rpc == null) return null;
+  final expected = keyed ? utf8.encode('Bearer ${key.trim()}') : null;
   final routes = <String, _Route>{
-    '/send': (json) => _send(json, send, sendMedia),
-    if (react != null) '/react': (json) => _react(json, react),
+    if (keyed) '/send': (json) => _send(json, send, sendMedia),
+    if (keyed && react != null) '/react': (json) => _react(json, react),
   };
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
   server.listen((request) async {
     final path = request.uri.path;
     try {
-      final (status, body) = await _serve(request, expected, routes, log);
+      final (status, body) = path == '/rpc' && rpc != null
+          ? await _serveRpc(request, rpc, rpcMaxBodyBytes)
+          : await _serve(request, expected, routes, log);
       request.response.statusCode = status;
       request.response.headers.contentType = ContentType.json;
       request.response.write(jsonEncode(body));
@@ -133,7 +148,7 @@ Future<HttpServer?> startSendEndpoint({
   });
   log(
     'Local endpoint on http://127.0.0.1:${server.port}: '
-    '${routes.keys.join(', ')}',
+    '${[...routes.keys, if (rpc != null) '/rpc'].join(', ')}',
   );
   return server;
 }
@@ -142,10 +157,39 @@ Future<HttpServer?> startSendEndpoint({
 /// status and body out.
 typedef _Route = Future<(int, Object)> Function(Map<dynamic, dynamic> json);
 
+/// `/rpc`: POST, body cap, JSON; the agent service checks the token.
+Future<(int, Object)> _serveRpc(
+  HttpRequest request,
+  LocalRpc rpc,
+  int maxBody,
+) async {
+  if (request.method != 'POST') return (405, {'error': 'method_not_allowed'});
+  final bytes = <int>[];
+  await for (final chunk in request) {
+    bytes.addAll(chunk);
+    if (bytes.length > maxBody) return (400, {'error': 'too_large'});
+  }
+  Object? json;
+  try {
+    json = jsonDecode(utf8.decode(bytes));
+  } on FormatException {
+    return (
+      200,
+      {
+        'jsonrpc': '2.0',
+        'id': null,
+        'error': {'code': -32700, 'message': 'parse_error'},
+      },
+    );
+  }
+  final response = await rpc(json);
+  return (200, response ?? <String, Object?>{});
+}
+
 /// What every route shares: path, method, key, body cap, JSON object.
 Future<(int, Object)> _serve(
   HttpRequest request,
-  List<int> expectedAuth,
+  List<int>? expectedAuth,
   Map<String, _Route> routes,
   void Function(String) log,
 ) async {
@@ -154,7 +198,8 @@ Future<(int, Object)> _serve(
   if (route == null) return (404, {'error': 'not_found'});
   if (request.method != 'POST') return (405, {'error': 'method_not_allowed'});
   final auth = request.headers.value(HttpHeaders.authorizationHeader) ?? '';
-  if (!_constantTimeEquals(utf8.encode(auth), expectedAuth)) {
+  if (expectedAuth == null ||
+      !_constantTimeEquals(utf8.encode(auth), expectedAuth)) {
     // The key itself is never logged.
     log('$path: rejected a request with a wrong or missing key');
     return (401, {'error': 'unauthorized'});

@@ -161,7 +161,10 @@ void main() {
       final f = File('${h.dir.path}/x.txt')..writeAsStringSync('x');
       expect(
         await h.err('messages.sendFile', {'to': groupG1, 'path': f.path}, t),
-        'path_not_allowed',
+        // Through MCP the path is read by `jay mcp` in the model's own view
+        // and only the bytes reach the daemon (2.4); a direct request with
+        // a path is refused.
+        Harness.viaMcp ? isNull : 'path_not_allowed',
       );
       expect(
         await h.err('messages.sendFile', {

@@ -31,6 +31,8 @@
 #      the migration of an old data/ layout keeps the identity. A dry run is
 #      CONFIGURATION coverage only; isolation itself is proven by the
 #      llm_bridge isolation_linux_test (real launcher, real bubblewrap).
+#   9. (bash) the plain agent installer jay-agent.sh: lint and the
+#      dry-run plan (jay run as a systemd user unit / launchd agent).
 # Needs bash, shellcheck and (for 3) pwsh; set SKIP_PWSH=1 to skip 3.
 # Run from anywhere: infra/bots/test-scripts.sh
 set -euo pipefail
@@ -977,6 +979,39 @@ else
   if [ "$rc" != 0 ]; then ok; else bad "ps1 missing node: must fail"; fi
   expect_in "ps1 missing node" "$out" "runs 'node', but 'node' is not on your PATH"
 fi
+
+# 9. (bash) the plain agent installer jay-agent.sh (arch-agent-api.md 5):
+#    lint, the dry-run plan per OS service manager, refusals, and no
+#    secret in the plan.
+echo "== jay-agent.sh"
+agent_script="$here/jay-agent.sh"
+if shellcheck "$agent_script"; then ok; else bad "shellcheck jay-agent.sh"; fi
+set +e
+out=$(JAY_AGENTS_DIR="$work/agents" bash "$agent_script" --dry-run --name "Builder One" --allow '*' 2>&1)
+rc=$?
+set -e
+if [ "$rc" = 0 ]; then ok; else bad "jay-agent dry run: exit $rc"; printf '%s\n' "$out" | sed 's/^/    /' >&2; fi
+expect_in "jay-agent dry run" "$out" "jay-agent-builder-one"
+expect_in "jay-agent dry run" "$out" "init --api https://api.jaychat.app --name Builder One --state $work/agents/builder-one/state"
+expect_in "jay-agent dry run" "$out" "AGENT_ALLOW=*"
+case $(uname -s) in
+  Linux) expect_in "jay-agent dry run" "$out" "systemctl --user enable --now jay-agent-builder-one.service" ;;
+  Darwin) expect_in "jay-agent dry run" "$out" "launchctl bootstrap" ;;
+esac
+expect_not "jay-agent dry run" "$out" "LEAKCHECK"
+if [ -e "$work/agents" ]; then bad "jay-agent dry run wrote $work/agents"; else ok; fi
+set +e
+out=$(bash "$agent_script" --dry-run --name x --api http://example.com 2>&1)
+rc=$?
+set -e
+if [ "$rc" != 0 ]; then ok; else bad "jay-agent: plain http API must be refused"; fi
+expect_in "jay-agent http" "$out" "must be an https:// URL"
+set +e
+out=$(JAY_AGENTS_DIR="$work/agents" bash "$agent_script" --dry-run --name "Builder One" --remove --yes 2>&1)
+rc=$?
+set -e
+if [ "$rc" = 0 ]; then ok; else bad "jay-agent --remove dry run: exit $rc"; fi
+expect_in "jay-agent remove" "$out" "rm -rf $work/agents/builder-one"
 
 printf '== %d checks, %d failed\n' "$checks" "$fails"
 [ "$fails" = 0 ]

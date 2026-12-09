@@ -2,7 +2,10 @@
 // as a2a_bridge): everything else is unit-tested without a hub.
 import 'package:calltype_bot/calltype_bot.dart';
 
+import 'package:jay_agent/jay_agent.dart' show RunScope;
+
 import 'access.dart';
+import 'agent_tools.dart';
 import 'bridge.dart';
 import 'history_store.dart';
 import 'images.dart';
@@ -139,6 +142,7 @@ TurnControl beginTurn(BotMessage message, LlmProvider provider) {
           control.cancel(restart: run.cancelReason == CancelReason.restart),
     ),
   );
+  control.run = run;
   control.progressButtons = [
     MessageButton(id: '$runStopButtonPrefix${run.id}', label: 'Stop'),
   ];
@@ -212,6 +216,7 @@ Future<void> runJayGlue(
   BotRunOptions? runOptions,
   BusyPolicy busy = const BusyPolicy(),
   RunTimings runTimings = const RunTimings(),
+  LlmAgentTools? agentTools,
   required void Function(String) log,
 }) async {
   try {
@@ -285,7 +290,38 @@ Future<void> runJayGlue(
     );
   }
 
+  /// AGENT_TOOLS (arch-agent-api.md 2.3): the turn runs with a run token of
+  /// its initiator, unless it is an `ask` turn (never tools, epic F 3.3).
+  Future<TurnOutcome> withTools(
+    BotMessage message,
+    TurnControl control,
+    Future<TurnOutcome> Function() body,
+  ) async {
+    final tools = agentTools;
+    if (tools == null || message.ask != null) return body();
+    final scopes = await tools.service.backend.scopesOf(
+      message.senderId,
+      message.conversationKey,
+    );
+    return tools.inTurn(
+      scope: RunScope(
+        runId: control.run?.id ?? message.id,
+        initiatorId: message.senderId,
+        conversationKey: message.conversationKey,
+        agent: scopes.contains(BotScope.agent),
+        untrustedContext: untrustedTurn(
+          isGroup: message.isGroup,
+          context: message.context,
+        ),
+      ),
+      handle: control.run,
+      body: body,
+    );
+  }
+
   Future<void> handle(BotMessage message) async {
+    // Events for the run tokens' `events.poll` (no history is kept).
+    await agentTools?.record(message);
     GroupInfo? group;
     final groupId = message.groupId;
     if (groupId != null) {
@@ -411,26 +447,30 @@ Future<void> runJayGlue(
         if (attachment == null) {
           settle(
             message,
-            await bridge.handle(
-              conversationId: message.conversationKey,
-              text: ask?.question ?? message.text,
-              sink: _MessageSink(message, formLanguage, control),
-              choice: runChoiceOf(message),
-              control: control,
-              earlier: earlier,
-              note: modelNoteOf(message),
-              senderLabel: label,
-              actionsAllowed: actionsAllowed,
-              imageGenerationAllowed: !stranger,
-              context: message.context,
-              thread: message.thread,
-              ask: ask != null,
-              // Spec 2026-12-08-bot-forms: questionnaires wherever the bot
-              // answers (not to strangers of a public bot); a form that
-              // asks for secrets only in an owner's own 1:1 chat, like the
-              // actions that use them.
-              formsAllowed: forms && !stranger,
-              sensitiveFormsAllowed: forms && actionsAllowedForForms,
+            await withTools(
+              message,
+              control,
+              () => bridge.handle(
+                conversationId: message.conversationKey,
+                text: ask?.question ?? message.text,
+                sink: _MessageSink(message, formLanguage, control),
+                choice: runChoiceOf(message),
+                control: control,
+                earlier: earlier,
+                note: modelNoteOf(message),
+                senderLabel: label,
+                actionsAllowed: actionsAllowed,
+                imageGenerationAllowed: !stranger,
+                context: message.context,
+                thread: message.thread,
+                ask: ask != null,
+                // Spec 2026-12-08-bot-forms: questionnaires wherever the bot
+                // answers (not to strangers of a public bot); a form that
+                // asks for secrets only in an owner's own 1:1 chat, like the
+                // actions that use them.
+                formsAllowed: forms && !stranger,
+                sensitiveFormsAllowed: forms && actionsAllowedForForms,
+              ),
             ),
           );
           return;
@@ -445,24 +485,28 @@ Future<void> runJayGlue(
           case AcceptedImage(:final image):
             settle(
               message,
-              await bridge.handle(
-                conversationId: message.conversationKey,
-                // The caption, never the media fallback body ("Image (12
-                // KB). Update Jay..."), which is for old clients.
-                text: attachment.caption ?? '',
-                sink: _MessageSink(message, formLanguage, control),
-                choice: runChoiceOf(message),
-                control: control,
-                earlier: earlier,
-                note: modelNoteOf(message),
-                senderLabel: label,
-                images: [image],
-                actionsAllowed: actionsAllowed,
-                imageGenerationAllowed: !stranger,
-                context: message.context,
-                thread: message.thread,
-                formsAllowed: forms && !stranger,
-                sensitiveFormsAllowed: forms && actionsAllowedForForms,
+              await withTools(
+                message,
+                control,
+                () => bridge.handle(
+                  conversationId: message.conversationKey,
+                  // The caption, never the media fallback body ("Image (12
+                  // KB). Update Jay..."), which is for old clients.
+                  text: attachment.caption ?? '',
+                  sink: _MessageSink(message, formLanguage, control),
+                  choice: runChoiceOf(message),
+                  control: control,
+                  earlier: earlier,
+                  note: modelNoteOf(message),
+                  senderLabel: label,
+                  images: [image],
+                  actionsAllowed: actionsAllowed,
+                  imageGenerationAllowed: !stranger,
+                  context: message.context,
+                  thread: message.thread,
+                  formsAllowed: forms && !stranger,
+                  sensitiveFormsAllowed: forms && actionsAllowedForForms,
+                ),
               ),
             );
         }
@@ -535,6 +579,16 @@ Future<void> runJayGlue(
     });
   });
   if (forms) bot.onFormResponse(handleForm);
+  final tools = agentTools;
+  if (tools != null) {
+    // A confirmation request's Allow / Deny (arch-agent-api.md 2.3) must
+    // not queue behind the turn that waits for it, so presses run outside
+    // the queue while tools are on; other presses go to [handle] as before.
+    bot.onAction((press) async {
+      if (await tools.handlePress(press)) return;
+      await handle(press);
+    });
+  }
   await bot.onMessage(
     handle,
     // The group rule of A4/A5: a group with an owner in it is one this bot

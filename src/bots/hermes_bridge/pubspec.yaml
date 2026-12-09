@@ -9,9 +9,14 @@ environment:
 dependencies:
   calltype_bot:
     path: ../calltype_bot
+  # AGENT_TOOLS (arch-agent-api.md 2.1): the embedded agent service, /rpc.
+  jay_agent:
+    path: ../jay_agent
 
 dev_dependencies:
   calltype_core:
     path: ../../client/calltype_core
   test: ^1.25.0
   lints: ^6.0.0
+  # The jay_agent test harness (FakeApi, FakeHub) of agent_rpc_test.dart.
+  drift: ^2.33.0

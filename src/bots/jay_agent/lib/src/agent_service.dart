@@ -32,6 +32,7 @@ import 'backend.dart';
 import 'confirm.dart';
 import 'errors.dart';
 import 'events.dart';
+import 'exposure.dart';
 import 'files.dart';
 import 'guards.dart';
 import 'history_store.dart';
@@ -58,6 +59,10 @@ enum DmMode {
 /// Default attachment limit over the socket (`AGENT_FILE_MAX_BYTES`). The
 /// bytes travel base64 in one JSON line, so it is far below the media cap.
 const defaultAgentFileMaxBytes = 50 * 1024 * 1024;
+
+/// The meta method behind MCP `tools/list` (S26): `{tools: [method],
+/// kind: "operator"|"run"}` for the calling token. Every token may call it.
+const agentToolsMethod = 'agent.tools';
 
 class AgentConfig {
   AgentConfig({
@@ -128,6 +133,7 @@ class AgentService {
     AuditSink? audit,
     this.history,
     this.confirmer,
+    this.exposure = const AgentToolsGate.forTests(),
     EventLog? events,
     RateLimiter? rateLimiter,
     DateTime Function()? now,
@@ -156,6 +162,12 @@ class AgentService {
 
   /// Null = every confirmation is answered Deny (fail closed).
   final Confirmer? confirmer;
+
+  /// The `AGENT_TOOLS` gate of the bridge (S26): a closed gate mints no run
+  /// token at all. Bridges always pass their decided gate; `jay run` passes
+  /// [AgentToolsGate.off] (operator tokens only). The default is for tests
+  /// of the library.
+  final AgentToolsGate exposure;
   final EventLog events;
   final RateLimiter rate;
   final DateTime Function() _now;
@@ -168,9 +180,36 @@ class AgentService {
 
   // -- Tokens ---------------------------------------------------------------
 
-  /// Mints a run token (bridges, S26). It dies with [handle].
-  String mintRunToken(RunScope scope, {RunHandle? handle}) =>
-      tokens.mint(scope, handle: handle);
+  /// Mints a run token (bridges, S26). It dies with [handle]. Throws
+  /// [AgentToolsRefused] when [exposure] is closed (mode unisolated, a
+  /// refused platform, or tools off): no token exists there at all.
+  String mintRunToken(RunScope scope, {RunHandle? handle}) {
+    if (!exposure.enabled) throw AgentToolsRefused(exposure.message);
+    return tokens.mint(scope, handle: handle);
+  }
+
+  /// The MCP-exposed methods [token] may call NOW (`agent.tools`, S26):
+  /// in `AGENT_ALLOW`, not streaming, and for a run token within its scope
+  /// (the left column without `agent`). The MCP server lists exactly these
+  /// as tools and reports a change with `notifications/tools/list_changed`.
+  /// A listed tool can still be refused for its target: the full check runs
+  /// on every call.
+  List<String> toolsFor(AgentToken token) => [
+    for (final m in agentMethods)
+      if (m.mcp &&
+          !m.stream &&
+          config.allow.allows(m.name) &&
+          _mayCall(m, token))
+        m.name,
+  ];
+
+  static bool _mayCall(AgentMethod m, AgentToken token) {
+    if (token.isOperator) return true;
+    if (m.operatorOnly) return false;
+    final scope = token.scope;
+    if (scope == null) return false;
+    return scope.agent || (m.baseRun && !m.needsAgent);
+  }
 
   /// The initiator's authorization may have changed (a new delegation
   /// list, a membership event): every run token is checked again; one whose
@@ -275,6 +314,14 @@ class AgentService {
         await _auditRefusal(null, method, const [], 'unauthorized');
         throw AgentException.unauthorized();
       }
+      if (method == agentToolsMethod) {
+        // Meta method of the MCP layer (arch-agent-api.md 6), not part of
+        // the parity table: what this token may call now.
+        final result = {'tools': toolsFor(token), 'kind': token.kind.name};
+        return id == null
+            ? null
+            : {'jsonrpc': '2.0', 'id': id, 'result': result};
+      }
       final params = request['params'] ?? <String, Object?>{};
       if (params is! Map) {
         throw AgentException.invalidParams(
@@ -305,6 +352,29 @@ class AgentService {
         'error': AgentException(AgentErrorCode.serverError).toJson(),
       };
     }
+  }
+
+  /// [handle] for a transport that accepts RUN tokens only (the model-side
+  /// socket, hermes_bridge's `/rpc`): an operator token is answered as
+  /// unknown, so a leaked operator token is useless from the model's side.
+  Future<Map<String, Object?>?> handleRunOnly(Object? request) async {
+    if (request is Map) {
+      final t = tokens.resolve(request['auth'] as String?);
+      if (t != null && t.isOperator) {
+        await _auditRefusal(
+          null,
+          '${request['method']}',
+          const [],
+          'unauthorized',
+        );
+        return {
+          'jsonrpc': '2.0',
+          'id': request['id'],
+          'error': AgentException.unauthorized().toJson(),
+        };
+      }
+    }
+    return handle(request);
   }
 
   /// Runs [method] for [token]. Throws [AgentException].

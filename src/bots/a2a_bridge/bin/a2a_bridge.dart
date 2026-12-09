@@ -128,6 +128,18 @@ Future<void> main(List<String> args) async {
     exit(e.exitCode);
   }
 
+  // arch-agent-api.md 2: AGENT_TOOLS is refused (remote agent); the
+  // operator socket (AGENT_SOCKET=on) gives the host's `jay` CLI this
+  // identity without a second copy of the keys.
+  final agentSocket = await startA2aAgentSocket(
+    env: Platform.environment,
+    decision: bot.isolation!,
+    bot: bot,
+    apiUrl: config.apiUrl,
+    stateDir: BotLayout(storePath: config.storePath).stateDir,
+    log: log,
+  );
+
   final bridge = A2aBridge(
     client: client,
     state: state,
@@ -158,6 +170,7 @@ Future<void> main(List<String> args) async {
   // Let `docker stop` flush the DB instead of killing mid-write.
   Future<void> shutdown(ProcessSignal _) async {
     log('Shutting down.');
+    await agentSocket?.close();
     await bot.close();
     client.close();
     exit(0);

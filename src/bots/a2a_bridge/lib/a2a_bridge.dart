@@ -6,6 +6,7 @@ library;
 
 export 'src/a2a_client.dart';
 export 'src/a2a_protocol.dart';
+export 'src/agent_socket.dart';
 export 'src/bridge.dart';
 export 'src/commands.dart';
 export 'src/config.dart';

@@ -12,8 +12,10 @@ import 'package:calltype_core/spaces/space_api.dart' show SpaceApiException;
 import 'package:jay_agent/jay_agent.dart';
 
 import '../../calltype_bot/test/helpers.dart';
+import 'mcp_support.dart';
 
 export '../../calltype_bot/test/helpers.dart';
+export 'mcp_support.dart';
 
 const aliceId = '00000000-0000-4000-8000-00000000000a';
 const bobId = '00000000-0000-4000-8000-00000000000b';
@@ -413,6 +415,15 @@ class FakeSpaceOps implements SpaceOps {
 
 /// The world of the scope tests, a running daemon and a socket client.
 class Harness {
+  /// S26: route every request of a method that is an MCP tool through an
+  /// in-process `jay mcp` server (one per token) instead of a direct
+  /// JSON-RPC request, so the same test body checks both transports
+  /// (arch-agent-api.md 8: "EVERY scope test runs twice"). Set once per
+  /// test file (each file is its own isolate).
+  static bool viaMcp = false;
+
+  final _mcp = <String, McpTestClient>{};
+
   late Directory dir;
   late FakeApi api;
   late FakeHub hub;
@@ -544,12 +555,21 @@ class Harness {
     ),
   );
 
-  /// One JSON-RPC request over the Unix socket; returns the response.
+  /// One JSON-RPC request over the Unix socket (or through MCP when
+  /// [viaMcp]); returns the response.
   Future<Map<String, Object?>> rpc(
     String method, [
     Map<String, Object?> params = const {},
     String? token,
   ]) async {
+    final m = agentMethodsByName[method];
+    if (viaMcp && m != null && methodOfTool(m.toolName) != null) {
+      final auth = token ?? operatorToken;
+      final client = _mcp[auth] ??= await McpTestClient.start(
+        AgentEndpoint(socketPath: socketPath, token: auth),
+      );
+      return client.callAsRpc(m.toolName, params);
+    }
     final socket = await Socket.connect(
       InternetAddress(socketPath, type: InternetAddressType.unix),
       0,
@@ -633,6 +653,9 @@ class Harness {
   Uint8List bytes(String s) => Uint8List.fromList(utf8.encode(s));
 
   Future<void> close() async {
+    for (final c in _mcp.values) {
+      await c.close();
+    }
     await server.close();
     await service.close();
     await backend.close();

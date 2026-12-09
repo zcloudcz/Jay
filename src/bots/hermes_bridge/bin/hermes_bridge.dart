@@ -556,6 +556,21 @@ Future<void> main(List<String> args) async {
     exit(e.exitCode);
   }
   running = bridge;
+  // AGENT_TOOLS (arch-agent-api.md 2.1): only with isolation verified on a
+  // verified platform (Hermes under its own OS user on Linux); /rpc then
+  // takes run tokens on the loopback port.
+  final agentTools = HermesAgentTools.start(
+    env: env,
+    decision: isolation.decision,
+    bot: bot,
+    apiUrl: required('CALLTYPE_API_URL'),
+    stateDir: storeLayout.stateDir,
+    port: sendPort,
+    os: Platform.isMacOS ? 'macos' : (Platform.isWindows ? 'windows' : 'linux'),
+    hermesMacosVerified: hermesMacosBridgeUserVerified,
+    log: log,
+  );
+  bridge.agentTools = agentTools;
   // Models, efforts, the steering level, /stop and the data note for the
   // app (2.2); an old server answers 404: logged, ignored.
   if (await bot.setRunOptions(
@@ -596,6 +611,7 @@ Future<void> main(List<String> args) async {
       send: bridge.sendFromLocal,
       sendMedia: bridge.sendMediaFromLocal,
       react: bridge.reactFromLocal,
+      rpc: agentTools?.handleRpc,
       log: log,
     );
   } on SocketException catch (error) {
@@ -610,6 +626,7 @@ Future<void> main(List<String> args) async {
   Future<void> shutdown(ProcessSignal _) async {
     log('Shutting down.');
     await endpoint?.close(force: true);
+    await agentTools?.close();
     mediaCleanup?.cancel();
     await bot.close();
     hermes.close();

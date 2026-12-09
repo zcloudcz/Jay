@@ -12,7 +12,12 @@ dependencies:
   # Direct dependency: the glue builds calltype_core BotCommand values (re-exported by calltype_bot).
   calltype_core:
     path: ../../client/calltype_core
+  # arch-agent-api.md 2: the operator socket (AGENT_SOCKET).
+  jay_agent:
+    path: ../jay_agent
 
 dev_dependencies:
   test: ^1.25.0
   lints: ^6.0.0
+  # The jay_agent test harness of agent_socket_test.dart.
+  drift: ^2.33.0

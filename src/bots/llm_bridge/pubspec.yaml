@@ -12,7 +12,13 @@ dependencies:
   # Direct dependency: the glue builds calltype_core BotCommand values (re-exported by calltype_bot).
   calltype_core:
     path: ../../client/calltype_core
+  # AGENT_TOOLS (arch-agent-api.md 6): the embedded agent service.
+  jay_agent:
+    path: ../jay_agent
 
 dev_dependencies:
   test: ^1.25.0
   lints: ^6.0.0
+  # The jay_agent test harness (FakeApi, FakeHub) used by
+  # agent_tools_linux_test.dart needs it at test time.
+  drift: ^2.33.0

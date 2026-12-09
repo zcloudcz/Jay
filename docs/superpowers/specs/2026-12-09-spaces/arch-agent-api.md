@@ -344,6 +344,30 @@ change, audit, rate limit, protocol errors, run-tokens-only socket) and `parity_
 the table by direct JSON-RPC on the Unix socket against the real bot runtime over the fake hub and
 API, with a scripted `SpaceOps`). The MCP repetition of the scope tests is S26.
 
+### 6.2 S26 implementation notes (CLI, MCP, bridges, deviations)
+
+Package `src/bots/jay_agent` now also has `bin/jay.dart` (section 5), the MCP stdio server and the
+exposure gate (`lib/src/exposure.dart`). What S26 built differently from or beyond sections 2, 5 and 6:
+
+| Topic | What S26 does | Why |
+|---|---|---|
+| `agent.tools` | An extra meta method (not in the table of section 3.1, not an MCP tool): it answers the method names the calling token may use NOW (MCP-exposed, in `AGENT_ALLOW`, within the run scope). `jay mcp` builds `tools/list` from it and sends `notifications/tools/list_changed` when the answer changes. | The MCP server holds no scope logic; asking the daemon keeps one source of truth. The full check still runs on every call. |
+| Exposure gate | A run token is minted only when the bridge's isolation decision of this start allows agent tools (mode `required`, probe passed) AND the platform row is `verified` (Linux: llm and hermes; macOS and Windows: only when the S14/S15/S16 constants say verified, false today; a2a: never). Otherwise `AGENT_TOOLS=on` is refused with one start-log line and stays off; `mintRunToken` throws `AgentToolsRefused`. | Section 2 isolation gate, AC-D9. |
+| Codex approval | Codex gets `-c mcp_servers.jay.*` overrides incl. `enabled_tools` and `default_tools_approval_mode="approve"`. | `codex exec` has nobody to answer its own MCP approval prompt and would deny every call; the approval that matters is the daemon's (scope + `AGENT_CONFIRM` in Jay). |
+| Claude Code flags | `--mcp-config <work dir>/mcp.json --strict-mcp-config --allowedTools mcp__jay__<tool>,...`. | `--strict-mcp-config` keeps any user-level MCP servers out of the bot run. |
+| hermes_bridge `/rpc` | `POST /rpc` on the existing loopback endpoint serves the JSON-RPC for RUN tokens only and does not require `BRIDGE_SEND_KEY`; the endpoint now also starts without a send key when `AGENT_TOOLS` is on (then only `/rpc` exists). | Hermes never gets the send key; the run token in the request is the authentication. An operator token is refused there. |
+| a2a_bridge | `AGENT_SOCKET=on` serves the agent API on the host's Unix socket for the operator; no run tokens (a remote A2A agent has no local model and cannot reach the socket). | Section 2.1; tools are `not_applicable` for a2a. |
+| Windows | `jay run` refuses on Windows (no named-pipe listener in dart:io; the FFI listener is not built), and `infra/bots/jay-agent.sh` refuses there too (use WSL); no PowerShell installer for a plain agent. | 6.1 "Windows transport" stays open; refusing is fail closed. |
+| Release bundle | `llm-bridge-release.yml` also publishes `jay-agent-<os>-<arch>.zip` (the `jay` CLI alone), and both bridge zips carry `bin/jay`. The installer is served as `app.jaychat.app/bots/jay-agent.sh` (`web/bots/` link, checked in `deploy.yml`). | A plain agent needs the CLI without a bridge. |
+| Database | No server change and no DB migration in S26. | |
+
+Tests (`dart test`): jay_agent `cli_test` (exit codes), `mcp_test` (initialize per revision, tools/list,
+tools/call, list_changed over stdio with a fake daemon), `scope_mcp_test` (the S25 scope tests through
+MCP), `exposure_test` (refused in mode unisolated and on refused platforms), `daemon_test`; llm_bridge
+`agent_tools_linux_test` (fake CLI calls the real `jay mcp` inside the real bwrap sandbox: refused without
+`agent`, no cross-channel search hit, canvas injection leads to a confirmation request and Deny adds no
+member); hermes_bridge `agent_rpc_test`; a2a_bridge `agent_socket_test`.
+
 ## 7. Failure modes
 
 | Failure | Behaviour |

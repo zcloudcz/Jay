@@ -135,7 +135,7 @@ packages:
     source: hosted
     version: "2.2.2"
   drift:
-    dependency: transitive
+    dependency: "direct dev"
     description:
       name: drift
       sha256: e3b6352aa02e60bed6ffc3cc9894c421578dad5fbef21b1f7f57cdc0e4edabcb
@@ -206,6 +206,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.1.0"
+  jay_agent:
+    dependency: "direct main"
+    description:
+      path: "../jay_agent"
+      relative: true
+    source: path
+    version: "0.1.0"
   lints:
     dependency: "direct dev"
     description:

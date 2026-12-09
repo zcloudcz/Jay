@@ -950,6 +950,13 @@ class CallTypeBot {
 
   BotMessageHandler? _handler;
   BotMessageHandler? _actionHandler;
+
+  final _spaceChanges = StreamController<Map<String, dynamic>>.broadcast();
+
+  /// Every `SpaceChanged` hub event (a hint: refetch, never trust it), for
+  /// the agent daemon's events and its run-token re-checks
+  /// (arch-agent-api.md 2.3). Emits only after [onMessage] connected.
+  Stream<Map<String, dynamic>> get spaceChanges => _spaceChanges.stream;
   BotReactionHandler? _reactionHandler;
   bool _receiveFiles = false;
 
@@ -1291,6 +1298,7 @@ class CallTypeBot {
         // Spaces (arch-spaces-channels.md 3.3): refetch, never trust the
         // event. A `members` change also changes who is a group admin.
         _signalR.onSpaceChanged.listen((event) {
+          if (!_spaceChanges.isClosed) _spaceChanges.add(event);
           if (event['reason'] == 'members') invalidateGroups();
           delegation.invalidateSpaces();
           unawaited(_spaces.onSpaceChanged(event));
@@ -2280,6 +2288,7 @@ class CallTypeBot {
 
   Future<void> close() async {
     _preKeyTimer?.cancel();
+    unawaited(_spaceChanges.close());
     await Future.wait(
       _runOps,
     ).timeout(const Duration(seconds: 10), onTimeout: () => const []);

@@ -434,6 +434,38 @@ old apps show a readable text instead (`LLM_FORM_LANGUAGE`, `en` or `cs`).
   or the log. An `ask` without a valid key (an old app) is an ordinary
   message.
 
+## Jay tools for the model (`AGENT_TOOLS`, spec `2026-12-09-spaces/arch-agent-api.md` 6)
+
+With `AGENT_TOOLS=on` a CLI provider (Claude Code, Codex) can act in Jay for
+the person who started the turn: send, react, start a thread, search, and
+(with that person's scope `agent` and `AGENT_ALLOW`) manage spaces and
+channels. The bridge embeds the agent service and keeps the keys; the model
+gets a RUN token for its one run plus `JAY_AGENT_SOCKET`, and its CLI starts
+the `jay mcp` binary inside the same sandbox.
+
+- Only where key isolation is `verified` for this platform (Linux today). In
+  mode `unisolated`, on macOS or Windows (status `refused`) the start log says
+  `AGENT_TOOLS refused: ...` and no token is ever minted. API providers get no
+  tools in v1; an `ask:` turn never gets a token.
+- The `jay` binary: `AGENT_JAY_BIN`, else `bin/jay` next to the bridge (the
+  bundles and the Docker image ship it). At start the bridge runs `jay
+  --version` through the model launcher; if that fails (the sandbox does not
+  see it: add its folder to `SANDBOX_RO_PATHS`), tools stay off.
+- The run-token socket is `<cli work dir>/agent.sock` (the only folder the
+  sandbox shows), plus `jay-mcp.json` there (no secret in it). It refuses the
+  operator token.
+- Claude Code: `--mcp-config <work>/jay-mcp.json --strict-mcp-config
+  --allowedTools mcp__jay__<tool>,...` next to `--tools ""`. Codex: per-run
+  `-c mcp_servers.jay.*` overrides; the token travels in the environment.
+- Every call is checked by the daemon against the run scope (the person's
+  membership and rights, `min(bot, person)` for management), `AGENT_ALLOW`,
+  the rate limit and, for turns with a group or a canvas/topic/excerpt in
+  their context, `AGENT_CONFIRM` (default `untrusted`): anything beyond
+  answering in this conversation is posted as an Allow / Deny request to the
+  person first. Audit: `state/agent-audit.log` (ids, never text).
+- Other settings: `AGENT_ALLOW`, `AGENT_CONFIRM`, `AGENT_DM`,
+  `AGENT_FILE_MAX_BYTES` (see `src/bots/jay_agent/README.md`).
+
 ## Images (spec `2026-11-10-bot-media`)
 
 - **Receiving**: an image from someone the bot answers anyway (the access

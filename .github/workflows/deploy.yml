@@ -354,6 +354,8 @@ jobs:
           # a dangling link, and they must stay out of the SPA fallback.
           head -c 2 build/web/bots/new-bot.sh | grep -q '#!'
           grep -q 'jay-new-bot' build/web/bots/new-bot.ps1
+          # Plain agent installer (arch-agent-api.md 6.2), same link scheme.
+          head -c 2 build/web/bots/jay-agent.sh | grep -q '#!'
           grep -q '"/bots/\*"' build/web/staticwebapp.config.json
       - name: Archive macOS bundle preserving executable permissions
         if: matrix.platform == 'macos'

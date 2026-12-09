@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# Bot bundles: native llm_bridge + hermes_bridge builds as a rolling release
+# Bot bundles: native llm_bridge + hermes_bridge (+ the jay agent CLI) builds as a rolling release
 # ---------------------------------------------------------------------------
 # Why (spec 2026-11-09-bot-factory, B5): the one-command setup scripts
 # (infra/bots/jay-new-bot.sh / .ps1, served at https://app.jaychat.app/bots/)
@@ -8,6 +8,8 @@
 # Stable URLs (the scripts use them):
 #   https://github.com/zcloudcz/Jay/releases/download/llm-bridge-latest/jay-<bridge>-<os>-<arch>.zip
 #   <bridge> = llm-bridge | hermes-bridge (--provider hermes)
+#   and jay-agent-<os>-<arch>.zip: the `jay` agent CLI alone (a plain agent,
+#   infra/bots/jay-agent.sh); both bridge zips also carry bin/jay.
 #   <os>-<arch> = linux-x64 | linux-arm64 | macos-arm64 | windows-x64
 #   plus SHA256SUMS (the scripts check the zip against it).
 # Each zip is a `dart build cli` bundle: bin/<exe> + lib/<sqlite>.
@@ -97,9 +99,19 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          for bridge in llm_bridge hermes_bridge; do
-            (cd "src/bots/$bridge" && dart pub get && dart build cli -o build/out)
+          # The `jay` agent CLI (arch-agent-api.md 5): its own zip for a plain
+          # agent (`jay run` service), and next to each bridge so AGENT_TOOLS
+          # finds `bin/jay` beside the bridge executable.
+          (cd src/bots/jay_agent && dart pub get && dart build cli -o build/out)
+          jay=src/bots/jay_agent/build/out/bundle/bin/jay
+          [ -f "$jay.exe" ] && jay="$jay.exe"
+          for bridge in jay_agent llm_bridge hermes_bridge; do
+            if [ "$bridge" != jay_agent ]; then
+              (cd "src/bots/$bridge" && dart pub get && dart build cli -o build/out)
+              cp "$jay" "src/bots/$bridge/build/out/bundle/bin/"
+            fi
             name="jay-${bridge//_/-}-${{ matrix.target }}.zip"
+            [ "$bridge" = jay_agent ] && name="jay-agent-${{ matrix.target }}.zip"
             # zip on Linux/macOS (keeps the executable bit), 7z on Windows
             # (Git Bash there has no zip).
             if command -v zip > /dev/null; then
@@ -123,7 +135,10 @@ jobs:
           out=$("$exe" 2>&1)
           rc=$?
           echo "$out"
-          [ "$rc" = 78 ] && grep -q 'LLM_PROVIDER' <<<"$out"
+          [ "$rc" = 78 ] && grep -q 'LLM_PROVIDER' <<<"$out" || exit 1
+          jay=src/bots/jay_agent/build/out/bundle/bin/jay
+          [ -f "$jay.exe" ] && jay="$jay.exe"
+          "$jay" --version | grep -q '^jay '
 
       - uses: actions/upload-artifact@v4
         with:

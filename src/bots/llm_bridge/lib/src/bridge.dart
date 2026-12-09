@@ -13,6 +13,7 @@ import 'package:calltype_bot/calltype_bot.dart'
         FormDirectives,
         FormRequest,
         MessageButton,
+        RunHandle,
         RunTexts,
         ackDirectiveHint,
         extractFormDirectives,
@@ -202,6 +203,10 @@ class TurnControl {
 
   /// Where a `native` provider takes further user messages.
   final steer = SteerChannel();
+
+  /// The runtime's run of this turn (its id and lifetime bind the turn's
+  /// agent run token, arch-agent-api.md 2.3); null in tests.
+  RunHandle? run;
 
   /// Runs an action of this turn as a mutating call of its run, so a stop
   /// while it is in flight is reported `unknown` (3.6). Null = run directly.

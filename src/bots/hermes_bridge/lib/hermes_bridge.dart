@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:calltype_bot/calltype_bot.dart';
 
+import 'src/agent_tools.dart';
 import 'src/forms.dart';
 import 'src/hermes_events.dart';
 import 'src/media.dart';
@@ -19,6 +20,7 @@ export 'package:calltype_bot/calltype_bot.dart'
     show BotTalkPolicy, BotTalkRefusal, PeerVerdict;
 export 'src/forms.dart';
 export 'src/hermes_events.dart';
+export 'src/agent_tools.dart';
 export 'src/isolation.dart';
 export 'src/media.dart';
 export 'src/outgoing.dart';
@@ -1186,14 +1188,20 @@ class HermesBridge {
       log: _log,
     )..start();
     final issued = <String>[];
+    // AGENT_TOOLS: a run token for this run (it dies with the run) and the
+    // prompt section; never in an ask turn or for another bot.
+    final tools = run == null || readOnly || fromBot
+        ? null
+        : await agentTools?.beginTurn(message, run);
+    final turnPrompt = tools == null ? prompt : '$prompt\n\n$tools';
     try {
       final answer = StringBuffer();
       String? completed;
       final multimodal = _multimodal;
       final events = untilStopped(
         images.isNotEmpty && multimodal != null
-            ? multimodal(prompt, images, conversationId: key)
-            : _backend(prompt, conversationId: key),
+            ? multimodal(turnPrompt, images, conversationId: key)
+            : _backend(turnPrompt, conversationId: key),
         cancel.stopListening,
       );
       await for (final event in events) {
@@ -1633,7 +1641,13 @@ class HermesBridge {
 
   /// A press on one of this bot's button messages. Runs OUTSIDE the
   /// conversation queue (the turn that asked is blocked on this answer).
+  /// AGENT_TOOLS (arch-agent-api.md 2.1, 2.3): set by the binary when the
+  /// gate allows it; null = no tools, no tokens.
+  HermesAgentTools? agentTools;
+
   Future<void> _onAction(BotMessage press) async {
+    // A confirmation request of the agent API (Allow / Deny).
+    if (await agentTools?.handlePress(press) ?? false) return;
     final parts = press.action!.id.split(':');
     if (parts.length != 3 || parts[0] != 'approve') {
       // Not an approval: an ordinary button of ours, handled like a message.

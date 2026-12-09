@@ -541,6 +541,20 @@ A job that only forwards existing text (no LLM) can run the same script with
 `--script ... --no-agent`. Follow the channel rules (K1..K10, `docs/legal/`): bot
 posts are moderated like any other.
 
+## Jay tools for Hermes (`AGENT_TOOLS`, `POST /rpc`, spec `2026-12-09-spaces/arch-agent-api.md` 2.1)
+
+With `AGENT_TOOLS=on` and isolation `verified` (Hermes under its own OS user,
+`--bridge-user`, on Linux), the local endpoint also serves the agent API at
+`POST http://127.0.0.1:<BRIDGE_PORT>/rpc`: JSON-RPC 2.0, RUN tokens only (the
+token in the request's `auth` is the authentication, no `BRIDGE_SEND_KEY`).
+Each turn gets a token bound to its run (it dies when the run ends) and one
+section in the message with the URL and the token, for the `jay` CLI
+(`JAY_AGENT_URL=... JAY_AGENT_TOKEN=... jay send ...`) or `jay mcp` in
+Hermes' tool set. An `ask:` turn, a turn of another bot and a button press
+get no token. Unisolated, macOS and Windows: refused at start, no `/rpc`
+tokens. Allow / Deny confirmations (`AGENT_CONFIRM`) arrive as buttons in the
+conversation and are answered before Hermes' own approvals.
+
 ## Hermes contract: verified vs assumed
 
 Everything Hermes-specific lives in `HermesClient` (`lib/hermes_bridge.dart`)

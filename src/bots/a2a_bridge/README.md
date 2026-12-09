@@ -196,6 +196,14 @@ Not supported in v1. An A2A server is a remote third party (an answer, above all
 boundary) and A2A has no standard form schema. `input-required` works as before: a text answer continues the task, and
 a data part such as `{"form": ...}` is shown as JSON text, no form is sent.
 
+## Agent API (`AGENT_SOCKET`, spec `2026-12-09-spaces/arch-agent-api.md` 2)
+
+The A2A agent is remote, so `AGENT_TOOLS=on` is refused (there is no local
+model to give tools to). `AGENT_SOCKET=on` serves the agent API for the HOST
+OPERATOR on `state/agent.sock` (mode 600, operator token in
+`state/agent.token`): `jay --state <state dir> spaces create --name X` acts
+for this bot's identity without a second copy of its keys. Linux and macOS.
+
 ## Tests
 
 ```bash

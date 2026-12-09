@@ -200,3 +200,21 @@ Linux (Codex answers when Claude is down or out of quota):
 `src/bots/llm_bridge/README.md` for the vendor terms); they cannot run in
 Docker. Test hooks: `JAY_BOT_BUNDLE_BASE` (another bundle location, e.g.
 `file:///path`), `JAY_BOTS_DIR`, `--os` / `--arch` (dry-run matrix).
+
+## A plain agent: `jay-agent.sh` (spec `2026-12-09-spaces/arch-agent-api.md` 5)
+
+```
+curl -fsSL https://app.jaychat.app/bots/jay-agent.sh | bash -s -- --name "Builder" [--allow '*']
+jay-agent.sh --name "Builder" --remove
+```
+
+Installs the `jay` agent CLI (`jay-agent-<os>-<arch>.zip` from the bundle
+release, checked against `SHA256SUMS`) to `~/.jay-agents/<slug>/app`, creates
+the identity (`jay init`, a bot device) in `~/.jay-agents/<slug>/state` (700,
+key file 600) and runs `jay run` as a service: a systemd user unit on Linux,
+a launchd LaunchAgent on macOS. Settings in `agent.env` (no secret):
+`AGENT_HISTORY`, and `AGENT_ALLOW` from `--allow` (default: no management).
+Windows is refused (no named-pipe listener for `jay run` yet; use WSL).
+Unlike the bridges there is no model process under the daemon, so nothing
+is sandboxed: the OS user that runs it is the operator. `test-scripts.sh`
+section 9 covers the dry-run plan.
