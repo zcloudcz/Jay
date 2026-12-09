@@ -74,6 +74,7 @@ import '../features/privacy/privacy_screen.dart';
 import '../features/settings/app_lock_settings_screen.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/settings/identity_screen.dart';
+import 'notification_routes.dart';
 
 /// Central route configuration for the whole app.
 ///
@@ -149,6 +150,18 @@ GoRouter createAppRouter({
         when state.uri.path == '/chats') {
       return resume;
     }
+    if (state.uri.queryParameters[notificationTapParameter] == 'launch') {
+      final query = Map.of(state.uri.queryParameters)
+        ..remove(notificationTapParameter);
+      pendingNotificationRoute.value = Uri(
+        path: state.uri.path,
+        queryParameters: query.isEmpty ? null : query,
+      ).toString();
+      return '/chats';
+    }
+    if (state.uri.queryParameters[notificationTapParameter] == '1') {
+      return resolveNotificationRoute(context, state.uri);
+    }
     final segments = state.uri.pathSegments;
     if (segments.length == 2 && segments.first == 'chats') {
       final chats = context.read<ChatListController?>();
@@ -207,7 +220,11 @@ GoRouter createAppRouter({
       routes: [
         GoRoute(
           path: '/chats',
-          builder: (context, state) => const ChatListScreen(),
+          builder: (context, state) => ChatListScreen(
+            notificationUnavailable:
+                state.uri.queryParameters[notificationUnavailableParameter] ==
+                '1',
+          ),
           routes: [
             GoRoute(
               path: ':id',

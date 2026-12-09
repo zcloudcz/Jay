@@ -106,7 +106,7 @@ test('click focuses an open app tab and posts the target to it', async () => {
 test('click without an app tab opens the conversation route', async () => {
   const { listeners, opened } = load({ windows: [tab('https://other.example/')] });
   await click(listeners, { type: 'group_message', conversationId: 'g-9', v: '1' });
-  assert.deepEqual(opened, ['https://jay.example/#/chats/g-9']);
+  assert.deepEqual(opened, ['https://jay.example/#/chats/g-9?notificationTap=launch']);
 });
 
 // -- Private push v2 (arch-private-push.md 6.2) --------------------------------
@@ -170,7 +170,7 @@ test('v2 push decrypts d with the IndexedDB key and keeps the collapse tag', asy
   // Nothing of the ciphertext is kept on the notification.
   assert.equal(JSON.stringify(shown[0].options.data).includes(vectors.pushData.message.d), false);
   await click(listeners, shown[0].options.data);
-  assert.deepEqual(opened, ['https://jay.example/#/chats/' + message.conversationId]);
+  assert.deepEqual(opened, ['https://jay.example/#/chats/' + message.conversationId + '?notificationTap=launch']);
 });
 
 test('v2 push data decrypts with a raw key too, including the call id', async () => {
@@ -187,7 +187,7 @@ test('v2 push without a key shows the generic text and opens the chat list', asy
   assert.equal(shown[0].options.body, 'New message');
   assert.deepEqual({ ...shown[0].options.data }, { v: '2' });
   await click(listeners, shown[0].options.data);
-  assert.deepEqual(opened, ['https://jay.example/#/chats']);
+  assert.deepEqual(opened, ['https://jay.example/#/chats?notificationTap=launch']);
 });
 
 test('v2 push with tampered d or no IndexedDB at all stays generic', async () => {

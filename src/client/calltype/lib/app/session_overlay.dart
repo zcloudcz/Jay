@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../core/auth/app_lock.dart';
 import '../core/network/webrtc_manager.dart';
 import '../l10n/l10n.dart';
+import 'notification_routes.dart';
 import 'router.dart';
 
 /// Why unlocking failed. Kept as a code (not text) so the message follows the
@@ -51,6 +52,7 @@ class _SessionOverlayState extends State<SessionOverlay>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _calls = context.read<WebRTCManager>()..addListener(_callChanged);
+    pendingNotificationRoute.addListener(_scheduleNotificationTap);
     _checkLock();
   }
 
@@ -185,10 +187,25 @@ class _SessionOverlayState extends State<SessionOverlay>
     }
   }
 
+  void _scheduleNotificationTap() {
+    if (_checking || _locked || pendingNotificationRoute.value == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _checking || _locked) return;
+      final route = pendingNotificationRoute.value;
+      if (route == null) return;
+      pendingNotificationRoute.value = null;
+      openNotificationRoute(router, route);
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
   @override
   Widget build(BuildContext context) {
     final covered = _checking || _locked;
-    if (!covered) _appBuilt = true;
+    if (!covered) {
+      _appBuilt = true;
+      _scheduleNotificationTap();
+    }
     // Until the first unlock nothing of the app is built (as before): a cold
     // start with the lock on must not run any screen behind it.
     if (!_appBuilt) return _lockScreen(context);
@@ -274,6 +291,7 @@ class _SessionOverlayState extends State<SessionOverlay>
 
   @override
   void dispose() {
+    pendingNotificationRoute.removeListener(_scheduleNotificationTap);
     WidgetsBinding.instance.removeObserver(this);
     _calls.removeListener(_callChanged);
     _pin.dispose();

@@ -13,6 +13,8 @@ import 'package:calltype/core/network/push/push_key_store.dart'
     show loadOrCreatePushKey;
 import 'package:calltype/core/network/push_service.dart';
 import 'package:calltype/features/calls/call_ring.dart';
+import 'package:calltype/features/calls/callkit_ring_platform.dart';
+import 'package:calltype/l10n/l10n.dart';
 import 'package:calltype/features/notifications/notification_content.dart';
 import 'package:calltype/features/notifications/notification_platform.dart';
 import 'package:calltype_core/crypto/push_seal.dart';
@@ -21,6 +23,7 @@ import 'package:calltype_core/push/gateway_keys.dart';
 import 'package:cryptography/cryptography.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show Locale;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -551,6 +554,11 @@ void main() {
       expect(action, isA<RingPushShow>());
       expect(action!.ring.callId, callId);
       expect(action.ring.conversationId, isNull);
+      final strings = lookupAppLocalizations(const Locale('en'));
+      final params = ringParams(action.ring, strings);
+      expect(params.nameCaller, 'Jay');
+      expect(params.handle, strings.notificationIncomingCall);
+      expect(params.extra, isNot(contains('conversationId')));
       expect(
         await ringActionFor(data, PushDataDecoder(null)),
         isA<RingPushShow>(),

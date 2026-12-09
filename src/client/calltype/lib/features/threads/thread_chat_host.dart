@@ -61,7 +61,9 @@ class _ThreadChatHostState extends State<ThreadChatHost> {
       final byRoot = {for (final row in rows) row.rootId: row};
       final root = widget.uri.queryParameters['thread'];
       final thread = byRoot[root];
-      final list = widget.uri.queryParameters['threads'] == '1';
+      final list =
+          widget.uri.queryParameters['threads'] == '1' ||
+          (snapshot.hasData && root != null && thread == null);
       final channel = widget.channel(byRoot);
       if (_threads == null) return channel;
       final layout = ThreadLayout(

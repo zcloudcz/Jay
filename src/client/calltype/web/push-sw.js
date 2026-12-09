@@ -174,7 +174,8 @@ async function openOrFocus(data) {
     return;
   }
   // Hash routing: the Flutter app reads the route after "#".
-  await self.clients.openWindow(root + '#' + route);
+  const separator = route.includes('?') ? '&' : '?';
+  await self.clients.openWindow(root + '#' + route + separator + 'notificationTap=launch');
 }
 
 function onNotificationClick(event) {

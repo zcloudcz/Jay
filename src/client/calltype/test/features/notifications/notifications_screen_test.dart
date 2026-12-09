@@ -1,7 +1,9 @@
+import 'package:calltype/core/network/push_service.dart';
 import 'package:calltype/features/calls/call_ring.dart';
 import 'package:calltype/features/notifications/local_notifier.dart';
 import 'package:calltype/features/notifications/notification_service.dart';
 import 'package:calltype/features/notifications/notifications_screen.dart';
+import 'package:calltype_core/network/group_dtos.dart' show MuteMode;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -65,6 +67,8 @@ void main() {
     // Opening the screen re-reads the permission and registers when allowed.
     final h = await pump(tester, provider: FakePushProvider());
     expect(find.text(l10nEn.notificationsStateActive), findsOneWidget);
+    expect(find.text(l10nEn.notificationsPushStandard), findsOneWidget);
+    expect(find.text(l10nEn.notificationsPushPrivacy), findsNothing);
     expect(h.api.calls, ['PUT dev-1 fcm tok cs']);
   });
 
@@ -78,6 +82,7 @@ void main() {
   testWidgets('desktop shows "while running" only', (tester) async {
     await pump(tester);
     expect(find.text(l10nEn.notificationsStateLocalOnly), findsOneWidget);
+    expect(find.text(l10nEn.notificationsPushNone), findsOneWidget);
   });
 
   testWidgets('denied permission: explanation and an Allow button', (
@@ -185,10 +190,38 @@ void main() {
     expect(find.text(l10nEn.notificationsFullScreenTitle), findsNothing);
   });
 
+  testWidgets('alert and VoIP transport are independent and update live', (
+    tester,
+  ) async {
+    final service = _MixedTransportService();
+    addTearDown(service.dispose);
+    await service.start();
+    await tester.pumpWidget(
+      ChangeNotifierProvider<NotificationService>.value(
+        value: service,
+        child: localizedApp(home: const NotificationsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(l10nEn.notificationsPushStandard), findsOneWidget);
+    expect(find.text(l10nEn.notificationsPushSealed), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text(l10nEn.notificationsPushPrivacy),
+      150,
+    );
+    expect(find.text(l10nEn.notificationsPushPrivacy), findsOneWidget);
+    service.invalidateVoip();
+    await tester.pumpAndSettle();
+    expect(find.text(l10nEn.notificationsPushPrivacy), findsNothing);
+    expect(find.text(l10nEn.notificationsPushSealed), findsNothing);
+  });
+
   testWidgets('renders in Czech and right-to-left Arabic', (tester) async {
     await pump(tester, locale: const Locale('cs'));
     expect(find.text('Oznámení'), findsOneWidget);
+    expect(find.text('Push upozornění'), findsOneWidget);
     await pump(tester, locale: const Locale('ar'));
+    expect(find.text('تنبيهات الدفع'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
@@ -200,4 +233,30 @@ class FakeFullScreenAccess implements FullScreenIntentAccess {
   Future<bool> canUseFullScreenIntent() async => allowed;
   @override
   Future<void> requestFullScreenIntent() async => requests++;
+}
+
+class _MixedTransportService extends NotificationService {
+  _MixedTransportService()
+    : super(
+        notifier: FakeNotifier(),
+        prefs: MemoryPrefs(),
+        strings: () => l10nEn,
+        directory: FakeDirectory(),
+        currentPath: () => null,
+        appFocused: () => true,
+        openRoute: (_) {},
+        muteOf: (_) => MuteMode.off,
+      );
+
+  @override
+  PushTransport get pushTransport => PushTransport.standard;
+  @override
+  PushTransport voipTransport = PushTransport.sealed;
+  @override
+  bool get hasVoipPush => true;
+
+  void invalidateVoip() {
+    voipTransport = PushTransport.none;
+    notifyListeners();
+  }
 }

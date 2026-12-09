@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'app/app.dart';
+import 'app/notification_routes.dart';
 import 'app/router.dart';
 import 'app/theme.dart';
 import 'app/space_invite_url.dart';
@@ -415,7 +416,7 @@ Future<void> _start() async {
     appFocused: () =>
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
         webDocumentFocused,
-    openRoute: _openNotificationRoute,
+    openRoute: (route) => pendingNotificationRoute.value = route,
     muteOf: mutes.modeOf,
     apiClient: apiClient,
     pushProvider: createPushProvider(apiClient),
@@ -639,19 +640,3 @@ Locale _appLocale() => basicLocaleListResolution(
   PlatformDispatcher.instance.locales,
   AppLocalizations.supportedLocales,
 );
-
-/// Opens what a tapped notification points at. Deferred to after a frame:
-/// a tap that launched the app arrives before the router has built anything.
-void _openNotificationRoute(String route) {
-  WidgetsBinding.instance.addPostFrameCallback((_) {
-    if (route.startsWith('/channels/')) {
-      // The feed is a top-level route: put the Updates tab under it so Back
-      // returns into the app instead of leaving it.
-      router.go('/updates');
-      unawaited(router.push(route));
-    } else {
-      router.go(route);
-    }
-  });
-  WidgetsBinding.instance.scheduleFrame();
-}

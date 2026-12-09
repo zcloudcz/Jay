@@ -142,6 +142,25 @@ void main() {
     }
   });
 
+  test('push settings use the translation for each supported locale', () {
+    for (final locale in AppLocalizations.supportedLocales) {
+      final language = locale.languageCode;
+      final arb = load(language);
+      final l10n = lookupAppLocalizations(locale);
+      final copy = {
+        'notificationsPushAlerts': l10n.notificationsPushAlerts,
+        'notificationsPushIosCalls': l10n.notificationsPushIosCalls,
+        'notificationsPushNone': l10n.notificationsPushNone,
+        'notificationsPushStandard': l10n.notificationsPushStandard,
+        'notificationsPushSealed': l10n.notificationsPushSealed,
+        'notificationsPushPrivacy': l10n.notificationsPushPrivacy,
+      };
+      for (final entry in copy.entries) {
+        expect(entry.value, arb[entry.key], reason: '$language / ${entry.key}');
+      }
+    }
+  });
+
   test('delegation reports substitute device counts and bot time', () {
     for (final locale in AppLocalizations.supportedLocales) {
       final l10n = lookupAppLocalizations(locale);

@@ -224,6 +224,17 @@ Today the API's push service looks up a Jay device ID and provider token togethe
 
 Explain that the gateway sees the push token, locale and kind but receives no Jay device, conversation or actor ID. The provider sees token, timing, kind and locale class, and opaque collapse values. The gateway can link repeated activity for a token. ZCLOUD runs both services with separate credentials, data and logs; access to both sides can correlate identity and token. Keep locked copy generic. After sync and unlock, resolve to the permitted local destination or fall back to Home and a generic unavailable state. Check call ring and cancel on mixed installations independently.
 
+S30 queues taps until the session unlocks. Mobile launch taps are read independently of push
+registration. When there is no web tab, the worker marks the launch URL so the router can queue it
+through the same unlock gate. The marker is app navigation data only. For a conversation that has
+not arrived locally yet, the router gives inbox sync five seconds to store it. An unreadable or
+unavailable target opens Home with generic unavailable text. Space channels use the current
+membership view, and an unavailable local thread opens the parent conversation with its thread
+directory. An incoming-call alert opens the caller's conversation when available. Live call handling
+uses the existing pending-offer and call overlay path. The system ring uses the generic caller copy
+described in the S29 reception notes, including when the key is unreadable. There is no wire or
+database change.
+
 ## 8. Shared screen states and migration
 
 These states apply also to dialogs, sheets and side panels. Errors stay where the action occurred so switching layouts never hides the recovery action.

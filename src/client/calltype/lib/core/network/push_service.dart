@@ -106,6 +106,7 @@ class PushService {
     String? Function()? locale,
     this.onForegroundPush,
     this.onOpened,
+    this.onTransportChanged,
     bool ringCalls = false,
     VoipTokenSource? voip,
     PushSealing? sealing,
@@ -141,7 +142,27 @@ class PushService {
   final void Function(Map<String, String> data)? onOpened;
 
   final _subscriptions = <StreamSubscription<Object?>>[];
+  final void Function()? onTransportChanged;
+  StreamSubscription<Map<String, String>>? _openedSubscription;
   bool _initialTaken = false;
+
+  /// Listen independently of registration so a launch tap works offline.
+  Future<void> startOpening() async {
+    if (onOpened == null) return;
+    _openedSubscription ??= _provider.opened.listen(
+      (data) => _relay(data, onOpened),
+    );
+    if (_initialTaken) return;
+    _initialTaken = true;
+    try {
+      final initial = await _provider.takeInitialOpened();
+      if (initial != null) {
+        final data = await decoder.decodeData(initial);
+        if (_openedSubscription != null) onOpened?.call(data);
+      }
+    } catch (_) {}
+  }
+
   PushStatus _status = PushStatus.idle;
   PushStatus get status => _status;
 
@@ -165,6 +186,7 @@ class PushService {
   /// id that changed meanwhile is sealed again with a fresh ephemeral key):
   /// previous listeners are cancelled first so they never accumulate.
   Future<PushStatus> register() async {
+    await startOpening();
     await _cancelSubscriptions();
     _gateway = await _resolveGateway();
     final voip = _voip;
@@ -192,22 +214,7 @@ class PushService {
       ..add(_provider.tokenRefresh.listen(_put))
       ..add(
         _provider.foreground.listen((data) => _relay(data, onForegroundPush)),
-      )
-      ..add(_provider.opened.listen((data) => _relay(data, onOpened)));
-    // The launching tap is handled once per app run, not on every reconnect.
-    if (!_initialTaken) {
-      _initialTaken = true;
-      try {
-        final initial = await _provider.takeInitialOpened();
-        if (initial != null) {
-          onOpened?.call(
-            PushDataDecoder.isV2(initial)
-                ? await decoder.decodeData(initial)
-                : initial,
-          );
-        }
-      } catch (_) {}
-    }
+      );
     return _status = PushStatus.registered;
   }
 
@@ -249,7 +256,12 @@ class PushService {
     _status = PushStatus.idle;
   }
 
-  Future<void> dispose() => _cancelSubscriptions();
+  Future<void> dispose() async {
+    final opened = _openedSubscription;
+    _openedSubscription = null;
+    await opened?.cancel();
+    await _cancelSubscriptions();
+  }
 
   Future<void> _cancelSubscriptions() async {
     for (final s in _subscriptions) {
@@ -350,6 +362,7 @@ class PushService {
         );
         _alertTransport = PushTransport.standard;
       }
+      onTransportChanged?.call();
     } catch (_) {
       // Non-fatal: the next reconnect or token refresh registers again.
     }
@@ -381,6 +394,7 @@ class PushService {
           _voipTransport = PushTransport.standard;
         }
       }
+      onTransportChanged?.call();
     } catch (_) {
       // Retried on the next reconnect, like the push token.
     }
@@ -464,7 +478,13 @@ class FcmPushProvider implements PushProvider {
            FirebasePushMessagingClient(backgroundHandler: backgroundHandler);
 
   final PushMessagingClient _messaging;
-  bool _initialized = false;
+  Future<void>? _initializing;
+
+  Future<void> _initialize() =>
+      _initializing ??= _messaging.initializeFirebase().onError((error, stack) {
+        _initializing = null;
+        Error.throwWithStackTrace(error!, stack);
+      });
 
   /// Last foreground messageId handled: FCM may redeliver, and the caller's
   /// reaction (a channels sync) need not run twice.
@@ -476,10 +496,7 @@ class FcmPushProvider implements PushProvider {
   @override
   Future<String> obtainToken() async {
     try {
-      if (!_initialized) {
-        await _messaging.initializeFirebase();
-        _initialized = true;
-      }
+      await _initialize();
       final token = await _messaging.getToken();
       if (token == null || token.isEmpty) {
         throw const PushUnavailable(PushStatus.notConfigured, 'no FCM token');
@@ -501,6 +518,7 @@ class FcmPushProvider implements PushProvider {
 
   @override
   Future<Map<String, String>?> takeInitialOpened() async {
+    await _initialize();
     final message = await _messaging.getInitialMessage();
     return message == null ? null : _data(message);
   }
@@ -517,7 +535,7 @@ class FcmPushProvider implements PushProvider {
 
   @override
   Future<void> release() async {
-    if (_initialized) await _messaging.deleteToken();
+    if (_initializing != null) await _messaging.deleteToken();
   }
 
   static Map<String, String> _data(RemoteMessage m) => {

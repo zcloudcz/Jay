@@ -140,6 +140,10 @@ class NotificationService extends ChangeNotifier {
   PushTransport get pushTransport =>
       _push?.alertTransport ?? PushTransport.none;
 
+  PushTransport get voipTransport =>
+      _push?.voipTransport ?? PushTransport.none;
+  bool get hasVoipPush => _voip != null;
+
   static const _keyEnabled = 'ct_notifications_enabled';
   static const _keyPreviews = 'ct_notifications_previews';
   static const _keyAsked = 'ct_notifications_permission_asked';
@@ -153,6 +157,7 @@ class NotificationService extends ChangeNotifier {
   bool _supported = true;
   NotifierPermission _permission = NotifierPermission.notDetermined;
   PushService? _push;
+  Future<void>? _registering;
   final _subscriptions = <StreamSubscription<Object?>>[];
   NotificationTarget? _ringing;
   bool _disposed = false;
@@ -188,7 +193,9 @@ class NotificationService extends ChangeNotifier {
     }
     if (_pushProvider == null) return NotificationState.localOnly;
     return switch (pushStatus) {
-      PushStatus.registered => NotificationState.active,
+      PushStatus.registered => pushTransport == PushTransport.none
+          ? NotificationState.pushPending
+          : NotificationState.active,
       PushStatus.idle => NotificationState.pushPending,
       PushStatus.permissionDenied => NotificationState.permissionDenied,
       PushStatus.unsupported => NotificationState.localOnly,
@@ -224,6 +231,8 @@ class NotificationService extends ChangeNotifier {
       final launch = await _notifier.takeLaunchTap();
       if (launch != null) openFromData(launch);
     } catch (_) {}
+    final push = _ensurePush();
+    if (push != null) unawaited(push.startOpening());
     _changed();
   }
 
@@ -261,7 +270,7 @@ class NotificationService extends ChangeNotifier {
     }
     _changed();
     if (_permission == NotifierPermission.granted &&
-        pushStatus != PushStatus.registered) {
+        pushTransport == PushTransport.none) {
       await _registerPush();
     }
   }
@@ -275,7 +284,8 @@ class NotificationService extends ChangeNotifier {
       await _registerPush();
     } else {
       // Contract 1.1: DELETE so the server stops pushing to this device.
-      await _push?.unregister();
+      await _registering;
+      if (!_enabled) await _push?.unregister();
       _changed();
     }
   }
@@ -611,30 +621,40 @@ class NotificationService extends ChangeNotifier {
   }
 
   Future<void> _registerPush() async {
+    if (!_enabled || _permission != NotifierPermission.granted) return;
+    final push = _ensurePush();
+    if (push == null) return;
+    final registration = _registering ??= push.register().then<void>((_) {});
+    try {
+      await registration;
+    } finally {
+      if (identical(_registering, registration)) _registering = null;
+      _changed();
+    }
+  }
+
+  PushService? _ensurePush() {
     final provider = _pushProvider;
     final api = _api;
     final deviceId = _deviceId();
-    if (!_enabled ||
-        provider == null ||
+    if (provider == null ||
         api == null ||
         deviceId == null ||
-        deviceId.isEmpty ||
-        _permission != NotifierPermission.granted) {
-      return;
+        deviceId.isEmpty) {
+      return null;
     }
-    final push = _push ??= PushService(
+    return _push ??= PushService(
       api,
       deviceId,
       provider: provider,
       locale: _locale,
       onOpened: openFromData,
+      onTransportChanged: _changed,
       onForegroundPush: _onForegroundPush,
       ringCalls: _ringCalls,
       voip: _voip,
       sealing: _pushSealing,
     );
-    await push.register();
-    _changed();
   }
 
   Future<bool> _readBool(String key, bool fallback) async {

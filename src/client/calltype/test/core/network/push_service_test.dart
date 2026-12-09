@@ -169,6 +169,25 @@ void main() {
       ]);
     });
 
+    test(
+      'FCM launching tap is available without a token registration',
+      () async {
+        final messaging = FakePushMessagingClient()
+          ..token = null
+          ..initialMessage = const RemoteMessage(
+            data: {'type': 'message', 'conversationId': 'peer-1', 'v': '1'},
+          );
+        final opened = <Map<String, String>>[];
+        final service = fcmService(messaging, onOpened: opened.add);
+        await service.startOpening();
+        expect(service.status, PushStatus.idle);
+        expect(opened.single['conversationId'], 'peer-1');
+        expect(await service.register(), PushStatus.notConfigured);
+        expect(opened, hasLength(1));
+        await service.dispose();
+      },
+    );
+
     test('tapped push and the launching push reach onOpened', () async {
       final messaging = FakePushMessagingClient()
         ..initialMessage = const RemoteMessage(

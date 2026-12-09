@@ -24,7 +24,13 @@ import 'chat_list_controller.dart';
 
 /// Live conversations from the device database, including offline history.
 class ChatListScreen extends StatefulWidget {
-  const ChatListScreen({super.key, this.selectedId});
+  const ChatListScreen({
+    super.key,
+    this.selectedId,
+    this.notificationUnavailable = false,
+  });
+
+  final bool notificationUnavailable;
 
   final String? selectedId;
   @override
@@ -155,6 +161,11 @@ class _ChatListScreenState extends State<ChatListScreen> {
           // Web only, until answered or dismissed: the browser allows the
           // permission prompt only from a click (spec section 2).
           const NotificationPermissionBanner(),
+          if (widget.notificationUnavailable)
+            ListTile(
+              leading: const Icon(Icons.info_outline),
+              title: Text(l10n.spaceUnavailable),
+            ),
           // Decision 7: "cannot verify" deletes nothing and says so; a
           // verified removal says that the chats were deleted.
           if (devices.status != CompanionStatus.ok)

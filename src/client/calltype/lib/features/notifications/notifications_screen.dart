@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/network/push_service.dart' show PushTransport;
 import '../../l10n/l10n.dart';
 import '../calls/call_ring.dart';
 import 'notification_service.dart';
+import 'local_notifier.dart' show NotifierPermission;
 
 /// Settings > Notifications (spec section 2): on/off (also registers or
 /// unregisters the server push), message preview, a test notification and
@@ -104,6 +106,28 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               ),
             ),
           const Divider(indent: 16, endIndent: 16),
+          ListTile(
+            title: Text(l10n.notificationsPushAlerts),
+            subtitle: Text(
+              _transportText(
+                l10n,
+                service.enabled &&
+                        service.permission == NotifierPermission.granted
+                    ? service.pushTransport
+                    : PushTransport.none,
+              ),
+            ),
+          ),
+          if (service.hasVoipPush)
+            ListTile(
+              title: Text(l10n.notificationsPushIosCalls),
+              subtitle: Text(
+                _transportText(
+                  l10n,
+                  service.enabled ? service.voipTransport : PushTransport.none,
+                ),
+              ),
+            ),
           SwitchListTile(
             secondary: const Icon(Icons.notifications_outlined),
             title: Text(l10n.notificationsEnable),
@@ -136,6 +160,14 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             onTap: service.enabled ? _test : null,
           ),
           const Divider(indent: 16, endIndent: 16),
+          if (service.enabled &&
+              ((service.permission == NotifierPermission.granted &&
+                      service.pushTransport == PushTransport.sealed) ||
+                  service.voipTransport == PushTransport.sealed))
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(l10n.notificationsPushPrivacy),
+            ),
           Padding(
             padding: const EdgeInsets.all(16),
             child: Text(
@@ -166,6 +198,13 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         _ => theme.colorScheme.primary,
       };
 }
+
+String _transportText(AppLocalizations l10n, PushTransport transport) =>
+    switch (transport) {
+      PushTransport.none => l10n.notificationsPushNone,
+      PushTransport.standard => l10n.notificationsPushStandard,
+      PushTransport.sealed => l10n.notificationsPushSealed,
+    };
 
 /// The status line of each [NotificationState].
 String notificationStateText(AppLocalizations l10n, NotificationState state) =>
