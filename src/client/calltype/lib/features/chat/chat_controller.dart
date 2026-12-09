@@ -22,6 +22,7 @@ import 'package:calltype_core/network/api_client.dart';
 import '../../core/network/signalr_client.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'message_inbox_service.dart';
+import '../threads/thread_service.dart';
 import 'message_sender.dart';
 import 'read_sync.dart';
 import 'resend_service.dart';
@@ -85,7 +86,10 @@ class ChatController extends ChangeNotifier {
     ResendService? resend,
     ReadStateService? readSync,
     this.onOwnSend,
+    this.threadRootId,
+    ThreadService? threads,
   }) : _db = database,
+       _threads = threads,
        _readSync = readSync,
        media = media ?? MediaService.instance,
        _commandsCache = commandsCache ?? BotCommandsCache.shared,
@@ -119,6 +123,13 @@ class ChatController extends ChangeNotifier {
               // deleteForEveryone, editMessage); they ride the outbox but
               // are not chat.
               ..where((m) => m.type.isIn(controlTypes).not())
+              // arch-threads.md section 6: a thread scope shows only that
+              // thread; the main timeline never shows thread replies.
+              ..where(
+                (m) => threadRootId == null
+                    ? m.threadRootId.isNull()
+                    : m.threadRootId.equals(threadRootId!),
+              )
               // rowId breaks ties: timestamps are stored with second
               // precision, so a quick answer could otherwise land ABOVE the
               // message it answers.
@@ -489,6 +500,17 @@ class ChatController extends ChangeNotifier {
   }
 
   Future<void> _markRead() async {
+    final root = threadRootId;
+    if (root != null) {
+      // A thread scope reads the thread, never the main timeline.
+      final threads = _threads;
+      if (threads != null && !_disposed) {
+        unawaited(
+          threads.markRead(conversationId, root).catchError((Object _) => false),
+        );
+      }
+      return;
+    }
     await (_db.update(_db.conversations)
           ..where((c) => c.id.equals(conversationId)))
         .write(const ConversationsCompanion(unreadCount: Value(0)));
@@ -506,6 +528,14 @@ class ChatController extends ChangeNotifier {
 
   /// Sends the read state to our other devices; null in tests without it.
   final ReadStateService? _readSync;
+
+  /// Thread scope (arch-threads.md section 6): the root of the thread this
+  /// controller shows and sends into; null = the main timeline. Messages
+  /// sent here carry the thread key (MessageSender adds it).
+  final String? threadRootId;
+
+  /// Marks a thread scope read; null in tests without it.
+  final ThreadService? _threads;
 
   /// Text the composer starts with (bot deep link `/start <payload>`), set
   /// once by the route; never sent without the user pressing send. Wins over
@@ -841,6 +871,7 @@ class ChatController extends ChangeNotifier {
               type: const Value('media'),
               status: const Value('sending'),
               createdAt: now,
+              threadRootId: Value(threadRootId),
               replyToId: Value(reply?.id),
               replySenderId: Value(reply?.senderId),
               replyPreview: Value(
@@ -1063,6 +1094,7 @@ class ChatController extends ChangeNotifier {
               type: const Value(pollMessageType),
               status: const Value('sending'),
               createdAt: now,
+              threadRootId: Value(threadRootId),
               replyToId: Value(reply?.id),
               replySenderId: Value(reply?.senderId),
               replyPreview: Value(
@@ -1295,6 +1327,7 @@ class ChatController extends ChangeNotifier {
               type: Value(type),
               status: const Value('sending'),
               createdAt: now,
+              threadRootId: Value(threadRootId),
               replyToId: Value(reply?.id),
               replySenderId: Value(reply?.senderId),
               replyPreview: Value(

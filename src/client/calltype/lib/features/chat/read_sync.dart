@@ -64,6 +64,9 @@ Future<bool> applyReadState(
               db.messages.conversationId.equals(payload.conversationId) &
                   db.messages.senderId.equals(selfIdentityId).not() &
                   db.messages.type.equals('call-event').not() &
+                  // Thread replies count in their thread (arch-threads.md
+                  // section 4), never in the main timeline.
+                  db.messages.threadRootId.isNull() &
                   db.messages.deleted.equals(false) &
                   db.messages.createdAt.isBiggerThanValue(after),
             ))
@@ -150,7 +153,9 @@ class ReadStateService {
               ..where(
                 (m) =>
                     m.conversationId.equals(conversationId) &
-                    m.senderId.equals(directory.selfIdentityId).not(),
+                    m.senderId.equals(directory.selfIdentityId).not() &
+                    // `v: 1` means the main timeline only.
+                    m.threadRootId.isNull(),
               )
               ..orderBy([(m) => OrderingTerm.desc(m.createdAt)])
               ..limit(1))

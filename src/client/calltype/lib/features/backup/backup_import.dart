@@ -12,6 +12,8 @@ import '../forms/form_summary.dart';
 import '../chat/reactions.dart';
 import '../groups/group_topic_store.dart';
 import '../spaces/space_backup.dart';
+import '../threads/thread_backup.dart';
+import 'package:calltype_core/messaging/thread.dart' show threadEventMessageType;
 
 /// Imports a backup JSON: insert-or-ignore, so rows already here stay.
 ///
@@ -131,12 +133,19 @@ Future<void> importBackup(
       type = formSummaryMessageType;
       body = formSummary.encode();
     }
+    // arch-threads.md section 3: the thread a message belongs to; a text
+    // row carrying an event is a `thread-event` line. A bad key keeps the
+    // message in the main timeline.
+    final thread = threadOfBackupMessage(m);
+    if (thread != null && thread.isEvent && type == 'text') {
+      type = threadEventMessageType;
+    }
     // Every type the app itself writes into `messages` must restore:
     // 'call-event' (business call log) and 'device-change' (multi-device
     // notice) are rows like any other. 'media' rows carry the `media` object
     // (id + key) but not the file: it downloads again while the server copy
     // lives (encrypted media contract M11).
-    if (!['text', 'image', 'file', 'audio', 'video', 'media', pollMessageType, formMessageType, formSummaryMessageType, 'call-event', 'device-change']
+    if (!['text', 'image', 'file', 'audio', 'video', 'media', pollMessageType, formMessageType, formSummaryMessageType, threadEventMessageType, 'call-event', 'device-change']
             .contains(type) ||
         !['sending', 'sent', 'delivered', 'read', 'failed'].contains(status)) {
       throw const FormatException('Invalid message type or status');
@@ -166,6 +175,11 @@ Future<void> importBackup(
       editedAt: Value(
         m['editedAt'] is String
             ? DateTime.tryParse(m['editedAt'] as String)
+            : null,
+      ),
+      threadRootId: Value(
+        thread != null && (!thread.isEvent || type == threadEventMessageType)
+            ? thread.root
             : null,
       ),
       // Re-validated like a received payload: a corrupt value means no
@@ -317,6 +331,11 @@ Future<void> importBackup(
       batch.insertAll(db.messages, messages, mode: InsertMode.insertOrIgnore);
     });
     await spaceImport.write(db);
+    await importThreadBackup(
+      db,
+      input[threadsBackupKey],
+      conversationIds: conversationIds,
+    );
     // Not insertOrIgnore: a history transfer may bring a NEWER version than
     // this device has; the higher server version wins like in the inbox.
     for (final (conversationId, topic) in topics) {

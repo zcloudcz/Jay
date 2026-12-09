@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:calltype_core/messaging/thread.dart' show threadEventMessageType;
+
 import 'package:calltype_core/network/channel_dtos.dart' show ChannelPostDto;
 import 'package:calltype_core/network/group_dtos.dart' show MuteMode;
 import 'package:flutter/foundation.dart';
@@ -13,6 +15,7 @@ import '../chat/polls.dart' show PollPayload, pollMessageType;
 import '../forms/form_summary.dart' show formMessageType, formSummaryMessageType;
 import '../chat/reactions.dart' show AppliedReaction;
 import '../media/media_message.dart';
+import '../threads/thread_notifications.dart';
 import 'local_notifier.dart';
 import 'notification_content.dart';
 
@@ -305,9 +308,20 @@ class NotificationService extends ChangeNotifier {
   // -- Events -------------------------------------------------------------------
 
   /// A message the inbox just stored (decrypted, persisted).
-  Future<void> onMessage(Message message) async {
+  ///
+  /// [thread] is the inbox's decision for a thread message
+  /// (arch-threads.md section 4): a thread message shows only when the
+  /// decision says so (participation, `notify`); its text and tag are the
+  /// thread UI's (package S12). A thread message without a decision does
+  /// not show (fail quiet).
+  Future<void> onMessage(
+    Message message, {
+    ThreadNotificationDecision? thread,
+  }) async {
     // A call-event is a log line, a tombstone has nothing to show.
     if (message.deleted || message.type == 'call-event') return;
+    if (message.type == threadEventMessageType) return;
+    if (message.threadRootId != null && !(thread?.show ?? false)) return;
     try {
       final conversation = await _directory.conversation(
         message.conversationId,

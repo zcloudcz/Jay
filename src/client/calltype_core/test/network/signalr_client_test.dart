@@ -294,6 +294,54 @@ void _silentTests() {
     ]);
   });
 
+  // arch-threads.md section 4, AC-B10: the legs of a split thread fan-out
+  // are ordinary group fan-out calls (same methods, same argument shape,
+  // the full declared set, only a subset of payloads); no thread field ever
+  // reaches the hub.
+  test('split fan-out legs declare the full set and keep the call shape', () async {
+    final (client, transport) = await _connected();
+    expect(client.silentUnsupported, isFalse);
+    await client.sendGroupFanoutPart(
+      'g',
+      {'a1': 'c'},
+      messageId: 'm1',
+      declared: ['a1', 'b1'],
+    );
+    await client.sendGroupFanoutPart(
+      'g',
+      {'b1': 'd'},
+      messageId: 'm1',
+      declared: ['a1', 'b1'],
+      silent: true,
+    );
+    await client.sendGroupFanout('g', {'a1': 'c', 'b1': 'd'}, messageId: 'm2');
+    expect(transport.invocations, [
+      ['SendReliableGroupFanout', 'g', 'm1', ['a1', 'b1'], {'a1': 'c'}],
+      ['SendReliableGroupFanoutSilent', 'g', 'm1', ['a1', 'b1'], {'b1': 'd'}],
+      ['SendReliableGroupFanout', 'g', 'm2', ['a1', 'b1'], {'a1': 'c', 'b1': 'd'}],
+    ]);
+  });
+
+  test('silentUnsupported is learned from an old server', () async {
+    final (client, transport) = await _connected();
+    transport.unknown.add('SendReliableGroupFanoutSilent');
+    await client.sendGroupFanoutPart(
+      'g',
+      {'b1': 'd'},
+      messageId: 'm1',
+      declared: ['a1', 'b1'],
+      silent: true,
+    );
+    expect(client.silentUnsupported, isTrue);
+    expect(transport.invocations.last, [
+      'SendReliableGroupFanout',
+      'g',
+      'm1',
+      ['a1', 'b1'],
+      {'b1': 'd'},
+    ]);
+  });
+
   test('a hub error inside a Silent method is not a fallback', () async {
     late _FailingTransport transport;
     final client = SignalRClient(

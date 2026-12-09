@@ -106,7 +106,7 @@ computes identically, so any arrival order converges:
 | `start` | Any member | No row, or an implicit row (`createdBy == null`): fills `createdBy` and, when no `rename` was applied, `title`. A row that already has a creator: the start with the smaller message id wins; the winner's creator (and its title, when no `rename` was applied) replace the stored ones, and only the WINNER's system line is kept. The creator is thus neither "first to arrive" nor immutable: it is the deterministic winner, the same on every device. |
 | `rename` | Thread creator or a group admin | Applied when its key is greater than the stored title key. |
 | `archive` | Thread creator or a group admin | Applied when its key is greater than the stored archive key. |
-| `unarchive` | Thread creator or a group admin; ANY member when that member's reply follows (below) | Applied when its key is greater than the stored archive key. |
+| `unarchive` | Any member (as built, S10: a receiver cannot verify that the member's reply follows, and reopening is what any member achieves by replying anyway) | Applied when its key is greater than the stored archive key. |
 
 - Sender side: `seq` of a new event = 1 + the greatest `seq` this device has applied for that thread in
   either register.
@@ -284,10 +284,63 @@ Bounds on thread keys (any admitted member can name a root that nobody has seen)
 | Where | Bound |
 |---|---|
 | App, root reference | A root is AUTHENTIC when a message with that id is stored in this conversation. Otherwise the thread row is `provisional`. |
-| App, provisional rows | At most 200 per conversation. Beyond that, a message for a new unknown root is stored with its `threadRootId` but gets no thread row: it shows in the main timeline as a reply. A provisional row becomes normal when its root or a `start` arrives. |
+| App, provisional rows | At most 200 per conversation. Beyond that, a message for a new unknown root gets no thread row and is stored WITHOUT `threadRootId` (as built, S10: one rule for every query, `threadRootId != null` exactly when the message is in a thread row, so it can never count in both timelines or in none): it shows in the main timeline as a reply and counts there. A `start` is not bounded (it makes the row non-provisional). A provisional row becomes normal when its root or a `start` arrives. |
 | Bot runtime, concurrency | `BOT_MAX_PARALLEL_RUNS` (default 4 per bot identity) and `BOT_MAX_PARALLEL_RUNS_PER_GROUP` (default 2) cap provider concurrency across ALL conversation keys, whatever the access policy (owners, members, public). Further addressed messages wait in their key's queue; the queue rules and feedback of epic E apply. |
 | Bot runtime, context keys | At most `BOT_MAX_THREAD_KEYS_PER_GROUP` (default 50) thread keys with stored history or a provider session per group; the least recently used idle key is dropped (the next message of that thread starts fresh). |
 | Bot runtime, unknown roots | A thread key is created only by a message that ADDRESSES the bot. Context-only chatter (`botsReadAll`) of a thread the bot has no key for is not stored under any key, so unseen roots cannot grow state. |
+
+### As built (package S10, app state)
+
+- Registers are recomputed from a per-thread event log (`BackupState`
+  `threadstate:<conversationId>:<rootId>` = `{events, mentioned}`, at most
+  100 events, the effective ones kept). WHY: the creator is the winner of
+  the start register and can change when a smaller `start` arrives late;
+  applying a creator's rename in place could then never converge with a
+  device that saw the winning start first. Each event records whether its
+  sender was a group admin when it arrived (the documented demotion
+  residual); the creator authority is evaluated against the current
+  winner. Refused events stay in the log (no line), so a later winner
+  change can make them effective. System lines are exactly the winning
+  start and every authorized rename / archive / unarchive.
+- Receiver: `features/threads/thread_inbox.dart` (`ThreadInbox.place`
+  before the row is stored, `afterReply` after it); an event is only an
+  event on a plain `text` message. Every event message gets a `control:`
+  marker (replay is a no-op even when it left no line).
+- Sender: `MessageSender` adds `thread` and, when the row quotes nothing,
+  `replyTo` = the root; an own reply counts in its own thread when its
+  outbox is written; a reply into an archived thread sends `unarchive`
+  first in the same attempt (its failure fails the reply too; both are
+  resent). The outbox carries `split: {loud: [identity], done: [device]}`;
+  `done` is persisted after a successful loud leg, so an automatic resend
+  never pushes a device twice either. Core: `SignalRClient.sendGroupFanoutPart`
+  (same hub method and argument shape, declared full set) and
+  `silentUnsupported`. A server found WITHOUT the silent twin at the second
+  leg of the first message on a connection gets that message as two plain
+  calls (every device stored and pushed once, i.e. one normal fan-out in
+  effect); later messages go as one call.
+- Unread: `threadUnreadCount` is recomputed as the sum of thread unread
+  counts that count toward the badge (participating or `all`, never
+  `none`). A thread message whose `createdAt` is not after the thread's
+  `readUpTo` (an own device read it already) raises nothing.
+- Read state v2: pending markers in `threadread:<conversationId>` (one JSON
+  object per conversation, insertion ordered, at most 200). `v: 1` now
+  counts and picks the newest message in the main timeline only.
+- Notification decision: `ThreadNotificationDecision` (show or skip
+  reason, tag `<conversationId>#<rootId>`, offline limit) per stored thread
+  message, `MessageInboxService.threadDecisionOf(id)`;
+  `NotificationService.onMessage(message, thread:)` shows a thread message
+  only when the decision says so and never a `thread-event` line. Texts and
+  tap targets are S12.
+- Data and actions: `ThreadService` (`start`, `rename`, `setArchived`,
+  `setNotify`, `markRead`, `threads`/`watchThreads`, `thread`,
+  `watchMessages`, `permissions`, `threadAwareBots`, `offlinePushLimits`),
+  `ChatController(threadRootId:, threads:)` for the thread scope (the main
+  timeline never lists thread messages).
+- Backup: top-level `threads` = `[{conversationId, rootId, title,
+  createdBy, createdAt, provisional, notify, participating,
+  lastActivityAt, readUpTo, log}]`; unread counts are not exported. Import
+  unites logs, recomputes, keeps the local `notify`, and gives every
+  restored thread message a row even when the section is missing.
 
 ## 8. Tests
 

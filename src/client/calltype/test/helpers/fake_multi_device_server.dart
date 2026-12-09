@@ -214,6 +214,54 @@ class FakeMultiDeviceServer {
     }
   }
 
+  /// Every (device, messageId) a fan-out leg stored, and every push the
+  /// hub would send for it (an offline recipient of a plain call; own
+  /// devices are never pushed). Arch-threads.md section 4: the real hub
+  /// pushes again when a plain call repeats a stored message, so
+  /// [pushes] keeps duplicates and tests assert there are none.
+  final storedCopies = <(String, String)>{};
+  final pushes = <(String, String)>[];
+
+  /// One leg of a split group fan-out (SendReliableGroupFanout[Silent]
+  /// with a declared device set): completeness is checked on [declared],
+  /// only [payloads] are stored and delivered, a copy already stored is not
+  /// delivered again.
+  void fanoutPart({
+    required String sender,
+    required Set<String> identities,
+    required String messageId,
+    required Set<String> declared,
+    required Map<String, String> payloads,
+    required bool silent,
+    String? groupId,
+  }) {
+    final required = <String>{
+      for (final identity in {...identities, primaryOf(sender)})
+        ...devicesOf(identity),
+    }..remove(sender);
+    if (declared.length != required.length || !declared.containsAll(required)) {
+      throw Exception('HubException: device_list_stale:${required.join(',')}');
+    }
+    if (payloads.isEmpty || !declared.containsAll(payloads.keys)) {
+      throw Exception(
+        'HubException: Fan-out payloads must target declared recipients',
+      );
+    }
+    final own = devicesOf(primaryOf(sender));
+    for (final entry in payloads.entries) {
+      if (!silent && !own.contains(entry.key)) {
+        pushes.add((entry.key, messageId));
+      }
+      if (!storedCopies.add((entry.key, messageId))) continue;
+      inboxes[entry.key]?.add({
+        'senderId': sender,
+        'messageId': messageId,
+        'encryptedBody': entry.value,
+        'groupId': groupId,
+      });
+    }
+  }
+
   /// [device]'s view of device lists, against this server.
   DeviceDirectory directoryFor(TestDevice device) => DeviceDirectory(
     database: device.db,
@@ -552,6 +600,50 @@ class FakeHubClient extends SignalRClient {
     });
   }
 
+  /// Every group fan-out call this device made, in order: whole sends
+  /// (`part: false`) and split thread legs (`part: true`).
+  final fanoutCalls =
+      <({String messageId, bool silent, bool part, Set<String> devices})>[];
+
+  /// A server without the `...Silent` hub methods (arch-threads.md 4).
+  bool noSilentTwin = false;
+
+  @override
+  bool get silentUnsupported => noSilentTwin;
+
+  /// Runs before each split leg with the number of legs sent so far (tests
+  /// change the group's membership between the two legs).
+  Future<void> Function(int legsSent)? beforeLeg;
+  var _legs = 0;
+
+  @override
+  Future<void> sendGroupFanoutPart(
+    String groupId,
+    Map<String, String> encryptedPayloads, {
+    required String messageId,
+    required Iterable<String> declared,
+    bool silent = false,
+  }) async {
+    await beforeLeg?.call(_legs);
+    _legs++;
+    server.fanoutPart(
+      sender: deviceId,
+      identities: server.groupMembers(groupId).toSet(),
+      messageId: messageId,
+      declared: declared.toSet(),
+      payloads: encryptedPayloads,
+      silent: silent,
+      groupId: groupId,
+    );
+    fanoutCalls.add((
+      messageId: messageId,
+      silent: silent,
+      part: true,
+      devices: encryptedPayloads.keys.toSet(),
+    ));
+    if (silent) silentSends.add(messageId);
+  }
+
   @override
   Future<void> sendGroupFanout(
     String groupId,
@@ -567,6 +659,12 @@ class FakeHubClient extends SignalRClient {
       payloads: encryptedPayloads,
       groupId: groupId,
     );
+    fanoutCalls.add((
+      messageId: messageId,
+      silent: silent,
+      part: false,
+      devices: encryptedPayloads.keys.toSet(),
+    ));
   }
 
   @override

@@ -21,6 +21,10 @@ import '../media/media_cleanup.dart';
 import '../media/media_message.dart';
 import '../media/media_service.dart';
 import '../spaces/space_control_queue.dart';
+import '../threads/thread_inbox.dart';
+import '../threads/thread_notifications.dart';
+import '../threads/thread_roster.dart';
+import '../threads/thread_store.dart';
 import 'attachment.dart';
 import 'chat_deletion.dart';
 import 'pins.dart';
@@ -66,6 +70,9 @@ const maxReplyPreview = 140;
 /// Its reactions, pins and (for a poll) votes go with it: there is nothing
 /// left to react to, look at or vote on.
 Future<void> tombstoneMessage(AppDatabase db, String messageId) async {
+  final before = await (db.select(
+    db.messages,
+  )..where((m) => m.id.equals(messageId))).getSingleOrNull();
   await deleteReactionsOf(db, messageId);
   await deletePinsOf(db, messageId);
   await deleteVotesOf(db, messageId);
@@ -84,6 +91,9 @@ Future<void> tombstoneMessage(AppDatabase db, String messageId) async {
       deleted: Value(true),
     ),
   );
+  // A deleted thread reply no longer counts in its thread (arch-threads.md
+  // section 3); a deleted ROOT keeps its thread (section 2).
+  if (before != null) await onThreadMessageTombstoned(db, before);
 }
 
 /// Persists incoming messages before acknowledging their server queue entries.
@@ -102,7 +112,9 @@ class MessageInboxService {
     Future<void> Function(String senderId, String messageId)? acknowledge,
     MediaService? media,
     SpaceControlQueue? spaceControls,
+    ThreadRoster? threadRoster,
   }) : _db = database,
+       _threads = ThreadInbox(database: database, roster: threadRoster),
        _media = media,
        _spaceControls = spaceControls,
        _sessionManager = sessionManager,
@@ -132,6 +144,14 @@ class MessageInboxService {
   /// Where `space-key` / `space-key-request` go (arch-spaces-channels.md
   /// 5.4); null = this build handles no spaces and drops them (acked).
   final SpaceControlQueue? _spaceControls;
+
+  /// Receiver rules of threads (arch-threads.md section 2).
+  final ThreadInbox _threads;
+
+  /// The local notification decision of a stored thread message (section
+  /// 4), null for a main-timeline message.
+  ThreadNotificationDecision? threadDecisionOf(String messageId) =>
+      _threads.decisionOf(messageId);
   StreamSubscription<Map<String, dynamic>>? _subscription;
   final _persisted = StreamController<Message>.broadcast();
   final _reactions = StreamController<AppliedReaction>.broadcast();
@@ -380,11 +400,15 @@ class MessageInboxService {
               // Spec 2026-11-09-auto-resend-read-sync S3/S4: an unknown
               // conversation or an older state is ignored (still acked).
               final read = ReadStatePayload.decode(body);
-              // A `v: 2` state names a thread (arch-threads.md section 4).
-              // Until thread rows exist it must not lower the MAIN unread
-              // count, so it is acked and dropped like an unknown state.
-              if (read != null &&
-                  read.threadRoot == null &&
+              // A `v: 2` state names a thread (arch-threads.md section 4)
+              // and never touches the MAIN unread count.
+              if (read != null && read.threadRoot != null) {
+                await applyThreadReadState(
+                  _db,
+                  read,
+                  selfIdentityId: directory.selfIdentityId,
+                );
+              } else if (read != null &&
                   await applyReadState(
                     _db,
                     read,
@@ -586,6 +610,38 @@ class MessageInboxService {
               ? preview.substring(0, maxReplyPreview)
               : preview;
         }
+        // Threads (arch-threads.md section 2): an event is handled whole
+        // here (its system line may be refused), a reply is stored with its
+        // root and counted in its thread instead of the main timeline.
+        final placement = await _threads.place(
+          conversation: (await (_db.select(
+            _db.conversations,
+          )..where((c) => c.id.equals(conversationId))).getSingle()),
+          payload: payload,
+          messageId: messageId,
+          senderIdentityId: route.senderIdentityId,
+          selfIdentityId: directory.selfIdentityId,
+          own: route.own,
+          wireType: payload['type'] as String? ?? 'text',
+          localType: type,
+          createdAt: createdAt,
+          replyToId: replyToId,
+          replyPreview: replyPreview,
+        );
+        if (placement is ThreadEventHandled) {
+          inserted = placement.line;
+          if (inserted != null) _threads.rememberEvent(inserted!);
+          await _db
+              .into(_db.backupState)
+              .insert(
+                BackupStateCompanion.insert(
+                  key: 'control:$messageId',
+                  value: '1',
+                ),
+              );
+          return;
+        }
+        final threadRoot = placement is ThreadReply ? placement.rootId : null;
         await _db
             .into(_db.messages)
             .insert(
@@ -612,6 +668,7 @@ class MessageInboxService {
                       ? encodeActionsJson(parseActions(payload['actions']))
                       : null,
                 ),
+                threadRootId: Value(threadRoot),
               ),
             );
         await (_db.update(
@@ -623,13 +680,23 @@ class MessageInboxService {
             // neither is something to "read" (H2).
             unreadCount: Value(
               (conversation?.unreadCount ?? 0) +
-                  (route.own || type == 'call-event' ? 0 : 1),
+                  (route.own || type == 'call-event' || threadRoot != null
+                      ? 0
+                      : 1),
             ),
           ),
         );
         inserted = await (_db.select(
           _db.messages,
         )..where((m) => m.id.equals(messageId))).getSingle();
+        if (threadRoot != null) {
+          await _threads.afterReply(
+            message: inserted!,
+            payload: payload,
+            own: route.own,
+            selfIdentityId: directory.selfIdentityId,
+          );
+        }
       });
       await _sessionManager.finalizePreKeyCleanup();
       if (inserted != null) _persisted.add(inserted!);

@@ -17,6 +17,8 @@ import 'core/network/signalr_client.dart';
 import 'core/network/webrtc_manager.dart';
 import 'core/storage/database.dart';
 import 'core/storage/secure_storage.dart';
+import 'features/threads/thread_roster.dart';
+import 'features/threads/thread_service.dart';
 import 'features/calls/call_event_sender.dart';
 import 'features/calls/call_ring.dart';
 import 'features/calls/call_ring_coordinator.dart';
@@ -137,6 +139,13 @@ void main() async {
   // Space key messages (arch-spaces-channels.md 5.4) are queued by the
   // inbox in its transaction and checked by SpaceService after the commit.
   final spaceControls = SpaceControlQueue(database: db);
+  // Threads (arch-threads.md section 2): admin authority of rename and
+  // archive, refetched when older than 60 s or after a membership event.
+  final threadRoster = ThreadRoster.fromApi(
+    apiClient,
+    groupChanged: signalRClient.onGroupChanged,
+    spaceChanged: signalRClient.onSpaceChanged,
+  );
   final inbox = MessageInboxService(
     database: db,
     sessionManager: sessionManager,
@@ -145,6 +154,7 @@ void main() async {
     apiClient: apiClient,
     acknowledge: signalRClient.acknowledgeMessage,
     spaceControls: spaceControls,
+    threadRoster: threadRoster,
   );
   inbox.start();
   // Spaces (package S09): app-wide like the inbox, so `SpaceChanged` and
@@ -233,6 +243,26 @@ void main() async {
     ),
     directory: () => devices.directory,
     resend: resend,
+  );
+
+  // Threads (arch-threads.md section 6): app-wide actions and data for the
+  // thread panel and list; same send path as the chat screen.
+  final threads = ThreadService(
+    database: db,
+    sender: () => MessageSender(
+      database: db,
+      signalRClient: signalRClient,
+      sessionManager: sessionManager,
+      apiClient: apiClient,
+      directory: devices.directory,
+      onStale: devices.reportStaleFanout,
+      onMissingOwnDevice: (d) =>
+          unawaited(devices.reportVanishedCompanions([d])),
+    ),
+    directory: () => devices.directory,
+    language: () => _appLocale().languageCode,
+    roster: threadRoster,
+    ownDevices: ownDevices,
   );
 
   // Read state between own devices (spec 2026-11-09, part 2): the open
@@ -365,7 +395,11 @@ void main() async {
     apiClient: apiClient,
     onDeleted: (id) => unawaited(notifications.onConversationRead(id)),
   );
-  inbox.persistedMessages.listen((m) => unawaited(notifications.onMessage(m)));
+  inbox.persistedMessages.listen(
+    (m) => unawaited(
+      notifications.onMessage(m, thread: inbox.threadDecisionOf(m.id)),
+    ),
+  );
   inbox.appliedReactions.listen((r) => unawaited(notifications.onReaction(r)));
   inbox.readElsewhere.listen(
     (id) => unawaited(notifications.onConversationRead(id)),
@@ -480,6 +514,7 @@ void main() async {
         Provider.value(value: contactSync),
         Provider.value(value: resend),
         Provider<GroupTopicService?>.value(value: groupTopics),
+        Provider<ThreadService?>.value(value: threads),
         Provider.value(value: readSync),
         Provider.value(value: chatDeletion),
         ChangeNotifierProvider.value(value: historyTransfer),

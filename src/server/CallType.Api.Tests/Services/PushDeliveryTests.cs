@@ -319,4 +319,55 @@ public class PushDeliveryTests : IntegrationTestBase
             (peer.Id, new PushNotification("message", sender.Id.ToString())),
             (member.Id, new PushNotification("group_message", group.ToString())));
     }
+
+    // arch-threads.md section 4 (D8, AC-B11): a thread message is ONE group
+    // fan-out split by the sender into a loud call (participants) and a
+    // silent call (everybody else), same message id, same declared set. The
+    // server knows no thread: the loud leg pushes only its devices, the
+    // silent leg nobody, and two threads of one channel share the
+    // conversation's provider collapse key (the documented v1 limit).
+    [Fact]
+    public async Task Two_threads_in_one_channel_push_only_the_loud_leg_under_one_collapse_key()
+    {
+        var sender = await DeviceAsync();
+        var p = await DeviceAsync();     // participates in thread A
+        var q = await DeviceAsync();     // participates in thread B
+        var old = await DeviceAsync();   // an old app: never in a loud leg
+        foreach (var (d, t) in new[] { (p, "p-token"), (q, "q-token"), (old, "old-token") })
+            await RegisterPushAsync(d.Http, d.Id, "fcm", t);
+        var created = await sender.Http.PostAsJsonAsync("/groups",
+            new { memberDeviceIds = new[] { p.Id, q.Id, old.Id } });
+        var group = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid();
+        await using var factory = PushFactory();
+        await using var hub = Hub(factory, sender.Token);
+        await hub.StartAsync();
+        var declared = new List<Guid> { p.Id, q.Id, old.Id };
+        var body = Convert.ToBase64String([1, 2, 3]);
+
+        async Task SendThreadReply(Guid messageId, Guid loud)
+        {
+            await hub.InvokeAsync("SendReliableGroupFanout", group, messageId, declared,
+                new Dictionary<Guid, string> { [loud] = body });
+            await hub.InvokeAsync("SendReliableGroupFanoutSilent", group, messageId, declared,
+                declared.Where(d => d != loud).ToDictionary(d => d, _ => body));
+        }
+        var inA = Guid.NewGuid();
+        var inB = Guid.NewGuid();
+        await SendThreadReply(inA, p.Id);
+        await SendThreadReply(inB, q.Id);
+
+        var requests = _service.Requests.ToList();
+        requests.Should().HaveCount(2, "one push per loud leg, none for a silent leg");
+        requests[0].BodyText.Should().Contain("p-token");
+        requests[1].BodyText.Should().Contain("q-token");
+        requests.Should().NotContain(r => r.BodyText.Contains("old-token"));
+        foreach (var r in requests)
+            r.BodyText.Should().Contain($"\"collapse_key\":\"{group}\"",
+                "the server knows no thread, so both threads collapse per conversation");
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        foreach (var id in new[] { inA, inB })
+            (await db.QueuedMessages.CountAsync(m => m.MessageId == id)).Should().Be(3,
+                "every declared device stores the message exactly once");
+    }
 }

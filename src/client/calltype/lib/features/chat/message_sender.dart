@@ -7,6 +7,7 @@ import 'package:calltype_core/crypto/session_manager.dart';
 import 'package:calltype_core/devices/device_directory.dart';
 import 'package:calltype_core/devices/fanout_sender.dart';
 import 'package:calltype_core/messaging/group_topic.dart' show groupTopicType;
+import 'package:calltype_core/messaging/thread.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/network/organization_api.dart';
 import 'package:calltype_core/storage/database.dart';
@@ -17,6 +18,8 @@ import '../../core/network/signalr_client.dart';
 import '../../l10n/app_localizations.dart';
 import '../media/media_message.dart';
 import '../media/media_service.dart';
+import '../threads/thread_outbox.dart';
+import '../threads/thread_store.dart' show applyOwnThreadReply, threadRow;
 import 'message_inbox_service.dart' show MessageProcessingQueue;
 import 'polls.dart';
 
@@ -355,10 +358,47 @@ class MessageSender {
     );
   }
 
-  Future<SendOutcome> _sendQueued(
+  Future<SendOutcome> _sendQueued(String messageId, AppLocalizations l10n) =>
+      MessageProcessingQueue.forDatabase(
+        _db,
+      ).run(() => _sendLocked(messageId, l10n));
+
+  /// Sends the `unarchive` event a reply into an archived thread needs
+  /// first (arch-threads.md section 2: replying reopens, for every member).
+  /// Null when none was needed or it went out, else the failed outcome.
+  /// Runs inside MessageProcessingQueue, so the event is sent directly.
+  Future<SendOutcome?> _reopenThreadFor(
+    Message message,
+    AppLocalizations l10n,
+  ) async {
+    final root = message.threadRootId;
+    if (root == null || message.type == threadEventMessageType) return null;
+    final thread = await threadRow(_db, message.conversationId, root);
+    if (thread == null || !thread.archived) return null;
+    final eventId = await _db.transaction(
+      () => insertOwnThreadEvent(
+        _db,
+        conversationId: message.conversationId,
+        root: root,
+        event: ThreadEvent.unarchive,
+        selfIdentityId: _me,
+        language: l10n.localeName,
+      ),
+    );
+    final registry = OutboxRegistry.forDatabase(_db);
+    registry._inFlight.add(eventId);
+    try {
+      final outcome = await _sendLocked(eventId, l10n);
+      return outcome.status == SendStatus.sent ? null : outcome;
+    } finally {
+      registry._inFlight.remove(eventId);
+    }
+  }
+
+  Future<SendOutcome> _sendLocked(
     String messageId,
     AppLocalizations l10n,
-  ) => MessageProcessingQueue.forDatabase(_db).run(() async {
+  ) async {
     final message = await (_db.select(
       _db.messages,
     )..where((m) => m.id.equals(messageId))).getSingleOrNull();
@@ -397,6 +437,21 @@ class MessageSender {
         if (recipients.isEmpty) {
           throw const PermanentSendError('no_recipients');
         }
+        // A reply into an archived thread reopens it first (the event must
+        // reach the members before the reply). Its failure fails this
+        // attempt too; both rows are retried.
+        if (!business) {
+          final reopen = await _reopenThreadFor(message, l10n);
+          if (reopen != null) {
+            return _failed(messageId, reopen.error ?? StateError('reopen'));
+          }
+        }
+        final extra = await _loadExtra(messageId);
+        // arch-threads.md section 1: the `thread` key (and the root as the
+        // default quote). Business conversations have no threads in v1.
+        final threadKeys = business
+            ? const <String, Object?>{}
+            : await threadPayloadKeys(_db, message, extra: extra);
         // Contract M7: media goes out as `text` with a fallback body for old
         // clients plus the `media` object new clients read.
         final mediaInfo = message.type == 'media'
@@ -422,7 +477,12 @@ class MessageSender {
               : poll != null
               ? poll.fallbackText(l10n.pollFallbackUpdate)
               : message.body,
-          'type': mediaInfo == null && poll == null ? message.type : 'text',
+          'type':
+              mediaInfo == null &&
+                  poll == null &&
+                  message.type != threadEventMessageType
+              ? message.type
+              : 'text',
           if (mediaInfo != null) 'media': mediaInfo.toJson(),
           if (poll != null) pollKey: poll.toJson(),
           'groupId': groupId,
@@ -439,9 +499,24 @@ class MessageSender {
               'preview': message.replyPreview ?? '',
             },
           if (message.forwarded) 'forwarded': true,
+          ...threadKeys,
           // mentions / action / editOf (agent messaging contract section 1).
-          ...await _loadExtra(messageId),
+          ...extra,
         });
+        // Section 4: a thread message is split into a loud leg (devices of
+        // the participants and of this message's mentions) and a silent
+        // leg; a thread event goes silent to everybody.
+        final split = !business && message.threadRootId != null
+            ? {
+                'loud': await threadLoudIdentities(
+                  _db,
+                  message,
+                  selfIdentityId: _me,
+                  mentions: extra['mentions'],
+                ),
+                'done': const <String>[],
+              }
+            : null;
         await _db.transaction(() async {
           final Map<String, String> envelopes;
           if (business) {
@@ -470,9 +545,13 @@ class MessageSender {
                     'envelopes': envelopes,
                     if (!business)
                       'fanout': {'identityIds': recipients, 'payload': payload},
+                    'split': ?split,
                   }),
                 ),
               );
+          // arch-threads.md section 2: the own copy counts in its thread
+          // here like on the other devices (once: the outbox exists now).
+          if (!business) await applyOwnThreadReply(_db, message);
           // The payload above now carries the extra keys for every retry.
           await (_db.delete(
             _db.backupState,
@@ -525,7 +604,7 @@ class MessageSender {
     } catch (e) {
       return _failed(messageId, e);
     }
-  });
+  }
 
   /// Sends a fan-out outbox; on `device_list_stale` lets FanoutSender repair
   /// the envelopes (new devices get one, removed devices lose theirs, the
@@ -539,6 +618,14 @@ class MessageSender {
     final groupId = outbox['groupId'] as String?;
     final fanout = outbox['fanout'] as Map<String, dynamic>;
     final payload = fanout['payload'] as String;
+    // The latest stored outbox: the stale repair and the split legs both
+    // rewrite it, and each write must keep what the other wrote.
+    var state = Map<String, dynamic>.of(outbox);
+    Future<void> store() =>
+        (_db.update(_db.backupState)
+              ..where((s) => s.key.equals('outbox:$messageId')))
+            .write(BackupStateCompanion(value: Value(jsonEncode(state))));
+    final split = groupId == null ? null : state['split'];
     try {
       await _fanout.deliver(
         envelopes: envelopes,
@@ -552,6 +639,25 @@ class MessageSender {
                 current,
                 messageId: messageId,
                 silent: silent,
+              )
+            : split is Map
+            ? _sendSplit(
+                groupId,
+                messageId,
+                current,
+                loudIdentities: (split['loud'] as List).cast<String>().toSet(),
+                done: () => ((state['split'] as Map)['done'] as List)
+                    .cast<String>()
+                    .toSet(),
+                markDone: (devices) async {
+                  final s = Map<String, dynamic>.from(state['split'] as Map);
+                  s['done'] = {
+                    ...(s['done'] as List).cast<String>(),
+                    ...devices,
+                  }.toList();
+                  state = {...state, 'split': s};
+                  await store();
+                },
               )
             : _signalR.sendGroupFanout(
                 groupId,
@@ -575,20 +681,14 @@ class MessageSender {
               }.toList(),
         // A crash in between only loses envelopes nobody has received;
         // encrypting those again is harmless.
-        persist: (current, ids) =>
-            (_db.update(
-              _db.backupState,
-            )..where((s) => s.key.equals('outbox:$messageId'))).write(
-              BackupStateCompanion(
-                value: Value(
-                  jsonEncode({
-                    ...outbox,
-                    'envelopes': current,
-                    'fanout': {...fanout, 'identityIds': ids},
-                  }),
-                ),
-              ),
-            ),
+        persist: (current, ids) {
+          state = {
+            ...state,
+            'envelopes': current,
+            'fanout': {...fanout, 'identityIds': ids},
+          };
+          return store();
+        },
       );
     } catch (e) {
       if (groupId != null &&
@@ -597,6 +697,70 @@ class MessageSender {
         return;
       }
       rethrow;
+    }
+  }
+
+  /// One attempt of a split thread fan-out (arch-threads.md section 4):
+  /// the devices of [loudIdentities] in a normal call, every other device
+  /// in a silent call, both with the same message id and the same declared
+  /// device set (the complete [envelopes]).
+  ///
+  /// - An empty leg is skipped (the hub rejects a call without payloads).
+  /// - The loud leg goes first. A device whose loud leg already SUCCEEDED
+  ///   ([done]) moves to the silent leg of every later attempt: its envelope
+  ///   is stored on the server (the insert is idempotent per recipient), and
+  ///   a second plain call would push it again. A `device_list_stale` on the
+  ///   second leg therefore never pushes anybody twice, and a device that
+  ///   left the group is simply no longer declared.
+  /// - Our own devices are never pushed by the hub, so they ride whichever
+  ///   leg exists (the loud one when there is one): no extra call for them.
+  /// - A server without the silent twin gets ONE normal fan-out (it cannot
+  ///   be told not to push; two plain calls would only cost a call).
+  Future<void> _sendSplit(
+    String groupId,
+    String messageId,
+    Map<String, String> envelopes, {
+    required Set<String> loudIdentities,
+    required Set<String> Function() done,
+    required Future<void> Function(Iterable<String> devices) markDone,
+  }) async {
+    if (_signalR.silentUnsupported) {
+      await _signalR.sendGroupFanout(groupId, envelopes, messageId: messageId);
+      return;
+    }
+    final already = done();
+    final loud = <String, String>{};
+    final quiet = <String, String>{};
+    final own = <String, String>{};
+    for (final MapEntry(:key, :value) in envelopes.entries) {
+      final identity = await _directory.identityOf(key);
+      if (identity == _me) {
+        own[key] = value;
+      } else if (!already.contains(key) && loudIdentities.contains(identity)) {
+        loud[key] = value;
+      } else {
+        quiet[key] = value;
+      }
+    }
+    (loud.isNotEmpty ? loud : quiet).addAll(own);
+    final declared = envelopes.keys.toList();
+    if (loud.isNotEmpty) {
+      await _signalR.sendGroupFanoutPart(
+        groupId,
+        loud,
+        messageId: messageId,
+        declared: declared,
+      );
+      await markDone(loud.keys);
+    }
+    if (quiet.isNotEmpty) {
+      await _signalR.sendGroupFanoutPart(
+        groupId,
+        quiet,
+        messageId: messageId,
+        declared: declared,
+        silent: true,
+      );
     }
   }
 

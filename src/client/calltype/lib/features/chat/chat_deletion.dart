@@ -10,6 +10,7 @@ import 'package:drift/drift.dart';
 import '../devices/own_device_sender.dart';
 import '../media/media_cleanup.dart';
 import '../media/media_service.dart';
+import '../threads/thread_store.dart';
 import 'message_inbox_service.dart' show MessageProcessingQueue;
 import 'message_sender.dart' show sendFailPrefix;
 import 'read_sync.dart' show readUpToPrefix;
@@ -115,6 +116,8 @@ Future<ChatDeletion> deleteConversationRows(
     await (db.delete(
       db.pollVotes,
     )..where((v) => v.conversationId.equals(conversationId))).go();
+    // Deleting a chat locally deletes its threads (arch-threads.md 2).
+    await deleteThreadsOf(db, conversationId);
     await (db.delete(db.backupState)..where(
           (s) => s.key.isIn([
             'draft:$conversationId',

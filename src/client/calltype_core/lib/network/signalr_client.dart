@@ -290,6 +290,12 @@ class SignalRClient {
   /// silent sends then use the plain methods until the next connect.
   bool _silentUnsupported = false;
 
+  /// Whether this connection's server is known to lack the `...Silent` hub
+  /// methods. A split thread fan-out (arch-threads.md section 4) then goes
+  /// out as ONE normal fan-out: two plain calls would push every device
+  /// anyway, and one call keeps the fallback to a single attempt.
+  bool get silentUnsupported => _silentUnsupported;
+
   /// Invokes the reliable hub [method], or its twin [method] + `Silent`
   /// when [silent]: same validation, storage and delivery, but the server never
   /// sends the "New message" push for it (bot acknowledgement reactions).
@@ -393,18 +399,40 @@ class SignalRClient {
     silent: silent,
   );
 
+  /// One LEG of a group fan-out (thread messages, arch-threads.md section
+  /// 4): [encryptedPayloads] is a subset of [declared], the full device set
+  /// of the message. The hub checks completeness on [declared] and accepts
+  /// the payloads of one message spread over several calls (inserts are
+  /// idempotent per recipient), so the sender can send the devices of
+  /// thread participants loud and everybody else [silent].
+  Future<void> sendGroupFanoutPart(
+    String groupId,
+    Map<String, String> encryptedPayloads, {
+    required String messageId,
+    required Iterable<String> declared,
+    bool silent = false,
+  }) => _fanout(
+    'SendReliableGroupFanout',
+    groupId,
+    messageId,
+    encryptedPayloads,
+    silent: silent,
+    declared: declared.toList(),
+  );
+
   Future<void> _fanout(
     String method,
     String target,
     String messageId,
     Map<String, String> encryptedPayloads, {
     required bool silent,
+    List<String>? declared,
   }) async {
     final connection = _requireConnection();
     // Every call declares the FULL device set: the hub checks completeness
     // on it, so a send that has to be split (attachment copies do not fit
     // one 1 MiB frame) still cannot silently skip a device.
-    final all = encryptedPayloads.keys.toList();
+    final all = declared ?? encryptedPayloads.keys.toList();
     final size = encryptedPayloads.values.fold(0, (n, v) => n + v.length);
     final calls = size <= _maxFanOutChars
         ? [encryptedPayloads]

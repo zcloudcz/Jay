@@ -17,6 +17,10 @@ import 'backup_import.dart';
 import '../chat/participant_colors.dart' show participantColorKeyPrefix;
 import '../groups/group_topic_store.dart';
 import '../spaces/space_backup.dart';
+import '../threads/thread_backup.dart';
+import 'package:calltype_core/messaging/thread.dart'
+    show threadEventMessageType;
+import '../threads/thread_log.dart' show ThreadLog;
 import 'package:calltype_core/storage/database.dart';
 import '../../l10n/l10n.dart';
 
@@ -413,6 +417,17 @@ Future<Map<String, Object?>> buildBackupData(
     for (final m in snapshot.$3)
       if (kept(m.conversationId)) m,
   ];
+  // arch-threads.md section 3: the `threads` section and the `thread` key
+  // of each thread message (read after the snapshot; a thread event that
+  // arrives in between only misses this file).
+  final threadSection = await db.transaction(
+    () => threadBackupSection(db, kept),
+  );
+  final logs = <String, ThreadLog>{};
+  final threadKeys = {
+    for (final m in messages)
+      if (m.threadRootId != null) m.id: await threadKeyOfMessage(db, m, logs),
+  };
   // Spec 2026-11-08-chat-extras: a poll row goes into the backup the way it
   // goes over the wire, as text with the fallback plus `poll`, so an older
   // app restores it as text instead of failing the restore.
@@ -455,7 +470,12 @@ Future<Map<String, Object?>> buildBackupData(
           },
         )
         .toList(),
-    'messages': [for (final m in messages) _messageJson(m, fallbackHint)],
+    'messages': [
+      for (final m in messages)
+        _messageJson(m, fallbackHint, thread: threadKeys[m.id]),
+    ],
+    // Additive (arch-threads.md section 3); older apps ignore it.
+    threadsBackupKey: threadSection,
     // Additive (spec 2026-11-07-message-reactions): older backups have no
     // such key and restore without reactions.
     'reactions': [
@@ -523,7 +543,11 @@ Uint8List _deriveBackupKey((String, Uint8List) input) =>
 
 /// One `messages` row of the backup. A poll is written as `text` with the
 /// fallback body plus the `poll` object (spec 2026-11-08-chat-extras).
-Map<String, Object?> _messageJson(Message m, String pollFallbackHint) {
+Map<String, Object?> _messageJson(
+  Message m,
+  String pollFallbackHint, {
+  Map<String, Object?>? thread,
+}) {
   final poll = m.type == pollMessageType ? PollPayload.tryDecode(m.body) : null;
   // Spec 2026-12-08-bot-forms: a form request goes out like on the wire
   // (text + fallback + `form`, it holds no answers); the answer row as text
@@ -545,7 +569,12 @@ Map<String, Object?> _messageJson(Message m, String pollFallbackHint) {
         : isFormRow
         ? (form?.fallbackText() ?? summary?.backupFallback ?? '')
         : m.body,
-    'type': poll == null && !isFormRow ? m.type : 'text',
+    // A thread event line travels as text + `thread` (an old app restores
+    // the readable line).
+    'type': poll == null && !isFormRow && m.type != threadEventMessageType
+        ? m.type
+        : 'text',
+    'thread': ?thread,
     'poll': ?poll?.toJson(),
     'form': ?form?.toJson(),
     'formSummary': ?summary?.toJson(),
