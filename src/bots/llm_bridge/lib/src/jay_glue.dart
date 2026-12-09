@@ -197,7 +197,8 @@ Future<void> runJayGlue(
             if (attachment.caption != null) attachment.caption!,
           ].join(' ');
     await bridge.addContext(
-      conversationId: message.conversationId,
+      // A thread's chatter is context of that thread only.
+      conversationId: message.conversationKey,
       senderLabel: message.senderIsBot == true ? '$name (bot)' : name,
       text: text,
     );
@@ -273,6 +274,10 @@ Future<void> runJayGlue(
         final actionsAllowed =
             groupId == null && access.ownerHandle(message.senderId) != null;
         final actionsAllowedForForms = actionsAllowed;
+        // `ask:` (arch-canvas-search-ask.md 3.3): only the question is the
+        // user turn, the excerpt travels as a context item, and the turn is
+        // read only (see [LlmBridge.handle]).
+        final ask = message.ask;
         // Accepted: 👀 before the turn (spec 2026-11-11-bot-ack-reactions).
         // Ignored messages and the bot-limit notice above get nothing.
         await message.accept();
@@ -283,13 +288,15 @@ Future<void> runJayGlue(
           settle(
             message,
             await bridge.handle(
-              conversationId: message.conversationId,
-              text: message.text,
+              conversationId: message.conversationKey,
+              text: ask?.question ?? message.text,
               sink: _MessageSink(message, formLanguage),
               senderLabel: label,
               actionsAllowed: actionsAllowed,
               imageGenerationAllowed: !stranger,
-              groupTopic: message.groupTopic,
+              context: message.context,
+              thread: message.thread,
+              ask: ask != null,
               // Spec 2026-12-08-bot-forms: questionnaires wherever the bot
               // answers (not to strangers of a public bot); a form that
               // asks for secrets only in an owner's own 1:1 chat, like the
@@ -311,7 +318,7 @@ Future<void> runJayGlue(
             settle(
               message,
               await bridge.handle(
-                conversationId: message.conversationId,
+                conversationId: message.conversationKey,
                 // The caption, never the media fallback body ("Image (12
                 // KB). Update Jay..."), which is for old clients.
                 text: attachment.caption ?? '',
@@ -320,7 +327,8 @@ Future<void> runJayGlue(
                 images: [image],
                 actionsAllowed: actionsAllowed,
                 imageGenerationAllowed: !stranger,
-                groupTopic: message.groupTopic,
+                context: message.context,
+                thread: message.thread,
                 formsAllowed: forms && !stranger,
                 sensitiveFormsAllowed: forms && actionsAllowedForForms,
               ),
@@ -371,6 +379,13 @@ Future<void> runJayGlue(
   // acknowledgements: they never start a turn, so two bots cannot loop.
   // Before onMessage, which connects (queued messages arrive at once).
   bot.onContext(context);
+  // A thread key the runtime dropped (least recently used bound): its
+  // history and summary go too, so the thread starts fresh next time.
+  bot.onConversationKeyDropped((key) {
+    bridge.history.reset(key).catchError((Object e) {
+      log('Forgetting dropped key failed: ${e.runtimeType}');
+    });
+  });
   if (forms) bot.onFormResponse(handleForm);
   await bot.onMessage(
     handle,

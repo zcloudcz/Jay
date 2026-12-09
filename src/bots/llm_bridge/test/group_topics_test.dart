@@ -8,7 +8,7 @@ import 'package:test/test.dart';
 import 'support/fakes.dart';
 
 /// Group topics in the LLM bridge (spec 2026-11-13-group-topics): the
-/// admins' topic in the system prompt (T2), context lines in the history
+/// admins' topic in the turn's context block (T2), context lines in the history
 /// (T3) and the history summary (T5), with a scripted provider.
 void main() {
   late Directory dir;
@@ -56,25 +56,26 @@ void main() {
   }
 
   group('T2: topic', () {
-    test(
-      'appended to the system prompt, framed as the admins\' topic',
-      () async {
-        await say(bridge(), 'hi', 'ahoj', topic: 'Plan the Brno trip.');
-        final system = provider.calls.single.system;
-        expect(system, startsWith('You are Pepa.'));
-        expect(
-          system,
-          contains(
-            'The group admins set this topic for the conversation:\n<<<\n'
-            'Plan the Brno trip.\n>>>',
-          ),
-        );
-      },
-    );
+    test('a typed item of the turn\'s context block, not the system prompt '
+        '(arch-canvas-search-ask.md 1.3)', () async {
+      await say(bridge(), 'hi', 'ahoj', topic: 'Plan the Brno trip.');
+      final call = provider.calls.single;
+      expect(call.system, startsWith('You are Pepa.'));
+      expect(call.system, isNot(contains('Plan the Brno trip.')));
+      expect(call.system, contains(ContextTexts.rule));
+      final turn = call.conversation.last.text;
+      expect(turn, startsWith('<<<context-'));
+      expect(turn, contains('Group topic set by the group admins'));
+      expect(turn, contains('Plan the Brno trip.'));
+      expect(turn, endsWith('[from CT-AAAA-0001] hi'));
+      // The history keeps the message, never the block.
+      expect((await store.history('G1')).first.text, '[from CT-AAAA-0001] hi');
+    });
 
     test('no topic: the prompt is unchanged', () async {
       await say(bridge(keep: null), 'hi', 'ahoj');
       expect(provider.calls.single.system, isNot(contains('topic')));
+      expect(provider.calls.single.system, isNot(contains('<<<context')));
     });
   });
 

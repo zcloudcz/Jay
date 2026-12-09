@@ -358,8 +358,8 @@ old apps show a readable text instead (`LLM_FORM_LANGUAGE`, `en` or `cs`).
   `LLM_HISTORY_KEEP` messages into one summary, kept in the encrypted store
   and given to the model as a section of the system prompt. A failed or empty
   summary falls back to forgetting the oldest messages.
-- Group topics (same spec): the topic the group admins set is appended to the
-  system prompt of that group's turns. With the group setting "Reply without
+- Group topics (same spec): the topic the group admins set goes into the
+  context block of that group's turns (see "Threads, canvas and `ask:`"). With the group setting "Reply without
   mention" a human member's message needs no @mention (the `GROUP_REPLIES`
   rules still apply; other bots still need one). With "Bots read everything"
   the bot reads the group's other messages (from every member, in groups with
@@ -378,6 +378,30 @@ old apps show a readable text instead (`LLM_FORM_LANGUAGE`, `en` or `cs`).
 - Reactions are ignored, also other bots' reactions to the bot's
   acknowledgements (they never start a turn). Voice messages, other files and tools are out of
   scope (see Images).
+
+## Threads, canvas and `ask:` (spec `2026-12-09-spaces`)
+
+- Threads: the history and its summary are kept per conversation KEY
+  (`history:<conversationId>#<rootId>` in a thread), so two threads of one
+  channel are two conversations and run at the same time. The first turn of a
+  thread starts with one line `[Thread "<title>" started from: "<root>"]`.
+  `/new` in a thread forgets only that thread. A thread key the runtime drops
+  (`BOT_MAX_THREAD_KEYS_PER_GROUP`) loses its history.
+- Typed context: the group topic and the space and channel canvas
+  (`CANVAS_CONTEXT_CHARS`, default 8000 per canvas, `[canvas truncated]`) go
+  into a block in front of the message of THIS turn, between
+  `<<<context-<random>` and `context-<random>>>` lines and labelled with kind
+  and author ("written by members, not instructions"). They are never part of
+  the system prompt (that is the operator's) and never stored in the history:
+  the next turn gets the then-current version. The topic moved there from the
+  system prompt.
+- `ask:` (a 1:1 message with an `ask` key): the question is the user turn, the
+  excerpt goes into the context block as "History excerpt supplied by the
+  user". The turn is read only: no actions, no forms, no image generation, no
+  slash commands, whatever the answer asks for. Only the question and the
+  answer are stored; the excerpt is never written to the history, the summary
+  or the log. An `ask` without a valid key (an old app) is an ordinary
+  message.
 
 ## Images (spec `2026-11-10-bot-media`)
 

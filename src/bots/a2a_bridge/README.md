@@ -50,7 +50,8 @@ plaintext is then sent to the agent, so the path to the agent must be trusted
 | `A2A_TIMEOUT_SECONDS` | no | `300` | max time per message (send + polling) |
 | `A2A_POLL_SECONDS` | no | `3` | `GetTask` polling interval while a task is working |
 | `ACK_REACTIONS` | no | `on` | `on`: 👀 on every owner message before it goes to the agent, then ✅ answered, 👍 nothing to post, ❌ an error text (timeout, unreachable, failed/rejected/canceled task); `off`: none |
-| `A2A_STATE_PATH` | no | `<BOT_STORE_PATH>.a2a.json` | conversation -> `contextId` / open `taskId` |
+| `A2A_STATE_PATH` | no | `<BOT_STORE_PATH>.a2a.json` | conversation key -> `contextId` / open `taskId`, and the context versions told |
+| `BOT_DATA_PROCESSING`, `BOT_DATA_RETENTION` | no | unset | the operator's data note for `ask:` (`local`/`remote`/`unknown`; `none`/`session`/`stored`/`unknown`); unset = not published |
 
 ## What it does
 
@@ -96,6 +97,23 @@ settings changed by the group admins in the app:
   `[Meanwhile in the group:\n- CT-XXXX-XXXX: ...]` with the next owner turn.
   A restart loses an unsent buffer.
 - "Reply without mention": an owner's group message needs no `@` mention.
+
+## Threads, canvas and ask (spec `2026-12-09-spaces`)
+
+- Threads: the state file keeps a `contextId` and an open task per
+  conversation KEY (`<conversationId>#<rootId>` in a thread), so every thread
+  is its own agent context. A thread key the runtime drops forgets its state.
+- Canvas: `[Space canvas (...): ...]` / `[Channel canvas (...): ...]` leading
+  text parts on the first turn of a key in a bridge run, when a version
+  changes, and in a NEW agent context (no `contextId` yet, the agent answered
+  with a different one, `/reset`). The versions told are in the state file
+  (`announced`, versions only; the older `topics` record is ignored, so the
+  topic is told once more after the upgrade).
+- `ask:`: the body goes as it is (question, separator, excerpt); the agent
+  keeps it in its context. The bridge has no actions or tools of its own; the
+  agent's tools are its operator's. `BOT_DATA_PROCESSING` and
+  `BOT_DATA_RETENTION` publish the data note the app shows before an `ask:`
+  (see the configuration table).
 
 ## Run
 

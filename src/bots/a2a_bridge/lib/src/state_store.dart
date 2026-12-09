@@ -4,7 +4,9 @@ import 'dart:io';
 
 import 'package:calltype_bot/calltype_bot.dart' show restrictMode;
 
-/// What the bridge remembers per Jay conversation.
+/// What the bridge remembers per Jay conversation key (the conversation id,
+/// or `<conversationId>#<rootId>` for a thread: every thread has its own
+/// agent context and open task, arch-threads.md section 5).
 class ConversationState {
   const ConversationState({this.contextId, this.taskId});
 
@@ -41,15 +43,17 @@ class ConversationState {
 /// middle of a plain overwrite would leave a truncated file, and every
 /// conversation would silently lose its agent context.
 class StateStore {
-  StateStore._(this.path, this._data, this._topics);
+  StateStore._(this.path, this._data, this._announced);
 
   final String path;
   final Map<String, ConversationState> _data;
 
-  /// Conversation id -> the group topic version the agent was last told
-  /// (spec 2026-11-13-group-topics T2). Separate from [ConversationState]
-  /// so every existing write of the task state keeps it untouched.
-  final Map<String, int> _topics;
+  /// Conversation key -> context item kind -> the version the agent was
+  /// last told (group topic, space and channel canvas; see calltype_bot's
+  /// `ContextAnnouncer`). Versions only, never text. Separate from
+  /// [ConversationState] so every write of the task state keeps it
+  /// untouched.
+  final Map<String, Map<String, int>> _announced;
 
   /// Writes are chained so two conversations finishing at once cannot
   /// interleave their temp-file writes.
@@ -63,7 +67,7 @@ class StateStore {
   }) async {
     final file = File(path);
     final data = <String, ConversationState>{};
-    final topics = <String, int>{};
+    final announced = <String, Map<String, int>>{};
     if (await file.exists()) {
       try {
         final json = jsonDecode(await file.readAsString());
@@ -74,12 +78,17 @@ class StateStore {
             if (key is String && !state.isEmpty) data[key] = state;
           });
         }
-        // Additive key: a file of an older bridge has none, which only
-        // means the topic is told once more.
-        final sent = json is Map ? json['topics'] : null;
+        // Additive key: a file of an older bridge has none (its `topics`
+        // key is ignored), which only means the context is told once more.
+        final sent = json is Map ? json['announced'] : null;
         if (sent is Map) {
           sent.forEach((key, value) {
-            if (key is String && value is int) topics[key] = value;
+            if (key is! String || value is! Map) return;
+            final versions = <String, int>{
+              for (final e in value.entries)
+                if (e.key is String && e.value is int) e.key as String: e.value,
+            };
+            if (versions.isNotEmpty) announced[key] = versions;
           });
         }
       } on FormatException catch (e) {
@@ -89,7 +98,7 @@ class StateStore {
         await file.rename('$path.corrupt');
       }
     }
-    return StateStore._(path, data, topics);
+    return StateStore._(path, data, announced);
   }
 
   static void _noLog(String _) {}
@@ -106,18 +115,24 @@ class StateStore {
     return _persist();
   }
 
-  /// Forgets [conversationId] (the `/reset` command), also which topic
-  /// the agent heard: a new agent context has to hear it again.
+  /// Forgets [conversationId] (the `/reset` command, a dropped thread
+  /// key), also what context the agent heard: a new agent context has to
+  /// hear it again.
   Future<void> reset(String conversationId) {
-    _topics.remove(_key(conversationId));
+    _announced.remove(_key(conversationId));
     return set(conversationId, const ConversationState());
   }
 
-  /// The group topic version last told to the agent in [conversationId].
-  int? topicVersion(String conversationId) => _topics[_key(conversationId)];
+  /// The context versions last told to the agent in [conversationId], or
+  /// null when none.
+  Map<String, int>? announced(String conversationId) =>
+      _announced[_key(conversationId)];
 
-  Future<void> setTopicVersion(String conversationId, int version) {
-    _topics[_key(conversationId)] = version;
+  Future<void> setAnnounced(String conversationId, Map<String, int> versions) {
+    final key = _key(conversationId);
+    versions.isEmpty
+        ? _announced.remove(key)
+        : _announced[key] = Map.of(versions);
     return _persist();
   }
 
@@ -126,7 +141,7 @@ class StateStore {
     final snapshot = jsonEncode({
       'version': 1,
       'conversations': {for (final e in _data.entries) e.key: e.value.toJson()},
-      if (_topics.isNotEmpty) 'topics': Map.of(_topics),
+      if (_announced.isNotEmpty) 'announced': Map.of(_announced),
     });
     final next = _writes.then((_) async {
       final tmp = File('$path.tmp');

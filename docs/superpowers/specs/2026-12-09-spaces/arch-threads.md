@@ -365,6 +365,21 @@ Bounds on thread keys (any admitted member can name a root that nobody has seen)
   form-answer handlers and context handlers are not budgeted). Waiters are served in order, but a waiter of a full
   group does not block another group. Thread keys per group persist in `thread-keys:<groupId>` (LRU order).
 
+### As built (package S18, bridges)
+
+- `llm_bridge`: history and summary per conversation key as specified; the thread line is
+  `[Thread "<title>" started from: "<root preview>"]` with missing parts left out (`[Thread]` when neither is known),
+  written only when the key has no history and no summary, and kept in the history. A key the runtime drops
+  (`onConversationKeyDropped`) loses its history and summary. Context messages (`botsReadAll`) go to their key.
+- `hermes_bridge`: session `calltype-<conversationId>-t-<rootId>`, characters outside `[A-Za-z0-9-]` in the root id
+  replaced by `_`. Directive hints, the context announcer and the context buffer are per key. A dropped key deletes
+  its Hermes session (`DELETE /api/sessions/{id}`, which the Hermes API server has; a 404 is fine).
+- `a2a_bridge`: state file keyed by conversation key; a dropped key is reset.
+- Not threaded: answers to forms (`BotFormResponse` carries no thread) run in the main-timeline key, and Hermes
+  reaction turns use the main session.
+- `jay_archiver`: a test pins that `thread`, `ask`, `run` and `mentions` keys change nothing in the archived
+  metadata (kind, size, hash) and never reach the log.
+
 ## 8. Tests
 
 Unit (`calltype_protocol`): `parseThreadRef` valid and invalid (wrong `v`, missing root, unknown event,

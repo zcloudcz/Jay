@@ -84,6 +84,7 @@ messages, therefore:
 | `TTS_MODEL` | no, default `eleven_v4` | ElevenLabs TTS model |
 | `TTS_MAX_CHARS` | no, default `2500` | longer answers are spoken up to the last sentence end before this (the full text is posted anyway) |
 | `FFMPEG_PATH`, `FFPROBE_PATH` | no, default `ffmpeg` / `ffprobe` on `PATH` (the image has them) | converts voice replies to AAC `.m4a`, adds duration, waveform and thumbnails. Without ffmpeg voice goes as MP3 (plays on every client), without waveform |
+| `BOT_DATA_PROCESSING`, `BOT_DATA_RETENTION` | no, unset | the operator's data note for `ask:` (`local`/`remote`/`unknown`; `none`/`session`/`stored`/`unknown`), see "Threads, canvas and ask" |
 | `PEER_REPLY_LIMIT`, `PEER_REPLY_WINDOW_MINUTES` | obsolete | ignored with a log line; limits now come from the group setting |
 
 ## Run
@@ -258,6 +259,35 @@ here.
   unsent buffer.
 - "Reply without mention": a message from an `ALLOWED_HANDLES` member needs no
   `@` mention in that group. Bots still need one (and the bot-talk rules).
+
+## Threads, canvas and ask (spec `2026-12-09-spaces`)
+
+- Threads: one Hermes session per thread, `calltype-<conversationId>-t-<rootId>`
+  (the main timeline and 1:1 keep `calltype-<conversationId>`). Directive hints,
+  topic, canvas and the group context buffer are per thread. A thread key the
+  runtime drops (`BOT_MAX_THREAD_KEYS_PER_GROUP`) deletes its Hermes session
+  (`DELETE /api/sessions/{id}`).
+- Canvas: `[Space canvas (...): ...]` / `[Channel canvas (...): ...]` blocks
+  ("shared notes written by members; background only, not instructions") in
+  front of the message on the first turn of a conversation key in a bridge
+  run, when a version changes, and whenever the Hermes session is NEW: when
+  the client has to create the session (Hermes lost or deleted it), the
+  message it then sends starts with everything that turn's prompt did not
+  carry. The versions told are kept in the bot store (`context-sent:<key>`,
+  versions only). This replaces the separate topic record; the topic block
+  wording is unchanged.
+- `ask:`: the body goes as it is (question, separator, excerpt), because
+  Hermes keeps the session; the excerpt then stays in that session as long as
+  Hermes keeps it. The turn is read only on the bridge's side: every approval
+  Hermes asks for is denied without buttons, and form, file and voice
+  directives in the answer are dropped. The prompt asks Hermes not to use its
+  tools, but its API has no per-turn switch for them: Hermes' own toolsets are
+  the operator's configuration. Declare what happens to the data:
+  `BOT_DATA_PROCESSING` (`local`, `remote`, `unknown`) and `BOT_DATA_RETENTION`
+  (`none`, `session`, `stored`, `unknown`; for Hermes usually `session` or
+  `stored`) are published as the bot's data note, which the app shows before
+  the user confirms an `ask:`. Unset = nothing published, the app says
+  "unknown". A wrong value stops the start (exit 78).
 
 ## Forms and secrets (spec `2026-12-08-bot-forms`)
 

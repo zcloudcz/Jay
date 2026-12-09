@@ -190,6 +190,15 @@ Future<void> main(List<String> args) async {
     editInterval: Duration(seconds: nonNegativeInt('PROGRESS_EDIT_SECONDS', 5)),
     maxEdits: nonNegativeInt('PROGRESS_MAX_EDITS', 30),
   );
+  // The operator's data note for the `ask:` disclosure
+  // (arch-canvas-search-ask.md 3.3): an excerpt stays in the Hermes session.
+  final BotRunDataNote? dataNote;
+  try {
+    dataNote = dataNoteFromEnv(env);
+  } on FormatException catch (error) {
+    stderr.writeln(error.message);
+    exit(78); // EX_CONFIG
+  }
   final List<BotCommand> commands;
   try {
     commands = parseBotCommands(env['BOT_COMMANDS']);
@@ -485,9 +494,14 @@ Future<void> main(List<String> args) async {
       exit(78); // EX_CONFIG
     }
   }
+  // A Hermes session the client had to create (first use, or lost by
+  // Hermes) hears the conversation's canvas and topic again (AC-F15).
+  HermesBridge? running;
+  hermes.onSessionCreated = (key) async => running?.freshSessionPreamble(key);
   final bridge = await runBridge(
     bot,
     forms: forms,
+    deleteSession: hermes.deleteSession,
     allowedHandles: parseAllowedHandles(env['ALLOWED_HANDLES']),
     peerHandles: parseAllowedHandles(env['PEER_BOT_HANDLES']),
     inbound: env[botInboundEnv],
@@ -503,6 +517,14 @@ Future<void> main(List<String> args) async {
     ackReactions: ackReactions,
     log: log,
   );
+  running = bridge;
+  if (dataNote != null &&
+      await bot.setRunOptions(BotRunOptions(data: dataNote))) {
+    log(
+      'Published the data note (processing ${dataNote.processing.name}, '
+      'retention ${dataNote.retention.name}).',
+    );
+  }
   log(
     'Connected. Waiting for messages (reactions: ${reactionMode.name}, '
     'acknowledgement reactions: ${ackReactions ? 'on' : 'off'}).',

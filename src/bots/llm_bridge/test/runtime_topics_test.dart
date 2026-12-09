@@ -99,7 +99,7 @@ void main() {
 
   int acks() => hub.calls('AcknowledgeMessage').length;
 
-  test('T2: the admins\' topic reaches the system prompt', () async {
+  test('T2: the admins\' topic reaches the turn\'s context block', () async {
     settings();
     provider.scripts.add(() => answer(['ok']));
     // A non-owner admin sets it; the bot serves the group (owner inside).
@@ -114,7 +114,9 @@ void main() {
     );
     hub.deliver(await text(owner, '@Pepa plan?'));
     await until(() => acks() == 2);
-    expect(provider.calls.single.system, contains('<<<\nBrno trip\n>>>'));
+    final call = provider.calls.single;
+    expect(call.system, isNot(contains('Brno trip')));
+    expect(call.conversation.last.text, contains('\nBrno trip\ncontext-'));
   });
 
   test(

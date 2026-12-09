@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:calltype_bot/calltype_bot.dart'
+    show BotContextItem, ContextAnnouncer, ContextKind, ContextTrust;
+
 import 'a2a_client.dart';
 import 'a2a_protocol.dart';
 import 'commands.dart';
@@ -110,14 +113,21 @@ class A2aBridge {
   final int maxProgressEdits;
   final void Function(String) log;
 
-  /// Conversation id (lower-case) -> topic version told in this run (T2).
-  final _topicSent = <String, int>{};
+  /// When the agent hears the group topic and the space and channel canvas
+  /// (T2, arch-canvas-search-ask.md 1.3): per conversation key AND agent
+  /// context (`contextId`), persisted in the state file.
+  late final ContextAnnouncer _context = ContextAnnouncer(
+    load: (key) async => state.announced(key),
+    save: state.setAnnounced,
+  );
 
   /// Published as the bot's "/" menu.
   late final List<A2aCommand> commands;
   late final Map<String, A2aSkill> _skills;
 
-  /// Answers [text] from conversation [conversationId] into [sink].
+  /// Answers [text] from conversation key [conversationId] (the
+  /// conversation id, or `<conversationId>#<rootId>` in a thread: own
+  /// `contextId` and open task per thread) into [sink].
   /// [senderLabel] (a handle) is prefixed in groups so the agent knows who
   /// of several people is speaking.
   ///
@@ -126,13 +136,17 @@ class A2aBridge {
   /// an answer: the runtime then ends with ❌ instead of ✅ (spec
   /// 2026-11-11-bot-ack-reactions).
   ///
-  /// Group topics (spec 2026-11-13-group-topics): [groupTopic] /
-  /// [groupTopicVersion] are the group's stored topic. It goes as a leading
-  /// text part on the first turn of a conversation in this bridge run and
-  /// whenever its version changes (the last told version is kept in the
-  /// state store), and as metadata `jayGroupTopic` on every group turn that
-  /// has one. [groupContext] (`[Meanwhile in the group: ...]`) is a leading
-  /// text part too.
+  /// Typed context (arch-canvas-search-ask.md 1.3): [context] items (group
+  /// topic, space and channel canvas) go as leading text parts on the first
+  /// turn of a conversation key in this bridge run, whenever a version
+  /// changes, and whenever the agent context is new (no `contextId` yet, a
+  /// new one from the agent, `/reset`); the told versions are kept in the
+  /// state store. [groupTopic] / [groupTopicVersion] (spec
+  /// 2026-11-13-group-topics) are a topic item when [context] has none, and
+  /// the topic is metadata `jayGroupTopic` on every group turn that has
+  /// one. [groupContext] (`[Meanwhile in the group: ...]`) is a leading
+  /// text part too. An `ask:` message goes as it is (body with the
+  /// excerpt): the agent keeps its context.
   Future<bool> handle({
     required String conversationId,
     required String text,
@@ -141,13 +155,14 @@ class A2aBridge {
     String? groupTopic,
     int? groupTopicVersion,
     String? groupContext,
+    List<BotContextItem> context = const [],
   }) async {
     var outgoing = text.trim();
     if (outgoing.isEmpty) return false;
 
     final slash = parseSlashCommand(outgoing);
     if (slash != null && slash.command == resetCommand) {
-      _topicSent.remove(conversationId.toLowerCase());
+      await _context.forget(conversationId);
       await state.reset(conversationId);
       await sink.reply(BridgeTexts.reset);
       return false;
@@ -161,12 +176,21 @@ class A2aBridge {
           : '[Skill: ${skill.id}] ${slash.args}';
     }
     if (senderLabel != null) outgoing = '[from $senderLabel] $outgoing';
-    final topicPart = await _topicPart(
-      conversationId,
-      groupTopic,
-      groupTopicVersion,
-    );
-    final leading = [?topicPart, ?groupContext];
+    final items = [
+      ...context,
+      if (groupTopic != null &&
+          groupTopic.isNotEmpty &&
+          !context.any((c) => c.kind == ContextKind.groupTopic))
+        BotContextItem(
+          kind: ContextKind.groupTopic,
+          trust: ContextTrust.members,
+          text: groupTopic,
+          version: groupTopicVersion,
+        ),
+    ];
+    final before = state.get(conversationId).contextId;
+    final due = await _context.take(conversationId, before ?? '', items);
+    final leading = [...due.map(ContextAnnouncer.block), ?groupContext];
     final metadata = groupTopic == null || groupTopic.isEmpty
         ? null
         : <String, Object?>{'jayGroupTopic': groupTopic};
@@ -193,6 +217,14 @@ class A2aBridge {
     } on IOException catch (e) {
       log('A2A: $e');
       await run.deliver(BridgeTexts.unreachable);
+    } finally {
+      // The agent named the context only in its answer: what was told
+      // belongs to it. A DIFFERENT id than before is a new context, which
+      // hears everything on the next turn (AC-F15).
+      final after = state.get(conversationId).contextId;
+      if (before == null && after != null) {
+        _context.rebind(conversationId, after);
+      }
     }
     return true;
   }
@@ -201,31 +233,6 @@ class A2aBridge {
     final left = deadline.difference(DateTime.now());
     if (left <= Duration.zero) throw TimeoutException(null, timeout);
     return left;
-  }
-
-  /// The topic part for this turn (see [handle]), or null. Same rule as
-  /// calltype_bot's GroupTopicAnnouncer (this file stays runtime-free):
-  /// first turn of the run, or a changed version; a clear only when the
-  /// agent heard a topic before.
-  Future<String?> _topicPart(
-    String conversationId,
-    String? topic,
-    int? version,
-  ) async {
-    if (version == null) return null;
-    final key = conversationId.toLowerCase();
-    final inRun = _topicSent[key];
-    if (inRun == version) return null;
-    final last = inRun ?? state.topicVersion(conversationId);
-    final text = topic ?? '';
-    _topicSent[key] = version;
-    if (inRun == null && text.isEmpty && (last == null || last == version)) {
-      return null;
-    }
-    if (last != version) await state.setTopicVersion(conversationId, version);
-    return text.isEmpty
-        ? '[Group topic cleared by the group admins]'
-        : '[Group topic: $text]';
   }
 
   /// True = the turn failed (see [handle]).

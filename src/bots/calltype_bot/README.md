@@ -273,6 +273,12 @@ await bot.send(to: g, text: 'first item', threadRoot: id);
   the encrypted store. A canvas is read at the first message of a scope and again after `SpaceChanged` for it;
   `CANVAS_CONTEXT_CHARS` (default 8000) cuts each canvas at a line end with `[canvas truncated]`.
 
+Bridge helpers (S18): `ContextAnnouncer` tells a backend with its own memory (Hermes, A2A) the topic and canvases
+once per version per conversation key AND provider session id (`take(key, sessionId, m.context)`, `rebind`,
+`forget`, `block`); `dataNoteFromEnv` reads `BOT_DATA_PROCESSING` / `BOT_DATA_RETENTION`, and
+`setRunOptions(BotRunOptions(data: note))` publishes it (a 404 from an old server is logged and ignored; the call
+replaces the whole run-options object, so a bridge that also advertises models must send both together).
+
 ## What the runtime guarantees
 
 - **Registration** with `isBot: true` on first start; identity is reused afterwards.

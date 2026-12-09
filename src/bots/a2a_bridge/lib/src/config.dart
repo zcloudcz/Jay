@@ -2,7 +2,8 @@
 /// pure Dart so the fail-closed rules are unit-tested.
 library;
 
-import 'package:calltype_bot/calltype_bot.dart' show SecretSettings;
+import 'package:calltype_bot/calltype_bot.dart'
+    show BotRunDataNote, SecretSettings, dataNoteFromEnv;
 
 /// A configuration error: the process exits with EX_CONFIG and this text.
 class ConfigException implements Exception {
@@ -29,7 +30,13 @@ class BridgeConfig {
     this.ackReactions = true,
     this.secretWarning,
     this.secretValues = const {},
+    this.dataNote,
   });
+
+  /// `BOT_DATA_PROCESSING` / `BOT_DATA_RETENTION`: the operator's data note
+  /// for the `ask:` disclosure (arch-canvas-search-ask.md 3.3); null = not
+  /// published (the app says "unknown").
+  final BotRunDataNote? dataNote;
 
   /// One start-log line when a secret came from a plain variable instead
   /// of `<NAME>_FILE` (spec 2026-12-09-spaces/arch-key-isolation K2).
@@ -115,7 +122,14 @@ class BridgeConfig {
     if (!const {'on', 'off', 'true', 'false', '1', '0'}.contains(ackRaw)) {
       throw ConfigException('ACK_REACTIONS must be on or off, got "$ackRaw".');
     }
+    final BotRunDataNote? dataNote;
+    try {
+      dataNote = dataNoteFromEnv(env);
+    } on FormatException catch (e) {
+      throw ConfigException(e.message);
+    }
     return BridgeConfig(
+      dataNote: dataNote,
       apiUrl: required('CALLTYPE_API_URL'),
       storePath: storePath,
       allowedHandles: parseAllowedHandles(env['ALLOWED_HANDLES']),

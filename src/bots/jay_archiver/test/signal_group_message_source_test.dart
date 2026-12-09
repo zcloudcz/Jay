@@ -78,6 +78,44 @@ void main() {
     expect(event.contentHashHex, crypto.sha256.convert(utf8.encode(body)).toString());
   });
 
+  test('spaces keys (thread, ask, run, mentions) are ignored: archived exactly '
+      'like a plain text message (package S18)', () async {
+    // Business groups have no threads (arch-threads.md section 5), but an
+    // old or a newer client may still send the additive keys; the archive
+    // keeps the same metadata and never stores the extra structure.
+    const body = 'thread reply';
+    final bundle = {...await archiverKeys.getSignedIdentityBundle()};
+    final events = <IncomingGroupMessage>[];
+    final sub = source.messages.listen(events.add);
+    hub.deliver(await alice.messageTo('archiver', bundle, body, groupId: 'g1'));
+    hub.deliver(
+      await alice.messageTo(
+        'archiver',
+        bundle,
+        body,
+        groupId: 'g1',
+        extra: {
+          'thread': {'v': 1, 'root': 'r-1', 'participants': ['alice']},
+          'ask': {'v': 1, 'question': 'q', 'query': '', 'count': 0},
+          'run': {'bot': 'b', 'model': 'opus'},
+          'mentions': ['archiver'],
+        },
+      ),
+    );
+    await Future.doWhile(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      return events.length < 2;
+    }).timeout(const Duration(seconds: 10));
+    await sub.cancel();
+    final plain = events[0];
+    final threaded = events[1];
+    expect(threaded.kind, plain.kind);
+    expect(threaded.sizeBytes, plain.sizeBytes);
+    expect(threaded.contentHashHex, plain.contentHashHex);
+    expect(threaded.groupId, 'g1');
+    expect(logs.join('\n'), isNot(contains('r-1')));
+  });
+
   test('1:1 (non-group) messages are dropped: acked, never decrypted or emitted', () async {
     final data = await alice.messageTo(
       'archiver',

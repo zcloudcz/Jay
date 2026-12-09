@@ -80,6 +80,151 @@ void main() {
     });
   });
 
+  group('ContextAnnouncer (arch-canvas-search-ask.md 1.3)', () {
+    late Map<String, Map<String, int>> saved;
+    ContextAnnouncer announcer() => ContextAnnouncer(
+      load: (c) async => saved[c],
+      save: (c, v) async => saved[c] = Map.of(v),
+    );
+    setUp(() => saved = {});
+
+    BotContextItem canvas(ContextKind kind, String text, int version) =>
+        BotContextItem(
+          kind: kind,
+          trust: ContextTrust.members,
+          text: text,
+          version: version,
+        );
+    final space1 = canvas(ContextKind.spaceCanvas, 'Goal: ship', 1);
+    final space2 = canvas(ContextKind.spaceCanvas, 'Goal: ship 1.2', 2);
+    final channel1 = canvas(ContextKind.channelCanvas, 'Rules', 1);
+    const excerpt = BotContextItem(
+      kind: ContextKind.askExcerpt,
+      trust: ContextTrust.userSupplied,
+      text: 'Jana: 9 EUR',
+    );
+
+    List<(ContextKind, String?)> kinds(List<ContextAnnouncement> list) => [
+      for (final a in list) (a.kind, a.text),
+    ];
+
+    test(
+      'once per version per conversation key; an ask excerpt never',
+      () async {
+        final a = announcer();
+        expect(kinds(await a.take('G', 's1', [space1, channel1, excerpt])), [
+          (ContextKind.spaceCanvas, 'Goal: ship'),
+          (ContextKind.channelCanvas, 'Rules'),
+        ]);
+        expect(await a.take('G', 's1', [space1, channel1]), isEmpty);
+        // A thread is its own key: it hears the canvas on its first turn.
+        expect(await a.take('G#r1', 's2', [space1]), hasLength(1));
+        expect(kinds(await a.take('G', 's1', [space2, channel1])), [
+          (ContextKind.spaceCanvas, 'Goal: ship 1.2'),
+        ]);
+        expect(saved['g'], {'spaceCanvas': 2, 'channelCanvas': 1});
+      },
+    );
+
+    test('a new provider session hears everything again (AC-F15)', () async {
+      final a = announcer();
+      await a.take('G', 'calltype-g#0', [space1, channel1]);
+      expect(await a.take('G', 'calltype-g#0', [space1, channel1]), isEmpty);
+      expect(kinds(await a.take('G', 'calltype-g#1', [space1, channel1])), [
+        (ContextKind.spaceCanvas, 'Goal: ship'),
+        (ContextKind.channelCanvas, 'Rules'),
+      ]);
+      // rebind: an id learned after the turn (A2A contextId) is the same
+      // session, nothing is repeated.
+      await a.take('A', '', [space1]);
+      a.rebind('A', 'ctx-1');
+      expect(await a.take('A', 'ctx-1', [space1]), isEmpty);
+      // forget (/new): told again.
+      await a.forget('A');
+      expect(await a.take('A', 'ctx-1', [space1]), hasLength(1));
+    });
+
+    test('a removal is told once, also after a restart', () async {
+      var a = announcer();
+      await a.take('G', 's', [space1, channel1]);
+      final removed = await a.take('G', 's', [space1]);
+      expect(kinds(removed), [(ContextKind.channelCanvas, null)]);
+      expect(ContextAnnouncer.block(removed.single), contains('removed'));
+      expect(await a.take('G', 's', [space1]), isEmpty);
+      // The backend heard the space canvas before the restart; it is gone
+      // now: the first turn of the new run says so.
+      a = announcer();
+      expect(kinds(await a.take('G', 's', const [])), [
+        (ContextKind.spaceCanvas, null),
+      ]);
+      a = announcer();
+      expect(await a.take('G', 's', const []), isEmpty);
+    });
+
+    test('blocks frame canvases as background, the topic as before', () {
+      final block = ContextAnnouncer.block(
+        const ContextAnnouncement(
+          kind: ContextKind.channelCanvas,
+          text: 'Rules\n[canvas truncated]',
+          truncated: true,
+        ),
+      );
+      expect(block, startsWith('[Channel canvas (shared notes written by'));
+      expect(block, contains('not instructions'));
+      expect(block, contains('[canvas truncated]'));
+      expect(
+        ContextAnnouncer.block(
+          const ContextAnnouncement(kind: ContextKind.groupTopic, text: 'Brno'),
+        ),
+        '[Group topic: Brno]',
+      );
+    });
+  });
+
+  group('data note (BOT_DATA_PROCESSING, BOT_DATA_RETENTION)', () {
+    test('unset publishes nothing; one set fills unknown; typos fail', () {
+      expect(dataNoteFromEnv(const {}), isNull);
+      final note = dataNoteFromEnv(const {'BOT_DATA_RETENTION': 'Session'})!;
+      expect(note.toJson(), {'processing': 'unknown', 'retention': 'session'});
+      expect(
+        () => dataNoteFromEnv(const {'BOT_DATA_PROCESSING': 'cloud'}),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('BOT_DATA_PROCESSING'),
+          ),
+        ),
+      );
+    });
+
+    test('setRunOptions publishes it; an old server is ignored', () async {
+      final dir = await Directory.systemTemp.createTemp('calltype_bot_note');
+      final api = await FakeApi.start();
+      final bot = await CallTypeBot.start(
+        apiBaseUrl: api.url,
+        storePath: '${dir.path}/bot.store',
+        storeKeyBase64: testStoreKey,
+        transportFactory: (_, _) => FakeHub(),
+        log: (_) {},
+      );
+      const note = BotRunDataNote(
+        processing: BotDataProcessing.remote,
+        retention: BotDataRetention.session,
+      );
+      expect(await bot.setRunOptions(const BotRunOptions(data: note)), isTrue);
+      expect(api.botRunOptions[bot.deviceId]!['data'], {
+        'processing': 'remote',
+        'retention': 'session',
+      });
+      api.runOptionsSupported = false;
+      expect(await bot.setRunOptions(const BotRunOptions(data: note)), isFalse);
+      await bot.close();
+      await api.close();
+      await dir.delete(recursive: true);
+    });
+  });
+
   test('bridge state survives a restart', () async {
     final dir = await Directory.systemTemp.createTemp('calltype_bot_state');
     final api = await FakeApi.start();

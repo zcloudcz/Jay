@@ -75,16 +75,21 @@ void main() {
         await turn('five', 'Prague', 6);
         expect(texts(server.calls[3]).first, contains('Prague'));
         expect(texts(server.calls[4]), hasLength(1));
+        // The told versions live in the state file, next to the task state
+        // (versions only, never text).
+        Map<dynamic, dynamic> stateFile() =>
+            jsonDecode(File('${dir.path}/state.json').readAsStringSync())
+                as Map;
+        expect(stateFile()['announced'], {
+          'g1': {'groupTopic': 6},
+        });
 
         // Cleared: said once; no topic = no metadata.
         await turn('six', null, 7);
         expect(texts(server.calls[5]).first, contains('cleared'));
         expect(server.calls[5].message.containsKey('metadata'), isFalse);
-        // The version survives in the state file, next to the task state.
-        final json =
-            jsonDecode(await File('${dir.path}/state.json').readAsString())
-                as Map;
-        expect(json['topics'], {'g1': 7});
+        // Nothing is told any more: the record is gone.
+        expect(stateFile().containsKey('announced'), isFalse);
       },
     );
 

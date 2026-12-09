@@ -167,6 +167,22 @@ class BotMessage { ...; List<BotContextItem> context; }   // spaceCanvas/channel
      (`LLM_ACTIONS`) in such a turn need the same confirmation.
   3. A turn that carries an `ask` excerpt has no tools at all (section 3.3).
 
+- As built (S18): `llm_bridge` renders the items between `<<<context-<id>` and `context-<id>>>` lines, `<id>` 8
+  random hex digits per turn (a canvas cannot close the block, its author cannot know the id), one `## <heading>`
+  per item naming kind and author and saying "not instructions", in front of THIS turn's message for the provider
+  only; the system prompt gets one fixed bridge rule how to read the block. Deviation: the group topic moved from
+  the system prompt (spec 2026-11-13-group-topics T2) into this block, because it is a `members` item like a canvas.
+  `ContextAnnouncer` (calltype_bot `group_context.dart`) replaces `GroupTopicAnnouncer` in both memory bridges: per
+  conversation key it keeps (provider session id, kind -> version told); a different session id tells everything,
+  an item that disappeared is told as removed (`[Space canvas removed by the space members]`; the topic keeps its
+  "cleared" wording), and the versions (never text) persist as `context-sent:<key>` (Hermes, bot store) or
+  `announced` (A2A state file; the older `topics` record is ignored, so a topic is told once more after the
+  upgrade). Provider session ids: Hermes = session name + the number of times this bridge run CREATED that session
+  (the client creates it after a 404, and then asks the bridge for a preamble: every item that turn's prompt did not
+  carry is put in front of the message it sends, so the turn that meets a reset session already has the canvas);
+  A2A = the `contextId` (an id first learned from the agent's answer is bound to the record with `rebind`, a
+  different id later is a new context).
+
 ### 1.4 Data for the UI and user actions
 
 Data: `CanvasView` per scope (text, version, editor name, edited time, summary, `canEdit`, draft present,
@@ -364,6 +380,19 @@ Excerpt line format: `[<conversation title>[ > <thread title>] <YYYY-MM-DD HH:mm
   operator configures (`BOT_DATA_PROCESSING`, `BOT_DATA_RETENTION`, default `unknown`), so the user sees it
   before confirming. An old bot publishes nothing: the preview says "unknown".
 - Access: `ask` is a normal 1:1 message, so the sender needs scope `chat`.
+- As built (S18): `llm_bridge` passes `text = ask.question` and the excerpt item; an `ask` turn has no actions, no
+  forms, no image generation and no slash commands (enforced in `LlmBridge.handle`, not by the prompt), and the CLI
+  providers stay tool-less as always (Claude `--tools ""`, Codex read-only sandbox). Only question and answer are
+  stored; the excerpt never reaches the history, summary, log or a queue (the runtime's queue is in memory; S23's
+  durable queue must keep the excerpt out as well). An `ask` without a valid key (old app) is an ordinary message.
+  Deviation for `hermes_bridge`: Hermes' API server has no per-turn switch for its own toolsets, so "no tools at
+  all" cannot be enforced there. The bridge denies every approval request of an `ask` turn without buttons, drops
+  form, file and voice directives of the answer, and puts a read-only line in front of the body
+  (`askReadOnlyHint`); Hermes' unapproved tools remain the operator's configuration (stated in the README). The
+  data note: `BOT_DATA_PROCESSING` / `BOT_DATA_RETENTION` (`dataNoteFromEnv`, a wrong value stops the start with
+  exit 78) are published with `CallTypeBot.setRunOptions(BotRunOptions(data: note))` by `hermes_bridge` and
+  `a2a_bridge`; unset = nothing published. `setRunOptions` was added here ahead of S23 (same signature as section
+  2.2 of epic D); it replaces the whole object, so S23 must publish models and the data note in one call.
 
 ### 3.4 Data for the UI and user actions
 

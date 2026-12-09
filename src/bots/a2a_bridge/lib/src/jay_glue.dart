@@ -67,15 +67,19 @@ Future<void> runJayGlue(
     final owner = allowedIds[message.senderId.toLowerCase()];
     if (owner == null) return; // belt and braces; allowSender already said no
     final failed = await bridge.handle(
-      conversationId: message.conversationId,
+      // A thread has its own agent context and task (arch-threads.md 5).
+      conversationId: message.conversationKey,
+      // An `ask:` body goes as it is (question, separator, excerpt): the
+      // agent keeps its context (arch-canvas-search-ask.md 3.3).
       text: message.text,
       sink: _MessageSink(message),
       // In a group several owners may talk to the same agent context.
       senderLabel: message.isGroup ? owner : null,
       groupTopic: message.groupTopic,
       groupTopicVersion: message.groupTopicVersion,
+      context: message.context,
       groupContext: message.isGroup
-          ? context.take(message.conversationId)
+          ? context.take(message.conversationKey)
           : null,
     );
     if (failed) message.markFailed();
@@ -83,6 +87,13 @@ Future<void> runJayGlue(
 
   // Before onMessage, which connects.
   bot.onContext((message) async => context.addMessage(message));
+  // A thread key the runtime dropped (least recently used bound): its agent
+  // context and open task are forgotten, the thread starts fresh.
+  bot.onConversationKeyDropped((key) {
+    bridge.state.reset(key).catchError((Object e) {
+      log('Forgetting dropped key failed: $e');
+    });
+  });
   await bot.onMessage(
     handle,
     allowSender: (id) => allowedIds.containsKey(id.toLowerCase()),

@@ -70,6 +70,7 @@ class FakeUser {
     required String groupId,
     String type = 'text',
     String? messageId,
+    Map<String, dynamic> extra = const {},
   }) async {
     if (!await sessions.hasSession(recipientId)) {
       await sessions.initiateSession(recipientId, recipientBundle);
@@ -85,6 +86,8 @@ class FakeUser {
         'groupId': groupId,
         'groupName': 'Team',
         'createdAt': DateTime.now().toUtc().toIso8601String(),
+        // Additive keys of newer clients (thread, ask, run, ...).
+        ...extra,
       }),
     );
     return {

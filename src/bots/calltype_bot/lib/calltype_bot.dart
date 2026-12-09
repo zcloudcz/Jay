@@ -66,7 +66,14 @@ export 'package:calltype_core/messaging/group_topic.dart'
 export 'package:calltype_core/messaging/pin.dart' show pinType;
 export 'package:calltype_core/messaging/poll.dart'
     show PollPayload, pollKey, pollVoteType;
-export 'package:calltype_core/network/bot_dtos.dart' show BotCommand;
+export 'package:calltype_core/network/bot_dtos.dart'
+    show
+        BotCommand,
+        BotDataProcessing,
+        BotDataRetention,
+        BotRunDataNote,
+        BotRunModel,
+        BotRunOptions;
 export 'package:calltype_core/network/group_dtos.dart'
     show BotTalkMode, BotTalkSettings, GroupTopicRecord, MuteMode, MuteSetting;
 export 'package:calltype_core/messaging/form.dart'
@@ -103,6 +110,7 @@ export 'src/model_launcher.dart';
 export 'src/windows_isolation.dart';
 export 'src/secret_files.dart';
 export 'src/group_context.dart';
+export 'src/data_note.dart';
 export 'src/inbound_policy.dart';
 export 'src/group_info.dart';
 export 'src/media_tools.dart';
@@ -1353,6 +1361,23 @@ class CallTypeBot {
   /// (a failing handler is only logged). Messages of this bot never come
   /// here. Without a handler such messages are acknowledged and dropped.
   void onContext(BotContextHandler handler) => _contextHandler = handler;
+
+  /// Publishes the run options the app shows for this bot
+  /// (arch-steering-model.md 2.2; replaces the whole object, null clears).
+  /// Returns false when the server is older than the endpoint (404, logged)
+  /// or refused the object; the bot works on without them.
+  Future<bool> setRunOptions(BotRunOptions? options) async {
+    try {
+      await _api.setBotRunOptions(deviceId, options);
+      return true;
+    } on DioException catch (e) {
+      _log(
+        'Publishing bot run options failed '
+        '(HTTP ${e.response?.statusCode ?? '-'}); ignored.',
+      );
+      return false;
+    }
+  }
 
   /// Publishes the "/" commands the app suggests for this bot (replaces the
   /// whole list; empty = clear).

@@ -226,6 +226,11 @@ class FakeApi {
   /// PUT /devices/{id}/bot-commands bodies, served back by GET.
   final botCommands = <String, Object?>{};
 
+  /// PUT /devices/{id}/bot-run-options bodies (arch-steering-model.md 2.2);
+  /// [runOptionsSupported] false = an old server (404).
+  final botRunOptions = <String, Map<String, dynamic>>{};
+  bool runOptionsSupported = true;
+
   /// PUT /devices/{id}/bot-policy bodies (bot-access A1). Null in
   /// [policySupported] = the endpoint answers 404 like an old server.
   final botPolicies = <String, Map<String, dynamic>>{};
@@ -376,6 +381,15 @@ class FakeApi {
       uploadedPreKeys.addAll(keys);
       preKeyCount = preKeyCount! + keys.length;
       body = {'count': preKeyCount};
+    } else if (segments.length == 3 &&
+        segments[2] == 'bot-run-options' &&
+        request.method == 'PUT') {
+      if (runOptionsSupported) {
+        final sent =
+            jsonDecode(await utf8.decodeStream(request)) as Map<String, dynamic>;
+        botRunOptions[segments[1]] = sent;
+        body = sent;
+      }
     } else if (segments.length == 3 && segments[2] == 'bot-commands') {
       if (request.method == 'PUT') {
         botCommands[segments[1]] = jsonDecode(
