@@ -124,6 +124,15 @@ In the owner view show the last reported `isolation` mode, backend and probe tim
 +----------------------------------------------------+
 ```
 
+S22 uses local bot contacts as candidates on the Bots page. The authenticated state exchange gates the
+delegation route on both root identity and fingerprint. The bridge only answers its enrolled root owner,
+so legacy static handles without a matching root get no delegation route or legacy settings. A matching
+root in legacy mode can review the first list, and a companion with the matching pinned primary key
+can read the available state. The grant picker uses local contacts, spaces and conversation titles.
+The bot validates current membership at apply time, so a stale picker can produce a recoverable rejection.
+A cached isolation report is always labeled as last reported because the state exchange does not signal
+live bridge presence. Use a refresh to request new reports.
+
 ### Composer and activity
 
 ```text

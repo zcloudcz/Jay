@@ -142,6 +142,14 @@ void main() {
     }
   });
 
+  test('delegation reports substitute device counts and bot time', () {
+    for (final locale in AppLocalizations.supportedLocales) {
+      final l10n = lookupAppLocalizations(locale);
+      expect(l10n.delegationDeviceCount(1, 2), isNot(contains('{')));
+      expect(l10n.delegationBotTime('12:34'), contains('12:34'));
+    }
+  });
+
   test('placeholders are substituted in every language', () {
     for (final locale in AppLocalizations.supportedLocales) {
       final l10n = lookupAppLocalizations(locale);

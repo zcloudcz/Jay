@@ -1,3 +1,4 @@
+import 'package:calltype_core/storage/database.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +8,8 @@ import 'package:provider/provider.dart';
 import '../../core/storage/secure_storage.dart';
 import '../../l10n/l10n.dart';
 import '../devices/device_service.dart';
+import 'bot_delegation_directory.dart';
+import 'bot_delegation_service.dart';
 import 'new_bot_command.dart';
 
 /// The handle a bot must answer: the user's identity. A companion device
@@ -302,11 +305,33 @@ class _NewBotScreenState extends State<NewBotScreen> {
 
 /// Settings -> Bots: what a bot is and the way to create one. There is no
 /// server-side list of "my bots" yet (spec B8), so this is an entry point.
-class BotsScreen extends StatelessWidget {
+class BotsScreen extends StatefulWidget {
   const BotsScreen({super.key, this.onNewBot});
 
   /// Test seam; defaults to pushing the wizard route.
   final VoidCallback? onNewBot;
+
+  @override
+  State<BotsScreen> createState() => _BotsScreenState();
+}
+
+class _BotsScreenState extends State<BotsScreen> {
+  late final Stream<List<Contact>>? _bots;
+
+  @override
+  void initState() {
+    super.initState();
+    final db = context.read<AppDatabase?>();
+    _bots = context.read<BotDelegationService?>() == null
+        ? null
+        : db
+              ?.select(db.contacts)
+              .watch()
+              .map(
+                (contacts) =>
+                    contacts.where((contact) => contact.isBot).toList(),
+              );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -329,9 +354,23 @@ class BotsScreen extends StatelessWidget {
               title: Text(l10n.botsNewBot),
               subtitle: Text(l10n.botsNewBotSubtitle),
               trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: onNewBot ?? () => context.push('/settings/bots/new'),
+              onTap:
+                  widget.onNewBot ?? () => context.push('/settings/bots/new'),
             ),
           ),
+          if (_bots != null)
+            StreamBuilder<List<Contact>>(
+              stream: _bots,
+              builder: (_, snapshot) => Column(
+                children: [
+                  for (final bot in snapshot.data ?? const <Contact>[])
+                    BotDelegationDirectory(
+                      key: ValueKey(bot.deviceId),
+                      bot: bot,
+                    ),
+                ],
+              ),
+            ),
         ],
       ),
     );

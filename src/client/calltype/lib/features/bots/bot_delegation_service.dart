@@ -98,6 +98,7 @@ class BotDelegationDeviceAck {
     required this.status,
     required this.version,
     required this.at,
+    this.botTime,
     this.payloadHash,
     this.relay,
     this.relayError,
@@ -107,6 +108,7 @@ class BotDelegationDeviceAck {
 
   final BotDelegationStatus status;
   final int version;
+  final int? botTime;
   final String? payloadHash;
   final BotRelayState? relay;
   final String? relayError;
@@ -118,6 +120,7 @@ class BotDelegationDeviceAck {
 
   Map<String, dynamic> toJson() => {
     'status': status.name,
+    'botTime': botTime,
     'version': version,
     'payloadHash': payloadHash,
     'relay': relay?.name,
@@ -137,6 +140,7 @@ class BotDelegationDeviceAck {
       status: status,
       version: version,
       at: at,
+      botTime: raw['botTime'] is int ? raw['botTime'] as int : null,
       payloadHash: text(raw['payloadHash']),
       relay: BotRelayState.values.asNameMap()[raw['relay']],
       relayError: text(raw['relayError']),
@@ -157,6 +161,7 @@ class _Record {
   BotLegacyConfig? legacy;
   BotDelegationMode? mode;
   SignedBotDelegation? inForce;
+  SignedBotDelegation? reported;
   int? appliedAt;
   BotDelegationProgress? status;
   String? reason;
@@ -177,6 +182,7 @@ class _Record {
     'legacy': legacy?.toJson(),
     'mode': mode?.name,
     'inForce': inForce?.toJson(),
+    'reported': reported?.toJson(),
     'appliedAt': appliedAt,
   };
 
@@ -207,6 +213,7 @@ class _Record {
     r.legacy = BotLegacyConfig.fromJson(json['legacy']);
     r.mode = BotDelegationMode.values.asNameMap()[json['mode']];
     r.inForce = SignedBotDelegation.fromJson(json['inForce']);
+    r.reported = SignedBotDelegation.fromJson(json['reported']);
     r.appliedAt = json['appliedAt'] is int ? json['appliedAt'] as int : null;
     r.status = BotDelegationProgress.values.asNameMap()[json['status']];
     r.reason = json['reason'] is String ? json['reason'] as String : null;
@@ -227,6 +234,8 @@ class BotDelegationSnapshot {
     required this.devicesTotal,
     required this.devicesApplied,
     required this.acks,
+    this.deviceProgress = const {},
+    this.reported,
     this.ownFingerprint,
     this.root,
     this.mode,
@@ -270,6 +279,12 @@ class BotDelegationSnapshot {
 
   /// The newest list this device signed.
   final BotDelegationList? sent;
+
+  /// A newer signed list reported by the bot, e.g. on a companion.
+  final BotDelegationList? reported;
+
+  BotDelegationList? get trackedList => reported ?? sent ?? inForce;
+
   final BotDelegationProgress? status;
   final String? reason;
   final String? detail;
@@ -278,6 +293,7 @@ class BotDelegationSnapshot {
   final int devicesTotal;
   final int devicesApplied;
   final Map<String, BotDelegationDeviceAck> acks;
+  final Map<String, BotDelegationProgress> deviceProgress;
 
   /// The worst relay state over the devices that applied [sent].
   final BotRelayState? relay;
@@ -333,6 +349,7 @@ class BotDelegationService {
 
   final _changes = StreamController<String>.broadcast();
   final _waiters = <String, Completer<void>>{};
+  final _loads = <String, Future<BotDelegationSnapshot>>{};
 
   /// Bot devices that answered a request, by requestId (for [load]).
   final _answered = <String, Set<String>>{};
@@ -403,7 +420,8 @@ class BotDelegationService {
     final sent = r.signed == null
         ? null
         : parseBotDelegationPayload(r.signed!.payload);
-    final derived = _derive(r, devices);
+    final tracked = _tracked(r);
+    final derived = _derive(r, devices, tracked);
     return BotDelegationSnapshot(
       botId: id,
       answered: r.acks.isNotEmpty,
@@ -419,17 +437,37 @@ class BotDelegationService {
           ? null
           : parseBotDelegationPayload(r.inForce!.payload),
       sent: sent,
+      reported: tracked != null && tracked == r.reported
+          ? parseBotDelegationPayload(tracked.payload)
+          : null,
       status: derived.status,
       reason: derived.reason,
       detail: derived.detail,
       devicesTotal: devices.length,
       devicesApplied: derived.applied,
-      acks: Map.unmodifiable(r.acks),
+      acks: Map.unmodifiable({for (final id in devices) id: ?r.acks[id]}),
+      deviceProgress: Map.unmodifiable(derived.devices),
       relay: derived.relay,
       relayError: derived.relayError,
       isolation: r.isolation,
       appliedAt: r.appliedAt,
     );
+  }
+
+  SignedBotDelegation? _tracked(_Record r) {
+    final local = r.signed ?? r.inForce;
+    final reported = r.reported;
+    if (local == null || reported == null) return local ?? reported;
+    if (r.signed != null &&
+        (r.status == BotDelegationProgress.pending ||
+            r.status == BotDelegationProgress.partial ||
+            r.status == BotDelegationProgress.rejected)) {
+      return local;
+    }
+    final localVersion = parseBotDelegationPayload(local.payload)?.version ?? 0;
+    final remoteVersion =
+        parseBotDelegationPayload(reported.payload)?.version ?? 0;
+    return remoteVersion > localVersion ? reported : local;
   }
 
   /// Section 5 table over every bot device.
@@ -440,9 +478,9 @@ class BotDelegationService {
     int applied,
     BotRelayState? relay,
     String? relayError,
+    Map<String, BotDelegationProgress> devices,
   })
-  _derive(_Record r, List<String> devices) {
-    final signed = r.signed;
+  _derive(_Record r, List<String> devices, SignedBotDelegation? signed) {
     if (signed == null) {
       return (
         status: null,
@@ -451,6 +489,7 @@ class BotDelegationService {
         applied: 0,
         relay: null,
         relayError: null,
+        devices: const {},
       );
     }
     final version = parseBotDelegationPayload(signed.payload)?.version;
@@ -459,7 +498,9 @@ class BotDelegationService {
     BotDelegationDeviceAck? rejected;
     BotRelayState? relay = BotRelayState.published;
     String? relayError;
+    final progress = <String, BotDelegationProgress>{};
     for (final d in devices) {
+      progress[d] = BotDelegationProgress.pending;
       final ack = r.acks[d];
       if (ack == null) continue;
       final hasIt =
@@ -468,6 +509,9 @@ class BotDelegationService {
           ack.payloadHash == hash;
       if (hasIt) {
         applied++;
+        progress[d] = ack.relay == BotRelayState.published
+            ? BotDelegationProgress.applied
+            : BotDelegationProgress.appliedDeliveryPending;
         if (ack.relay == BotRelayState.failed) {
           relay = BotRelayState.failed;
           relayError = ack.relayError;
@@ -475,9 +519,11 @@ class BotDelegationService {
             relay != BotRelayState.failed) {
           relay = BotRelayState.pending;
         }
-      } else if (ack.status == BotDelegationStatus.rejected &&
+      } else if (signed == r.signed &&
+          ack.status == BotDelegationStatus.rejected &&
           ack.at >= (r.sentAt ?? 0)) {
         rejected = ack;
+        progress[d] = BotDelegationProgress.rejected;
       }
     }
     final BotDelegationProgress status;
@@ -499,21 +545,34 @@ class BotDelegationService {
       applied: applied,
       relay: applied == 0 ? null : relay,
       relayError: relayError,
+      devices: progress,
     );
   }
 
   /// Asks every bot device for its state (fresh requestId), waits up to
   /// [requestTimeout] for all `current` answers, then returns what is known
   /// (the local copy when nobody answered).
-  Future<BotDelegationSnapshot> load(String botId) async {
+  Future<BotDelegationSnapshot> load(String botId) {
     final id = botId.toLowerCase();
-    final requestId = newSpaceUuid();
-    final r = await _read(id);
-    r.requestId = requestId;
-    await _write(id, r);
+    return _loads.putIfAbsent(
+      id,
+      () => _load(id).whenComplete(() {
+        _loads.remove(id);
+      }),
+    );
+  }
+
+  Future<BotDelegationSnapshot> _load(String id) async {
     final devices = await _botDevices(id);
+    if (devices.isEmpty) return snapshot(id);
+    final requestId = newSpaceUuid();
     final waiter = Completer<void>();
-    _waiters[requestId] = waiter;
+    await _updateRecords(() async {
+      final r = await _read(id);
+      r.requestId = requestId;
+      await _write(id, r);
+      _waiters[requestId] = waiter;
+    });
     final body = BotDelegationRequest(requestId).encode();
     for (final d in devices) {
       try {
@@ -547,21 +606,23 @@ class BotDelegationService {
     required String body,
     required String senderDeviceId,
     required String senderIdentityId,
-  }) {
-    // Serialized: two bot devices answering at once must not overwrite each
-    // other's ack in the read-modify-write of the record.
-    final run = _states.then(
-      (_) => _handleState(
-        body: body,
-        senderDeviceId: senderDeviceId,
-        senderIdentityId: senderIdentityId,
-      ),
-    );
-    _states = run.then((_) {}, onError: (_) {});
+  }) => _updateRecords(
+    () => _handleState(
+      body: body,
+      senderDeviceId: senderDeviceId,
+      senderIdentityId: senderIdentityId,
+    ),
+  );
+
+  // Keep request correlation, submitted lists and acknowledgements from
+  // overwriting each other. Sends happen outside this queue.
+  Future<T> _updateRecords<T>(Future<T> Function() update) {
+    final run = _recordUpdates.then((_) => update());
+    _recordUpdates = run.then((_) {}, onError: (Object _, StackTrace _) {});
     return run;
   }
 
-  Future<void> _states = Future.value();
+  Future<void> _recordUpdates = Future.value();
 
   Future<void> _handleState({
     required String body,
@@ -572,7 +633,8 @@ class BotDelegationService {
     if (state == null) return;
     final botId = senderIdentityId.toLowerCase();
     if (state.deviceId != senderDeviceId.toLowerCase()) return;
-    if (!(await _botDevices(botId)).contains(state.deviceId)) return;
+    final devices = await _botDevices(botId);
+    if (!devices.contains(state.deviceId)) return;
     final r = await _read(botId);
     if (!r.known) return;
     if (state.status == BotDelegationStatus.current &&
@@ -592,26 +654,52 @@ class BotDelegationService {
     r.isolation = state.isolation ?? r.isolation;
     r.legacy = state.legacy ?? r.legacy;
     r.mode = state.mode;
-    r.acks[state.deviceId] = BotDelegationDeviceAck(
-      status: state.status,
-      version: state.version,
-      payloadHash: state.payloadHash,
-      relay: state.relay,
-      relayError: state.relayError,
-      reason: state.reason,
-      detail: state.detail,
-      at: _now().millisecondsSinceEpoch,
-    );
+    final previousAck = r.acks[state.deviceId];
+    final currentHash = r.signed == null
+        ? null
+        : botDelegationPayloadHash(r.signed!);
+    // Refreshing a bot that still has the old list must not erase a rejection.
+    if (!(state.status == BotDelegationStatus.current &&
+        previousAck?.status == BotDelegationStatus.rejected &&
+        previousAck!.at >= (r.sentAt ?? 0) &&
+        currentHash != null &&
+        state.payloadHash != currentHash)) {
+      r.acks[state.deviceId] = BotDelegationDeviceAck(
+        status: state.status,
+        botTime: state.botTime,
+        version: state.version,
+        payloadHash: state.payloadHash,
+        relay: state.relay,
+        relayError: state.relayError,
+        reason: state.reason,
+        detail: state.detail,
+        at: _now().millisecondsSinceEpoch,
+      );
+    }
     if (verified != null) {
+      final lastReport = r.reported == null
+          ? null
+          : parseBotDelegationPayload(r.reported!.payload);
+      if (lastReport == null || verified.version > lastReport.version) {
+        r.reported = list;
+      }
+    }
+    final tracked = _tracked(r);
+    final derived = _derive(r, devices, tracked);
+    if (verified != null &&
+        devices.every((id) => r.acks[id]?.payloadHash == state.payloadHash)) {
       final current = r.inForce == null
           ? null
           : parseBotDelegationPayload(r.inForce!.payload);
-      if (current == null || verified.version >= current.version) {
+      if (current == null ||
+          verified.version > current.version ||
+          (verified.version == current.version &&
+              state.appliedAt != null &&
+              (r.appliedAt == null || state.appliedAt! > r.appliedAt!))) {
         r.inForce = list;
         r.appliedAt = state.appliedAt;
       }
     }
-    final derived = _derive(r, await _botDevices(botId));
     r.status = derived.status;
     r.reason = derived.reason;
     r.detail = derived.detail;
@@ -623,7 +711,6 @@ class BotDelegationService {
     if (waiter != null && !waiter.isCompleted) {
       final answered = _answered.putIfAbsent(requestId!, () => {})
         ..add(state.deviceId);
-      final devices = await _botDevices(botId);
       if (devices.every(answered.contains) && !waiter.isCompleted) {
         waiter.complete();
       }
@@ -664,7 +751,10 @@ class BotDelegationService {
     final self = _directory().selfIdentityId;
     final scopes = {
       ...BotScope.values.where(
-        (s) => (r.root?.verified ?? false) || !BotScope.privileged.contains(s),
+        (s) =>
+            ((r.root?.verified ?? false) || !BotScope.privileged.contains(s)) &&
+            (r.isolation?.mode != BotIsolationMode.unisolated ||
+                (s != BotScope.agent && s != BotScope.secrets)),
       ),
     };
     final grants = <BotGrant>[];
@@ -709,46 +799,52 @@ class BotDelegationService {
     required List<BotGrant> grants,
   }) async {
     final id = botId.toLowerCase();
-    final current = await snapshot(id);
-    if (!current.isPrimary) {
-      throw const BotDelegationRefused(BotDelegationRefusal.notPrimary);
-    }
-    if (!current.isMine) {
-      throw const BotDelegationRefused(BotDelegationRefusal.notRootOwner);
-    }
-    final r = await _read(id);
-    var version = 0;
-    for (final v in [
-      current.sent?.version,
-      current.inForce?.version,
-      ...r.acks.values.map((a) => a.version),
-    ]) {
-      if (v != null && v > version) version = v;
-    }
-    final list = BotDelegationList(
-      botId: id,
-      ownerId: _directory().selfIdentityId,
-      version: version + 1,
-      issuedAt: _now().millisecondsSinceEpoch,
-      policy: policy,
-      grants: grants,
-    );
-    final SignedBotDelegation signed;
-    try {
-      signed = await signBotDelegation(list, await _keys.getSigningKeyPair());
-    } on BotDelegationException catch (e) {
-      throw BotDelegationRefused(
-        BotDelegationRefusal.invalidList,
-        e.detail ?? e.reason,
+    final signed = await _updateRecords(() async {
+      final current = await snapshot(id);
+      if (!current.isPrimary) {
+        throw const BotDelegationRefused(BotDelegationRefusal.notPrimary);
+      }
+      if (!current.isMine) {
+        throw const BotDelegationRefused(BotDelegationRefusal.notRootOwner);
+      }
+      final r = await _read(id);
+      var version = 0;
+      for (final v in [
+        current.sent?.version,
+        current.inForce?.version,
+        ...r.acks.values.map((a) => a.version),
+      ]) {
+        if (v != null && v > version) version = v;
+      }
+      final list = BotDelegationList(
+        botId: id,
+        ownerId: _directory().selfIdentityId,
+        version: version + 1,
+        issuedAt: _now().millisecondsSinceEpoch,
+        policy: policy,
+        grants: grants,
       );
-    }
-    r.signed = signed;
-    r.sentAt = _now().millisecondsSinceEpoch;
-    r.status = BotDelegationProgress.pending;
-    r.reason = null;
-    r.detail = null;
-    await _write(id, r);
-    _changes.add(id);
+      final SignedBotDelegation payload;
+      try {
+        payload = await signBotDelegation(
+          list,
+          await _keys.getSigningKeyPair(),
+        );
+      } on BotDelegationException catch (e) {
+        throw BotDelegationRefused(
+          BotDelegationRefusal.invalidList,
+          e.detail ?? e.reason,
+        );
+      }
+      r.signed = payload;
+      r.sentAt = _now().millisecondsSinceEpoch;
+      r.status = BotDelegationProgress.pending;
+      r.reason = null;
+      r.detail = null;
+      await _write(id, r);
+      _changes.add(id);
+      return payload;
+    });
     await _sendList(id, signed);
     return snapshot(id);
   }
@@ -773,7 +869,7 @@ class BotDelegationService {
   /// bot reports in force.
   Future<BotDelegationList?> _base(String botId) async {
     final s = await snapshot(botId);
-    return s.sent ?? s.inForce;
+    return s.trackedList;
   }
 
   /// A new version without [grant] (matched by its canonical JSON).
@@ -808,9 +904,11 @@ class BotDelegationService {
   /// the bot; repairs a lost answer).
   Future<void> resend(String botId) async {
     final id = botId.toLowerCase();
+    final current = await snapshot(id);
+    if (!current.canSign || current.reported != null) return;
     final r = await _read(id);
     final signed = r.signed;
-    if (signed == null) return;
+    if (signed == null || _tracked(r) != signed) return;
     await _sendList(id, signed);
   }
 
@@ -823,7 +921,7 @@ class BotDelegationService {
     )..where((s) => s.key.like('$botDelegationKeyPrefix%'))).get();
     for (final row in rows) {
       final r = _Record.parse(row.value);
-      if (r.signed == null) continue;
+      if (r.signed == null || _tracked(r) != r.signed) continue;
       if (r.status != BotDelegationProgress.pending &&
           r.status != BotDelegationProgress.partial) {
         continue;

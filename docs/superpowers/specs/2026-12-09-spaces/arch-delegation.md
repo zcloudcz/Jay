@@ -355,6 +355,13 @@ As implemented in package S21 (`calltype/lib/features/bots/bot_delegation_servic
   Backup and history transfer carry `botDelegations: [{botId, record}]`; wipe and resetForLinking
   delete `bot-delegation:` and `botdelegctl:` rows.
 
+S22 extends the local record with each device's reported `botTime` and an optional verified `reported`
+list for devices that observe a submission they did not sign. Per-device progress uses the tracked version
+and payload hash. The displayed applied list advances only when every verified bot device reports the
+same signed payload. A refresh reporting the older list retains the last rejection for the tracked
+local submission. The first-list proposal also omits `agent` and `secrets` when the last reported
+isolation mode is `unisolated`. This adds no wire fields, server metadata or database migration.
+
 ## 6. Server (migration `ExtendBotInboundPolicy`, additive)
 
 `PUT /devices/{id}/bot-policy` body gains optional fields; old bots keep sending the old body.

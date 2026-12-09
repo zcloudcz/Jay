@@ -207,7 +207,11 @@ void main() {
     expect(p.policy.groupMembers, isTrue);
     expect(p.policy.publicDm, isFalse);
     expect(p.grants.single.granteeId, x);
-    expect(p.grants.single.scopes, BotScope.values.toSet());
+    expect(p.grants.single.scopes, {
+      ...BotScope.values.where(
+        (scope) => scope != BotScope.agent && scope != BotScope.secrets,
+      ),
+    });
     expect(p.unresolvedHandles, ['CT-GONE-0003']);
   });
 
@@ -277,6 +281,25 @@ void main() {
     expect(s.reason, 'invalid_grant');
     expect(s.detail, 'not_a_member');
     expect(s.inForce?.version, 1);
+    expect(s.acks[botId]?.botTime, clock.millisecondsSinceEpoch);
+    sender.onSend = (device, type, body) {
+      if (type != botDelegationRequestType) return;
+      unawaited(
+        answer(
+          device,
+          stateBody(
+            device: device,
+            status: BotDelegationStatus.current,
+            requestId: BotDelegationRequest.decode(body)!.requestId,
+            list: v1,
+            version: 1,
+          ),
+        ),
+      );
+    };
+    final refreshed = await service.load(botId);
+    expect(refreshed.status, BotDelegationProgress.rejected);
+    expect(refreshed.detail, 'not_a_member');
   });
 
   test(
@@ -316,6 +339,11 @@ void main() {
       expect(s.status, BotDelegationProgress.partial);
       expect(s.devicesApplied, 1);
       expect(s.devicesTotal, 2);
+      expect(s.inForce, isNull);
+      expect(s.deviceProgress, {
+        botId: BotDelegationProgress.applied,
+        bot2: BotDelegationProgress.pending,
+      });
       await answer(
         bot2,
         stateBody(
@@ -327,6 +355,7 @@ void main() {
       );
       s = await service.snapshot(botId);
       expect(s.status, BotDelegationProgress.applied);
+      expect(s.inForce?.version, 1);
     },
   );
 

@@ -3346,5 +3346,174 @@
   "offlineCached": "Offline. Showing saved content.",
   "@offlineCached": {
     "description": "Canvas and history search interface: offlineCached."
-  }
+  },
+  "delegationActions": "Run actions",
+  "delegationAdd": "Add grant",
+  "delegationAgent": "Use Jay agent tools",
+  "delegationAnyLocation": "All eligible conversations",
+  "delegationAnyModel": "Any advertised model",
+  "delegationApplied": "Applied",
+  "delegationAppliedAt": "Last applied {time}",
+  "@delegationAppliedAt": {
+    "description": "Bot delegation management.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "delegationApprove": "Approve actions",
+  "delegationBadLocation": "Choose a conversation the bot belongs to and that matches the grant.",
+  "delegationBadSignature": "The bot could not verify the signature. Ask its operator to check the pinned owner key.",
+  "delegationBotTime": "Bot clock: {time}",
+  "@delegationBotTime": {
+    "description": "Bot delegation management.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "delegationCanonical": "The signed list has an invalid format or is too large. Review and sign a smaller list.",
+  "delegationChat": "Start a chat turn",
+  "delegationClock": "The bot and this device disagree on the time. Synchronize their clocks before signing again.",
+  "delegationDeliveryPending": "Applied with delivery pending",
+  "delegationDeviceCount": "Applied on {count} of {total} bot devices",
+  "@delegationDeviceCount": {
+    "description": "Bot delegation management.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "format": "decimalPattern"
+      },
+      "total": {
+        "type": "int",
+        "format": "decimalPattern"
+      }
+    }
+  },
+  "delegationDirect": "Also allow direct messages",
+  "delegationDmHelp": "Public direct messages allow chat only. Protected actions and sensitive forms require a grant.",
+  "delegationDmPolicy": "Keep public direct messages",
+  "delegationDraft": "Submitted or draft grants",
+  "delegationEdit": "Edit grant",
+  "delegationEmpty": "No applied signed grants.",
+  "delegationExpired": "Expired",
+  "delegationExpiresAt": "Expires {time}",
+  "@delegationExpiresAt": {
+    "description": "Bot delegation management.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "delegationExpiry": "Expiry",
+  "delegationFailed": "Could not complete the request. Check your connection and try again.",
+  "delegationFutureExpiry": "Choose an expiry in the future.",
+  "delegationGrants": "Applied signed grants",
+  "delegationGroup": "Group or channel",
+  "delegationGroupHelp": "This grant applies to current members in this group or channel.",
+  "delegationGroupPolicy": "Keep chat access for members of groups that include the root owner",
+  "delegationInvalidGrant": "The bot rejected a grant. Review the list before signing again.",
+  "delegationIsolated": "Isolation verified",
+  "delegationIsolationLimits": "Agent tools, sensitive forms and model access to stored secrets are disabled.",
+  "delegationKeyMismatch": "This bot pinned a different owner key. Ask its operator to verify the fingerprint and recover owner access on the bot host.",
+  "delegationLabel": "Grant label (optional)",
+  "delegationLastReported": "Last reported by the bot",
+  "delegationLegacyMode": "Legacy mode: the operator settings control access.",
+  "delegationLimit": "Reduce the number of grants, recipients or allowed conversations.",
+  "delegationLocations": "Limit to these conversations",
+  "delegationMembership": "Add the bot to the granted space or group, or remove that grant.",
+  "delegationModels": "Models",
+  "delegationNoIsolationReport": "Isolation status unavailable",
+  "delegationNoProcess": "No local model process",
+  "delegationOperator": "Operator settings",
+  "delegationOwnKey": "Your owner key: {fingerprint}",
+  "@delegationOwnKey": {
+    "description": "Bot delegation management.",
+    "placeholders": {
+      "fingerprint": {
+        "type": "String"
+      }
+    }
+  },
+  "delegationPartial": "Partially applied",
+  "delegationPending": "Pending",
+  "delegationPinned": "Pinned owner key: {fingerprint}",
+  "@delegationPinned": {
+    "description": "Bot delegation management.",
+    "placeholders": {
+      "fingerprint": {
+        "type": "String"
+      }
+    }
+  },
+  "delegationPolicy": "Implicit chat access",
+  "delegationRejected": "Rejected",
+  "delegationResend": "Resend signed list",
+  "delegationRestrictedLocations": "Allowed conversations: {names}",
+  "@delegationRestrictedLocations": {
+    "description": "Bot delegation management.",
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "delegationRestrictedModels": "Allowed models: {names}",
+  "@delegationRestrictedModels": {
+    "description": "Bot delegation management.",
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "delegationReview": "Review proposed first list",
+  "delegationRevoke": "Revoke grant",
+  "delegationRevokeAll": "Revoke all grants",
+  "delegationRevokeHelp": "This signs a new list. Revocation is confirmed when all bot devices apply it. The root owner and any enabled implicit chat access remain.",
+  "delegationRoot": "Root owner: {name}",
+  "@delegationRoot": {
+    "description": "Bot delegation management.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "delegationRootUnverified": "Ask the operator to verify the root owner key before granting privileged access.",
+  "delegationScopeRequired": "Select at least one available permission.",
+  "delegationScopes": "Permissions",
+  "delegationSecrets": "Receive sensitive forms",
+  "delegationSign": "Sign and send list",
+  "delegationSignedMode": "Signed mode: static handles no longer grant access. The switches below set the maximum implicit access.",
+  "delegationSpaceHelp": "A space grant covers current members in open channels the bot has joined. Select specific channels to include private ones.",
+  "delegationStale": "The bot has a newer or conflicting list. Refresh and review it before signing again.",
+  "delegationSteer": "Steer or interrupt a run",
+  "delegationTitle": "Bot delegation",
+  "delegationUnavailable": "Delegation is unavailable for this bot.",
+  "delegationUnisolated": "Isolation disabled",
+  "delegationUnresolved": "Could not resolve these handles: {names}",
+  "@delegationUnresolved": {
+    "description": "Bot delegation management.",
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "delegationVerified": "Root owner key verified",
+  "delegationVersion": "List version {version}",
+  "@delegationVersion": {
+    "description": "Bot delegation management.",
+    "placeholders": {
+      "version": {
+        "type": "int"
+      }
+    }
+  },
+  "delegationWrongBot": "The signed list names another bot. Open the correct bot before signing again.",
+  "delegationWrongOwner": "The signed list names another owner. Ask the operator to check owner enrollment."
 }
