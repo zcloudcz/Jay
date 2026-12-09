@@ -185,6 +185,18 @@ Canvas read view offers Edit where `canEdit` permits, including on companions. S
 - Leading unquoted `ask:`, `ask:@bot` or **Ask a bot** opens a preview. Enter never sends it directly. Pick any bot contact, use the inline bot reference or set a default ask bot. Search candidates use the filters and OR across question words, newest first. Show actual excerpt lines, sender/time, source counts and boundaries, bytes, truncation and allowed exclusions. Show truncation at the epic F candidate limits (20 sources, 50 lines, 1000 characters per line and 16 KiB of UTF-8 excerpt text). Apply the final 8 KiB structured metadata and 24 KiB body limits. Include only messages from the bot's current membership interval by default. Sources from before the bot joined, where the bot is absent or where another person is in a DM start off. Any inclusion outside the default requires enabling the named source with its boundary explicitly. Allow removal of individual lines.
 - Always confirm nonempty disclosure, showing the exact lines, destination DM, the bot's declared processing and retention (or unknown), and that the excerpt persists as a DM and reaches the bot's provider. Show exclusions including business chats, sensitive data, deleted messages, lost memberships and media bytes. Attach no canvas. Recheck the confirmed selection at send and drop newly excluded lines without adding any. Show exclusions and report send failure with Retry without duplicate sends. The bot applies its chat scope on receipt. Offline preparation requires fresh review on reconnect. Open the bot DM containing the sent question and resulting reply. The turn is read-only with no tools.
 
+S20 uses a scrollable canvas route with space and channel tabs. The native Markdown preview supports
+headings, list markers, quotations, fenced and inline code, emphasis and explicit HTTP(S) links. It treats
+HTML as literal text and displays inline image labels as plain text. The persisted draft contains the Markdown
+body; the optional publish note stays in the editor until the publish or close. Clear and restore load
+replacement text into the editor and use the same authorized save and conflict path as any change.
+Search groups each timeline once, with the most recent matching timeline first and newest messages first
+within it.
+
+Ask review uses the existing group roster endpoint to recheck the user's read access to selected group
+sources before handing the confirmed message to the DM outbox. If the connection drops before handoff,
+the user prepares a new review. Delivery retries after handoff use the same message in the bot DM.
+
 ## 7. Agent parity and notification privacy (R6)
 
 Use the method matrix in [agent API section 3.1](arch-agent-api.md#31-parity-floor-and-exclusions) as the parity floor for API, CLI and MCP. Management is off by default (`AGENT_ALLOW`); integrations enable an explicit test profile. The app reflects synchronized changes with the actor's bot badge and identity. The contract governs operator-only methods, model run scope, tool exposure and confirmation.

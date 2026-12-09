@@ -48,6 +48,8 @@ class CanvasController extends ChangeNotifier {
   Future<void> open() async {
     _sub ??= _service.watch(scopeId).listen((v) {
       _view = v;
+      // A revoked scope is also purged from the on-screen history.
+      if (v.version == 0) _versions = const [];
       _notify();
     });
     _view = await _service.view(scopeId);

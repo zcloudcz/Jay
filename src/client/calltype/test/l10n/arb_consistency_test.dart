@@ -132,6 +132,7 @@ void main() {
           l10n.spaceMembersCount(count),
           l10n.spaceCreateCapacity(count, count),
           l10n.spaceRetryDelay(count),
+          l10n.askLineCount(count),
         ]) {
           expect(text.trim(), isNotEmpty, reason: '$locale / $count');
           expect(text, isNot(contains('{')), reason: '$locale / $count');

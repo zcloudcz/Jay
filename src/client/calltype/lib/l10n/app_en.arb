@@ -3031,5 +3031,320 @@
         "type": "String"
       }
     }
+  },
+  "canvasTitle": "Canvas",
+  "@canvasTitle": {
+    "description": "Canvas and history search interface: canvasTitle."
+  },
+  "canvasSpace": "Space notes",
+  "@canvasSpace": {
+    "description": "Canvas and history search interface: canvasSpace."
+  },
+  "canvasChannel": "Channel notes",
+  "@canvasChannel": {
+    "description": "Canvas and history search interface: canvasChannel."
+  },
+  "canvasChannelAudience": "Channel members can read these notes.",
+  "@canvasChannelAudience": {
+    "description": "Canvas and history search interface: canvasChannelAudience."
+  },
+  "canvasSpaceAudience": "Space members can read these notes.",
+  "@canvasSpaceAudience": {
+    "description": "Canvas and history search interface: canvasSpaceAudience."
+  },
+  "canvasReadOnly": "You have read-only access.",
+  "@canvasReadOnly": {
+    "description": "Canvas and history search interface: canvasReadOnly."
+  },
+  "canvasRotation": "Saving waits for key rotation.",
+  "@canvasRotation": {
+    "description": "Canvas and history search interface: canvasRotation."
+  },
+  "canvasSync": "Notes need to sync.",
+  "@canvasSync": {
+    "description": "Canvas and history search interface: canvasSync."
+  },
+  "canvasDraft": "Draft on this device",
+  "@canvasDraft": {
+    "description": "Canvas and history search interface: canvasDraft."
+  },
+  "canvasKeepDraft": "Keep draft",
+  "@canvasKeepDraft": {
+    "description": "Canvas and history search interface: canvasKeepDraft."
+  },
+  "canvasKeepEditing": "Keep editing",
+  "@canvasKeepEditing": {
+    "description": "Canvas and history search interface: canvasKeepEditing."
+  },
+  "canvasDiscard": "Discard draft",
+  "@canvasDiscard": {
+    "description": "Canvas and history search interface: canvasDiscard."
+  },
+  "canvasSaving": "Saving…",
+  "@canvasSaving": {
+    "description": "Canvas and history search interface: canvasSaving."
+  },
+  "canvasMerged": "Merged and saved",
+  "@canvasMerged": {
+    "description": "Canvas and history search interface: canvasMerged."
+  },
+  "canvasConflict": "Someone saved a newer version. Review both versions.",
+  "@canvasConflict": {
+    "description": "Canvas and history search interface: canvasConflict."
+  },
+  "canvasCurrent": "Current version",
+  "@canvasCurrent": {
+    "description": "Canvas and history search interface: canvasCurrent."
+  },
+  "canvasEmpty": "No notes yet",
+  "@canvasEmpty": {
+    "description": "Canvas and history search interface: canvasEmpty."
+  },
+  "canvasVersions": "Version history on this device",
+  "@canvasVersions": {
+    "description": "Canvas and history search interface: canvasVersions."
+  },
+  "canvasPublishNote": "Publish note (optional)",
+  "@canvasPublishNote": {
+    "description": "Canvas and history search interface: canvasPublishNote."
+  },
+  "canvasPreview": "Preview",
+  "@canvasPreview": {
+    "description": "Canvas and history search interface: canvasPreview."
+  },
+  "canvasResolve": "Save reconciled version",
+  "@canvasResolve": {
+    "description": "Canvas and history search interface: canvasResolve."
+  },
+  "canvasRestore": "Restore as a new version",
+  "@canvasRestore": {
+    "description": "Canvas and history search interface: canvasRestore."
+  },
+  "canvasTooLong": "Shorten the text or publish note before saving.",
+  "@canvasTooLong": {
+    "description": "Canvas and history search interface: canvasTooLong."
+  },
+  "canvasRevision": "Version {version} · {editor} · {date}",
+  "@canvasRevision": {
+    "description": "Canvas and history search interface: canvasRevision.",
+    "placeholders": {
+      "version": {
+        "type": "String"
+      },
+      "editor": {
+        "type": "String"
+      },
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "canvasBotContext": "Bots that support shared notes receive up to the first {count} characters if they have access.",
+  "@canvasBotContext": {
+    "description": "Canvas and history search interface: canvasBotContext.",
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "canvasSizes": "Document: {encoded} B / 240 KiB · Text: {text} B / 192 KiB · Note limit: 120 characters and 480 B",
+  "@canvasSizes": {
+    "description": "Canvas and history search interface: canvasSizes.",
+    "placeholders": {
+      "encoded": {
+        "type": "String"
+      },
+      "text": {
+        "type": "String"
+      }
+    }
+  },
+  "searchLocal": "Search on this device",
+  "@searchLocal": {
+    "description": "Canvas and history search interface: searchLocal."
+  },
+  "searchAsk": "Ask a bot",
+  "@searchAsk": {
+    "description": "Canvas and history search interface: searchAsk."
+  },
+  "searchAskReview": "Review excerpts",
+  "@searchAskReview": {
+    "description": "Canvas and history search interface: searchAskReview."
+  },
+  "searchRefine": "Refine your search.",
+  "@searchRefine": {
+    "description": "Canvas and history search interface: searchRefine."
+  },
+  "searchCount": "Matches: {count}",
+  "@searchCount": {
+    "description": "Canvas and history search interface: searchCount.",
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "searchFilterValue": "Add a filter value.",
+  "@searchFilterValue": {
+    "description": "Canvas and history search interface: searchFilterValue."
+  },
+  "searchBadDate": "Use YYYY-MM-DD, today or yesterday.",
+  "@searchBadDate": {
+    "description": "Canvas and history search interface: searchBadDate."
+  },
+  "searchBadHas": "Choose a supported message type.",
+  "@searchBadHas": {
+    "description": "Canvas and history search interface: searchBadHas."
+  },
+  "searchBadScope": "No matching conversation or space.",
+  "@searchBadScope": {
+    "description": "Canvas and history search interface: searchBadScope."
+  },
+  "searchBadSender": "No matching sender.",
+  "@searchBadSender": {
+    "description": "Canvas and history search interface: searchBadSender."
+  },
+  "searchBadBot": "No matching bot contact.",
+  "@searchBadBot": {
+    "description": "Canvas and history search interface: searchBadBot."
+  },
+  "searchBadQuestion": "Enter a valid question of up to 2,000 characters.",
+  "@searchBadQuestion": {
+    "description": "Canvas and history search interface: searchBadQuestion."
+  },
+  "askPickBot": "Choose a bot",
+  "@askPickBot": {
+    "description": "Canvas and history search interface: askPickBot."
+  },
+  "askNoBots": "No bot contacts yet.",
+  "@askNoBots": {
+    "description": "Canvas and history search interface: askNoBots."
+  },
+  "askSetDefault": "Set as default bot",
+  "@askSetDefault": {
+    "description": "Canvas and history search interface: askSetDefault."
+  },
+  "askRemoveDefault": "Clear default bot",
+  "@askRemoveDefault": {
+    "description": "Canvas and history search interface: askRemoveDefault."
+  },
+  "askDestination": "Direct chat with {bot}",
+  "@askDestination": {
+    "description": "Canvas and history search interface: askDestination.",
+    "placeholders": {
+      "bot": {
+        "type": "String"
+      }
+    }
+  },
+  "askDisclosure": "Review disclosure",
+  "@askDisclosure": {
+    "description": "Canvas and history search interface: askDisclosure."
+  },
+  "askConfirmSend": "Confirm and send",
+  "@askConfirmSend": {
+    "description": "Canvas and history search interface: askConfirmSend."
+  },
+  "askPersistence": "These excerpts stay in the direct chat and reach the bot’s provider.",
+  "@askPersistence": {
+    "description": "Canvas and history search interface: askPersistence."
+  },
+  "askRefresh": "Reconnect and review again before sending.",
+  "@askRefresh": {
+    "description": "Canvas and history search interface: askRefresh."
+  },
+  "askDropped": "These excerpts became unavailable before sending.",
+  "@askDropped": {
+    "description": "Canvas and history search interface: askDropped."
+  },
+  "askUnknown": "Not declared",
+  "@askUnknown": {
+    "description": "Canvas and history search interface: askUnknown."
+  },
+  "askLocal": "On the bot’s device",
+  "@askLocal": {
+    "description": "Canvas and history search interface: askLocal."
+  },
+  "askRemote": "By a remote provider",
+  "@askRemote": {
+    "description": "Canvas and history search interface: askRemote."
+  },
+  "askRetentionNone": "No retention",
+  "@askRetentionNone": {
+    "description": "Canvas and history search interface: askRetentionNone."
+  },
+  "askRetentionSession": "For the session",
+  "@askRetentionSession": {
+    "description": "Canvas and history search interface: askRetentionSession."
+  },
+  "askRetentionStored": "Stored",
+  "@askRetentionStored": {
+    "description": "Canvas and history search interface: askRetentionStored."
+  },
+  "askData": "Bot operator’s declaration: Processing: {processing} · Retention: {retention}",
+  "@askData": {
+    "description": "Canvas and history search interface: askData.",
+    "placeholders": {
+      "processing": {
+        "type": "String"
+      },
+      "retention": {
+        "type": "String"
+      }
+    }
+  },
+  "askMember": "Within the bot’s current membership",
+  "@askMember": {
+    "description": "Canvas and history search interface: askMember."
+  },
+  "askBeforeJoined": "Before the bot joined",
+  "@askBeforeJoined": {
+    "description": "Canvas and history search interface: askBeforeJoined."
+  },
+  "askNotMember": "The bot is outside this conversation.",
+  "@askNotMember": {
+    "description": "Canvas and history search interface: askNotMember."
+  },
+  "askOtherDirect": "Direct chat with another person",
+  "@askOtherDirect": {
+    "description": "Canvas and history search interface: askOtherDirect."
+  },
+  "askSelectionSize": "Selected excerpts: {count} · {bytes} B",
+  "@askSelectionSize": {
+    "description": "Canvas and history search interface: askSelectionSize.",
+    "placeholders": {
+      "count": {
+        "type": "String"
+      },
+      "bytes": {
+        "type": "String"
+      }
+    }
+  },
+  "askTruncated": "Some excerpts were shortened or omitted to fit the limits.",
+  "@askTruncated": {
+    "description": "Canvas and history search interface: askTruncated."
+  },
+  "askNever": "Never sent: business chats, sensitive form data, deleted messages, chats you left, media files or shared notes.",
+  "@askNever": {
+    "description": "Canvas and history search interface: askNever."
+  },
+  "askLineCount": "{count, plural, one {1 excerpt} other {{count} excerpts}}",
+  "@askLineCount": {
+    "description": "Number of candidate excerpts in a source and membership boundary.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "canvasAdminsEdit": "Owners and admins can edit these notes.",
+  "@canvasAdminsEdit": {
+    "description": "Canvas and history search interface: canvasAdminsEdit."
+  },
+  "offlineCached": "Offline. Showing saved content.",
+  "@offlineCached": {
+    "description": "Canvas and history search interface: offlineCached."
   }
 }

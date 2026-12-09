@@ -175,6 +175,33 @@ void main() {
       expect(await c.confirm(), isNull, reason: 'no duplicate send');
     });
 
+    test(
+      'refresh keeps disabled sources off and rechecks confirmation before sending',
+      () async {
+        await add(db, 'ok', 'pricing current');
+        await add(db, 'elsewhere', 'pricing elsewhere', conv: hr);
+        final c = controller();
+        await c.prepare('ask:@Builder pricing');
+        final member = c.preview!.sources.singleWhere(
+          (s) => s.conversationId == sales,
+        );
+        final outside = c.preview!.sources.singleWhere(
+          (s) => s.conversationId == hr,
+        );
+        c.setSourceIncluded(member.key, false);
+        c.setSourceIncluded(outside.key, true);
+        await c.prepare('ask:@Builder pricing', botId: botId);
+        expect(c.preview!.selectedItems, isEmpty);
+        c.setSourceIncluded(outside.key, true);
+        expect(await c.confirm(stillConfirmed: () => false), isNull);
+        expect(sent, isEmpty);
+        expect(c.status, AskStatus.review);
+        expect((await c.confirm())!.sent.map((i) => i.messageId), [
+          'elsewhere',
+        ]);
+      },
+    );
+
     test('the default ask bot, needsBot, pickBot and an unknown bot', () async {
       await add(db, 'm', 'pricing');
       final c = controller();

@@ -1,3 +1,4 @@
+import 'package:calltype_core/search/message_search.dart' as local;
 import 'package:calltype_core/storage/database.dart';
 import 'package:calltype/features/chat/polls.dart';
 import 'package:calltype/features/media/media_message.dart';
@@ -31,6 +32,7 @@ void main() {
     String senderId = 'bob',
     String type = 'text',
     bool deleted = false,
+    String? threadRootId,
   }) => db
       .into(db.messages)
       .insert(
@@ -41,6 +43,7 @@ void main() {
           body: Value(body),
           type: Value(type),
           deleted: Value(deleted),
+          threadRootId: Value(threadRootId),
           // Later rows are newer.
           createdAt: DateTime.utc(2026, 11, 1).add(Duration(hours: order++)),
         ),
@@ -159,23 +162,30 @@ void main() {
   });
 
   group('SearchScreen', () {
-    Widget screen({String? conversationId, required List<SearchHit> opened}) =>
-        localizedApp(
-          home: SearchScreen(
-            database: db,
-            myIdentityId: 'me',
-            conversationId: conversationId,
-            conversationTitle: (id) => id == 'g' ? 'Team' : 'Bob',
-            senderName: (id) => id == 'bob' ? 'Bob' : id,
-            onOpen: opened.add,
-            debounce: Duration.zero,
-          ),
-        );
+    Widget screen({
+      String? conversationId,
+      String? threadRootId,
+      required List<local.SearchHit> opened,
+      List<local.SearchHit>? containers,
+    }) => localizedApp(
+      home: SearchScreen(
+        database: db,
+        myIdentityId: 'me',
+        conversationId: conversationId,
+        threadRootId: threadRootId,
+        threadTitle: 'Release checklist',
+        conversationTitle: (id) => id == 'g' ? 'Team' : 'Bob',
+        senderName: (id) => id == 'bob' ? 'Bob' : id,
+        onOpen: opened.add,
+        onOpenContainer: containers?.add,
+        debounce: Duration.zero,
+      ),
+    );
 
     testWidgets('shows conversation, sender, highlighted snippet; tap opens', (
       tester,
     ) async {
-      final opened = <SearchHit>[];
+      final opened = <local.SearchHit>[];
       await tester.runAsync(() async {
         await add('m1', 'Deploy on Friday', conversationId: 'g');
         await add('m2', 'no deploy today', senderId: 'me');
@@ -187,12 +197,11 @@ void main() {
         find.byKey(const ValueKey('search-field')),
         'deploy',
       );
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
-      await tester.pump();
-      expect(find.text('Bob · You'), findsOneWidget);
-      expect(find.text('Team · Bob'), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(find.text('Team'), findsOneWidget);
+      expect(find.text('Bob'), findsOneWidget);
+      expect(find.textContaining('You · '), findsOneWidget);
+      expect(find.textContaining('Bob · '), findsOneWidget);
       final rich = tester.widget<Text>(
         find
             .descendant(
@@ -206,38 +215,93 @@ void main() {
       expect(spans[1].style?.fontWeight, FontWeight.bold);
 
       await tester.tap(find.byKey(const ValueKey('search-hit:m1')));
-      expect(opened.single.message.id, 'm1');
+      await tester.pumpAndSettle();
+      expect(opened.single.messageId, 'm1');
     });
 
-    testWidgets('in one chat: only the sender is shown; no hits says so', (
-      tester,
-    ) async {
-      await tester.runAsync(() async {
-        await add('m1', 'hello there', conversationId: 'bob');
-        await add('m2', 'hello team', conversationId: 'g');
-      });
-      await tester.pumpWidget(screen(conversationId: 'bob', opened: []));
-      await tester.enterText(
-        find.byKey(const ValueKey('search-field')),
-        'hello',
-      );
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
-      await tester.pump();
-      expect(find.byKey(const ValueKey('search-hit:m1')), findsOneWidget);
-      expect(find.byKey(const ValueKey('search-hit:m2')), findsNothing);
-      expect(find.text('Bob'), findsOneWidget);
+    testWidgets(
+      'in one chat: unrelated matches are excluded and no hits says so',
+      (tester) async {
+        await tester.runAsync(() async {
+          await add('m1', 'hello there', conversationId: 'bob');
+          await add('m2', 'hello team', conversationId: 'g');
+        });
+        await tester.pumpWidget(screen(conversationId: 'bob', opened: []));
+        await tester.enterText(
+          find.byKey(const ValueKey('search-field')),
+          'hello',
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('search-hit:m1')), findsOneWidget);
+        expect(find.byKey(const ValueKey('search-hit:m2')), findsNothing);
+        expect(find.widgetWithText(InputChip, 'Bob'), findsOneWidget);
 
-      await tester.enterText(
-        find.byKey(const ValueKey('search-field')),
-        'zebra',
+        await tester.enterText(
+          find.byKey(const ValueKey('search-field')),
+          'zebra',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(l10nEn.searchNoResults), findsOneWidget);
+      },
+    );
+    testWidgets(
+      'a deleted anchor offers its conversation without the message',
+      (tester) async {
+        final opened = <local.SearchHit>[];
+        final containers = <local.SearchHit>[];
+        await add('deleted', 'Release on Friday', conversationId: 'g');
+        await tester.pumpWidget(screen(opened: opened, containers: containers));
+        await tester.enterText(
+          find.byKey(const ValueKey('search-field')),
+          'Release',
+        );
+        await tester.pumpAndSettle();
+        await (db.delete(
+          db.messages,
+        )..where((m) => m.id.equals('deleted'))).go();
+        await tester.tap(find.byKey(const ValueKey('search-hit:deleted')));
+        await tester.pumpAndSettle();
+        expect(find.text(l10nEn.threadRootUnavailable), findsOneWidget);
+        await tester.tap(find.text(l10nEn.commonOpen));
+        await tester.pumpAndSettle();
+        expect(opened, isEmpty);
+        expect(containers.single.conversationId, 'g');
+      },
+    );
+
+    testWidgets('exact thread scope and a filter suggestion', (tester) async {
+      final opened = <local.SearchHit>[];
+      await add(
+        'thread-one',
+        'Release on Friday',
+        conversationId: 'g',
+        threadRootId: 'r1',
       );
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      await add(
+        'thread-two',
+        'Release on Saturday',
+        conversationId: 'g',
+        threadRootId: 'r2',
       );
-      await tester.pump();
-      expect(find.text(l10nEn.searchNoResults), findsOneWidget);
+      await tester.pumpWidget(
+        screen(conversationId: 'g', threadRootId: 'r1', opened: opened),
+      );
+      final field = find.byKey(const ValueKey('search-field'));
+      await tester.enterText(field, 'Release has:nope');
+      await tester.pumpAndSettle();
+      expect(find.textContaining(l10nEn.searchBadHas), findsOneWidget);
+      await tester.enterText(field, 'Release before:');
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(ActionChip, 'today'), findsOneWidget);
+      await tester.tap(find.widgetWithText(ActionChip, 'today'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('search-hit:thread-two')), findsNothing);
+      final match = find.byKey(const ValueKey('search-hit:thread-one'));
+      expect(match, findsOneWidget);
+      await tester.ensureVisible(match);
+      await tester.tap(match);
+      await tester.pumpAndSettle();
+      expect(opened.single.threadRootId, 'r1');
     });
   });
 }

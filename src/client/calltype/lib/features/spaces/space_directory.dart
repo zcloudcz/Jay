@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../l10n/l10n.dart';
 import '../../shared/widgets/main_navigation_bar.dart';
+import '../canvas/canvas_screen.dart';
 import '../chat_list/chat_list_controller.dart';
 import '../chat_list/chat_list_screen.dart';
 import 'space_controller.dart';
@@ -463,6 +464,12 @@ class _SpaceChannelListState extends State<SpaceChannelList> {
             automaticallyImplyLeading: !widget.embedded,
             title: Text(detail?.state?.name ?? l.spacePlaceholder),
             actions: [
+              if (!removed && detail != null && controller.canvas != null)
+                IconButton(
+                  tooltip: l.canvasTitle,
+                  icon: const Icon(Icons.description_outlined),
+                  onPressed: () => openCanvas(context, spaceId: id),
+                ),
               if (detail != null && !removed)
                 PopupMenuButton<String>(
                   onSelected: (action) {

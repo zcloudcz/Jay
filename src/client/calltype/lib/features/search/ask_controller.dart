@@ -19,6 +19,7 @@ import 'package:calltype_core/search/ask_builder.dart';
 import 'package:calltype_core/search/message_search.dart';
 import 'package:calltype_core/search/search_query.dart';
 import 'package:calltype_core/storage/database.dart';
+import 'package:dio/dio.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 
@@ -60,6 +61,21 @@ class ApiAskRoster implements AskRoster {
 
   final ApiClient _api;
   final _cache = <String, List<GroupMemberInfo>>{};
+
+  void refresh() => _cache.clear();
+
+  Future<bool> canReadNow(String conversationId) async {
+    try {
+      // The group endpoint authorizes the caller, including for private
+      // channels whose conversation row remains after access is removed.
+      await _api.getGroupMemberInfos(conversationId);
+      return true;
+    } on DioException catch (error) {
+      final status = error.response?.statusCode;
+      if (status == 403 || status == 404) return false;
+      rethrow;
+    }
+  }
 
   @override
   Future<AskMembership> botMembership(
@@ -172,6 +188,7 @@ class AskController extends ChangeNotifier {
     String? botId,
     SearchScope? scope,
   }) async {
+    final prior = _preview;
     _input = input;
     _scope = scope;
     _sent = null;
@@ -199,6 +216,8 @@ class AskController extends ChangeNotifier {
       _notify();
       return;
     }
+    final roster = _roster;
+    if (roster is ApiAskRoster) roster.refresh();
     _status = AskStatus.preparing;
     _notify();
     try {
@@ -228,7 +247,32 @@ class AskController extends ChangeNotifier {
             data: note,
             scope: scope,
           );
-      _preview = preview;
+      // A reconnect requires a fresh review. Keep explicit exclusions while
+      // letting the new membership intervals decide default inclusions.
+      var selection = preview;
+      if (prior?.bot.identityId == bot.id) {
+        for (final source in prior!.sources.where(
+          (source) => !source.included,
+        )) {
+          selection = selection.withSource(source.key, included: false);
+        }
+        final off = {
+          for (final source in prior.sources)
+            if (!source.included) (source.conversationId, source.boundary),
+        };
+        for (final item in prior.items) {
+          if (prior.removed.contains(item.messageId) ||
+              off.contains((item.conversationId, item.boundary)) &&
+                  selection.items.any(
+                    (next) =>
+                        next.messageId == item.messageId &&
+                        next.boundary != item.boundary,
+                  )) {
+            selection = selection.withoutItem(item.messageId);
+          }
+        }
+      }
+      _preview = selection;
       _status = AskStatus.review;
       _notify();
     } on AskBuildException catch (e) {
@@ -260,7 +304,7 @@ class AskController extends ChangeNotifier {
 
   /// The disclosure confirmation: re-checks the confirmed selection against
   /// the database NOW and sends it. Returns what was sent, or null.
-  Future<AskOutgoing?> confirm() async {
+  Future<AskOutgoing?> confirm({bool Function()? stillConfirmed}) async {
     final p = _preview;
     if (p == null ||
         (_status != AskStatus.review && _status != AskStatus.failed)) {
@@ -269,12 +313,40 @@ class AskController extends ChangeNotifier {
     _status = AskStatus.sending;
     _notify();
     try {
+      final roster = _roster;
+      final denied = <String>{};
+      if (roster is ApiAskRoster) {
+        final before = await _directory();
+        for (final id
+            in p.selectedItems.map((item) => item.conversationId).toSet()) {
+          final source = before.conversations[id];
+          if (source != null &&
+              source.isGroup &&
+              !source.left &&
+              !source.business &&
+              !await roster.canReadNow(id)) {
+            denied.add(id);
+          }
+        }
+      }
+      final current = await _directory();
+      current.conversations.removeWhere((id, _) => denied.contains(id));
       final out = await AskBuilder.finalize(
         p,
-        current: await _directory(),
+        current: current,
         source: DriftMessageSource(_db),
       );
+      if (stillConfirmed?.call() == false) {
+        _status = AskStatus.review;
+        _notify();
+        return null;
+      }
       await _ensureBotConversation(out.botId);
+      if (stillConfirmed?.call() == false) {
+        _status = AskStatus.review;
+        _notify();
+        return null;
+      }
       await _send(out);
       _sent = out;
       _status = AskStatus.sent;

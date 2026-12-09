@@ -86,34 +86,44 @@ class MessageSearchController extends ChangeNotifier {
       _rows = const [];
       _problems = query.problems;
       _truncated = false;
+      _searching = false;
       _notify();
       return;
     }
+    _rows = const [];
+    _problems = query.problems;
+    _truncated = false;
     _searching = true;
     _notify();
-    final dir = await _loadDirectory();
-    final result = await MessageSearch(
-      source: DriftMessageSource(_db),
-      directory: dir,
-      hasLink: appHasLink,
-    ).run(query, scope: scope);
-    if (_disposed || generation != _generation) return;
-    _rows = [
-      for (final hit in result.hits)
-        SearchResultRow(
-          hit: hit,
-          conversationTitle: dir.conversations[hit.conversationId]?.title ?? '',
-          senderName: dir.senderName(hit.senderId),
-          threadTitle: hit.threadRootId == null
-              ? null
-              : dir.threadTitle(hit.conversationId, hit.threadRootId!),
-          spaceName: hit.spaceId == null ? null : dir.spaceNames[hit.spaceId],
-        ),
-    ];
-    _problems = result.problems;
-    _truncated = result.truncated;
-    _searching = false;
-    _notify();
+    try {
+      final dir = await _loadDirectory();
+      final result = await MessageSearch(
+        source: DriftMessageSource(_db),
+        directory: dir,
+        hasLink: appHasLink,
+      ).run(query, scope: scope);
+      if (_disposed || generation != _generation) return;
+      _rows = [
+        for (final hit in result.hits)
+          SearchResultRow(
+            hit: hit,
+            conversationTitle:
+                dir.conversations[hit.conversationId]?.title ?? '',
+            senderName: dir.senderName(hit.senderId),
+            threadTitle: hit.threadRootId == null
+                ? null
+                : dir.threadTitle(hit.conversationId, hit.threadRootId!),
+            spaceName: hit.spaceId == null ? null : dir.spaceNames[hit.spaceId],
+          ),
+      ];
+      _problems = result.problems;
+      _truncated = result.truncated;
+    } finally {
+      if (!_disposed && generation == _generation) {
+        _searching = false;
+        _notify();
+      }
+    }
   }
 
   /// Suggestions for the filter being typed ([prefix] = text after `from:`,

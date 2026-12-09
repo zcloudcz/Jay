@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:calltype_core/crypto/key_manager.dart';
 import 'package:calltype_core/crypto/session_manager.dart';
 import 'package:calltype_core/network/api_client.dart';
+import 'package:calltype_core/search/message_search.dart' show SearchHit;
 import '../core/network/signalr_client.dart';
 import '../core/network/webrtc_manager.dart';
 import 'package:calltype_core/storage/database.dart';
@@ -18,6 +19,7 @@ import '../features/backup/restore_screen.dart';
 import 'package:calltype_core/network/channel_dtos.dart' show parseChannelLink;
 
 import '../features/calls/call_screen.dart';
+import '../features/canvas/canvas_screen.dart';
 import '../features/channels/blocked_channels_screen.dart';
 import '../features/channels/channel_moderation.dart';
 import '../features/channels/channel_create_screen.dart';
@@ -33,8 +35,6 @@ import '../features/chat/mentions.dart' show senderLabel;
 import '../features/chat_list/chat_list_controller.dart';
 import '../features/chat_list/chat_list_screen.dart';
 import '../features/contacts/contacts_controller.dart';
-import '../features/search/message_search.dart' show SearchHit;
-import '../features/search/search_screen.dart';
 import '../features/contacts/bot_link.dart';
 import '../features/contacts/contacts_screen.dart';
 import '../features/contacts/qr_scanner_screen.dart';
@@ -55,6 +55,8 @@ import '../features/organization/emergency/emergency_enroll_screen.dart';
 import '../features/organization/emergency/emergency_screen.dart';
 import '../features/organization/organization_controller.dart';
 import '../features/organization/organization_screen.dart';
+import '../features/search/ask_controller.dart';
+import '../features/search/search_screen.dart';
 import '../features/spaces/space_controller.dart';
 import '../features/spaces/space_directory.dart';
 import '../features/spaces/space_invite_screens.dart';
@@ -220,10 +222,10 @@ GoRouter createAppRouter({
                 // reachable from this sibling page).
                 GoRoute(
                   path: 'search',
-                  builder: (context, state) => _searchScreen(
+                  builder: (context, state) => _scopedSearch(
                     context,
-                    conversationId: state.pathParameters['id']!,
-                    onOpen: (hit) => context.pop(hit.message.id),
+                    state,
+                    state.pathParameters['id']!,
                   ),
                 ),
                 // Group "Bot conversation" setting. Its own route-scoped
@@ -327,6 +329,16 @@ GoRouter createAppRouter({
                     draft: state.extra,
                     uri: state.uri,
                   ),
+                  routes: [
+                    GoRoute(
+                      path: 'search',
+                      builder: (context, state) => _scopedSearch(
+                        context,
+                        state,
+                        state.pathParameters['groupId']!,
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -352,21 +364,8 @@ GoRouter createAppRouter({
       path: '/search',
       builder: (context, state) => _searchScreen(
         context,
-        onOpen: (hit) {
-          final message = hit.message;
-          final path = '/chats/${message.conversationId}';
-          final root = message.threadRootId;
-          if (root == null) {
-            context.push(path, extra: JumpToMessage(message.id));
-          } else {
-            context.push(
-              Uri(
-                path: path,
-                queryParameters: {'thread': root, 'message': message.id},
-              ).toString(),
-            );
-          }
-        },
+        onOpen: (hit) => _openSearchHit(context, hit),
+        onOpenContainer: (hit) => _openSearchHit(context, hit, anchor: false),
       ),
     ),
     GoRoute(
@@ -635,19 +634,88 @@ class _BackupRouteState extends State<_BackupRoute> {
   );
 }
 
+void _openSearchHit(BuildContext context, SearchHit hit, {bool anchor = true}) {
+  final space = hit.spaceId;
+  final path = space == null
+      ? '/chats/${hit.conversationId}'
+      : spaceChannelPath(space, hit.conversationId);
+  final root = hit.threadRootId;
+  if (root == null) {
+    context.push(path, extra: anchor ? JumpToMessage(hit.messageId) : null);
+  } else {
+    context.push(
+      Uri(
+        path: path,
+        queryParameters: {'thread': root, if (anchor) 'message': hit.messageId},
+      ).toString(),
+    );
+  }
+}
+
+Widget _scopedSearch(BuildContext context, GoRouterState state, String id) {
+  final thread = state.uri.queryParameters['thread'];
+  void open(SearchHit hit, {required bool anchor}) {
+    if (hit.conversationId == id && hit.threadRootId == thread) {
+      context.pop(anchor ? hit.messageId : null);
+    } else {
+      // Removing the preset can surface hits outside the original timeline.
+      _openSearchHit(context, hit, anchor: anchor);
+    }
+  }
+
+  return _searchScreen(
+    context,
+    conversationId: id,
+    threadRootId: thread,
+    threadTitle: state.extra is String ? state.extra as String : null,
+    onOpen: (hit) => open(hit, anchor: true),
+    onOpenContainer: (hit) => open(hit, anchor: false),
+  );
+}
+
 /// The message search page with its names resolved from the providers
 /// (spec 2026-11-08-chat-extras); [conversationId] limits it to one chat.
 Widget _searchScreen(
   BuildContext context, {
   String? conversationId,
+  String? threadRootId,
+  String? threadTitle,
   required void Function(SearchHit hit) onOpen,
+  required void Function(SearchHit hit) onOpenContainer,
 }) {
   final contacts = context.read<ContactsController>().contacts;
   final conversations = context.read<ChatListController>().conversations;
+  final database = context.read<AppDatabase>();
+  final identity = context.read<DeviceService>().directory.selfIdentityId;
+  final signal = context.read<SignalRClient?>();
+  final api = context.read<ApiClient?>();
   return SearchScreen(
-    database: context.read<AppDatabase>(),
-    myIdentityId: context.read<DeviceService>().directory.selfIdentityId,
+    database: database,
+    myIdentityId: identity,
     conversationId: conversationId,
+    threadRootId: threadRootId,
+    threadTitle: threadTitle,
+    connection: signal,
+    isOnline: signal == null ? null : () => signal.connected,
+    ask: api == null || signal == null
+        ? null
+        : () => AskController(
+            database: database,
+            selfIdentityId: identity,
+            roster: ApiAskRoster(api),
+            dataNoteOf: (id) async => (await api.getBotMenu(id)).run?.data,
+            send: (ask) async {
+              if (!signal.connected) throw StateError('Offline');
+              final sender = _chatController(context, ask.botId);
+              try {
+                // A committed outbox row owns delivery retries and its message id.
+                await sender.sendAsk(ask);
+              } finally {
+                sender.dispose();
+              }
+            },
+          ),
+    onBotOpen: (id) => context.go('/chats/$id'),
     conversationTitle: (id) {
       final conversation = conversations.where((c) => c.id == id).firstOrNull;
       final contact = contacts.where((c) => c.deviceId == id).firstOrNull;
@@ -658,6 +726,35 @@ Widget _searchScreen(
     },
     senderName: (id) => senderLabel(id, members: const [], contacts: contacts),
     onOpen: onOpen,
+    onOpenContainer: onOpenContainer,
+  );
+}
+
+ChatController _chatController(BuildContext ctx, String id, {String? root}) {
+  final devices = ctx.read<DeviceService>();
+  final contacts = ctx.read<ContactsController>();
+  return ChatController(
+    database: ctx.read<AppDatabase>(),
+    signalRClient: ctx.read<SignalRClient>(),
+    sessionManager: ctx.read<SessionManager>(),
+    inbox: ctx.read<MessageInboxService>(),
+    apiClient: ctx.read<ApiClient>(),
+    conversationId: id,
+    threadRootId: root,
+    autoMarkRead: false,
+    directory: devices.directory,
+    // Replying in a 1:1 chat adds the peer as a contact (spec
+    // 2026-11-09-contacts-from-replies). Fire-and-forget from
+    // the root zone: it must never delay or fail the send.
+    onOwnSend: (messageId) =>
+        Zone.root.run(() => unawaited(contacts.addPeerOnReply(messageId))),
+    // Never takes the processing queue, so fire-and-forget is
+    // safe from inside a send.
+    onMissingOwnDevice: (d) => unawaited(devices.reportVanishedCompanions([d])),
+    onStale: devices.reportStaleFanout,
+    // Absent in widget tests that build the router alone.
+    resend: ctx.read<ResendService?>(),
+    readSync: ctx.read<ReadStateService?>(),
   );
 }
 
@@ -668,38 +765,14 @@ Widget _buildChat(
   String? channelTitle,
   String? readOnlyMessage,
   String? detailsRoute,
+  void Function(BuildContext)? showCanvas,
 }) {
   // ChatController is scoped to this route because it subscribes to the
   // SignalR message stream for ONE conversation and must cancel
   // that subscription when the user navigates away (auto-dispose
   // via ChangeNotifierProvider).
   ChatController create(BuildContext ctx, {String? root}) {
-    final devices = ctx.read<DeviceService>();
-    final contacts = ctx.read<ContactsController>();
-    final controller = ChatController(
-      database: ctx.read<AppDatabase>(),
-      signalRClient: ctx.read<SignalRClient>(),
-      sessionManager: ctx.read<SessionManager>(),
-      inbox: ctx.read<MessageInboxService>(),
-      apiClient: ctx.read<ApiClient>(),
-      conversationId: id,
-      threadRootId: root,
-      autoMarkRead: false,
-      directory: devices.directory,
-      // Replying in a 1:1 chat adds the peer as a contact (spec
-      // 2026-11-09-contacts-from-replies). Fire-and-forget from
-      // the root zone: it must never delay or fail the send.
-      onOwnSend: (messageId) =>
-          Zone.root.run(() => unawaited(contacts.addPeerOnReply(messageId))),
-      // Never takes the processing queue, so fire-and-forget is
-      // safe from inside a send.
-      onMissingOwnDevice: (d) =>
-          unawaited(devices.reportVanishedCompanions([d])),
-      onStale: devices.reportStaleFanout,
-      // Absent in widget tests that build the router alone.
-      resend: ctx.read<ResendService?>(),
-      readSync: ctx.read<ReadStateService?>(),
-    );
+    final controller = _chatController(ctx, id, root: root);
     if (root != null) {
       if (uri.queryParameters['message'] case final message?) {
         controller.jumpTo(message);
@@ -734,6 +807,7 @@ Widget _buildChat(
         spaceChannelTitle: channelTitle,
         spaceReadOnlyMessage: readOnlyMessage,
         spaceDetailsRoute: detailsRoute,
+        showCanvas: showCanvas,
         threadSummaries: threads,
         observeMainRead: true,
         showUnreadThreads:
@@ -747,6 +821,7 @@ Widget _buildChat(
           spaceChannelTitle: channelTitle,
           spaceReadOnlyMessage: readOnlyMessage,
           thread: thread,
+          showCanvas: showCanvas,
           closeThread: close,
           openThreadRoot: openRoot,
           focusComposer: uri.queryParameters['compose'] == '1',
@@ -825,6 +900,7 @@ class _SpaceChatRouteState extends State<_SpaceChatRoute> {
             .where((c) => c.id == widget.groupId && c.spaceId == widget.spaceId)
             .firstOrNull;
         if ((!removed && row?.isMember == true) || history != null) {
+          final canvas = controller.canvas;
           return _buildChat(
             widget.groupId,
             widget.draft,
@@ -837,6 +913,13 @@ class _SpaceChatRouteState extends State<_SpaceChatRoute> {
                 : row!.archived
                 ? l.spaceArchived
                 : null,
+            showCanvas: removed || row?.isMember != true || canvas == null
+                ? null
+                : (context) => openCanvas(
+                    context,
+                    spaceId: widget.spaceId,
+                    channelId: widget.groupId,
+                  ),
             detailsRoute: removed || row?.isMember != true
                 ? null
                 : '${spaceChannelPath(widget.spaceId, widget.groupId)}/details',

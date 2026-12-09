@@ -188,6 +188,7 @@ class ChatScreen extends StatelessWidget {
     this.spaceChannelTitle,
     this.spaceReadOnlyMessage,
     this.spaceDetailsRoute,
+    this.showCanvas,
     this.threadSummaries = const {},
     this.thread,
     this.closeThread,
@@ -199,6 +200,7 @@ class ChatScreen extends StatelessWidget {
   final String? spaceChannelTitle;
   final String? spaceReadOnlyMessage;
   final String? spaceDetailsRoute;
+  final void Function(BuildContext)? showCanvas;
   final String contactId;
   final Map<String, ThreadSummary> threadSummaries;
   final ThreadSummary? thread;
@@ -806,7 +808,13 @@ class ChatScreen extends StatelessWidget {
     BuildContext context,
     ChatController controller,
   ) async {
-    final messageId = await context.push<String>('/chats/$contactId/search');
+    final messageId = await context.push<String>(
+      Uri(
+        path: '${GoRouterState.of(context).uri.path}/search',
+        queryParameters: thread == null ? null : {'thread': thread!.rootId},
+      ).toString(),
+      extra: thread == null ? null : threadTitle(context.l10n, thread!),
+    );
     if (messageId != null && context.mounted) await _openQuote(context, controller, messageId);
   }
 
@@ -1585,7 +1593,20 @@ class ChatScreen extends StatelessWidget {
                 ],
               ),
             ),
-            actions: [ThreadToolbar(thread: currentThread, writable: canWriteThread)],
+            actions: [
+              IconButton(
+                icon: const Icon(Icons.search_rounded),
+                tooltip: l10n.searchInChatTooltip,
+                onPressed: () => _searchInChat(context, controller),
+              ),
+              if (showCanvas case final open?)
+                IconButton(
+                  icon: const Icon(Icons.description_outlined),
+                  tooltip: l10n.canvasTitle,
+                  onPressed: () => open(context),
+                ),
+              ThreadToolbar(thread: currentThread, writable: canWriteThread),
+            ],
           )
         : AppBar(
         title: group || spaceChannelTitle != null
@@ -1598,6 +1619,12 @@ class ChatScreen extends StatelessWidget {
               )
             : NameWithBotBadge(name: name, isBot: isBot),
         actions: [
+          if (showCanvas case final open?)
+            IconButton(
+              icon: const Icon(Icons.description_outlined),
+              tooltip: l10n.canvasTitle,
+              onPressed: () => open(context),
+            ),
           // A bot is a headless program with no WebRTC stack — a call could
           // only ever ring out, so the buttons are not offered at all.
           // v1: calls ring the primary only, so a companion offers none

@@ -670,7 +670,12 @@ class ChatController extends ChangeNotifier {
     if (ask.botId != conversationId) {
       throw ArgumentError.value(ask.botId, 'ask', 'not this conversation');
     }
-    return _send(ask.body, 'text', extra: {askKey: ?ask.ask});
+    return _send(
+      ask.body,
+      'text',
+      extra: {askKey: ?ask.ask},
+      outboxOwnsRetry: true,
+    );
   }
 
   /// A tap on [button] under the bot message [botMessage] (contract section
@@ -1346,6 +1351,7 @@ class ChatController extends ChangeNotifier {
     String text,
     String type, {
     bool forwarded = false,
+    bool outboxOwnsRetry = false,
     Message? reply,
     Map<String, Object?> extra = const {},
   }) async {
@@ -1382,7 +1388,19 @@ class ChatController extends ChangeNotifier {
             ..where((c) => c.id.equals(conversationId)))
           .write(ConversationsCompanion(lastMessageAt: Value(now)));
     });
-    await retryMessage(id);
+    if (!outboxOwnsRetry) {
+      await retryMessage(id);
+      return;
+    }
+    try {
+      await retryMessage(id);
+    } catch (_) {
+      // The persisted row already owns this disclosure. Surface delivery
+      // and the usual retry on its DM bubble without inserting another row.
+      await (_db.update(_db.messages)
+            ..where((m) => m.id.equals(id) & m.status.equals('sending')))
+          .write(const MessagesCompanion(status: Value('failed')));
+    }
   }
 
   /// Told the id of every own message queued or retried here; the app adds

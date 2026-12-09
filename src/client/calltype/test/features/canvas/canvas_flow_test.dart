@@ -125,11 +125,15 @@ void main() {
     await a.refresh();
     expect(a.view!.text, contains('(owner)'), reason: 'nothing overwritten');
     expect(
-      await b.resolveConflict('# Goal\nShip 2.0\n\n# Rules\nBe very nice'),
+      await b.resolveConflict(
+        '# Goal\nShip 2.0\n\n# Rules\nBe very nice',
+        summary: 'Reconciled release wording',
+      ),
       CanvasSaveResult.saved,
     );
     await a.refresh();
     expect(a.view!.text, '# Goal\nShip 2.0\n\n# Rules\nBe very nice');
+    expect(a.versions.first.summary, 'Reconciled release wording');
   });
 
   test('AC-F4: a member under canvasEdit=admins is refused by the server, and '
