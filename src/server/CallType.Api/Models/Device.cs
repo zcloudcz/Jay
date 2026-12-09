@@ -126,6 +126,16 @@ public class Device
     /// </summary>
     public List<Guid>? BotInboundOwnerIds { get; set; }
 
+    /// <summary>
+    /// Capability tokens the device published (PUT /devices/{id}/capabilities,
+    /// arch-spaces-channels.md A20), e.g. "spaces1". The FULL list is sent at
+    /// every app start, so a downgraded app withdraws what it lost and
+    /// senders stop addressing it with control messages it cannot handle
+    /// (decision D5). Null = never published (old app). Server-visible: it
+    /// roughly tells the app generation of a device (README metadata table).
+    /// </summary>
+    public List<string>? Capabilities { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
 
     /// <summary>

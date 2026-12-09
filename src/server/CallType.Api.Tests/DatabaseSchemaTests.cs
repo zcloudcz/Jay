@@ -47,7 +47,9 @@ public class DatabaseSchemaTests : IntegrationTestBase
             "AccountDevices", "Accounts", "Backups", "Devices",
             "GroupMembers", "Groups", "OneTimePreKeys", "QueuedMessages",
             "Channels", "ChannelAdmins", "ChannelPosts", "ChannelFollowers",
-            "ChannelReactions", "ChannelPollVotes", "ChannelReports"
+            "ChannelReactions", "ChannelPollVotes", "ChannelReports",
+            // Spaces (arch-spaces-channels.md 3.1, migration AddSpaces).
+            "Spaces", "SpaceMembers", "SpaceKeyEpochs", "SpaceBlobs"
         };
 
         foreach (var table in expectedTables)

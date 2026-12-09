@@ -97,6 +97,13 @@ public static class PrivacyEndpoints
             // the deletion. Only the Delivery-side data below is removed.
         }
 
+        // Spaces (arch-spaces-channels.md 3.1): a sole owner must transfer
+        // or delete the space first, like device_is_auditor. Checked for
+        // every device of the call BEFORE anything is deleted.
+        var spaces = http.RequestServices.GetRequiredService<SpaceService>();
+        if (await spaces.OwnsAnySpaceAsync(deviceIds, ct))
+            return Results.Conflict(new { error = "owner_must_transfer", code = "owner_must_transfer" });
+
         // Media ids are needed for the post-commit blob deletion below.
         var mediaIds = await db.MediaUploads
             .Where(m => deviceIds.Contains(m.UploaderDeviceId))
@@ -105,6 +112,14 @@ public static class PrivacyEndpoints
 
         var ids = new NpgsqlParameter("@ids", deviceIds.ToArray());
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        // Space memberships go with the same rules as leaving (A7: manager
+        // promotion, RekeyPending, MemberVersion) instead of the silent FK
+        // cascade, which would leave a private channel without a manager and
+        // the removed identity's keys unrotated.
+        var spaceEvents = new SpaceChangeBatch();
+        try { await spaces.LeaveAllSpacesAsync(deviceIds, spaceEvents, ct); }
+        catch (SpaceException ex) { return ex.ToResult(); }
 
         // Channel.FollowerCount is denormalized (see the WARNING comment on
         // ChannelFollower in AppDbContext.OnModelCreating) — a plain cascade
@@ -156,6 +171,7 @@ public static class PrivacyEndpoints
 
         await tx.CommitAsync(ct);
 
+        await http.RequestServices.GetRequiredService<ChannelMutationService>().PublishAsync(spaceEvents);
         await DeleteMediaBlobsAsync(mediaIds, blobService, loggerFactory, "device", deviceId, ct);
         return Results.NoContent();
     }
@@ -496,6 +512,34 @@ public static class PrivacyEndpoints
             .OrderBy(r => r.CreatedAt)
             .ToListAsync(ct);
 
+        // Spaces: memberships with role and join provenance, the blob slots
+        // and key commitments these devices wrote (ids and times only: the
+        // content is end-to-end encrypted and belongs to the whole space),
+        // and the published capability tokens.
+        var spaceMemberships = await db.SpaceMembers.AsNoTracking()
+            .Where(m => primaries.Contains(m.DeviceId))
+            .Select(m => new { spaceId = m.SpaceId, deviceId = m.DeviceId, role = m.Role, joinedAt = m.JoinedAt,
+                addedBy = m.AddedBy, inviteId = m.InviteId })
+            .ToListAsync(ct);
+        var spaceBlobsAuthored = await db.SpaceBlobs.AsNoTracking()
+            .Where(b => deviceIds.Contains(b.UpdatedBy))
+            .Select(b => new { spaceId = b.SpaceId, scopeId = b.ScopeId, kind = b.Kind, version = b.Version,
+                authorRole = b.AuthorRole, updatedAt = b.UpdatedAt })
+            .ToListAsync(ct);
+        var spaceKeysSigned = await db.SpaceKeyEpochs.AsNoTracking()
+            .Where(k => deviceIds.Contains(k.SignerDeviceId))
+            .Select(k => new { spaceId = k.SpaceId, scopeId = k.ScopeId, epoch = k.Epoch, signerRole = k.SignerRole,
+                createdAt = k.CreatedAt })
+            .ToListAsync(ct);
+        var spacesCreated = await db.Spaces.AsNoTracking()
+            .Where(s => primaries.Contains(s.CreatedBy))
+            .Select(s => new { spaceId = s.SpaceId, createdAt = s.CreatedAt, deletedAt = s.DeletedAt })
+            .ToListAsync(ct);
+        var capabilities = await db.Devices.AsNoTracking()
+            .Where(d => deviceIds.Contains(d.DeviceId) && d.Capabilities != null)
+            .Select(d => new { deviceId = d.DeviceId, capabilities = d.Capabilities })
+            .ToListAsync(ct);
+
         return new Dictionary<string, object?>
         {
             // Status lower-case like the media API ("uploading"/"completed"/"deleted").
@@ -519,7 +563,13 @@ public static class PrivacyEndpoints
                 messages = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(r.EvidenceJson),
                 contactEmail = r.ContactEmail, goodFaith = r.GoodFaith, status = r.Status,
                 createdAt = r.CreatedAt, resolvedAt = r.ResolvedAt
-            }).ToList()
+            }).ToList(),
+            ["spaces"] = new
+            {
+                memberships = spaceMemberships, created = spacesCreated, blobsAuthored = spaceBlobsAuthored,
+                keysSigned = spaceKeysSigned
+            },
+            ["capabilities"] = capabilities
         };
     }
 }

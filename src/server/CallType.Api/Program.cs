@@ -57,6 +57,10 @@ builder.Services.AddScoped<DeviceListService>();
 builder.Services.AddScoped<BotInboundPolicy>();
 builder.Services.AddScoped<UserBlockService>();
 builder.Services.AddScoped<ConversationMuteService>();
+// Spaces (arch-spaces-channels.md): ChannelMutationService is the one place
+// that changes a channel group, used by the space AND the group endpoints.
+builder.Services.AddScoped<ChannelMutationService>();
+builder.Services.AddScoped<SpaceService>();
 
 // PushNotificationService is a singleton — it is stateless (reads config once)
 // and uses IServiceScopeFactory to create short-lived DbContext scopes for
@@ -451,6 +455,7 @@ app.MapDeviceListEndpoints();
 app.MapAccountEndpoints();
 app.MapMfaEndpoints();
 app.MapGroupEndpoints();
+app.MapSpaceEndpoints(); // spaces and channels: /spaces/*, capabilities
 app.MapMuteEndpoints();
 app.MapBackupEndpoints();
 app.MapMediaEndpoints(); // encrypted media: /media/*

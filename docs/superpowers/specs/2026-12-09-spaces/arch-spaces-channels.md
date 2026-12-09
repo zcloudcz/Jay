@@ -79,7 +79,7 @@ checked against `OrgCommunicationPolicy`, section 3.5.
 |---|---|---|
 | `Spaces.SpaceId` | uuid PK | Client generated |
 | `Spaces.CreatedBy`, `CreatedAt`, `DeletedAt?` | uuid, timestamptz | Soft delete |
-| `Spaces.DefaultChannelId` | uuid | FK `Groups` |
+| `Spaces.DefaultChannelId` | uuid | No database FK (as built, S04): the space and its default channel reference each other, and the tombstone of a deleted space outlives its channel groups |
 | `Spaces.KeyEpoch` | int, default 1 | Current space key epoch |
 | `Spaces.RekeyPending`, `RekeyPendingSince?` | bool, timestamptz | Set by every member removal, cleared only by a rekey commit |
 | `Spaces.MemberVersion` | bigint, default 1 | Grows with every membership change of the space or of one of its channels |
@@ -152,6 +152,36 @@ Existing group endpoints on a channel (all through `ChannelMutationService`):
 | `PUT /groups/{id}/members/{id}/role` | 409 `derived_role`: roles in a channel come only from section 2. An existing group admin therefore cannot create authority outside the space role model. |
 | `PUT /groups/{id}/topic`, `/bot-talk`, `/mute` | Unchanged. |
 | `GET /groups/{id}` | Gains `space: {spaceId, visibility, archived}` or null. |
+
+As built (S04), additions to the table above:
+
+- Common codes: 400 `invalid_request` (missing or equal ids, missing `archived`), 400 `invalid_key`
+  (commitment not 32 or signature not 64 bytes of base64), 400 `invalid_blob` (not base64 or shorter than
+  nonce + tag), 413 `blob_too_large`, 403 `not_allowed` (the caller's role does not permit the action),
+  404 `space_not_found` (unknown, deleted or not a member), 404 `channel_not_found` (also a private channel
+  the caller may not list), 404 `group_not_found` (A13).
+- A1 also answers 409 `channel_exists` when `defaultChannelId` is an existing group id. The creator's own
+  identity gets `SpaceChanged` reason `members` so its companions list the space at once.
+- A6 also answers 409 `space_limit` when the added identity already is in 50 spaces.
+- A7: 404 `not_a_member`; an admin removing the owner or another admin gets 403 `not_allowed`.
+- A8: the owner changing its own role (to `admin` or `member`) gets 409 `owner_must_transfer`; a bot target
+  for `admin` or `owner` gets 400 `bot_cannot_be_admin`.
+- A9: `memberDeviceIds` and `botDeviceIds` may name companions (resolved to their identity); a bot caller
+  that lists bots gets 403 `not_allowed` (section 2: bots never add bots); 400 `invalid_visibility`.
+- A10: unarchiving answers 409 `channel_limit` when 50 channels are already active. Response = the channel
+  row of `SpaceDto`.
+- A12: a group that is not an open, not archived channel of the space answers 409
+  `invalid_default_channel`. 200 `{spaceId, defaultChannelId}`.
+- A13: 409 `non_primary_members` carries `count`; the caller's group admin row is checked on the raw device
+  (a companion is refused anyway).
+- A21: more than 256 ids answers 400 `invalid_request`; a known device that never published gets `[]`.
+- Promotion (section 2) moves `Groups.CreatedBy` to the promoted member: `createdBy` in the channel row is
+  the current holder of the creator role. A creator that left without a promotion (an open channel, or a
+  private channel that still had an owner or admin member) keeps the field; it regains the manager role only
+  if it is added to the channel again.
+- `SpaceDto.members[]` carries `addedBy` and `inviteId` for owner and admin callers only (null otherwise);
+  channel rows also carry `rekeyPendingSince` and `archivedAt`; every blob summary has the full
+  `{version, keyKind, keyEpoch, updatedBy, authorRole, updatedAt}`.
 
 `KeyDto` = `{epoch, commitment, signature, signer, signerRole}`. `SpaceDto`:
 

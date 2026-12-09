@@ -1,0 +1,586 @@
+// ---------------------------------------------------------------------------
+// ChannelMutationService.cs - the ONE place that changes a channel group
+// ---------------------------------------------------------------------------
+// arch-spaces-channels.md 3.2: the space endpoints AND the old group endpoints
+// (for a group with SpaceId) call this service, so derived roles, manager
+// promotion, MemberVersion, RekeyPending, admission (3.5), device capacity
+// (3.4) and hub events (3.3) cannot differ between the two API families
+// (review finding CR-03, decision D27).
+//
+// Every public method expects to run inside a transaction that holds the
+// space row lock (LockSpaceAsync) and throws SpaceException on a refusal; the
+// caller commits and then calls PublishAsync with the collected batch.
+// ---------------------------------------------------------------------------
+
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.EntityFrameworkCore;
+using CallType.Api.Data;
+using CallType.Api.Endpoints;
+using CallType.Api.Hubs;
+using CallType.Api.Models;
+
+namespace CallType.Api.Services;
+
+public class ChannelMutationService(AppDbContext db, DeviceListService deviceLists, OrgCommunicationPolicy policy,
+    IHubContext<MessengerHub> hub, TimeProvider clock)
+{
+    // Limits of arch-spaces-channels.md 3.4 (owner question Q4).
+    public const int MaxMembers = 100;
+    public const int MaxChannels = 50;
+    public const int MaxOwnedSpaces = 20;
+    public const int MaxJoinedSpaces = 50;
+
+    /// <summary>Same cap as MessengerHub.FanoutAsync (fanout_too_many_devices); enforced where the number grows.</summary>
+    public const int MaxDevicesPerChannel = 256;
+
+    // -----------------------------------------------------------------------
+    // Locking and roles
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// Row lock on the space, then the row. Every space and channel mutation
+    /// takes it first, so membership, role and capacity checks are never
+    /// check-then-act races (two owners transferring at once, two adds that
+    /// each fit but not together).
+    /// </summary>
+    public async Task<Space> LockSpaceAsync(Guid spaceId, CancellationToken ct)
+    {
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT 1 FROM \"Spaces\" WHERE \"SpaceId\" = {spaceId} FOR UPDATE", ct);
+        return await db.Spaces.SingleOrDefaultAsync(s => s.SpaceId == spaceId && s.DeletedAt == null, ct)
+            ?? throw new SpaceException(404, "space_not_found");
+    }
+
+    public Task<string?> SpaceRoleAsync(Guid spaceId, Guid identity, CancellationToken ct) =>
+        db.SpaceMembers.Where(m => m.SpaceId == spaceId && m.DeviceId == identity)
+            .Select(m => m.Role).SingleOrDefaultAsync(ct);
+
+    public static bool IsSpaceAdmin(string? spaceRole) =>
+        spaceRole is SpaceMember.RoleOwner or SpaceMember.RoleAdmin;
+
+    /// <summary>
+    /// Section 2: group admin (channel manager) = the holder of the creator
+    /// role (Group.CreatedBy: the creator, or the member promoted after the
+    /// last manager left), plus the space owner and every space admin; all
+    /// others are members. A bot never becomes a space admin, so for a bot
+    /// only the creator rule applies.
+    /// </summary>
+    public static string DeriveGroupRole(Guid member, Guid createdBy, string? spaceRole) =>
+        member == createdBy || IsSpaceAdmin(spaceRole) ? "admin" : "member";
+
+    /// <summary>Owner, admin, or a manager (group admin row) of this channel.</summary>
+    public async Task<bool> CanManageChannelAsync(Group group, Guid identity, string? spaceRole, CancellationToken ct) =>
+        IsSpaceAdmin(spaceRole) || await db.GroupMembers.AnyAsync(
+            m => m.GroupId == group.GroupId && m.DeviceId == identity && m.Role == "admin", ct);
+
+    /// <summary>Re-derives the materialized group roles of the given channels (all channels of the space when null).</summary>
+    public async Task RederiveRolesAsync(Guid spaceId, IReadOnlyCollection<Guid>? groupIds, CancellationToken ct)
+    {
+        var groups = await db.Groups.Where(g => g.SpaceId == spaceId && (groupIds == null || groupIds.Contains(g.GroupId)))
+            .Select(g => new { g.GroupId, g.CreatedBy }).ToListAsync(ct);
+        var ids = groups.Select(g => g.GroupId).ToList();
+        var roles = await db.SpaceMembers.Where(m => m.SpaceId == spaceId)
+            .ToDictionaryAsync(m => m.DeviceId, m => m.Role, ct);
+        var rows = await db.GroupMembers.Where(m => ids.Contains(m.GroupId)).ToListAsync(ct);
+        foreach (var row in rows)
+        {
+            var createdBy = groups.First(g => g.GroupId == row.GroupId).CreatedBy;
+            row.Role = DeriveGroupRole(row.DeviceId, createdBy, roles.GetValueOrDefault(row.DeviceId));
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Admission (3.5) and capacity (3.4)
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// Every entering identity against every identity already in (or also
+    /// entering) the channels it enters. One refused pair refuses the whole
+    /// request; nothing has been written yet when this throws.
+    /// </summary>
+    public async Task EnsureAdmissionAsync(IReadOnlyCollection<Guid> entering, IReadOnlyCollection<Guid> present,
+        CancellationToken ct)
+    {
+        if (await policy.AnyRefusedAsync(entering, present, ct))
+            throw new SpaceException(409, "business_conversation_required");
+    }
+
+    /// <summary>Number of devices (primary + companions) per identity, in ONE query.</summary>
+    public async Task<Dictionary<Guid, int>> DevicesPerIdentityAsync(IReadOnlyCollection<Guid> identities,
+        CancellationToken ct)
+    {
+        var companions = await db.DeviceListMembers.Where(m => identities.Contains(m.PrimaryDeviceId))
+            .GroupBy(m => m.PrimaryDeviceId).Select(g => new { g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.Key, x => x.Count, ct);
+        return identities.Distinct().ToDictionary(id => id, id => 1 + companions.GetValueOrDefault(id));
+    }
+
+    /// <summary>
+    /// The projected device count of every given channel member set must
+    /// stay within the hub's fan-out cap (bots and companions included).
+    /// </summary>
+    public async Task EnsureCapacityAsync(Guid spaceId, IReadOnlyCollection<IReadOnlyCollection<Guid>> channelMemberSets,
+        CancellationToken ct)
+    {
+        var union = channelMemberSets.SelectMany(s => s).Distinct().ToList();
+        if (union.Count == 0) return;
+        var devices = await DevicesPerIdentityAsync(union, ct);
+        foreach (var set in channelMemberSets)
+            if (set.Distinct().Sum(id => devices[id]) > MaxDevicesPerChannel)
+                throw new SpaceException(409, "space_device_limit",
+                    new Dictionary<string, object?> { ["spaceId"] = spaceId });
+    }
+
+    private async Task<Dictionary<Guid, List<Guid>>> MembersOfAsync(IReadOnlyCollection<Guid> groupIds, CancellationToken ct)
+    {
+        var rows = await db.GroupMembers.Where(m => groupIds.Contains(m.GroupId))
+            .Select(m => new { m.GroupId, m.DeviceId }).ToListAsync(ct);
+        return groupIds.ToDictionary(id => id,
+            id => rows.Where(r => r.GroupId == id).Select(r => r.DeviceId).ToList());
+    }
+
+    // -----------------------------------------------------------------------
+    // Space membership (A6, A7, S05 join)
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// Adds an identity to the space and, for a human, to every open channel,
+    /// after the admission and capacity checks of EVERY channel it enters.
+    /// A bot gets only the space row (decision D11: bots are added per
+    /// channel). Used by A6 and by the join by invite (S05).
+    /// </summary>
+    public async Task<SpaceMember> AddSpaceMemberAsync(Space space, Guid identity, bool isBot, Guid? addedBy,
+        Guid? inviteId, SpaceChangeBatch batch, CancellationToken ct)
+    {
+        if (await db.SpaceMembers.AnyAsync(m => m.SpaceId == space.SpaceId && m.DeviceId == identity, ct))
+            throw new SpaceException(409, "already_member");
+        if (await db.SpaceMembers.CountAsync(m => m.SpaceId == space.SpaceId, ct) >= MaxMembers)
+            throw new SpaceException(409, "space_full");
+        if (await db.SpaceMembers.CountAsync(m => m.DeviceId == identity && m.Space.DeletedAt == null, ct)
+            >= MaxJoinedSpaces)
+            throw new SpaceException(409, "space_limit");
+
+        var now = clock.GetUtcNow();
+        var member = new SpaceMember
+        {
+            SpaceId = space.SpaceId, DeviceId = identity, Role = SpaceMember.RoleMember, JoinedAt = now,
+            AddedBy = addedBy, InviteId = inviteId
+        };
+        db.SpaceMembers.Add(member);
+
+        var entered = new List<Guid>();
+        if (!isBot)
+        {
+            var open = await db.Groups.Where(g => g.SpaceId == space.SpaceId && g.Visibility == Group.VisibilityOpen)
+                .Select(g => new { g.GroupId, g.CreatedBy }).ToListAsync(ct);
+            var members = await MembersOfAsync(open.Select(g => g.GroupId).ToList(), ct);
+            await EnsureAdmissionAsync([identity], members.Values.SelectMany(m => m).Distinct().ToList(), ct);
+            await EnsureCapacityAsync(space.SpaceId,
+                members.Values.Select(m => (IReadOnlyCollection<Guid>)m.Append(identity).ToList()).ToList(), ct);
+            foreach (var channel in open)
+            {
+                db.GroupMembers.Add(new GroupMember
+                {
+                    GroupId = channel.GroupId, DeviceId = identity, JoinedAt = now,
+                    Role = DeriveGroupRole(identity, channel.CreatedBy, SpaceMember.RoleMember)
+                });
+                entered.Add(channel.GroupId);
+            }
+        }
+
+        space.MemberVersion++;
+        await db.SaveChangesAsync(ct);
+
+        batch.Add(await SpaceIdentitiesAsync(space.SpaceId, ct), space.SpaceId, "members");
+        batch.GroupsChanged.UnionWith(entered);
+        return member;
+    }
+
+    /// <summary>
+    /// A7 (leave or removal) and device deletion: the space row and every
+    /// channel membership go in one transaction; bot talk lists are pruned;
+    /// a private channel that lost its last manager gets one (or is archived
+    /// when no human is left); RekeyPending is set on the space and on every
+    /// private channel the identity was in; MemberVersion grows. Invites the
+    /// member created are revoked by S05 in this same method.
+    /// </summary>
+    public async Task RemoveSpaceMemberAsync(Space space, Guid identity, SpaceChangeBatch batch, CancellationToken ct)
+    {
+        var member = await db.SpaceMembers.SingleOrDefaultAsync(
+            m => m.SpaceId == space.SpaceId && m.DeviceId == identity, ct)
+            ?? throw new SpaceException(404, "not_a_member");
+        if (member.Role == SpaceMember.RoleOwner)
+            throw new SpaceException(409, "owner_must_transfer");
+
+        var channels = await db.Groups
+            .Where(g => g.SpaceId == space.SpaceId && g.Members.Any(m => m.DeviceId == identity))
+            .ToListAsync(ct);
+        var channelIds = channels.Select(g => g.GroupId).ToList();
+        // Private channel recipients are captured BEFORE the removal, so the
+        // removed identity hears about its channels too.
+        var privateRecipients = new Dictionary<Guid, HashSet<Guid>>();
+        foreach (var channel in channels.Where(g => g.Visibility == Group.VisibilityPrivate))
+            privateRecipients[channel.GroupId] = await PrivateScopeIdentitiesAsync(channel.GroupId, space.SpaceId, ct);
+
+        await db.GroupMembers.Where(m => channelIds.Contains(m.GroupId) && m.DeviceId == identity)
+            .ExecuteDeleteAsync(ct);
+        await GroupBotTalkPruning.PruneAsync(db, identity, channelIds, ct);
+        db.SpaceMembers.Remove(member);
+        MarkRekeyPending(space);
+        foreach (var channel in channels.Where(g => g.Visibility == Group.VisibilityPrivate))
+            MarkRekeyPending(channel);
+        space.MemberVersion++;
+        await db.SaveChangesAsync(ct);
+
+        foreach (var channel in channels.Where(g => g.Visibility == Group.VisibilityPrivate))
+            await EnsureManagerAsync(channel, ct);
+        await db.SaveChangesAsync(ct);
+
+        batch.Add(await SpaceIdentitiesAsync(space.SpaceId, ct), space.SpaceId, "members");
+        batch.Add([identity], space.SpaceId, "removed");
+        foreach (var (groupId, recipients) in privateRecipients)
+        {
+            recipients.Remove(identity);
+            batch.Add(recipients, space.SpaceId, "members", groupId);
+        }
+        batch.GroupsChanged.UnionWith(channelIds);
+        batch.GroupChangedExtra.Add(identity);
+    }
+
+    private void MarkRekeyPending(Space space)
+    {
+        if (space.RekeyPending) return;
+        space.RekeyPending = true;
+        space.RekeyPendingSince = clock.GetUtcNow();
+    }
+
+    private void MarkRekeyPending(Group group)
+    {
+        if (group.RekeyPending) return;
+        group.RekeyPending = true;
+        group.RekeyPendingSince = clock.GetUtcNow();
+    }
+
+    /// <summary>
+    /// Section 2 lifecycle: when a PRIVATE channel has no manager left, the
+    /// human member with the oldest JoinedAt takes over the creator role (it
+    /// moves Group.CreatedBy, which is what the derivation reads). Without
+    /// any human member the channel is archived and stays listed to the
+    /// owner and admins. A bot is never promoted.
+    /// </summary>
+    private async Task EnsureManagerAsync(Group group, CancellationToken ct)
+    {
+        if (group.Visibility != Group.VisibilityPrivate) return;
+        var members = await db.GroupMembers.Where(m => m.GroupId == group.GroupId).Include(m => m.Device)
+            .ToListAsync(ct);
+        if (members.Any(m => m.Role == "admin")) return;
+        var heir = members.Where(m => !m.Device.IsBot).OrderBy(m => m.JoinedAt).ThenBy(m => m.DeviceId)
+            .FirstOrDefault();
+        if (heir is null)
+        {
+            group.ArchivedAt ??= clock.GetUtcNow();
+            return;
+        }
+        group.CreatedBy = heir.DeviceId;
+        heir.Role = "admin";
+    }
+
+    // -----------------------------------------------------------------------
+    // Channel membership (group endpoints on a channel, A9, A13)
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// Adds space members to one channel (PUT /groups/{id}/members on a
+    /// channel). Roles are derived; admission and capacity are checked first.
+    /// </summary>
+    public async Task AddChannelMembersAsync(Space space, Group group, IReadOnlyCollection<Guid> identities,
+        SpaceChangeBatch batch, CancellationToken ct)
+    {
+        var current = (await MembersOfAsync([group.GroupId], ct))[group.GroupId];
+        var entering = identities.Except(current).ToList();
+        if (entering.Count == 0) return;
+        if (current.Count + entering.Count > MaxMembers)
+            throw new SpaceException(409, "space_full");
+        await EnsureAdmissionAsync(entering, current, ct);
+        await EnsureCapacityAsync(space.SpaceId, [current.Concat(entering).ToList()], ct);
+        var roles = await db.SpaceMembers.Where(m => m.SpaceId == space.SpaceId && entering.Contains(m.DeviceId))
+            .ToDictionaryAsync(m => m.DeviceId, m => m.Role, ct);
+        var now = clock.GetUtcNow();
+        foreach (var identity in entering)
+            db.GroupMembers.Add(new GroupMember
+            {
+                GroupId = group.GroupId, DeviceId = identity, JoinedAt = now,
+                Role = DeriveGroupRole(identity, group.CreatedBy, roles.GetValueOrDefault(identity))
+            });
+        space.MemberVersion++;
+        await db.SaveChangesAsync(ct);
+        await AddChannelEventAsync(space.SpaceId, group, "members", batch, ct);
+        batch.GroupsChanged.Add(group.GroupId);
+    }
+
+    /// <summary>
+    /// Removes one identity from one channel (DELETE /groups/{id}/members/{id}
+    /// on a channel): for a private channel the same effects as A7 for that
+    /// channel (manager promotion, Groups.RekeyPending); an open channel only
+    /// ever loses bots this way, which needs no rekey (the bot still holds
+    /// the space key as a space member, 5.1 note).
+    /// </summary>
+    public async Task RemoveChannelMemberAsync(Space space, Group group, Guid identity, SpaceChangeBatch batch,
+        CancellationToken ct)
+    {
+        var recipients = group.Visibility == Group.VisibilityPrivate
+            ? await PrivateScopeIdentitiesAsync(group.GroupId, space.SpaceId, ct)
+            : null;
+        await db.GroupMembers.Where(m => m.GroupId == group.GroupId && m.DeviceId == identity).ExecuteDeleteAsync(ct);
+        await GroupBotTalkPruning.PruneAsync(db, identity, [group.GroupId], ct);
+        if (group.Visibility == Group.VisibilityPrivate) MarkRekeyPending(group);
+        space.MemberVersion++;
+        await db.SaveChangesAsync(ct);
+        await EnsureManagerAsync(group, ct);
+        await db.SaveChangesAsync(ct);
+
+        if (recipients is not null)
+            batch.Add(recipients, space.SpaceId, "members", group.GroupId);
+        else
+            batch.Add(await SpaceIdentitiesAsync(space.SpaceId, ct), space.SpaceId, "channels", group.GroupId);
+        batch.GroupsChanged.Add(group.GroupId);
+        batch.GroupChangedExtra.Add(identity);
+    }
+
+    // -----------------------------------------------------------------------
+    // Channel lifecycle (A9, A10, A11, A13)
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// A9: creates the group, its members, the channel state blob and (for a
+    /// private channel) the key row in the caller's transaction, so a channel
+    /// never exists without its name blob (Buzz regression, D25).
+    /// </summary>
+    public async Task<Group> CreateChannelAsync(Space space, Guid creator, string? creatorSpaceRole,
+        Guid groupId, string visibility, IReadOnlyCollection<Guid> listedMembers, byte[] stateCiphertext,
+        (byte[] Commitment, byte[] Signature)? key, SpaceChangeBatch batch, CancellationToken ct)
+    {
+        if (await db.Groups.AnyAsync(g => g.GroupId == groupId, ct) || groupId == space.SpaceId)
+            throw new SpaceException(409, "channel_exists");
+        if (await db.Groups.CountAsync(g => g.SpaceId == space.SpaceId && g.ArchivedAt == null, ct) >= MaxChannels)
+            throw new SpaceException(409, "channel_limit");
+        var isOpen = visibility == Group.VisibilityOpen;
+        if (isOpen && space.RekeyPending)
+            throw new SpaceException(409, "rekey_pending");
+
+        var spaceMembers = await db.SpaceMembers.Where(m => m.SpaceId == space.SpaceId)
+            .Select(m => new { m.DeviceId, m.Role, m.Device.IsBot }).ToListAsync(ct);
+        if (listedMembers.Any(id => spaceMembers.All(m => m.DeviceId != id)))
+            throw new SpaceException(400, "not_a_space_member");
+
+        // Open = every human member + the creator (also a bot creator) + the
+        // listed bots; private = creator + listed members.
+        var members = isOpen
+            ? spaceMembers.Where(m => !m.IsBot).Select(m => m.DeviceId)
+                .Concat(listedMembers.Where(id => spaceMembers.Single(m => m.DeviceId == id).IsBot))
+            : listedMembers;
+        var all = members.Append(creator).Distinct().ToList();
+        if (all.Count > MaxMembers) throw new SpaceException(409, "space_full");
+
+        // Everybody is entering a new channel: every pair is checked.
+        await EnsureAdmissionAsync(all, [], ct);
+        await EnsureCapacityAsync(space.SpaceId, [all], ct);
+
+        var now = clock.GetUtcNow();
+        var group = new Group
+        {
+            GroupId = groupId, CreatedBy = creator, CreatedAt = now, SpaceId = space.SpaceId,
+            Visibility = visibility, KeyEpoch = isOpen ? 0 : 1
+        };
+        db.Groups.Add(group);
+        var roles = spaceMembers.ToDictionary(m => m.DeviceId, m => m.Role);
+        foreach (var identity in all)
+            db.GroupMembers.Add(new GroupMember
+            {
+                GroupId = groupId, DeviceId = identity, JoinedAt = now,
+                Role = DeriveGroupRole(identity, creator, roles.GetValueOrDefault(identity))
+            });
+
+        var authorRole = StateAuthorRole(creatorSpaceRole);
+        db.SpaceBlobs.Add(new SpaceBlob
+        {
+            SpaceId = space.SpaceId, ScopeId = groupId, Kind = SpaceBlob.KindState, Version = 1,
+            KeyKind = isOpen ? SpaceBlob.KeyKindOpen : SpaceBlob.KeyKindPrivate,
+            KeyEpoch = isOpen ? space.KeyEpoch : 1, UpdatedBy = creator, AuthorRole = authorRole,
+            UpdatedAt = now, Ciphertext = stateCiphertext
+        });
+        if (key is { } k)
+            db.SpaceKeyEpochs.Add(new SpaceKeyEpoch
+            {
+                SpaceId = space.SpaceId, ScopeId = groupId, Epoch = 1, Commitment = k.Commitment,
+                Signature = k.Signature, SignerDeviceId = creator, SignerRole = authorRole, CreatedAt = now
+            });
+        space.MemberVersion++;
+        await db.SaveChangesAsync(ct);
+
+        await AddChannelEventAsync(space.SpaceId, group, "channels", batch, ct);
+        return group;
+    }
+
+    /// <summary>
+    /// Role recorded for a state blob or key written by a channel manager:
+    /// the space role when it is owner or admin, else "manager" (the values
+    /// spaceBlobWriteAllowed / spaceKeySignerRoleAllowed accept).
+    /// </summary>
+    public static string StateAuthorRole(string? spaceRole) => IsSpaceAdmin(spaceRole) ? spaceRole! : "manager";
+
+    /// <summary>A10: archive or unarchive; the default channel cannot be archived.</summary>
+    public async Task SetArchivedAsync(Space space, Group group, bool archived, SpaceChangeBatch batch,
+        CancellationToken ct)
+    {
+        if (archived && group.GroupId == space.DefaultChannelId)
+            throw new SpaceException(409, "default_channel");
+        if (archived == (group.ArchivedAt is not null)) return;
+        if (!archived && await db.Groups.CountAsync(g => g.SpaceId == space.SpaceId && g.ArchivedAt == null, ct)
+            >= MaxChannels)
+            throw new SpaceException(409, "channel_limit");
+        group.ArchivedAt = archived ? clock.GetUtcNow() : null;
+        await db.SaveChangesAsync(ct);
+        await AddChannelEventAsync(space.SpaceId, group, "channels", batch, ct);
+        batch.GroupsChanged.Add(group.GroupId);
+    }
+
+    /// <summary>A11 (and A5 per channel): the group, its memberships, blobs and key rows.</summary>
+    public async Task DeleteChannelAsync(Space space, Group group, SpaceChangeBatch? batch, CancellationToken ct)
+    {
+        if (batch is not null)
+        {
+            if (group.GroupId == space.DefaultChannelId)
+                throw new SpaceException(409, "default_channel");
+            // Captured before the rows are gone.
+            await AddChannelEventAsync(space.SpaceId, group, "channels", batch, ct);
+            // Old apps and bots only know the group: they hear GroupChanged
+            // and find it gone. The rows are deleted below, so the former
+            // members ride along as extras.
+            batch.GroupsChanged.Add(group.GroupId);
+            batch.GroupChangedExtra.UnionWith(await db.GroupMembers.Where(m => m.GroupId == group.GroupId)
+                .Select(m => m.DeviceId).ToListAsync(ct));
+        }
+        await db.SpaceBlobs.Where(b => b.SpaceId == space.SpaceId && b.ScopeId == group.GroupId).ExecuteDeleteAsync(ct);
+        await db.SpaceKeyEpochs.Where(k => k.SpaceId == space.SpaceId && k.ScopeId == group.GroupId)
+            .ExecuteDeleteAsync(ct);
+        // GroupMembers and ConversationMutes cascade in the database.
+        await db.Groups.Where(g => g.GroupId == group.GroupId).ExecuteDeleteAsync(ct);
+        space.MemberVersion++;
+        await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
+    /// A13: a standalone group becomes a PRIVATE channel with the same
+    /// members and id (so the clients' history stays attached). Roles are
+    /// re-derived: an old admin that is neither the creator nor a space
+    /// owner or admin becomes a member.
+    /// </summary>
+    public async Task<Group> MoveGroupIntoSpaceAsync(Space space, Group group, Guid caller, string? callerSpaceRole,
+        byte[] stateCiphertext, (byte[] Commitment, byte[] Signature) key, SpaceChangeBatch batch, CancellationToken ct)
+    {
+        if (group.OrganizationId is not null) throw new SpaceException(409, "business_group");
+        if (group.SpaceId is not null) throw new SpaceException(409, "already_in_space");
+        var members = (await MembersOfAsync([group.GroupId], ct))[group.GroupId];
+        // Rows written before spaces may name a companion (POST /groups
+        // stores ids as supplied); a channel member row must be an identity.
+        var primaries = await deviceLists.PrimariesOfManyAsync(members, ct);
+        var nonPrimary = members.Count(id => primaries[id] != id);
+        if (nonPrimary > 0)
+            throw new SpaceException(409, "non_primary_members",
+                new Dictionary<string, object?> { ["count"] = nonPrimary });
+        var spaceMembers = await db.SpaceMembers.Where(m => m.SpaceId == space.SpaceId)
+            .Select(m => m.DeviceId).ToListAsync(ct);
+        var missing = members.Count(id => !spaceMembers.Contains(id));
+        if (missing > 0)
+            throw new SpaceException(409, "members_not_in_space",
+                new Dictionary<string, object?> { ["missing"] = missing });
+        if (await db.Groups.CountAsync(g => g.SpaceId == space.SpaceId && g.ArchivedAt == null, ct) >= MaxChannels)
+            throw new SpaceException(409, "channel_limit");
+        await EnsureAdmissionAsync(members, [], ct);
+        await EnsureCapacityAsync(space.SpaceId, [members], ct);
+
+        var now = clock.GetUtcNow();
+        group.SpaceId = space.SpaceId;
+        group.Visibility = Group.VisibilityPrivate;
+        group.KeyEpoch = 1;
+        var authorRole = StateAuthorRole(callerSpaceRole);
+        db.SpaceBlobs.Add(new SpaceBlob
+        {
+            SpaceId = space.SpaceId, ScopeId = group.GroupId, Kind = SpaceBlob.KindState, Version = 1,
+            KeyKind = SpaceBlob.KeyKindPrivate, KeyEpoch = 1, UpdatedBy = caller, AuthorRole = authorRole,
+            UpdatedAt = now, Ciphertext = stateCiphertext
+        });
+        db.SpaceKeyEpochs.Add(new SpaceKeyEpoch
+        {
+            SpaceId = space.SpaceId, ScopeId = group.GroupId, Epoch = 1, Commitment = key.Commitment,
+            Signature = key.Signature, SignerDeviceId = caller, SignerRole = authorRole, CreatedAt = now
+        });
+        space.MemberVersion++;
+        await db.SaveChangesAsync(ct);
+        await RederiveRolesAsync(space.SpaceId, [group.GroupId], ct);
+        await EnsureManagerAsync(group, ct);
+        await db.SaveChangesAsync(ct);
+
+        await AddChannelEventAsync(space.SpaceId, group, "channels", batch, ct);
+        batch.GroupsChanged.Add(group.GroupId);
+        return group;
+    }
+
+    // -----------------------------------------------------------------------
+    // Event recipients (3.3)
+    // -----------------------------------------------------------------------
+
+    public Task<List<Guid>> SpaceIdentitiesAsync(Guid spaceId, CancellationToken ct) =>
+        db.SpaceMembers.Where(m => m.SpaceId == spaceId).Select(m => m.DeviceId).ToListAsync(ct);
+
+    /// <summary>
+    /// Who may know a private channel id: its members, plus the space owner
+    /// and admins (who see it listed). Nobody else ever gets its id in an
+    /// event (AC-A23).
+    /// </summary>
+    public async Task<HashSet<Guid>> PrivateScopeIdentitiesAsync(Guid groupId, Guid spaceId, CancellationToken ct)
+    {
+        var members = await db.GroupMembers.Where(m => m.GroupId == groupId).Select(m => m.DeviceId).ToListAsync(ct);
+        var admins = await db.SpaceMembers
+            .Where(m => m.SpaceId == spaceId && (m.Role == SpaceMember.RoleOwner || m.Role == SpaceMember.RoleAdmin))
+            .Select(m => m.DeviceId).ToListAsync(ct);
+        return members.Concat(admins).ToHashSet();
+    }
+
+    /// <summary>An open channel change goes to every member; a private one only to its scope.</summary>
+    public async Task AddChannelEventAsync(Guid spaceId, Group group, string reason, SpaceChangeBatch batch,
+        CancellationToken ct)
+    {
+        if (group.Visibility == Group.VisibilityPrivate)
+            batch.Add(await PrivateScopeIdentitiesAsync(group.GroupId, spaceId, ct), spaceId, reason, group.GroupId);
+        else
+            batch.Add(await SpaceIdentitiesAsync(spaceId, ct), spaceId, reason, group.GroupId);
+    }
+
+    /// <summary>
+    /// Sends the collected events to every connected device (primary and
+    /// companions) of the recipient identities. After the commit, with
+    /// CancellationToken.None: the change is saved, a caller that hung up
+    /// must not stop the others from hearing about it. Offline devices
+    /// reconcile from GET /spaces at their next connect.
+    /// </summary>
+    public async Task PublishAsync(SpaceChangeBatch batch)
+    {
+        var ct = CancellationToken.None;
+        var sent = new HashSet<string>();
+        foreach (var e in batch.Events)
+        {
+            var dedupe = $"{e.SpaceId}|{e.Reason}|{e.ScopeId}|{string.Join(',', e.Identities.Order())}";
+            if (!sent.Add(dedupe)) continue;
+            var payload = e.ScopeId is { } scope
+                ? (object)new { spaceId = e.SpaceId, reason = e.Reason, scopeId = scope }
+                : new { spaceId = e.SpaceId, reason = e.Reason };
+            foreach (var device in await deviceLists.DevicesOfAsync(e.Identities, ct))
+                if (MessengerHub.TryGetConnection(device, out var connectionId))
+                    await hub.Clients.Client(connectionId).SendAsync("SpaceChanged", payload, ct);
+        }
+        foreach (var groupId in batch.GroupsChanged)
+            await GroupEndpoints.NotifyGroupChangedAsync(groupId, batch.GroupChangedExtra, db, deviceLists, hub);
+    }
+}

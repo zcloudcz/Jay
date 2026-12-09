@@ -75,6 +75,48 @@ public class OrgCommunicationPolicy(
         return allowed;
     }
 
+    /// <summary>
+    /// Admission check of spaces (arch-spaces-channels.md 3.5): true when ANY
+    /// pair (a, b) with a from <paramref name="entering"/> and b from
+    /// <paramref name="entering"/> or <paramref name="present"/> (a != b) may
+    /// NOT talk. WHY a batch instead of IsAllowedAsync per pair: an open
+    /// channel of a 100 member space is up to 4950 pairs, and the per-pair
+    /// path costs two queries each. Here it is three queries for the whole
+    /// set, no cache (membership writes are rare and must see fresh policy).
+    /// Same rule as ComputeAllowedAsync: both identities actively enrolled
+    /// in one organization that requires business conversations.
+    /// </summary>
+    public async Task<bool> AnyRefusedAsync(IReadOnlyCollection<Guid> entering, IReadOnlyCollection<Guid> present,
+        CancellationToken ct)
+    {
+        if (!businessMode.Enabled || entering.Count == 0) return false;
+        var all = entering.Concat(present).Distinct().ToList();
+        var primaries = await deviceLists.PrimariesOfManyAsync(all, ct);
+        var enteringIds = entering.Select(id => primaries[id]).ToHashSet();
+        var allIds = primaries.Values.ToHashSet();
+        if (allIds.Count < 2) return false;
+
+        var enrollments = await auditDb.OrgEnrollments.AsNoTracking()
+            .Where(e => allIds.Contains(e.DeviceId) && e.RevokedAt == null)
+            .Select(e => new { e.OrganizationId, e.DeviceId })
+            .ToListAsync(ct);
+        if (enrollments.Count == 0) return false;
+        var orgIds = enrollments.Select(e => e.OrganizationId).Distinct().ToList();
+        var strict = (await auditDb.Organizations.AsNoTracking()
+                .Where(o => orgIds.Contains(o.OrganizationId) && o.RequireBusinessConversations)
+                .Select(o => o.OrganizationId).ToListAsync(ct))
+            .ToHashSet();
+        // Per strict organization: a refused pair exists when an entering
+        // identity is enrolled there together with at least one OTHER
+        // identity of the set.
+        foreach (var org in strict)
+        {
+            var enrolled = enrollments.Where(e => e.OrganizationId == org).Select(e => e.DeviceId).ToHashSet();
+            if (enrolled.Count >= 2 && enrolled.Any(enteringIds.Contains)) return true;
+        }
+        return false;
+    }
+
     private async Task<bool> ComputeAllowedAsync(Guid deviceA, Guid deviceB, CancellationToken ct)
     {
         // Both devices' active enrollments, intersected in memory — a

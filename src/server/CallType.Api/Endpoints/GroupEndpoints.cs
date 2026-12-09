@@ -118,8 +118,13 @@ public static class GroupEndpoints
         var denial = await Authorize(groupId, await deviceLists.PrimaryOfAsync(caller, ct), db, false, ct);
         if (denial != null) return denial;
         var group = await db.Groups.AsNoTracking().Where(g => g.GroupId == groupId)
-            .Select(g => new { g.OrganizationId, g.BotTalk, g.TopicVersion, g.TopicUpdatedBy, g.TopicUpdatedAt })
+            .Select(g => new { g.OrganizationId, g.BotTalk, g.TopicVersion, g.TopicUpdatedBy, g.TopicUpdatedAt,
+                g.SpaceId, g.Visibility, g.ArchivedAt })
             .SingleAsync(ct);
+        // Spaces (arch 3.2): additive, null for a standalone group.
+        var space = group.SpaceId is { } spaceId
+            ? new ChannelSpaceDto(spaceId, group.Visibility ?? Group.VisibilityPrivate, group.ArchivedAt is not null)
+            : null;
         var organizationId = group.OrganizationId;
         var botTalk = await BotTalkDtoAsync(groupId, group.BotTalk, db, ct);
         var topic = TopicDto(group.TopicVersion, group.TopicUpdatedBy, group.TopicUpdatedAt);
@@ -127,14 +132,14 @@ public static class GroupEndpoints
         // its own mute, not the primary's.
         var myMute = await mutes.GetAsync(caller, groupId, null, ct);
         if (organizationId is null || !businessMode.Enabled)
-            return Results.Ok(new GroupInfoDto(groupId, null, null, null, botTalk, myMute, topic));
+            return Results.Ok(new GroupInfoDto(groupId, null, null, null, botTalk, myMute, topic, space));
         var auditorDeviceId = await db.GroupMembers
             .Where(m => m.GroupId == groupId && m.Role == "auditor")
             .Select(m => (Guid?)m.DeviceId).SingleOrDefaultAsync(ct);
         var auditDb = http.RequestServices.GetRequiredService<AuditDbContext>();
         var organizationName = await auditDb.Organizations.AsNoTracking()
             .Where(o => o.OrganizationId == organizationId).Select(o => o.Name).SingleOrDefaultAsync(ct);
-        return Results.Ok(new GroupInfoDto(groupId, organizationId, organizationName, auditorDeviceId, botTalk, myMute, topic));
+        return Results.Ok(new GroupInfoDto(groupId, organizationId, organizationName, auditorDeviceId, botTalk, myMute, topic, space));
     }
 
     /// <summary>
@@ -239,6 +244,15 @@ public static class GroupEndpoints
         ClaimsPrincipal user, AppDbContext db, DeviceListService deviceLists, IHubContext<MessengerHub> hub,
         CancellationToken ct)
     {
+        // Channels (arch 3.2, D27): roles come only from the space role
+        // model, so an existing group admin cannot create authority outside
+        // it. Any member of the channel's space gets the same answer.
+        if (await SpaceOfAsync(groupId, db, ct) is { } channelSpace)
+        {
+            var identity = await deviceLists.PrimaryOfAsync(Caller(user), ct);
+            return await db.SpaceMembers.AnyAsync(m => m.SpaceId == channelSpace && m.DeviceId == identity, ct)
+                ? Error(409, "derived_role") : Results.Forbid();
+        }
         var denial = await Authorize(groupId, Caller(user), db, true, ct);
         if (denial != null) return denial;
         if (request.Role is not ("admin" or "member")) return Error(400, "invalid_role");
@@ -343,6 +357,8 @@ public static class GroupEndpoints
         ClaimsPrincipal user, AppDbContext db, HttpContext http, DeviceListService deviceLists,
         IHubContext<MessengerHub> hub, CancellationToken ct)
     {
+        if (await SpaceOfAsync(groupId, db, ct) is { } spaceId)
+            return await AddChannelMemberAsync(spaceId, groupId, request.DeviceId, user, http, ct);
         var denial = await Authorize(groupId, Caller(user), db, true, ct);
         if (denial != null) return denial;
         if (!await db.Devices.AnyAsync(d => d.DeviceId == request.DeviceId, ct))
@@ -384,10 +400,13 @@ public static class GroupEndpoints
     }
 
     private static async Task<IResult> RemoveMember(Guid groupId, Guid deviceId, ClaimsPrincipal user,
-        AppDbContext db, DeviceListService deviceLists, IHubContext<MessengerHub> hub, CancellationToken ct)
+        AppDbContext db, DeviceListService deviceLists, IHubContext<MessengerHub> hub, HttpContext http,
+        CancellationToken ct)
     {
         var caller = Caller(user);
         if (caller == Guid.Empty) return Results.Unauthorized();
+        if (await SpaceOfAsync(groupId, db, ct) is { } spaceId)
+            return await RemoveChannelMemberAsync(spaceId, groupId, deviceId, user, http, ct);
         // Leaving (spec 2026-11-09-delete-chats-contacts D5): any device of an
         // identity may remove that identity's own member device, admin or
         // not. Membership lives on the primary, so a companion leaves by
@@ -415,6 +434,97 @@ public static class GroupEndpoints
         await NotifyGroupChangedAsync(groupId, [deviceId], db, deviceLists, hub);
         return Results.Ok(new { message = "Member removed." });
     }
+
+    // -----------------------------------------------------------------------
+    // Channels: a group with SpaceId (arch-spaces-channels.md 3.2, "Existing
+    // group endpoints on a channel"). Everything goes through
+    // ChannelMutationService, so the old and the new API family cannot
+    // disagree on roles, MemberVersion, RekeyPending, admission or capacity.
+    // -----------------------------------------------------------------------
+
+    private static Task<Guid?> SpaceOfAsync(Guid groupId, AppDbContext db, CancellationToken ct) =>
+        db.Groups.Where(g => g.GroupId == groupId).Select(g => g.SpaceId).SingleOrDefaultAsync(ct);
+
+    private static async Task<IResult> RunChannelAsync(HttpContext http,
+        Func<SpaceChangeBatch, ChannelMutationService, Task<IResult>> action)
+    {
+        var channels = http.RequestServices.GetRequiredService<ChannelMutationService>();
+        var batch = new SpaceChangeBatch();
+        IResult result;
+        try { result = await action(batch, channels); }
+        catch (SpaceException ex) { return ex.ToResult(); }
+        await channels.PublishAsync(batch);
+        return result;
+    }
+
+    /// <summary>
+    /// PUT /groups/{id}/members on a channel: the target must be a space
+    /// member; humans of an open channel are members by derivation (409
+    /// open_channel); a private channel takes members from its managers,
+    /// the owner or an admin; bots are added by the same people.
+    /// </summary>
+    private static Task<IResult> AddChannelMemberAsync(Guid spaceId, Guid groupId, Guid requested,
+        ClaimsPrincipal user, HttpContext http, CancellationToken ct) =>
+        RunChannelAsync(http, async (batch, channels) =>
+        {
+            var spaces = http.RequestServices.GetRequiredService<SpaceService>();
+            var db = http.RequestServices.GetRequiredService<AppDbContext>();
+            var deviceLists = http.RequestServices.GetRequiredService<DeviceListService>();
+            var caller = await spaces.CallerAsync(user, ct);
+            SpaceService.RequirePrimary(caller);
+            var target = await deviceLists.PrimaryOfAsync(requested, ct);
+            var targetIsBot = await db.Devices.Where(d => d.DeviceId == target).Select(d => (bool?)d.IsBot)
+                .SingleOrDefaultAsync(ct) ?? throw new SpaceException(400, "device_not_found");
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            var space = await channels.LockSpaceAsync(spaceId, ct);
+            var group = await db.Groups.SingleAsync(g => g.GroupId == groupId, ct);
+            var role = await channels.SpaceRoleAsync(spaceId, caller.Identity, ct);
+            if (role is null || !await channels.CanManageChannelAsync(group, caller.Identity, role, ct))
+                return Results.Forbid();
+            if (await channels.SpaceRoleAsync(spaceId, target, ct) is null)
+                throw new SpaceException(409, "not_a_space_member");
+            if (group.Visibility == Group.VisibilityOpen && !targetIsBot)
+                throw new SpaceException(409, "open_channel");
+            if (await db.GroupMembers.AnyAsync(m => m.GroupId == groupId && m.DeviceId == target, ct))
+                throw new SpaceException(409, "already_member");
+            await channels.AddChannelMembersAsync(space, group, [target], batch, ct);
+            await tx.CommitAsync(ct);
+            return Results.Ok(new { message = "Member added." });
+        });
+
+    /// <summary>
+    /// DELETE /groups/{id}/members/{id} on a channel: a human leaves an open
+    /// channel only by leaving the space (409 open_channel); a private
+    /// channel removal (leave, or by a manager, the owner or an admin) has
+    /// the effects of A7 for that channel. A bot can be removed anywhere.
+    /// </summary>
+    private static Task<IResult> RemoveChannelMemberAsync(Guid spaceId, Guid groupId, Guid deviceId,
+        ClaimsPrincipal user, HttpContext http, CancellationToken ct) =>
+        RunChannelAsync(http, async (batch, channels) =>
+        {
+            var spaces = http.RequestServices.GetRequiredService<SpaceService>();
+            var db = http.RequestServices.GetRequiredService<AppDbContext>();
+            var deviceLists = http.RequestServices.GetRequiredService<DeviceListService>();
+            var caller = await spaces.CallerAsync(user, ct);
+            SpaceService.RequirePrimary(caller);
+            var target = await deviceLists.PrimaryOfAsync(deviceId, ct);
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            var space = await channels.LockSpaceAsync(spaceId, ct);
+            var group = await db.Groups.SingleAsync(g => g.GroupId == groupId, ct);
+            var role = await channels.SpaceRoleAsync(spaceId, caller.Identity, ct);
+            if (role is null) return Results.Forbid();
+            var leaving = target == caller.Identity;
+            if (!leaving && !await channels.CanManageChannelAsync(group, caller.Identity, role, ct))
+                return Results.Forbid();
+            var row = await db.GroupMembers.Include(m => m.Device)
+                .SingleOrDefaultAsync(m => m.GroupId == groupId && m.DeviceId == target, ct);
+            if (row is null) return Results.NotFound();
+            if (group.Visibility == Group.VisibilityOpen && !row.Device.IsBot)
+                throw new SpaceException(409, "open_channel");
+            await channels.RemoveChannelMemberAsync(space, group, target, batch, ct);
+            await tx.CommitAsync(ct);
+            return Results.Ok(new { message = "Member removed." });
+        });
 }
 
 public record CreateGroupRequest(Guid[]? MemberDeviceIds);
@@ -427,7 +537,9 @@ public record GroupMemberDto(Guid DeviceId, string Role, DateTimeOffset JoinedAt
     string UserHandle, string? DisplayName, bool IsBot);
 // BotTalk and MyMute are additive (bot conversations contract); old clients ignore them.
 public record GroupInfoDto(Guid GroupId, Guid? OrganizationId, string? OrganizationName, Guid? AuditorDeviceId,
-    BotTalkDto BotTalk, MuteDto MyMute, GroupTopicDto? Topic = null);
+    BotTalkDto BotTalk, MuteDto MyMute, GroupTopicDto? Topic = null, ChannelSpaceDto? Space = null);
+// Spaces (arch-spaces-channels.md 3.2): set when the group is a channel of a space.
+public record ChannelSpaceDto(Guid SpaceId, string Visibility, bool Archived);
 // BotsReadAll / ReplyWithoutMention are additive (group topics S3/S4).
 public record BotTalkDto(string Mode, List<Guid> AllowedBotDeviceIds, int MaxBotTurns, int PauseMinutes,
     DateTimeOffset? UpdatedAt, bool BotsReadAll = false, bool ReplyWithoutMention = false)

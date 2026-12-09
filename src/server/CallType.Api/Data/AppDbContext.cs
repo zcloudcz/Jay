@@ -47,6 +47,10 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<UserReport> UserReports => Set<UserReport>();
     public DbSet<AccountMfa> AccountMfas => Set<AccountMfa>();
     public DbSet<AccountMfaBackupCode> AccountMfaBackupCodes => Set<AccountMfaBackupCode>();
+    public DbSet<Space> Spaces => Set<Space>();
+    public DbSet<SpaceMember> SpaceMembers => Set<SpaceMember>();
+    public DbSet<SpaceKeyEpoch> SpaceKeyEpochs => Set<SpaceKeyEpoch>();
+    public DbSet<SpaceBlob> SpaceBlobs => Set<SpaceBlob>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -71,6 +75,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             // Bot inbound policy (bot-access A1). uuid[] instead of a child
             // table: max 10 ids, always read and replaced as a whole.
             entity.Property(d => d.BotInboundMode).HasMaxLength(10);
+            // Capabilities (A20): text[], max 16 short tokens, replaced as a whole.
         });
 
         // -----------------------------------------------------------------
@@ -235,6 +240,76 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             // Required: without it EF treats an owned type whose columns all
             // hold defaults as "maybe absent" and could materialize null.
             entity.Navigation(g => g.BotTalk).IsRequired();
+
+            // Spaces (arch-spaces-channels.md 3.1). "Channels of space X" is
+            // the hot read of GET /spaces/{id}; sparse (most groups are
+            // standalone and NULL here).
+            entity.HasIndex(g => g.SpaceId);
+            entity.Property(g => g.Visibility).HasMaxLength(10);
+            entity.Property(g => g.KeyEpoch).HasDefaultValue(0);
+            entity.Property(g => g.RekeyPending).HasDefaultValue(false);
+            // DB-level cascade: a space row is only ever soft deleted (its
+            // channels are deleted explicitly), so this never fires in normal
+            // operation; it keeps a manual hard delete from orphaning groups.
+            entity.HasOne<Space>().WithMany().HasForeignKey(g => g.SpaceId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // -----------------------------------------------------------------
+        // Spaces (arch-spaces-channels.md 3.1, migration AddSpaces)
+        // -----------------------------------------------------------------
+        // No name, description or category column anywhere: those are in
+        // the encrypted SpaceBlobs (AC-A4 pins this with a schema test).
+        modelBuilder.Entity<Space>(entity =>
+        {
+            entity.HasKey(s => s.SpaceId);
+            entity.Property(s => s.SpaceId).ValueGeneratedNever();
+            entity.Property(s => s.KeyEpoch).HasDefaultValue(1).HasSentinel(0);
+            entity.Property(s => s.MemberVersion).HasDefaultValue(1L).HasSentinel(0L);
+            entity.Property(s => s.RekeyPending).HasDefaultValue(false);
+            // true is the DB default and the CLR default, so EF must always
+            // send the value (false would otherwise be swapped for true).
+            entity.Property(s => s.MembersCanCreateChannels).HasDefaultValue(true).HasSentinel(true);
+            entity.Property(s => s.MembersCanInvite).HasDefaultValue(false);
+            entity.Property(s => s.CanvasEdit).HasMaxLength(10).HasDefaultValue(Space.CanvasEditAdmins);
+            entity.Property(s => s.BotsEditCanvas).HasDefaultValue(false);
+        });
+
+        modelBuilder.Entity<SpaceMember>(entity =>
+        {
+            entity.HasKey(m => new { m.SpaceId, m.DeviceId });
+            entity.Property(m => m.Role).HasMaxLength(10);
+            // "My spaces" (GET /spaces, limits) looks up by the second PK column.
+            entity.HasIndex(m => m.DeviceId);
+            entity.HasOne(m => m.Space).WithMany(s => s.Members).HasForeignKey(m => m.SpaceId)
+                  .OnDelete(DeleteBehavior.Cascade);
+            // DB-level cascade as a safety net only: PrivacyEndpoints runs the
+            // leave rules (manager promotion, rekey flags) before it deletes a
+            // device with raw SQL.
+            entity.HasOne(m => m.Device).WithMany().HasForeignKey(m => m.DeviceId)
+                  .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SpaceKeyEpoch>(entity =>
+        {
+            entity.HasKey(k => new { k.SpaceId, k.ScopeId, k.Epoch });
+            entity.Property(k => k.Commitment).HasMaxLength(32);
+            entity.Property(k => k.Signature).HasMaxLength(64);
+            entity.Property(k => k.SignerRole).HasMaxLength(10);
+            // No FK to Device on purpose: the signer may delete its device;
+            // the commitment stays valid for the members who hold the key.
+            entity.HasOne<Space>().WithMany().HasForeignKey(k => k.SpaceId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SpaceBlob>(entity =>
+        {
+            entity.HasKey(b => new { b.SpaceId, b.ScopeId, b.Kind });
+            entity.Property(b => b.Kind).HasMaxLength(6);
+            entity.Property(b => b.KeyKind).HasMaxLength(1).IsFixedLength();
+            entity.Property(b => b.AuthorRole).HasMaxLength(10);
+            // UpdatedBy has no FK: a blob written by a since deleted device
+            // stays readable (the client shows "unknown author" until the
+            // next write or rotation, arch 5.2 step 4).
+            entity.HasOne<Space>().WithMany().HasForeignKey(b => b.SpaceId).OnDelete(DeleteBehavior.Cascade);
         });
 
         // -----------------------------------------------------------------

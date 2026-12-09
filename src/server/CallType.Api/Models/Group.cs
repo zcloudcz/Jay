@@ -67,6 +67,33 @@ public class Group
 
     public DateTimeOffset? TopicUpdatedAt { get; set; }
 
+    // ----- Spaces (arch-spaces-channels.md 3.1). All null/default for a
+    // standalone group, so existing groups need no data migration. -----
+
+    /// <summary>Null = standalone group (shown in Home). Set = a channel of that space.</summary>
+    public Guid? SpaceId { get; set; }
+
+    /// <summary>"open" (every human space member is a member) or "private"; null for standalone groups.</summary>
+    public string? Visibility { get; set; }
+
+    /// <summary>Archived channel: read only, the hub refuses sends with channel_archived.</summary>
+    public DateTimeOffset? ArchivedAt { get; set; }
+
+    /// <summary>
+    /// Private channel key epoch. Never reset, also across visibility
+    /// changes, so an old key can never be confused with a new one.
+    /// 0 = the channel never had its own key.
+    /// </summary>
+    public int KeyEpoch { get; set; }
+
+    /// <summary>Set by a removal from a private channel, cleared only by its rekey commit (S05).</summary>
+    public bool RekeyPending { get; set; }
+
+    public DateTimeOffset? RekeyPendingSince { get; set; }
+
+    public const string VisibilityOpen = "open";
+    public const string VisibilityPrivate = "private";
+
     // Navigation property
     public List<GroupMember> Members { get; set; } = [];
 }

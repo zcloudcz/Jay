@@ -151,11 +151,14 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
         // enforcing KB2 costs no extra round trip over the membership check
         // that already existed here.
         var membership = await db.GroupMembers.Where(m => m.GroupId == groupId)
-            .Select(m => new { m.DeviceId, m.Role, m.Group.OrganizationId, m.Group.IsEmergencyChannel })
+            .Select(m => new { m.DeviceId, m.Role, m.Group.OrganizationId, m.Group.IsEmergencyChannel, m.Group.ArchivedAt })
             .ToListAsync(Context.ConnectionAborted);
         var members = membership.Select(m => m.DeviceId).ToList();
         if (!members.Contains(sender) || encryptedPayloads.Keys.Any(id => !members.Contains(id)))
             throw new HubException("Sender and recipients must be group members");
+        // Spaces (arch 3.3): an archived channel is read only, in every group send path.
+        if (membership[0].ArchivedAt is not null)
+            throw new HubException("channel_archived");
         var isBusinessGroup = membership.Count > 0 && membership[0].OrganizationId is not null;
         // W2-F — owner decision 2026-09-18: business communication is
         // fail-closed on a dead auditor. The emergency group is the one
@@ -257,10 +260,13 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
         var sender = GetCallerDeviceId() ?? throw new HubException("Invalid device identity");
         var senderPrimary = await deviceLists.PrimaryOfAsync(sender, ct);
         var membership = await db.GroupMembers.Where(m => m.GroupId == groupId)
-            .Select(m => new { m.DeviceId, m.Group.OrganizationId }).ToListAsync(ct);
+            .Select(m => new { m.DeviceId, m.Group.OrganizationId, m.Group.ArchivedAt }).ToListAsync(ct);
         var members = membership.Select(m => m.DeviceId).ToList();
         if (!members.Contains(senderPrimary))
             throw new HubException("Sender and recipients must be group members");
+        // Spaces (arch 3.3): an archived channel is read only, in every group send path.
+        if (membership[0].ArchivedAt is not null)
+            throw new HubException("channel_archived");
         // Business groups stay on SendReliableGroupMessage (primary devices
         // only): KB2 auditor rules and the archive are defined over members,
         // and companions there need their own analysis.

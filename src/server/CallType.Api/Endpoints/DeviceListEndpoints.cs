@@ -19,6 +19,7 @@ using Npgsql;
 using CallType.Api.Data;
 using CallType.Api.Hubs;
 using CallType.Api.Models;
+using CallType.Api.Services;
 
 namespace CallType.Api.Endpoints;
 
@@ -48,7 +49,7 @@ public static class DeviceListEndpoints
 
     private static async Task<IResult> PutDeviceList(
         Guid primaryId, PutDeviceListRequest request, ClaimsPrincipal user,
-        AppDbContext db, IHubContext<MessengerHub> hub, IMemoryCache cache, CancellationToken ct)
+        AppDbContext db, IHubContext<MessengerHub> hub, IMemoryCache cache, SpaceService spaces, CancellationToken ct)
     {
         if (AccountEndpoints.CallerDeviceId(user) != primaryId) return Results.Forbid();
 
@@ -108,6 +109,16 @@ public static class DeviceListEndpoints
             .Where(id => existing is null || existing.Members.All(m => m.DeviceId != id)).ToList();
         if (newCompanions.Any(id => !cache.TryGetValue(ConsentKey(id, primaryId), out _)))
             return Conflict("device_list_consent_missing");
+
+        // Spaces (arch-spaces-channels.md 3.4): the hub caps a channel
+        // fan-out at 256 DEVICES, so a new companion must not push a channel
+        // of this identity's spaces over it; the cap is enforced where the
+        // number grows, never discovered at send time. An old app shows its
+        // generic linking error, a new one names the space.
+        if (newCompanions.Count > 0
+            && await spaces.SpaceOverDeviceLimitAsync(primaryId, 1 + companions.Count, ct) is { } fullSpace)
+            return Results.Json(new { error = "space_device_limit", code = "space_device_limit", spaceId = fullSpace },
+                statusCode: StatusCodes.Status409Conflict);
 
         // Old AND new members hear about the change: a removed device must
         // learn it was removed.
