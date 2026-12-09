@@ -34,41 +34,70 @@ What it sets up (per bot, `~/.jay-bots/<name>/`, Windows
 - `app/`: the `llm_bridge` (or `hermes_bridge` for `--provider hermes`) bundle
   from the rolling release `llm-bridge-latest` (`llm-bridge-release.yml`),
   checked against `SHA256SUMS` before anything running is touched.
-- `bot.env` (600) / `bot.env.json` (ACL: you only): settings and secrets. The
-  store key is generated once and never printed; the API key comes from the
+- `bot.env` (600) / `bot.env.json` (ACL: you only): settings. On Linux and
+  macOS (`llm_bridge`) it holds NO secret: the store key is in `state/bot.key`
+  and API keys in `state/provider.key` / `state/<provider>.key` (600), named
+  by `BOT_STORE_KEY_FILE`, `LLM_API_KEY_FILE`, `<NAME>_API_KEY_FILE`. The store
+  key is generated once and never printed; the API key comes from the
   environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `HERMES_API_KEY`) or a
-  hidden prompt, never from an argument.
-- `data/`: the bot identity, sessions and encrypted chat history. Rerunning
-  the same command updates the binary and settings and keeps this, so the
-  handle and the contacts stay. `--remove` stops the service and asks before
+  hidden prompt, never from an argument. Docker, Windows and `hermes_bridge`
+  still keep them in the settings file (the plain variables keep working
+  with one warning line at start).
+- `state/` (700): the bot identity (`bot.store`), sessions
+  (`bot.store.sqlite`), stored secrets, encrypted chat history, key files.
+  Only the bridge process reads it. Rerunning the same command updates the
+  binary and settings and keeps this, so the handle and the contacts stay;
+  an older install's `data/` is moved to `state/` and its keys out of
+  `bot.env` (same identity). `--remove` stops the service and asks before
   deleting it (`--yes` deletes without asking).
+- `work/` (700): the only folder a model CLI or an action may write
+  (`work/cli`, `work/actions`, emptied at every start).
+- `login/<cli>/` (700): the bot's OWN Claude Code / Codex login
+  (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`). A first setup copies only the
+  credential file of your login (`~/.claude/.credentials.json`,
+  `~/.codex/auth.json`); otherwise sign in once with the command the script
+  prints. Your `~/.claude` and `~/.codex` (other projects, history) are never
+  shown to the bot.
 - `run.sh` / `run.ps1`: loads the settings and starts the bridge; logs go to
-  `bot.log` (Windows: `bot.log` + `bot.err.log`). Exit code 78 (bad settings)
-  is not restarted.
+  `bot.log` (Windows: `bot.log` + `bot.err.log`). Exit code 78 (bad settings,
+  or a model process that could reach the keys) is not restarted.
 
-- Linux only, `sandbox.sh` (spec `2026-11-09-bot-access` A7): `run.sh` starts the
-  bridge through bubblewrap (`bwrap`). The bot sees an EMPTY home folder; only its
-  own folder (read-write), the system (read-only), the provider CLI and its login
-  (`~/.claude` + `~/.claude.json`, or `~/.codex`) are visible, `/run/user/<uid>`
-  and `/tmp` are private. Check it: `~/.jay-bots/<name>/sandbox.sh /bin/sh -c 'ls -a ~'`.
-  WHY not systemd's `TemporaryFileSystem=`/`BindPaths=`: Ubuntu's default AppArmor
-  rule against unprivileged user namespaces blocks mounts in user units
-  (`226/NAMESPACE`, or the option is silently ignored); Ubuntu ships an AppArmor
-  profile for bwrap. The unit itself adds `NoNewPrivileges=yes`. Without `bwrap`
-  the bot runs unsandboxed and the script says so.
-- With actions (`--actions`, `--rescue-hermes`, spec `2026-11-12-llm-bridge-fallback-rescue`
-  A6) the bridge must reach the service manager, so `run.sh` starts it outside
-  the sandbox and only the CLIs run inside it: one wrapper per CLI,
-  `cli-claude.sh` / `cli-codex.sh` (`exec sandbox.sh <cli>`), is written as
-  `CLAUDE_BIN` / `CODEX_BIN`. An API-only bot then has no sandbox at all (it
-  starts no CLI).
-- With `--fallback` the sandbox exposes every CLI of the chain (each with its
-  interpreter and login: `~/.claude` + `~/.claude.json`, `~/.codex`), and
-  nothing else of the home folder.
-- macOS and Windows have no sandbox in this setup. With a CLI provider and
-  `--group-replies members` the scripts print a warning: run such a bot under a
-  separate OS user (its own home with only the CLI login), or keep
-  `--group-replies owners` (the CLI default). Docker mode is isolated anyway.
+Key isolation (spec `docs/superpowers/specs/2026-12-09-spaces/arch-key-isolation.md`,
+status per OS in `docs/acceptance/key-isolation.md`):
+
+- The bridge alone holds the keys. Every model CLI and every action starts
+  through ONE launcher with an allowlisted environment (no `BOT_*`, `LLM_*`,
+  `*_KEY`, `*_TOKEN`, `*_SECRET` variable reaches it) and, on Linux, inside
+  `sandbox.sh` (bubblewrap): an empty root with only `/usr`, `/bin`, `/lib*`,
+  a few files of `/etc`, the CLI with its interpreter, `work/` and the CLI's
+  `login/<cli>/` (read-write). The bot folder, `state/`, `bot.env`, the rest
+  of the home folder and other bots do not exist inside; the child has its
+  own PID namespace, so it cannot read the bridge's `/proc` entry either.
+  Actions additionally see `/run/user/<uid>` (the service manager) and the
+  journal; an extra read-only path needs `SANDBOX_RO_PATHS` (the rescue
+  `--log-file` is added for you). Check it:
+  `~/.jay-bots/<name>/sandbox.sh -- /bin/sh -c 'ls -a ~; ls ~/.jay-bots'`.
+- At every start the bridge runs a probe through that launcher: it tries to
+  read every protected path, list `state/`, write outside `work/`, read the
+  bridge's `/proc` entries and looks for forbidden variable names. A NEW bot
+  that fails it exits with code 78 and names what was reachable; no setting
+  turns that into a protected start. `llm_bridge --doctor` prints folder
+  modes, secrets left in the environment and the probe result (exit 0 only
+  when everything passes).
+- An EXISTING bot (created by an older version, no `state/bot.store.isolation-epoch`
+  marker) whose probe fails keeps running in the visible mode `unisolated`:
+  a warning at every start, no agent tools, no model-driven secrets, no Codex.
+  Rerunning the setup command on a machine where the probe passes moves it to
+  the protected mode. `ISOLATION=unisolated` in `bot.env` is the operator's
+  explicit choice; the script never writes it.
+- WHY bubblewrap and not systemd's `TemporaryFileSystem=`/`BindPaths=`:
+  Ubuntu's default AppArmor rule against unprivileged user namespaces blocks
+  mounts in user units (`226/NAMESPACE`, or the option is silently ignored);
+  Ubuntu ships an AppArmor profile for bwrap. The unit adds `NoNewPrivileges=yes`.
+- Without bubblewrap, on macOS and on Windows nothing isolates a CLI yet: a
+  NEW bot with a CLI provider or actions is refused (use an API provider, or
+  Linux); an existing one keeps running unisolated. Docker: the CLI would run
+  as the separate user `model`, which cannot read `/data`.
 
 Who can reach a bot: its owners; members of a group that has an owner in it,
 when they mention the bot (`--group-replies members`, default for API keys;

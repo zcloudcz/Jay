@@ -8,7 +8,8 @@ library;
 import 'dart:async';
 import 'dart:io';
 
-import 'package:calltype_bot/calltype_bot.dart' show BotSecrets;
+import 'package:calltype_bot/calltype_bot.dart'
+    show BotSecrets, IsolationException, LaunchView, ModelLauncher;
 
 import 'config.dart' show ConfigException;
 import 'os_process.dart';
@@ -292,8 +293,30 @@ class ActionRunner {
     this.timeout = const Duration(seconds: 60),
     HostOs? os,
     this.secrets,
+    ModelLauncher? launcher,
+    this.workDir,
+    Map<String, String>? parentEnvironment,
   }) : actions = {for (final a in actions) a.name: a},
-       os = os ?? HostOs.current;
+       os = os ?? HostOs.current,
+       launcher = launcher ?? ModelLauncher(),
+       _parentEnv = parentEnvironment ?? Platform.environment;
+
+  /// Starts every action inside the bot's isolation, action view, with the
+  /// K1 environment (spec arch-key-isolation K4, F7).
+  final ModelLauncher launcher;
+
+  /// `work/actions`: the working directory of every action (F7); null =
+  /// the bridge's own (tests).
+  final String? workDir;
+  final Map<String, String> _parentEnv;
+
+  /// Variables an action may need to reach the user's service manager
+  /// (`systemctl --user`, `launchctl`): added by the plan on purpose, they
+  /// carry no key material.
+  static const serviceManagerVariables = [
+    'XDG_RUNTIME_DIR',
+    'DBUS_SESSION_BUS_ADDRESS',
+  ];
 
   final Map<String, BridgeAction> actions;
   final Duration timeout;
@@ -327,11 +350,13 @@ class ActionRunner {
       );
     }
     final plan = planLaunch(argv.first, argv.sublist(1), os: os);
-    if (env.isEmpty) return plan;
-    return LaunchPlan(
-      plan.executable,
-      plan.arguments,
-      environment: {...plan.environment, ...env},
+    return plan.copyWith(
+      view: LaunchView.action,
+      environment: {
+        for (final n in serviceManagerVariables) n: ?_parentEnv[n],
+        ...plan.environment,
+        ...env,
+      },
     );
   }
 
@@ -364,8 +389,12 @@ class ActionRunner {
       return ActionResult(name: name, error: '${e.message}');
     }
     final Process process;
+    final dir = workDir ?? Directory.current.path;
     try {
-      process = await plan.start();
+      await Directory(dir).create(recursive: true);
+      process = await launcher.start(plan, workingDirectory: dir);
+    } on IsolationException catch (e) {
+      return ActionResult(name: name, error: e.message);
     } on ProcessException catch (e) {
       return ActionResult(
         name: name,

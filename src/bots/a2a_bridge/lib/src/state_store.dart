@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:calltype_bot/calltype_bot.dart' show restrictMode;
+
 /// What the bridge remembers per Jay conversation.
 class ConversationState {
   const ConversationState({this.contextId, this.taskId});
@@ -130,6 +132,8 @@ class StateStore {
       final tmp = File('$path.tmp');
       await tmp.parent.create(recursive: true);
       await tmp.writeAsString(snapshot, flush: true);
+      // K6: owner-only, also under a service manager's 022 umask.
+      await restrictMode(tmp.path);
       await tmp.rename(path);
     });
     // A failed write must not poison every later one.

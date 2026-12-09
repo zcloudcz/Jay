@@ -1,10 +1,10 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
 import 'encrypted_file_store.dart';
+import 'secret_files.dart' show restrictMode;
 
 /// Secrets a person typed into a form (spec 2026-12-08-bot-forms section 5):
 /// API keys, passwords, one-time codes. They are never sent to a model and
@@ -99,12 +99,5 @@ class BotSecrets {
   /// Owner-only file mode where the OS has one; on Windows the directory
   /// ACL of the bot's folder applies (the setup script creates it for the
   /// service account only).
-  Future<void> _restrict() async {
-    if (Platform.isWindows) return;
-    try {
-      await Process.run('chmod', ['600', _path]);
-    } on ProcessException {
-      // No chmod binary (minimal container): the content is encrypted.
-    }
-  }
+  Future<void> _restrict() => restrictMode(_path);
 }

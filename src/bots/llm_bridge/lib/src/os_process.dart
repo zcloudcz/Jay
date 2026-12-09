@@ -7,6 +7,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:calltype_bot/calltype_bot.dart'
+    show LaunchPlan, childEnvironment;
+
+// The plan type lives in calltype_bot (the one launch seam of K4); it is
+// re-exported so existing imports of this library keep working.
+export 'package:calltype_bot/calltype_bot.dart' show LaunchPlan, LaunchView;
+
 /// The operating system rules to apply (a seam for tests).
 enum HostOs {
   linux,
@@ -20,31 +27,6 @@ enum HostOs {
 
   /// Path separator of this OS (Platform.pathSeparator is the host's).
   String get pathSeparator => isWindows ? r'\' : '/';
-}
-
-/// What [Process.start] gets: executable, arguments and extra environment.
-class LaunchPlan {
-  const LaunchPlan(
-    this.executable,
-    this.arguments, {
-    this.environment = const {},
-  });
-
-  final String executable;
-  final List<String> arguments;
-
-  /// Added to the inherited environment.
-  final Map<String, String> environment;
-
-  Future<Process> start({String? workingDirectory}) => Process.start(
-    executable,
-    arguments,
-    workingDirectory: workingDirectory,
-    environment: environment.isEmpty ? null : environment,
-  );
-
-  @override
-  String toString() => '$executable ${arguments.join(' ')}';
 }
 
 /// The environment variable that carries a batch command line to cmd.exe
@@ -141,7 +123,15 @@ Future<void> killProcessTree(
   final host = os ?? HostOs.current;
   for (final cmd in treeKillCommands(process.pid, host)) {
     try {
-      await Process.run(cmd.first, cmd.sublist(1));
+      await Process.run(
+        cmd.first,
+        cmd.sublist(1),
+        environment: childEnvironment(
+          parent: Platform.environment,
+          windows: host.isWindows,
+        ),
+        includeParentEnvironment: false,
+      );
     } on ProcessException {
       // taskkill missing: the plain kill below still ends the direct child.
     }

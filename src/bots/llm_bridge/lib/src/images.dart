@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:calltype_bot/calltype_bot.dart' show restrictMode;
+
 import 'provider.dart';
 
 /// Default and ceiling of `LLM_IMAGE_MAX_BYTES` (spec 2026-11-10-bot-media
@@ -239,7 +241,7 @@ Future<String> writeTempImage(String dir, Uint8List bytes) async {
   final d = Directory(dir);
   if (!await d.exists()) {
     await d.create(recursive: true);
-    if (!Platform.isWindows) await Process.run('chmod', ['700', dir]);
+    await restrictMode(dir, mode: '700');
   }
   final ext = switch (sniffImageType(bytes)) {
     'image/jpeg' => 'jpg',

@@ -12,7 +12,11 @@ void main() {
       LlmConfig.fromEnvironment({...base, ...extra});
 
   /// The provider under the first-output guard (spec F11).
-  LlmProvider unwrap(LlmProvider p) => p is FirstOutputGuard ? p.inner : p;
+  /// ... and under the K7 error scrubber.
+  LlmProvider unwrap(LlmProvider p) {
+    final q = p is FirstOutputGuard ? p.inner : p;
+    return q is ScrubbingProvider ? q.inner : q;
+  }
 
   Matcher configError(String text) => throwsA(
     isA<ConfigException>().having((e) => e.message, 'message', contains(text)),
@@ -97,7 +101,7 @@ void main() {
     expect(claude.apiKey, isNull);
     expect(claude.model, isNull);
     expect(claude.cliBinary, 'claude');
-    expect(claude.cliWorkDir, '/tmp/x/bot.store.cli');
+    expect(claude.cliWorkDir, '/tmp/x.work/cli');
     expect(unwrap(buildProvider(claude)), isA<ClaudeCliProvider>());
     final codex = parse({
       'LLM_PROVIDER': 'codex-cli',
@@ -321,7 +325,7 @@ void main() {
         LlmProviderKind.anthropic,
       ]);
       expect(c.fallbacks.first.cliBinary, '/opt/codex');
-      expect(c.fallbacks.first.cliWorkDir, '/tmp/x/bot.store.cli');
+      expect(c.fallbacks.first.cliWorkDir, '/tmp/x.work/cli');
       final p = buildProvider(c) as FallbackProvider;
       expect(p.providers.map(unwrap), [
         isA<ClaudeCliProvider>(),

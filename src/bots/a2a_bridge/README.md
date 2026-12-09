@@ -22,7 +22,7 @@ plaintext is then sent to the agent, so the path to the agent must be trusted
 - In a group, an owner addresses the bot by `@mention` or by replying to it; the
   agent's answer is visible to **every** member of that group. The agent sees
   `[from CT-XXXX-XXXX]` in front of group messages so it knows who is speaking.
-- `A2A_TOKEN` comes from the environment only and is sent as
+- `A2A_TOKEN` (or the file named by `A2A_TOKEN_FILE`) is sent as
   `Authorization: Bearer <token>` **only to the origin of `A2A_AGENT_URL`** (or
   of `A2A_ENDPOINT_URL`). A card that names an endpoint on another origin makes
   the bridge refuse to start instead of handing the token to that host.
@@ -44,7 +44,7 @@ plaintext is then sent to the agent, so the path to the agent must be trusted
 | `BOT_STORE_PATH` | no | `/data/bot.store` | identity store; `<path>.sqlite` is created next to it |
 | `ALLOWED_HANDLES` | yes | | comma-separated `CT-XXXX-XXXX` handles allowed to talk to the agent |
 | `A2A_AGENT_URL` | yes | | agent base URL; card at `<url>/.well-known/agent-card.json`, fallback `<url>/.well-known/agent.json`. A URL ending in `.json` is taken as the card itself |
-| `A2A_TOKEN` | no | | bearer token for the agent |
+| `A2A_TOKEN_FILE` / `A2A_TOKEN` | no | | file with / value of the bearer token for the agent; the `*_FILE` form wins, the plain variable logs one warning (spec arch-key-isolation K2). `BOT_STORE_KEY_FILE` works the same for the store key. Files the bridge writes are 600 (K6); `--doctor` checks folder modes and secrets left in the environment |
 | `A2A_ENDPOINT_URL` | no | card's JSON-RPC interface | explicit JSON-RPC endpoint, for agents behind a proxy whose card advertises another origin |
 | `BOT_DISPLAY_NAME` | no | card `name` | name users can `@mention` in groups |
 | `A2A_TIMEOUT_SECONDS` | no | `300` | max time per message (send + polling) |

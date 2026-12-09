@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:calltype_core/crypto/backup_crypto.dart';
 import 'package:calltype_core/storage/secret_store.dart';
 
+import 'secret_files.dart' show restrictMode;
+
 /// [SecretStore] for a headless bot: every secret (identity keys, pre-keys,
 /// device credential) lives in ONE JSON file encrypted with AES-256-GCM.
 ///
@@ -95,6 +97,11 @@ class EncryptedFileStore extends SecretStore {
       final temp = File('${_file.path}.tmp');
       await temp.parent.create(recursive: true);
       await temp.writeAsBytes(bytes, flush: true);
+      // Owner-only before it takes the store's name (K6): the process
+      // umask may be the service manager's 022 when the bridge did not set
+      // 077 (a library user, an old launcher). Content is encrypted, the
+      // mode keeps even the ciphertext away from other users.
+      await restrictMode(temp.path);
       await temp.rename(_file.path);
     });
     // Keep the chain alive after a failed write so later writes still run.

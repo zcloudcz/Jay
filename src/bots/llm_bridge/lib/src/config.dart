@@ -2,6 +2,10 @@
 /// fail-closed rules are unit-tested.
 library;
 
+import 'dart:io' show Directory;
+
+import 'package:calltype_bot/calltype_bot.dart' show BotLayout, SecretSettings;
+
 import 'access.dart' show GroupReplies;
 import 'actions.dart' show BridgeAction, parseActions;
 import 'images.dart' show defaultImageMaxBytes, imageMaxBytesCeiling;
@@ -88,6 +92,7 @@ class ProviderSettings {
     this.effort,
     this.cliBinary,
     this.cliWorkDir,
+    this.loginDir,
   });
 
   final LlmProviderKind kind;
@@ -97,6 +102,10 @@ class ProviderSettings {
   final String? effort;
   final String? cliBinary;
   final String? cliWorkDir;
+
+  /// The per-bot login folder of the CLI (`<bot>/login/claude`, spec
+  /// arch-key-isolation K9) when it exists; null = the CLI's own default.
+  final String? loginDir;
 
   bool get isCli =>
       kind == LlmProviderKind.claudeCli || kind == LlmProviderKind.codexCli;
@@ -124,6 +133,7 @@ class LlmConfig {
     this.progressAfter = const Duration(seconds: 5),
     this.cliBinary,
     this.cliWorkDir,
+    this.primaryLoginDir,
     this.fallbacks = const [],
     this.firstOutputTimeout = const Duration(seconds: 60),
     this.actions = const [],
@@ -142,7 +152,29 @@ class LlmConfig {
     this.publicRate = PublicDmDefaults.rate,
     this.publicDaily = PublicDmDefaults.daily,
     this.publicBotRate = PublicDmDefaults.botRate,
-  });
+    BotLayout? layout,
+    this.isolation,
+    this.secretWarning,
+    this.secretValues = const {},
+  }) : _layout = layout;
+
+  final BotLayout? _layout;
+
+  /// The bot's folders (K3), from `BOT_STORE_PATH` and `JAY_BOT_DIR`.
+  BotLayout get layout => _layout ?? BotLayout(storePath: storePath);
+
+  /// `ISOLATION`: `required`, `unisolated` or null (decided by the store,
+  /// spec arch-key-isolation 2.0).
+  final String? isolation;
+
+  /// One start-log line when secrets came from plain variables (K2).
+  final String? secretWarning;
+
+  /// Every secret value read (store key, API keys), for log scrubbing (K7).
+  final Set<String> secretValues;
+
+  /// Working directory of every action (F7): `<bot>/work/actions`.
+  String get actionsWorkDir => '${layout.workDir}/actions';
 
   final String apiUrl;
   final String storePath;
@@ -210,7 +242,11 @@ class LlmConfig {
     effort: effort,
     cliBinary: cliBinary,
     cliWorkDir: cliWorkDir,
+    loginDir: primaryLoginDir,
   );
+
+  /// The primary CLI's login folder ([ProviderSettings.loginDir]).
+  final String? primaryLoginDir;
 
   /// Send the one-time "Ahoj, jsem ..." greeting to the owners.
   final bool greeting;
@@ -268,7 +304,27 @@ class LlmConfig {
   /// every message costs the owner money or subscription quota and the
   /// conversation is private; a bot that answers nobody looks like a bug,
   /// a bot that answers everybody is a leak. A clear refusal is safer.
-  static LlmConfig fromEnvironment(Map<String, String> env) {
+  ///
+  /// Secrets (`BOT_STORE_KEY` is read by the caller) come from `<NAME>_FILE`
+  /// first (K2); [readFile] and [dirExists] are seams for tests.
+  static LlmConfig fromEnvironment(
+    Map<String, String> env, {
+    String Function(String path)? readFile,
+    bool Function(String path)? dirExists,
+  }) {
+    final secrets = SecretSettings(env, readFile: readFile);
+    String? secret(String name, {bool primary = false}) {
+      try {
+        return secrets.read(
+          name,
+          fileAliases: primary ? const ['LLM_API_KEY_FILE'] : const [],
+        );
+      } on StateError catch (e) {
+        throw ConfigException(e.message);
+      }
+    }
+
+    final exists = dirExists ?? (p) => Directory(p).existsSync();
     String? opt(String name) {
       final v = env[name]?.trim() ?? '';
       return v.isEmpty ? null : v;
@@ -313,6 +369,28 @@ class LlmConfig {
         ));
 
     final storePath = opt('BOT_STORE_PATH') ?? '/data/bot.store';
+    final layout = BotLayout(storePath: storePath, botDir: opt('JAY_BOT_DIR'));
+    // F5: the CLI never runs next to the store any more. An explicit
+    // LLM_CLI_WORKDIR is kept but must lie outside the state folder.
+    final cliWorkDir = opt('LLM_CLI_WORKDIR') ?? '${layout.workDir}/cli';
+    try {
+      BotLayout(storePath: storePath, workDir: cliWorkDir).validate();
+    } on StateError catch (e) {
+      throw ConfigException(e.message);
+    }
+    String? login(String cli) {
+      final dir = '${layout.loginDir}/$cli';
+      return exists(dir) ? dir : null;
+    }
+
+    final isolation = opt('ISOLATION')?.toLowerCase();
+    if (isolation != null &&
+        isolation != 'required' &&
+        isolation != 'unisolated') {
+      throw ConfigException(
+        'ISOLATION must be required or unisolated, got "$isolation".',
+      );
+    }
     final displayName = opt('BOT_DISPLAY_NAME') ?? 'Jay bot';
     final effortRaw = env['LLM_EFFORT']?.trim();
     // `LLM_EFFORT=none` (or `off`) sends no effort at all: for endpoints
@@ -337,10 +415,13 @@ class LlmConfig {
         case LlmProviderKind.anthropic:
           return ProviderSettings(
             kind: kind,
-            apiKey: required(
-              'ANTHROPIC_API_KEY',
-              'Create one at https://platform.claude.com (API keys).$where',
-            ),
+            apiKey:
+                secret('ANTHROPIC_API_KEY', primary: primary) ??
+                (throw ConfigException(
+                  'Missing required environment variable ANTHROPIC_API_KEY '
+                  '(or ANTHROPIC_API_KEY_FILE). Create one at '
+                  'https://platform.claude.com (API keys).$where',
+                )),
             baseUrl: httpUrl(
               'ANTHROPIC_BASE_URL',
               opt('ANTHROPIC_BASE_URL') ?? LlmDefaults.anthropicBaseUrl,
@@ -354,7 +435,7 @@ class LlmConfig {
             opt('OPENAI_BASE_URL') ?? LlmDefaults.openaiBaseUrl,
           );
           final official = Uri.parse(baseUrl).host == 'api.openai.com';
-          final apiKey = opt('OPENAI_API_KEY');
+          final apiKey = secret('OPENAI_API_KEY', primary: primary);
           // WHY the key is optional off api.openai.com: local servers
           // (Ollama, LM Studio) take none; OpenAI itself always needs one.
           if (official && apiKey == null) {
@@ -392,14 +473,16 @@ class LlmConfig {
             kind: kind,
             model: model,
             cliBinary: opt('CLAUDE_BIN') ?? 'claude',
-            cliWorkDir: opt('LLM_CLI_WORKDIR') ?? '$storePath.cli',
+            cliWorkDir: cliWorkDir,
+            loginDir: login('claude'),
           );
         case LlmProviderKind.codexCli:
           return ProviderSettings(
             kind: kind,
             model: model,
             cliBinary: opt('CODEX_BIN') ?? 'codex',
-            cliWorkDir: opt('LLM_CLI_WORKDIR') ?? '$storePath.cli',
+            cliWorkDir: cliWorkDir,
+            loginDir: login('codex'),
           );
       }
     }
@@ -558,6 +641,7 @@ class LlmConfig {
       ),
       cliBinary: primary.cliBinary,
       cliWorkDir: primary.cliWorkDir,
+      primaryLoginDir: primary.loginDir,
       fallbacks: fallbacks,
       firstOutputTimeout: Duration(
         seconds: positive('LLM_FIRST_OUTPUT_SECONDS', 60, min: 0),
@@ -582,6 +666,10 @@ class LlmConfig {
         PublicDmDefaults.botRate,
         min: 0,
       ),
+      layout: layout,
+      isolation: isolation,
+      secretWarning: secrets.warning,
+      secretValues: secrets.values,
     );
   }
 }

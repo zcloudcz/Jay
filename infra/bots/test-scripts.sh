@@ -18,6 +18,13 @@
 #   6. (both) --public-dm / -PublicDm: the public 1:1 notice and warnings,
 #      the stored setting kept on a rerun, refused for hermes and rescue
 #      bots (spec 2026-11-27-bot-public-dm P11)
+#   7. (bash) key isolation (spec 2026-12-09-spaces/arch-key-isolation):
+#      state/ + work/ + login/ layout, no secret in bot.env, sandbox.sh
+#      binds neither the bot folder nor /, new bots with a CLI or actions
+#      refused where nothing isolates them, an existing bot kept running,
+#      the migration of an old data/ layout keeps the identity. A dry run is
+#      CONFIGURATION coverage only; isolation itself is proven by the
+#      llm_bridge isolation_linux_test (real launcher, real bubblewrap).
 # Needs bash, shellcheck and (for 3) pwsh; set SKIP_PWSH=1 to skip 3.
 # Run from anywhere: infra/bots/test-scripts.sh
 set -euo pipefail
@@ -68,6 +75,14 @@ for target in linux macos docker; do
       expect_in "$label" "$out" "cannot run in Docker"
       continue
     fi
+    if [ "$target" = macos ] && { [ "$provider" = claude-cli ] || [ "$provider" = codex-cli ]; }; then
+      # Key isolation 2.0: nothing isolates a CLI on macOS yet, so a NEW
+      # bot with one is refused before anything is written.
+      if [ "$rc" != 0 ]; then ok; else bad "$label: must refuse a new CLI bot on macOS"; fi
+      expect_in "$label" "$out" "cannot be isolated from the bot's keys on macOS yet"
+      expect_not "$label" "$out" "would download"
+      continue
+    fi
     if [ "$rc" = 0 ]; then ok; else bad "$label: exit $rc"; printf '%s\n' "$out" | sed 's/^/    /' >&2; continue; fi
     expect_in "$label" "$out" "jay-bot-pepa-s-test-bot"
     expect_in "$label" "$out" "CT-AAAA-0001,CT-BBBB-0002"
@@ -80,8 +95,19 @@ for target in linux macos docker; do
         expect_in "$label" "$out" "jay-$bridge-linux-x64.zip"
         expect_in "$label" "$out" "systemd/user/jay-bot-pepa-s-test-bot.service"
         expect_in "$label" "$out" "systemctl --user restart jay-bot-pepa-s-test-bot.service"
-        # bot-access A7: bubblewrap sandbox + NoNewPrivileges on Linux.
-        expect_in "$label" "$out" "sandbox.sh (bubblewrap: empty home"
+        # Key isolation 3.1: only a model process (CLI, action) gets the
+        # sandbox; the bridge runs outside it under NoNewPrivileges.
+        case "$provider" in
+          claude-cli|codex-cli) expect_in "$label" "$out" "sandbox.sh (bubblewrap for each CLI and action: empty root" ;;
+          *) expect_not "$label" "$out" "sandbox.sh" ;;
+        esac
+        # K2/K3: the store in state/, secrets in files (hermes: later).
+        if [ "$provider" = hermes ]; then
+          expect_in "$label" "$out" "settings and secrets, values hidden"
+        else
+          expect_in "$label" "$out" "settings only, no secrets"
+          expect_in "$label" "$out" "$JAY_BOTS_DIR/pepa-s-test-bot/state/bot.key"
+        fi
         expect_in "$label" "$out" "NoNewPrivileges=yes" ;;
       macos)
         expect_not "$label" "$out" "sandbox.sh"
@@ -101,15 +127,24 @@ for target in linux macos docker; do
   done
 done
 
-echo "== bash isolation warnings (bot-access A7)"
+echo "== bash isolation (arch-key-isolation 2.0, 3.1)"
 for provider in claude-cli codex-cli; do
-  out=$(bash "$sh_script" --dry-run --name x --owner CT-AAAA-0001 --provider "$provider" --group-replies members --os Darwin --arch arm64 2>&1)
-  expect_in "macos $provider members" "$out" "WARNING: group members can make this bot run your"
-  expect_in "macos $provider members" "$out" "separate macOS user"
+  cli=${provider%-cli}
+  out=$(bash "$sh_script" --dry-run --name x --owner CT-AAAA-0001 --provider "$provider" --group-replies members --os Darwin --arch arm64 2>&1 || true)
+  expect_in "macos $provider members" "$out" "cannot be isolated from the bot's keys on macOS yet"
   out=$(bash "$sh_script" --dry-run --name x --owner CT-AAAA-0001 --provider "$provider" --group-replies members --os Linux --arch x64 2>&1)
   expect_not "linux $provider members" "$out" "WARNING"
-  expect_in "linux $provider members" "$out" "Isolation: the bot runs in a bubblewrap sandbox"
+  expect_in "linux $provider members" "$out" "Isolation: $cli runs in a bubblewrap sandbox that sees only $JAY_BOTS_DIR/x/work"
+  expect_in "linux $provider members" "$out" "would create $JAY_BOTS_DIR/x/login/$cli (700)"
 done
+# An EXISTING macOS bot (an older store) keeps running, visibly unisolated.
+mkdir -p "$JAY_BOTS_DIR/oldmac/data"
+printf 'x' > "$JAY_BOTS_DIR/oldmac/data/bot.store"
+printf "BOT_STORE_KEY='%s'\n" "AAAA" > "$JAY_BOTS_DIR/oldmac/bot.env"
+out=$(bash "$sh_script" --dry-run --name oldmac --owner CT-AAAA-0001 --provider claude-cli --os Darwin --arch arm64 2>&1)
+expect_in "macos old claude-cli" "$out" "WARNING: this existing bot keeps running UNISOLATED"
+expect_in "macos old claude-cli" "$out" "would move $JAY_BOTS_DIR/oldmac/data to $JAY_BOTS_DIR/oldmac/state (same identity)"
+expect_in "macos old claude-cli" "$out" "keeps the existing BOT_STORE_KEY"
 out=$(bash "$sh_script" --dry-run --name x --owner CT-AAAA-0001 --provider anthropic --group-replies members --os Darwin --arch arm64 2>&1)
 expect_not "macos anthropic members" "$out" "WARNING"
 
@@ -123,15 +158,13 @@ expect_not "$label" "$out" "personal subscription"
 for secret in LEAKCHECK-1 LEAKCHECK-2 LEAKCHECK-3; do expect_not "$label" "$out" "$secret"; done
 out=$(bash "$sh_script" --dry-run --name pub --owner CT-AAAA-0001 --provider anthropic --os Linux --arch x64 2>&1)
 expect_not "sh public default off" "$out" "Public 1:1"
-out=$(bash "$sh_script" --dry-run --name pub --owner CT-AAAA-0001 --provider claude-cli --public-dm --os Darwin --arch arm64 2>&1)
+out=$(bash "$sh_script" --dry-run --name pub --owner CT-AAAA-0001 --provider claude-cli --public-dm --os Darwin --arch arm64 2>&1 || true)
 label="sh public macos claude-cli"
-expect_in "$label" "$out" "WARNING: anyone who writes to it can make this bot run your claude, and there is no sandbox here."
-expect_in "$label" "$out" "or use --group-replies owners and --no-public-dm"
-expect_in "$label" "$out" "WARNING: claude is your personal subscription"
+expect_in "$label" "$out" "cannot be isolated from the bot's keys on macOS yet"
 out=$(bash "$sh_script" --dry-run --name pub --owner CT-AAAA-0001 --provider codex-cli --public-dm --os Linux --arch x64 2>&1)
 label="sh public linux codex-cli"
 expect_not "$label" "$out" "anyone who writes to it can make"
-expect_in "$label" "$out" "Isolation: the bot runs in a bubblewrap sandbox"
+expect_in "$label" "$out" "Isolation: codex runs in a bubblewrap sandbox"
 expect_in "$label" "$out" "WARNING: codex is your personal subscription"
 mkdir -p "$JAY_BOTS_DIR/keeppub"
 printf "BOT_STORE_KEY='%s'\nPUBLIC_DM='on'\n" "AAAA" > "$JAY_BOTS_DIR/keeppub/bot.env"
@@ -147,32 +180,32 @@ uid=$(id -u)
 out=$(bash "$sh_script" --dry-run --name rescue --owner CT-AAAA-0001 --provider claude-cli --rescue-hermes hermes-gateway --os Linux --arch x64 2>&1)
 label="sh linux rescue claude-cli"
 expect_in "$label" "$out" "Actions (run by the bot for its owners in 1:1 chats only): status=systemctl --user status hermes-gateway --no-pager; restart=systemctl --user restart hermes-gateway; logs=journalctl --user -u hermes-gateway -n 200 --no-pager"
-# A6: only the CLI is sandboxed; the bridge must reach systemd.
-expect_in "$label" "$out" "Isolation: claude runs in a bubblewrap sandbox"
-expect_in "$label" "$out" "run.sh starts the bot outside the sandbox"
-expect_in "$label" "$out" "would write $JAY_BOTS_DIR/rescue/cli-claude.sh as CLAUDE_BIN: exec '$JAY_BOTS_DIR/rescue/sandbox.sh' '/usr/local/bin/claude' \"\$@\""
-expect_in "$label" "$out" "sandbox.sh (bubblewrap: empty home"
-out=$(bash "$sh_script" --dry-run --name rescue --owner CT-AAAA-0001 --provider codex-cli --rescue-hermes ai.hermes.gateway --log-file /Users/m/.hermes/logs/gateway.log --os Darwin --arch arm64 2>&1)
+# 3.1: the CLI AND the actions run in the sandbox; the bridge outside.
+expect_in "$label" "$out" "Isolation: claude and actions run in a bubblewrap sandbox"
+expect_not "$label" "$out" "cli-claude.sh"
+expect_in "$label" "$out" "sandbox.sh (bubblewrap for each CLI and action: empty root"
+out=$(bash "$sh_script" --dry-run --name rescue --owner CT-AAAA-0001 --provider codex-cli --rescue-hermes ai.hermes.gateway --log-file /Users/m/.hermes/logs/gateway.log --os Darwin --arch arm64 2>&1 || true)
 label="sh macos rescue codex-cli"
 expect_in "$label" "$out" "status=launchctl print gui/$uid/ai.hermes.gateway; restart=launchctl kickstart -k gui/$uid/ai.hermes.gateway; logs=tail -n 200 '/Users/m/.hermes/logs/gateway.log'"
 expect_not "$label" "$out" "cli.sh"
 expect_not "$label" "$out" "sandbox.sh"
-out=$(bash "$sh_script" --dry-run --name rescue --owner CT-AAAA-0001 --provider claude-cli --rescue-hermes ai.hermes.gateway --os Darwin --arch arm64 2>&1)
+out=$(bash "$sh_script" --dry-run --name rescue --owner CT-AAAA-0001 --provider claude-cli --rescue-hermes ai.hermes.gateway --os Darwin --arch arm64 2>&1 || true)
 expect_in "sh macos rescue no log" "$out" "add --log-file"
 expect_not "sh macos rescue no log" "$out" "logs="
 # Extra actions are appended to the preset; an API provider has no CLI to sandbox.
 out=$(bash "$sh_script" --dry-run --name rescue --owner CT-AAAA-0001 --provider anthropic --rescue-hermes hermes-gateway --actions 'restart-bridge=systemctl --user restart jay-bridge' --os Linux --arch x64 2>&1)
 label="sh linux rescue anthropic + actions"
 expect_in "$label" "$out" "logs=journalctl --user -u hermes-gateway -n 200 --no-pager; restart-bridge=systemctl --user restart jay-bridge"
-expect_in "$label" "$out" "Isolation: none needed for anthropic"
-expect_not "$label" "$out" "sandbox.sh"
+# Actions are a model-driven process: they run in the sandbox too.
+expect_in "$label" "$out" "Isolation: actions run in a bubblewrap sandbox"
+expect_in "$label" "$out" "sandbox.sh (bubblewrap for each CLI and action"
 expect_not "$label" "$out" "cli.sh"
 for secret in LEAKCHECK-1 LEAKCHECK-2 LEAKCHECK-3; do expect_not "$label" "$out" "$secret"; done
-# Without actions nothing changes: the whole bot stays in the sandbox.
+# Without actions only the CLI runs in the sandbox.
 out=$(bash "$sh_script" --dry-run --name plain --owner CT-AAAA-0001 --provider claude-cli --os Linux --arch x64 2>&1)
 expect_not "sh linux no actions" "$out" "Actions"
 expect_not "sh linux no actions" "$out" "cli.sh"
-expect_in "sh linux no actions" "$out" "Isolation: the bot runs in a bubblewrap sandbox"
+expect_in "sh linux no actions" "$out" "Isolation: claude runs in a bubblewrap sandbox"
 # A rerun keeps the actions; 'none' removes them.
 mkdir -p "$JAY_BOTS_DIR/keepact"
 printf "BOT_STORE_KEY='%s'\nLLM_ACTIONS='status=echo kept'\n" "AAAA" > "$JAY_BOTS_DIR/keepact/bot.env"
@@ -186,18 +219,18 @@ out=$(bash "$sh_script" --dry-run --name fb --owner CT-AAAA-0001 --provider clau
 label="sh linux claude-cli + codex-cli"
 expect_in "$label" "$out" "Provider chain: claude-cli -> codex-cli (the next one answers"
 expect_in "$label" "$out" "(claude-cli -> codex-cli, systemd)"
-expect_in "$label" "$out" "would check that claude starts the way the service starts it in the bubblewrap sandbox: env -i HOME=$HOME PATH=/usr/local/bin:/usr/bin:/bin $JAY_BOTS_DIR/fb/sandbox.sh /usr/local/bin/claude --version"
-expect_in "$label" "$out" "would check that codex starts the way the service starts it in the bubblewrap sandbox: env -i HOME=$HOME PATH=/usr/local/bin:/usr/bin:/bin $JAY_BOTS_DIR/fb/sandbox.sh /usr/local/bin/codex --version"
+expect_in "$label" "$out" "would check that claude starts the way the service starts it in the bubblewrap sandbox: env -i HOME=$HOME PATH=/usr/local/bin:/usr/bin:/bin $JAY_BOTS_DIR/fb/sandbox.sh --work $JAY_BOTS_DIR/fb/work/cli -- /usr/local/bin/claude --version"
+expect_in "$label" "$out" "would check that codex starts the way the service starts it in the bubblewrap sandbox: env -i HOME=$HOME PATH=/usr/local/bin:/usr/bin:/bin $JAY_BOTS_DIR/fb/sandbox.sh --work $JAY_BOTS_DIR/fb/work/cli -- /usr/local/bin/codex --version"
 expect_in "$label" "$out" "Using your own codex at /usr/local/bin/codex"
-expect_in "$label" "$out" "only $JAY_BOTS_DIR/fb read-write, claude and codex read-only with their logins)"
-expect_in "$label" "$out" "Isolation: the bot runs in a bubblewrap sandbox"
+expect_in "$label" "$out" "claude and codex read-only; writable only $JAY_BOTS_DIR/fb/work and $JAY_BOTS_DIR/fb/login/<cli>; the bot folder itself is not visible)"
+expect_in "$label" "$out" "would create $JAY_BOTS_DIR/fb/login/codex (700) as CODEX_HOME of codex"
+expect_in "$label" "$out" "Isolation: claude and codex run in a bubblewrap sandbox"
 expect_not "$label" "$out" "cli-"
-# With actions every CLI of the chain gets its own wrapper (A6 + F12).
+# With actions: the same sandbox for every CLI of the chain and the actions.
 out=$(bash "$sh_script" --dry-run --name fb --owner CT-AAAA-0001 --provider claude-cli --fallback codex-cli --rescue-hermes hermes-gateway --os Linux --arch x64 2>&1)
 label="sh linux rescue claude-cli + codex-cli"
-expect_in "$label" "$out" "would write $JAY_BOTS_DIR/fb/cli-claude.sh as CLAUDE_BIN: exec '$JAY_BOTS_DIR/fb/sandbox.sh' '/usr/local/bin/claude' \"\$@\""
-expect_in "$label" "$out" "would write $JAY_BOTS_DIR/fb/cli-codex.sh as CODEX_BIN: exec '$JAY_BOTS_DIR/fb/sandbox.sh' '/usr/local/bin/codex' \"\$@\""
-expect_in "$label" "$out" "Isolation: claude and codex run in a bubblewrap sandbox"
+expect_not "$label" "$out" "cli-claude.sh"
+expect_in "$label" "$out" "Isolation: claude, codex and actions run in a bubblewrap sandbox"
 # An API fallback: its key is asked for like the primary's, never printed.
 out=$(env -u OPENAI_API_KEY bash "$sh_script" --dry-run --name fb --owner CT-AAAA-0001 --provider anthropic --fallback ' OpenAI ' --os Linux --arch x64 2>&1)
 label="sh anthropic + openai"
@@ -205,17 +238,14 @@ expect_in "$label" "$out" "Provider chain: anthropic -> openai"
 expect_in "$label" "$out" "would ask for OPENAI_API_KEY for --fallback openai with a hidden prompt"
 expect_not "$label" "$out" "would ask for ANTHROPIC_API_KEY"
 for secret in LEAKCHECK-1 LEAKCHECK-2 LEAKCHECK-3; do expect_not "$label" "$out" "$secret"; done
-out=$(bash "$sh_script" --dry-run --name fb --owner CT-AAAA-0001 --provider openai --fallback anthropic,codex-cli --os Darwin --arch arm64 2>&1)
+out=$(bash "$sh_script" --dry-run --name fb --owner CT-AAAA-0001 --provider openai --fallback anthropic,codex-cli --os Darwin --arch arm64 2>&1 || true)
 label="sh macos openai + anthropic + codex-cli"
 expect_in "$label" "$out" "Provider chain: openai -> anthropic -> codex-cli"
 expect_not "$label" "$out" "would ask for"
 expect_in "$label" "$out" "would check that codex starts the way the service starts it: env -i"
 for secret in LEAKCHECK-1 LEAKCHECK-2 LEAKCHECK-3; do expect_not "$label" "$out" "$secret"; done
-# F8: a CLI anywhere in the chain makes owners the default (no warning);
-# members on macOS (no sandbox) warns about the fallback CLI.
-expect_not "$label" "$out" "WARNING"
-out=$(bash "$sh_script" --dry-run --name fb --owner CT-AAAA-0001 --provider anthropic --fallback codex-cli --group-replies members --os Darwin --arch arm64 2>&1)
-expect_in "sh macos anthropic + codex-cli members" "$out" "WARNING: group members can make this bot run your codex"
+# A CLI fallback is a model process too: a new macOS bot is refused.
+expect_in "$label" "$out" "codex cannot be isolated from the bot's keys on macOS yet"
 # Docker: an API fallback is fine, a CLI fallback is not.
 out=$(bash "$sh_script" --dry-run --name fb --owner CT-AAAA-0001 --provider anthropic --fallback openai --docker --os Linux --arch x64 2>&1)
 expect_in "sh docker anthropic + openai" "$out" "Provider chain: anthropic -> openai"
@@ -303,11 +333,15 @@ printf '#!/usr/bin/env jay-test-asdf\n' > "$fk/shim/bin/node"
 printf '#!/bin/sh\necho asdf\n' > "$fk/asdf/bin/jay-test-asdf"
 chmod +x "$fk/node-v99/bin/node" "$fk/npm/lib/codex/bin/codex.js" "$fk/npm/bin/codex-missing" "$fk/shim/bin/node" "$fk/asdf/bin/jay-test-asdf"
 svc="PATH=$fk/node-v99/bin:$fk/npm/bin:/usr/local/bin:/usr/bin:/bin"
+# The macOS run uses an existing (old) bot: a new one would be refused.
+mkdir -p "$JAY_BOTS_DIR/npmmac/data"
+printf 'x' > "$JAY_BOTS_DIR/npmmac/data/bot.store"
 for target in linux macos; do
   label="sh $target codex-cli npm"
-  case "$target" in linux) plat=(--os Linux --arch x64) ;; macos) plat=(--os Darwin --arch arm64) ;; esac
+  bname=npm
+  case "$target" in linux) plat=(--os Linux --arch x64) ;; macos) plat=(--os Darwin --arch arm64); bname=npmmac ;; esac
   set +e
-  out=$(PATH="$fk/node-v99/bin:$PATH" CODEX_BIN="$fk/npm/bin/codex" bash "$sh_script" --dry-run --name npm --owner CT-AAAA-0001 --provider codex-cli "${plat[@]}" 2>&1)
+  out=$(PATH="$fk/node-v99/bin:$PATH" CODEX_BIN="$fk/npm/bin/codex" bash "$sh_script" --dry-run --name "$bname" --owner CT-AAAA-0001 --provider codex-cli "${plat[@]}" 2>&1)
   rc=$?
   set -e
   if [ "$rc" = 0 ]; then ok; else bad "$label: exit $rc"; printf '%s\n' "$out" | sed 's/^/    /' >&2; continue; fi
@@ -317,12 +351,13 @@ for target in linux macos; do
       expect_in "$label" "$out" "run.sh (loads the settings, starts app/bin/llm_bridge, logs to $JAY_BOTS_DIR/npm/bot.log, $svc)"
       # One interpreter detection feeds both the PATH and the sandbox: the
       # check runs the CLI inside the sandbox with the service PATH.
-      expect_in "$label" "$out" "would check that codex starts the way the service starts it in the bubblewrap sandbox: env -i HOME=$HOME $svc $JAY_BOTS_DIR/npm/sandbox.sh $fk/npm/bin/codex --version"
-      expect_in "$label" "$out" "sandbox.sh (bubblewrap: empty home, only $JAY_BOTS_DIR/npm read-write, codex read-only and its login, node read-only)" ;;
+      expect_in "$label" "$out" "would check that codex starts the way the service starts it in the bubblewrap sandbox: env -i HOME=$HOME $svc $JAY_BOTS_DIR/npm/sandbox.sh --work $JAY_BOTS_DIR/npm/work/cli -- $fk/npm/bin/codex --version"
+      expect_in "$label" "$out" "sandbox.sh (bubblewrap for each CLI and action: empty root, system folders read-only, codex read-only, node read-only; writable only $JAY_BOTS_DIR/npm/work and $JAY_BOTS_DIR/npm/login/<cli>" ;;
     macos)
       expect_in "$label" "$out" "would check that codex starts the way the service starts it: env -i HOME=$HOME $svc $fk/npm/bin/codex --version"
       expect_not "$label" "$out" "sandbox.sh"
-      expect_in "$label" "$out" "cz.zcloud.jay-bot-npm.plist (RunAtLoad, KeepAlive on failure, $svc)" ;;
+      expect_in "$label" "$out" "WARNING: this existing bot keeps running UNISOLATED"
+      expect_in "$label" "$out" "cz.zcloud.jay-bot-npmmac.plist (RunAtLoad, KeepAlive on failure, $svc)" ;;
   esac
 done
 # The real start check (--check-only changes nothing) with that PATH.
@@ -360,7 +395,8 @@ echo "== bash start check inside the bubblewrap sandbox (bot-access A7 + B6b)"
 # sandbox, with the service PATH. node lives in the home folder (like
 # ~/.hermes/tools/node-*): the sandbox must still find it, but neither the
 # rest of the home folder nor the folders around node may be visible.
-if command -v bwrap > /dev/null 2>&1 && bwrap --ro-bind / / --unshare-user --die-with-parent true > /dev/null 2>&1; then
+if command -v bwrap > /dev/null 2>&1 && bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib \
+  --symlink usr/lib64 /lib64 --unshare-user --die-with-parent /usr/bin/true > /dev/null 2>&1; then
   mkdir -p "$fk/hidden/node-sbx/bin"
   printf 'top secret\n' > "$work/secret.txt"
   # shellcheck disable=SC2016 # expanded by the fake node, inside the sandbox
@@ -392,9 +428,11 @@ if command -v bwrap > /dev/null 2>&1 && bwrap --ro-bind / / --unshare-user --die
   printf '#!/bin/sh\nexec /bin/sh "$@"\n' > "$work/hidden/node-two/bin/node"
   # shellcheck disable=SC2016 # expanded by the fake CLI, inside the sandbox
   for c in claude codex; do
-    login='"$HOME/.claude" "$HOME/.claude.json"'
-    [ "$c" = codex ] && login='"$HOME/.codex"'
-    printf '#!/usr/bin/env node\nfor p in "$HOME/secret.txt" "$HOME/.hermes" "$HOME/hidden"; do if [ -e "$p" ]; then echo "VISIBLE $p"; exit 3; fi; done\nfor p in %s; do if [ ! -e "$p" ]; then echo "NO LOGIN $p"; exit 4; fi; done\necho "%s 9.9.9-fake"\n' "$login" "$c" > "$two/$c"
+    login='${CLAUDE_CONFIG_DIR:-}'
+    [ "$c" = codex ] && login='${CODEX_HOME:-}'
+    # Fails when it sees the home (also the user's own ~/.claude and
+    # ~/.codex, K9) or when the bot named a login folder it cannot write.
+    printf '#!/usr/bin/env node\nfor p in "$HOME/secret.txt" "$HOME/.hermes" "$HOME/hidden" "$HOME/.claude" "$HOME/.codex"; do if [ -e "$p" ]; then echo "VISIBLE $p"; exit 3; fi; done\nl="%s"; if [ -n "$l" ] && ! : > "$l/probe"; then echo "NO LOGIN $l"; exit 4; fi\necho "%s 9.9.9-fake"\n' "$login" "$c" > "$two/$c"
   done
   mv "$two/claude" "$work/.local/share/claude/versions/9.9.9/claude"
   ln -s ../share/claude/versions/9.9.9/claude "$work/.local/bin/claude"
@@ -423,7 +461,9 @@ if command -v bwrap > /dev/null 2>&1 && bwrap --ro-bind / / --unshare-user --die
   chmod +x "$two/sys/systemctl"
   mkdir -p "$two/bundle-src/bin"
   # shellcheck disable=SC2016 # expanded by the fake bridge
-  printf '#!/bin/sh\nfor v in CLAUDE_BIN CODEX_BIN; do eval "b=\\${$v:-}"; if o=$("$b" --version 2>&1); then echo "0 $v ok $o"; else echo "0 $v FAILED $(printf %%s "$o" | tr "\\n" " ")"; fi; done\nif [ -e "$HOME/secret.txt" ]; then echo "0 bridge sees the home"; else echo "0 bridge in the sandbox"; fi\necho "0 Connected. CT-TEST-0001"\n' > "$two/bundle-src/bin/llm_bridge"
+  # It mimics llm_bridge's launcher (key isolation K4): every CLI through
+  # $SANDBOX_SCRIPT with the work folder and its own login folder.
+  printf '#!/bin/sh\nfor v in CLAUDE_BIN:claude:CLAUDE_CONFIG_DIR CODEX_BIN:codex:CODEX_HOME; do IFS=: read -r var cli lv <<E\n$v\nE\neval "b=\\${$var:-}"; l="$JAY_BOT_DIR/login/$cli"; if o=$(env "$lv=$l" "$SANDBOX_SCRIPT" --work "$JAY_BOT_DIR/work/cli" --rw "$l" -- "$b" --version 2>&1); then echo "0 $var ok $o"; else echo "0 $var FAILED $(printf %%s "$o" | tr "\\n" " ")"; fi; done\nif [ -e "$HOME/secret.txt" ]; then echo "0 bridge sees the home"; else echo "0 bridge in the sandbox"; fi\necho "0 Connected. CT-TEST-0001"\n' > "$two/bundle-src/bin/llm_bridge"
   mkdir -p "$two/bundle"
   for a in x64 arm64; do (cd "$two/bundle-src" && python3 -m zipfile -c "$two/bundle/jay-llm-bridge-linux-$a.zip" bin); done
   (cd "$two/bundle" && sha256sum -- *.zip > SHA256SUMS)
@@ -446,24 +486,60 @@ if command -v bwrap > /dev/null 2>&1 && bwrap --ro-bind / / --unshare-user --die
     expect_not "$label" "$log" "VISIBLE"
     settings=$(cat "$d/bot.env")
     expect_in "$label" "$settings" "LLM_FALLBACK='codex-cli'"
-    if [ "$variant" = rescue ]; then
-      # A6: the bridge runs outside the sandbox, each CLI through its wrapper.
-      expect_in "$label" "$log" "bridge sees the home"
-      expect_in "$label" "$settings" "CLAUDE_BIN='$d/cli-claude.sh'"
-      expect_in "$label" "$settings" "CODEX_BIN='$d/cli-codex.sh'"
-      if [ -x "$d/cli-claude.sh" ] && [ -x "$d/cli-codex.sh" ]; then ok; else bad "$label: cli-claude.sh and cli-codex.sh must exist"; fi
-    else
-      expect_in "$label" "$log" "bridge in the sandbox"
-      expect_in "$label" "$settings" "CLAUDE_BIN='$work/.local/bin/claude'"
-      expect_in "$label" "$settings" "CODEX_BIN='$work/npm2/bin/codex'"
-      if [ -e "$d/cli-claude.sh" ] || [ -e "$d/cli-codex.sh" ]; then bad "$label: no cli-*.sh without actions"; else ok; fi
-    fi
-    # Nothing else of the home is visible in the bot's sandbox.
+    # 3.1: the bridge always runs outside the sandbox; the CLIs inside.
+    expect_in "$label" "$log" "bridge sees the home"
+    expect_in "$label" "$settings" "CLAUDE_BIN='$work/.local/bin/claude'"
+    expect_in "$label" "$settings" "CODEX_BIN='$work/npm2/bin/codex'"
+    expect_in "$label" "$settings" "ISOLATION_BACKEND='bwrap'"
+    expect_in "$label" "$settings" "SANDBOX_SCRIPT='$d/sandbox.sh'"
+    expect_in "$label" "$settings" "BOT_STORE_KEY_FILE='$d/state/bot.key'"
+    expect_in "$label" "$settings" "BOT_STORE_PATH='$d/state/bot.store'"
+    expect_not "$label" "$settings" "BOT_STORE_KEY="
+    if [ -e "$d/cli-claude.sh" ] || [ -e "$d/cli-codex.sh" ]; then bad "$label: no cli-*.sh wrappers any more"; else ok; fi
+    if [ "$(stat -c %a "$d/state")" = 700 ] && [ "$(stat -c %a "$d/state/bot.key")" = 600 ]; then ok; else bad "$label: state/ 700 and bot.key 600"; fi
+    if [ -d "$d/login/claude" ] && [ -d "$d/login/codex" ] && [ -d "$d/work" ]; then ok; else bad "$label: login/claude, login/codex and work/ must exist"; fi
+    # Nothing of the home or of the bot folder is visible in the sandbox.
     # shellcheck disable=SC2016 # expanded inside the sandbox
-    if HOME="$work" "$d/sandbox.sh" /bin/sh -c 'ls -a "$HOME/.hermes" "$HOME/secret.txt" "$HOME/hidden"' > /dev/null 2>&1; then bad "$label: sandbox shows the home"; else ok; fi
+    if HOME="$work" "$d/sandbox.sh" /bin/sh -c 'ls -a "$HOME/.hermes" "$HOME/secret.txt" "$HOME/hidden" "$HOME/.claude"' > /dev/null 2>&1; then bad "$label: sandbox shows the home"; else ok; fi
+    if HOME="$work" "$d/sandbox.sh" -- /bin/sh -c "ls -a '$d/state' || cat '$d/bot.env' || ls -a '$d'" > /dev/null 2>&1; then bad "$label: sandbox shows the bot folder"; else ok; fi
+    if grep -qE -- "--ro-bind / /|--bind $d " "$d/sandbox.sh"; then bad "$label: sandbox.sh binds / or the bot folder"; else ok; fi
     # shellcheck disable=SC2016 # expanded inside the sandbox
-    if HOME="$work" "$d/sandbox.sh" /bin/sh -c 'test -e "$HOME/.claude" && test -e "$HOME/.codex"'; then ok; else bad "$label: sandbox must show both logins"; fi
+    if HOME="$work" "$d/sandbox.sh" --rw "$d/login/claude" -- /bin/sh -c ': > "$0/t" && rm "$0/t"' "$d/login/claude"; then ok; else bad "$label: the login folder must be writable"; fi
   done
+  echo "== bash migration of the old data/ layout (arch-key-isolation K3, AC-D4)"
+  # An old install: store in data/, key and API key in bot.env. A rerun
+  # moves data/ to state/ unchanged (same identity) and the secrets into
+  # files; bot.env then holds no secret.
+  mig="$JAY_BOTS_DIR/mig"
+  mkdir -p "$mig/data"
+  head -c 64 /dev/urandom > "$mig/data/bot.store"
+  printf 'sessions' > "$mig/data/bot.store.sqlite"
+  old_sum=$(sha256sum < "$mig/data/bot.store")
+  printf "BOT_STORE_KEY='%s'\nLLM_PROVIDER='anthropic'\nANTHROPIC_API_KEY='%s'\nLLM_MODEL='old-model'\n" \
+    "MIGRATIONKEY0000000000000000000000000000000=" "$ANTHROPIC_API_KEY" > "$mig/bot.env"
+  set +e
+  out=$(env -u ANTHROPIC_API_KEY "${two_env[@]}" bash "$sh_script" --name mig --owner CT-AAAA-0001 2>&1)
+  rc=$?
+  set -e
+  label="migration"
+  if [ "$rc" = 0 ]; then ok; else bad "$label: exit $rc"; printf '%s\n' "$out" | sed 's/^/    /' >&2; fi
+  expect_in "$label" "$out" "Moved $mig/data to $mig/state (same identity)."
+  if [ ! -e "$mig/data" ] && [ "$(sha256sum < "$mig/state/bot.store")" = "$old_sum" ]; then ok; else bad "$label: store must move unchanged"; fi
+  if [ "$(cat "$mig/state/bot.key")" = "MIGRATIONKEY0000000000000000000000000000000=" ]; then ok; else bad "$label: key must move to state/bot.key"; fi
+  settings=$(cat "$mig/bot.env")
+  expect_not "$label" "$settings" "MIGRATIONKEY"
+  expect_not "$label" "$settings" "LEAKCHECK"
+  expect_in "$label" "$settings" "LLM_API_KEY_FILE='$mig/state/provider.key'"
+  expect_in "$label" "$settings" "LLM_MODEL='old-model'"
+  if grep -q LEAKCHECK-1 "$mig/state/provider.key"; then ok; else bad "$label: API key must move to state/provider.key"; fi
+  for secret in LEAKCHECK-1 MIGRATIONKEY; do expect_not "$label" "$out" "$secret"; done
+  # A rerun keeps everything (reads the key back from state/).
+  set +e
+  out=$(env -u ANTHROPIC_API_KEY "${two_env[@]}" bash "$sh_script" --name mig --owner CT-AAAA-0001 2>&1)
+  rc=$?
+  set -e
+  if [ "$rc" = 0 ] && [ "$(cat "$mig/state/bot.key")" = "MIGRATIONKEY0000000000000000000000000000000=" ]; then ok; else bad "migration rerun: exit $rc or key changed"; fi
+
   calls=$(cat "$two/systemctl.calls" 2> /dev/null || true)
   expect_not "two-CLI install: only the detection called systemctl" "$calls" "restart"
   expect_not "two-CLI install: only the detection called systemctl" "$calls" "enable"

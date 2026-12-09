@@ -22,6 +22,8 @@ import 'package:jay_archiver/jay_archiver.dart';
 /// `JAY_STATE_DIR` (see [resolveOptions]) so a container only needs env vars,
 /// no command override, in its `docker-compose.yml`.
 Future<void> main(List<String> args) async {
+  // K6 (spec 2026-12-09-spaces/arch-key-isolation): files 600, folders 700.
+  restrictProcessUmask();
   if (args.isEmpty) {
     stderr.writeln(
       'Usage: jay_archiver <provision|run> --api <url> --org <orgId> --state <dir> [--admin-token <jwt>]\n'
@@ -91,7 +93,11 @@ Future<void> _provision(CliOptions opts) async {
 
 /// Connects as the already-provisioned auditor device and archives forever.
 Future<void> _run(CliOptions opts) async {
-  final key = EncryptedFileStore.parseKey(Platform.environment['BOT_STORE_KEY']);
+  // K2 (arch-key-isolation): BOT_STORE_KEY_FILE wins over BOT_STORE_KEY.
+  final secretSettings = SecretSettings(Platform.environment);
+  final key = EncryptedFileStore.parseKey(secretSettings.read('BOT_STORE_KEY'));
+  final warning = secretSettings.warning;
+  if (warning != null) stderr.writeln(warning);
   final store = await EncryptedFileStore.open(opts.statePath, key);
   final deviceId = await store.getDeviceId();
   if (deviceId == null) {

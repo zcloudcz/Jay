@@ -1,3 +1,6 @@
+import 'package:calltype_bot/calltype_bot.dart'
+    show ModelLauncher, scrubSecrets;
+
 import 'cli_providers.dart';
 import 'config.dart';
 import 'fallback.dart';
@@ -11,19 +14,32 @@ import 'provider.dart';
 LlmProvider buildProvider(
   LlmConfig config, {
   void Function(String) log = _noLog,
+  ModelLauncher? launcher,
+  Set<LlmProviderKind> exclude = const {},
 }) {
   LlmProvider guarded(ProviderSettings s) {
-    final p = buildSingleProvider(s, maxTokens: config.maxTokens);
+    final single = buildSingleProvider(
+      s,
+      maxTokens: config.maxTokens,
+      launcher: launcher,
+    );
+    final p = config.secretValues.isEmpty
+        ? single
+        : ScrubbingProvider(single, config.secretValues);
     return config.firstOutputTimeout > Duration.zero
         ? FirstOutputGuard(p, config.firstOutputTimeout)
         : p;
   }
 
   final primary = guarded(config.primary);
-  if (config.fallbacks.isEmpty) return primary;
+  final fallbacks = [
+    for (final f in config.fallbacks)
+      if (!exclude.contains(f.kind)) f,
+  ];
+  if (fallbacks.isEmpty) return primary;
   return FallbackProvider([
     primary,
-    for (final f in config.fallbacks) guarded(f),
+    for (final f in fallbacks) guarded(f),
   ], log: log);
 }
 
@@ -33,6 +49,7 @@ void _noLog(String _) {}
 LlmProvider buildSingleProvider(
   ProviderSettings s, {
   int maxTokens = LlmDefaults.maxTokens,
+  ModelLauncher? launcher,
 }) => switch (s.kind) {
   LlmProviderKind.anthropic => AnthropicProvider(
     apiKey: s.apiKey!,
@@ -52,11 +69,15 @@ LlmProvider buildSingleProvider(
     executable: s.cliBinary!,
     workDir: s.cliWorkDir!,
     model: s.model,
+    loginDir: s.loginDir,
+    launcher: launcher,
   ),
   LlmProviderKind.codexCli => CodexCliProvider(
     executable: s.cliBinary!,
     workDir: s.cliWorkDir!,
     model: s.model,
+    loginDir: s.loginDir,
+    launcher: launcher,
   ),
 };
 
@@ -70,4 +91,37 @@ ImageGenerator? buildImageGenerator(LlmConfig config) {
     apiKey: config.apiKey,
     baseUrl: config.baseUrl!,
   );
+}
+
+/// Hides key material in a provider's error texts (spec arch-key-isolation
+/// K7): an error message is logged and may be quoted to the user, and an
+/// endpoint or a CLI could echo a key back.
+class ScrubbingProvider implements LlmProvider {
+  ScrubbingProvider(this.inner, this.secrets);
+
+  final LlmProvider inner;
+  final Iterable<String> secrets;
+
+  @override
+  String get label => inner.label;
+
+  @override
+  Stream<String> reply(List<ChatTurn> conversation, {required String system}) =>
+      inner
+          .reply(conversation, system: system)
+          .handleError(
+            (Object e, StackTrace st) => Error.throwWithStackTrace(
+              e is LlmException
+                  ? LlmException(
+                      scrubSecrets(e.message, secrets),
+                      status: e.status,
+                      retryAfter: e.retryAfter,
+                    )
+                  : e,
+              st,
+            ),
+          );
+
+  @override
+  Future<void> close() => inner.close();
 }

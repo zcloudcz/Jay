@@ -54,6 +54,18 @@ jobs:
           driver: docker
 
       # Context is src/ because the Dockerfile uses path dependencies.
+      # First a local build for the image test: the real isolation probe
+      # runs in the image (spec 2026-12-09-spaces/arch-key-isolation AC-D6)
+      # before anything is pushed.
+      - uses: docker/build-push-action@v6
+        with:
+          context: src
+          file: src/bots/llm_bridge/Dockerfile
+          load: true
+          tags: jay-llm-bridge:test
+
+      - run: src/bots/llm_bridge/test/docker/image_probe.sh jay-llm-bridge:test
+
       - uses: docker/build-push-action@v6
         with:
           context: src

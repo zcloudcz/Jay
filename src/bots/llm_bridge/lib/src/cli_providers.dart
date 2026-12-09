@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:calltype_bot/calltype_bot.dart'
+    show IsolationException, LaunchPlan, ModelLauncher, restrictMode;
+
 import 'http_providers.dart' show normalizeTurns;
 import 'os_process.dart';
 import 'provider.dart';
@@ -51,8 +54,22 @@ abstract class CliProvider implements LlmProvider {
     required this.workDir,
     this.model,
     this.timeoutKill = const Duration(seconds: 5),
+    this.loginDir,
+    ModelLauncher? launcher,
     HostOs? os,
-  }) : os = os ?? HostOs.current;
+  }) : os = os ?? HostOs.current,
+       launcher = launcher ?? ModelLauncher();
+
+  /// Starts the CLI inside the bot's isolation with the K1 environment
+  /// (spec arch-key-isolation K4). The default only cleans the environment.
+  final ModelLauncher launcher;
+
+  /// The per-bot login folder of this CLI (`<bot>/login/claude`, K9), or
+  /// null for the CLI's own default (an old install).
+  final String? loginDir;
+
+  /// The variable that points the CLI at [loginDir].
+  String get loginEnvName;
 
   /// Whose process rules apply (a seam: tests check the Windows launcher on
   /// any host).
@@ -98,6 +115,10 @@ abstract class CliProvider implements LlmProvider {
         await prepare(system);
         final images = currentImages(conversation);
         if (imagesAsFiles) imageFiles.addAll(await _writeImages(images));
+        // A model running as another OS user (Docker) must read them.
+        for (final f in [...preparedFiles, ...imageFiles]) {
+          await launcher.share(f);
+        }
         final args = arguments(system, images: images, imageFiles: imageFiles);
         final LaunchPlan plan;
         try {
@@ -105,8 +126,19 @@ abstract class CliProvider implements LlmProvider {
         } on ArgumentError catch (e) {
           throw LlmException('$cliName cannot be started: ${e.message}');
         }
+        final login = loginDir;
         try {
-          process = await plan.start(workingDirectory: workDir);
+          process = await launcher.start(
+            login == null
+                ? plan
+                : plan.copyWith(
+                    environment: {...plan.environment, loginEnvName: login},
+                    writable: [login],
+                  ),
+            workingDirectory: workDir,
+          );
+        } on IsolationException catch (e) {
+          throw LlmException('$cliName cannot be started: ${e.message}');
         } on ProcessException catch (e) {
           throw LlmException(
             '$cliName or its interpreter cannot be started ($executable: '
@@ -166,6 +198,9 @@ abstract class CliProvider implements LlmProvider {
   /// Hook before the process starts (e.g. writing the system prompt file).
   Future<void> prepare(String system) async {}
 
+  /// Files [prepare] wrote into [workDir] for the CLI.
+  List<String> get preparedFiles => const [];
+
   /// The images of the turn being answered (the last user turn).
   static List<ChatImage> currentImages(List<ChatTurn> conversation) {
     final turns = normalizeTurns(conversation);
@@ -188,7 +223,7 @@ abstract class CliProvider implements LlmProvider {
             '${image.extension}';
         paths.add(path);
         await File(path).writeAsBytes(image.bytes, flush: true);
-        if (!Platform.isWindows) await Process.run('chmod', ['600', path]);
+        await restrictMode(path);
       }
     } catch (_) {
       await _deleteAll(paths);
@@ -282,7 +317,12 @@ class ClaudeCliProvider extends CliProvider {
     super.executable = 'claude',
     required super.workDir,
     super.model,
+    super.loginDir,
+    super.launcher,
   });
+
+  @override
+  String get loginEnvName => 'CLAUDE_CONFIG_DIR';
 
   @override
   String get cliName => 'Claude Code (claude)';
@@ -310,6 +350,9 @@ class ClaudeCliProvider extends CliProvider {
   @override
   Future<void> prepare(String system) =>
       File(_systemFile).writeAsString(system, flush: true);
+
+  @override
+  List<String> get preparedFiles => [_systemFile];
 
   /// With images the run switches to stream-json input (one user message
   /// with image blocks); Claude Code requires stream-json output and
@@ -425,7 +468,12 @@ class CodexCliProvider extends CliProvider {
     super.executable = 'codex',
     required super.workDir,
     super.model,
+    super.loginDir,
+    super.launcher,
   });
+
+  @override
+  String get loginEnvName => 'CODEX_HOME';
 
   @override
   String get cliName => 'Codex CLI (codex)';

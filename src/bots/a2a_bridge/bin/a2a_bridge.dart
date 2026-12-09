@@ -7,9 +7,14 @@ import 'package:calltype_bot/calltype_bot.dart';
 /// Entry point: a Jay contact whose replies come from an A2A agent.
 /// Configuration is environment-only (see README) so the same image runs
 /// anywhere and no secret lands in a file or an argument list.
-Future<void> main() async {
-  void log(String line) =>
-      stdout.writeln('${DateTime.now().toUtc().toIso8601String()} $line');
+Future<void> main(List<String> args) async {
+  // K6 (spec 2026-12-09-spaces/arch-key-isolation): state files 600/700.
+  restrictProcessUmask();
+  // K7: no token or key in a log line.
+  final scrub = <String>{};
+  void log(String line) => stdout.writeln(
+    '${DateTime.now().toUtc().toIso8601String()} ${scrubSecrets(line, scrub)}',
+  );
 
   final BridgeConfig config;
   try {
@@ -18,6 +23,20 @@ Future<void> main() async {
     stderr.writeln(e.message);
     exit(78); // EX_CONFIG
   }
+  scrub.addAll(config.secretValues);
+  // `--doctor` (spec arch-key-isolation 2.2): no local model process here,
+  // so folder modes and secrets in the environment only.
+  if (args.contains('--doctor')) {
+    exit(
+      await runDoctor(
+        layout: BotLayout(storePath: config.storePath),
+        env: Platform.environment,
+        backend: const NoIsolation(),
+        hasModelProcess: false,
+      ),
+    );
+  }
+  if (config.secretWarning != null) log(config.secretWarning!);
 
   final client = A2aClient(
     agentUrl: config.agentUrl,

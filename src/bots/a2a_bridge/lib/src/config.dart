@@ -2,6 +2,8 @@
 /// pure Dart so the fail-closed rules are unit-tested.
 library;
 
+import 'package:calltype_bot/calltype_bot.dart' show SecretSettings;
+
 /// A configuration error: the process exits with EX_CONFIG and this text.
 class ConfigException implements Exception {
   const ConfigException(this.message);
@@ -25,7 +27,16 @@ class BridgeConfig {
     this.timeout = const Duration(seconds: 300),
     this.pollInterval = const Duration(seconds: 3),
     this.ackReactions = true,
+    this.secretWarning,
+    this.secretValues = const {},
   });
+
+  /// One start-log line when a secret came from a plain variable instead
+  /// of `<NAME>_FILE` (spec 2026-12-09-spaces/arch-key-isolation K2).
+  final String? secretWarning;
+
+  /// Secret values read (for log scrubbing, K7).
+  final Set<String> secretValues;
 
   final String apiUrl;
   final String storePath;
@@ -51,7 +62,19 @@ class BridgeConfig {
   /// purpose than relaying owners' messages, and the agent behind it may hold
   /// tools and data. A running bot that silently ignores everyone looks like
   /// a bug; a refused start with a clear message is the safer failure.
-  static BridgeConfig fromEnvironment(Map<String, String> env) {
+  ///
+  /// `A2A_TOKEN_FILE` wins over `A2A_TOKEN` (K2); [readFile] is a test seam.
+  static BridgeConfig fromEnvironment(
+    Map<String, String> env, {
+    String Function(String path)? readFile,
+  }) {
+    final secrets = SecretSettings(env, readFile: readFile);
+    final String? token;
+    try {
+      token = secrets.read('A2A_TOKEN');
+    } on StateError catch (e) {
+      throw ConfigException(e.message);
+    }
     String? opt(String name) {
       final v = env[name]?.trim() ?? '';
       return v.isEmpty ? null : v;
@@ -98,12 +121,14 @@ class BridgeConfig {
       allowedHandles: parseAllowedHandles(env['ALLOWED_HANDLES']),
       agentUrl: agentUrl,
       endpointUrl: endpointUrl,
-      token: opt('A2A_TOKEN'),
+      token: token,
       displayName: opt('BOT_DISPLAY_NAME'),
       timeout: seconds('A2A_TIMEOUT_SECONDS', 300),
       pollInterval: seconds('A2A_POLL_SECONDS', 3),
       statePath: opt('A2A_STATE_PATH') ?? '$storePath.a2a.json',
       ackReactions: const {'on', 'true', '1'}.contains(ackRaw),
+      secretWarning: secrets.warning,
+      secretValues: secrets.values,
     );
   }
 }

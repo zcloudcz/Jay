@@ -78,9 +78,14 @@ holds for the providers given with --fallback.
 Who can reach the bot: you (the owners); members of a group you are in when
 they mention the bot (their questions cost YOUR key or plan); other bots only
 in groups whose bot conversation setting allows it; with --public-dm also
-anyone in 1:1 (paid from YOUR key or plan, within the limits above). On
-Linux the bot runs in
-a bubblewrap sandbox that sees only its own folder and the CLIs it needs.
+anyone in 1:1 (paid from YOUR key or plan, within the limits above).
+
+Key isolation: the bot keeps its keys in ~/.jay-bots/<name>/state/ and is
+the only process that can read them. On Linux every CLI and action runs in
+a bubblewrap sandbox that sees only the bot's work/ folder, the CLI's own
+login folder and the system. A NEW bot with a CLI provider or actions needs
+that sandbox (macOS and machines without bubblewrap: refused for now); an
+existing bot keeps running, visibly unisolated, until it can be isolated.
 EOF
 }
 
@@ -91,7 +96,7 @@ name='' owner='' provider=anthropic api=$DEFAULT_API model='' prompt=''
 base_url='' hermes_url='' remove=0 dry=0 docker=0 yes=0 group_replies='' check_only=0
 model_set=0 prompt_set=0 base_url_set=0 hermes_url_set=0 group_replies_set=0
 actions='' actions_set=0 rescue='' log_file_arg='' fallback='' fallback_set=0
-os_override='' arch_override='' public_dm='' public_dm_set=0
+os_override='' arch_override='' public_dm='' public_dm_set=0 sandbox_only=0
 
 need_value() { if [ $# -lt 2 ] || [ -z "$2" ]; then die "$1 needs a value (see --help)"; fi; }
 while [ $# -gt 0 ]; do
@@ -119,6 +124,8 @@ while [ $# -gt 0 ]; do
     # Test hooks for the dry-run matrix (infra/bots/test-scripts.sh).
     --os) need_value "$@"; os_override=$2; shift 2 ;;
     --arch) need_value "$@"; arch_override=$2; shift 2 ;;
+    # Test hook (llm_bridge isolation tests): write only sandbox.sh, exit.
+    --write-sandbox-only) sandbox_only=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
@@ -443,7 +450,15 @@ key_of() {
   esac
 }
 
+# K2/K3 (spec 2026-12-09-spaces/arch-key-isolation): the key lives in
+# state/bot.key; an older install kept it in bot.env. Either keeps the
+# identity.
+old_file() { # path: prints the trimmed content of an existing file
+  [ -f "$1" ] || return 0
+  tr -d ' \t\r\n' < "$1"
+}
 store_key=$(old_value BOT_STORE_KEY)
+[ -n "$store_key" ] || store_key=$(old_file "$bot_dir/state/bot.key")
 if [ -z "$store_key" ]; then
   if [ "$dry" = 1 ]; then
     note "would generate BOT_STORE_KEY (32 random bytes, never printed)"
@@ -459,7 +474,7 @@ fi
 # The API key of every API provider in the chain: from the environment, the
 # stored settings, or a hidden prompt (never an argument). key_vars/key_vals
 # are parallel lists; a fallback needs its key exactly like --provider (F2).
-key_vars=() key_vals=()
+key_vars=() key_vals=() key_provs=()
 for p in "${chain[@]}"; do
   key_var=$(key_of "$p")
   [ -n "$key_var" ] || continue
@@ -467,6 +482,12 @@ for p in "${chain[@]}"; do
   [ "$p" = "$provider" ] || role=" for --fallback $p"
   api_key=${!key_var:-}
   [ -n "$api_key" ] || api_key=$(old_value "$key_var")
+  if [ -z "$api_key" ]; then
+    # provider.key belongs to the stored primary only: a switched provider
+    # must not inherit another vendor's key.
+    if [ "$p" = "$provider" ] && [ "$(old_value LLM_PROVIDER)" = "$p" ]; then api_key=$(old_file "$bot_dir/state/provider.key")
+    elif [ "$p" != "$provider" ]; then api_key=$(old_file "$bot_dir/state/$p.key"); fi
+  fi
   if [ -z "$api_key" ]; then
     optional=0
     # A local OpenAI-compatible server (Ollama, LM Studio) needs no key.
@@ -490,6 +511,7 @@ for p in "${chain[@]}"; do
   fi
   key_vars+=("$key_var")
   key_vals+=("$api_key")
+  key_provs+=("$p")
 done
 
 # Keep earlier optional settings on a rerun unless given again.
@@ -545,53 +567,55 @@ fi
 # Not secret by contract (the bridge logs them too), so shown here.
 [ -z "$actions" ] || say "Actions (run by the bot for its owners in 1:1 chats only): $actions"
 
-# --- isolation (spec 2026-11-09-bot-access A7) ----------------------------------------
-# On Linux the native bot runs under bubblewrap: the whole home folder is
-# replaced by an empty one, only the bot folder (read-write), the CLI and
-# its login (claude: ~/.claude + ~/.claude.json, codex: ~/.codex) are
-# visible. WHY bubblewrap and not systemd's TemporaryFileSystem=/BindPaths=:
-# Ubuntu's default AppArmor rule against unprivileged user namespaces stops
-# a user unit from setting up mounts (226/NAMESPACE, or the setting is
-# silently ignored), while Ubuntu ships an AppArmor profile that lets bwrap
-# do exactly this. Needed because group members, not only the owner, can
-# make the bot run the CLI, and codex's read-only sandbox may still READ
-# every file of this user. Decided here, before the CLI check, because that
-# check starts the CLI the way the service will: inside the sandbox.
+# --- isolation (spec 2026-12-09-spaces/arch-key-isolation 3.1) ------------------
+# On Linux every model CLI and every action of the bot runs under bubblewrap
+# in a view that contains only the system folders, the CLI with its
+# interpreter, the bot's work/ folder and the CLI's own login folder. The
+# bridge runs OUTSIDE it and alone holds the keys (state/). WHY bubblewrap
+# and not systemd's TemporaryFileSystem=/BindPaths=: Ubuntu's default
+# AppArmor rule against unprivileged user namespaces stops a user unit from
+# setting up mounts (226/NAMESPACE, or the setting is silently ignored),
+# while Ubuntu ships an AppArmor profile that lets bwrap do exactly this.
+# Decided here, before the CLI check, because that check starts the CLI the
+# way the bridge will: inside the sandbox.
 sandbox=0
 if [ "$os" = linux ] && [ "$docker" = 0 ]; then
   if [ -n "$os_override" ] && [ "$dry" = 1 ] && [ "$check_only" = 0 ]; then
     sandbox=1 # dry-run matrix: assume bubblewrap is installed
   elif command -v bwrap > /dev/null 2>&1 \
-    && bwrap --ro-bind / / --unshare-user --die-with-parent true > /dev/null 2>&1; then
+    && bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+      --unshare-user --die-with-parent /usr/bin/true > /dev/null 2>&1; then
     sandbox=1
   fi
 fi
 
-# Writes $1 (the bot's sandbox.sh): runs "$@" under bubblewrap (see
-# "isolation"). Exposes EVERY CLI of the provider chain (spec F12: a
-# fallback CLI must start in the same sandbox), each with its interpreter
-# and login. The CLIs' and interpreters' real locations are resolved at
-# EVERY start, so a CLI update that moves its files keeps working after a
-# restart. Uses the cl_* lists filled in "CLI providers".
+# Writes $1 (the bot's sandbox.sh): runs ONE child ("$@") under bubblewrap
+# (see "isolation"). Knows EVERY CLI of the provider chain (spec F12: a
+# fallback CLI must start in the same sandbox), each with its interpreter.
+# The CLIs' and interpreters' real locations are resolved at EVERY start, so
+# a CLI update that moves its files keeps working after a restart. Uses the
+# cl_* lists filled in "CLI providers".
 write_sandbox() {
-  local i clis='' interps='' ireals='' ienvs='' login=''
+  local i clis='' interps='' ireals='' ienvs=''
   for ((i = 0; i < ncli; i++)); do
     clis="$clis $(shq "${cl_paths[$i]}")"
     interps="$interps $(shq "${cl_ibin[$i]}")"
     ireals="$ireals $(shq "${cl_ireal[$i]}")"
     ienvs="$ienvs ${cl_ienv[$i]}"
-    # shellcheck disable=SC2016 # expanded later, by sandbox.sh
-    case "${cl_names[$i]}" in
-      claude) login="$login"'rw "$HOME/.claude"; rw "$HOME/.claude.json"'$'\n' ;;
-      codex) login="$login"'rw "${CODEX_HOME:-$HOME/.codex}"'$'\n' ;;
-    esac
   done
   cat > "$1" <<EOF
 #!/usr/bin/env bash
-# Generated by jay-new-bot.sh (spec 2026-11-09-bot-access A7): runs the bot
-# in a bubblewrap sandbox. Its home folder is empty; visible are only the bot
-# folder (read-write), the system (read-only) and the provider CLIs with
-# their interpreters and logins. Try it: sandbox.sh /bin/sh -c 'ls -a ~'
+# Generated by jay-new-bot.sh (spec 2026-12-09-spaces/arch-key-isolation
+# 3.1): runs ONE model or action child of the bot under bubblewrap. The bot
+# itself runs outside and alone holds its keys. The view is an explicit
+# allowlist on an empty root: system folders read-only, the provider CLIs
+# with their interpreters, the work folder and the login folder the bot
+# names (read-write). The bot folder (state/, bot.env, run.sh, logs) and the
+# rest of the home folder do not exist inside.
+#   sandbox.sh [--action] [--work DIR] [--rw DIR]... [--ro PATH]... [--print] -- CMD ARGS
+# --print prints the bubblewrap argument list (NUL-separated) instead of
+# running it: the bot checks it against its protected paths (K10).
+# Try it: sandbox.sh -- /bin/sh -c 'ls -a ~'
 set -eu
 DIR=$(shq "$bot_dir")
 # Every CLI of the provider chain (LLM_PROVIDER, then LLM_FALLBACK); per CLI
@@ -601,23 +625,54 @@ CLIS=(${clis# })
 INTERPS=(${interps# })
 INTERP_REALS=(${ireals# })
 INTERP_ENVS=(${ienvs# })
-a=(--ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs "\$HOME")
-# The session bus, keyring and agent sockets of the user live here.
-if [ -d "/run/user/\$(id -u)" ]; then a+=(--tmpfs "/run/user/\$(id -u)"); fi
-# (Missing only during the install-time check of a new bot.)
-if [ -d "\$DIR" ]; then a+=(--bind "\$DIR" "\$DIR"); fi
-# Never re-expose the whole home folder (or more) by accident.
-ok() { case "\$1" in "\$HOME"|"\$HOME/"|/|"") return 1 ;; esac; case "\$HOME/" in "\$1"/*) return 1 ;; esac; }
+action=0 print=0 work='' rw=() ro=()
+while [ \$# -gt 0 ]; do
+  case "\$1" in
+    --action) action=1; shift ;;
+    --print) print=1; shift ;;
+    --work) work=\$2; shift 2 ;;
+    --rw) rw+=("\$2"); shift 2 ;;
+    --ro) ro+=("\$2"); shift 2 ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+if [ \$# = 0 ]; then echo 'sandbox.sh: no command' >&2; exit 64; fi
+real() { readlink -f -- "\$1" 2> /dev/null || printf '%s' "\$1"; }
+# Never expose the bot folder, its state or the whole home folder (or more)
+# by accident; the bot checks the same again (K10).
+ok() {
+  local r
+  r=\$(real "\$1")
+  case "\$r" in "\$HOME"|"\$HOME/"|/|"") return 1 ;; esac
+  case "\$HOME/" in "\$r"/*) return 1 ;; esac
+  case "\$DIR/" in "\$r"/*) return 1 ;; esac
+  case "\$r" in "\$DIR"/state|"\$DIR"/state/*|"\$DIR"/data|"\$DIR"/data/*|"\$DIR"/bot.env|"\$DIR"/run.sh|"\$DIR"/bot.log*) return 1 ;; esac
+}
+a=(--tmpfs /)
+# Top-level system folders (a symlink like /bin -> usr/bin stays one).
+for p in /usr /bin /sbin /lib /lib32 /lib64 /libx32; do
+  if [ -L "\$p" ]; then a+=(--symlink "\$(readlink "\$p")" "\$p")
+  elif [ -d "\$p" ]; then a+=(--ro-bind "\$p" "\$p"); fi
+done
+# The few files of /etc a CLI needs; a symlink (resolv.conf ->
+# /run/systemd/...) is bound as its real file, /run is empty inside.
+for p in /etc/ssl /etc/ca-certificates /etc/resolv.conf /etc/hosts /etc/nsswitch.conf /etc/passwd /etc/group \\
+  /etc/localtime /etc/alternatives /etc/ld.so.cache /etc/ld.so.conf /etc/ld.so.conf.d /etc/host.conf /etc/gai.conf; do
+  if [ -e "\$p" ]; then a+=(--ro-bind "\$(real "\$p")" "\$p"); fi
+done
+a+=(--dev /dev --proc /proc --tmpfs /tmp --tmpfs /run --tmpfs "\$HOME")
 ro() { if [ -e "\$1" ] && ok "\$1"; then a+=(--ro-bind "\$1" "\$1"); fi; }
 rw() { if [ -e "\$1" ] && ok "\$1"; then a+=(--bind "\$1" "\$1"); fi; }
 # An executable and the folder it really lives in (npm: the node_modules
 # tree, Claude Code: its versions folder); a symlink is recreated as such.
 exe() {
-  local real
-  real=\$(readlink -f "\$1")
-  case "\$real" in
-    */node_modules/*) ro "\${real%%/node_modules/*}/node_modules" ;;
-    *) ro "\$(dirname "\$real")" ;;
+  local r
+  r=\$(real "\$1")
+  case "\$r" in
+    */node_modules/*) ro "\${r%%/node_modules/*}/node_modules" ;;
+    /usr/*|/bin/*|/sbin/*|/lib*) ;; # visible already
+    *) ro "\$(dirname "\$r")" ;;
   esac
   if [ -L "\$1" ]; then a+=(--symlink "\$(readlink "\$1")" "\$1"); fi
 }
@@ -628,14 +683,15 @@ while [ "\$i" -lt "\${#CLIS[@]}" ]; do
   if [ -n "\$INTERP" ]; then
     # The path found on the PATH survives an upgrade, the real one a
     # removed symlink.
-    if [ -e "\$INTERP" ]; then real=\$(readlink -f "\$INTERP"); else real=\${INTERP_REALS[\$i]}; fi
-    case "\$real" in
+    if [ -e "\$INTERP" ]; then r=\$(real "\$INTERP"); else r=\${INTERP_REALS[\$i]}; fi
+    case "\$r" in
+      /usr/*|/bin/*|/sbin/*|/lib*) ;; # visible already
       "\$HOME"/*)
         if [ "\${INTERP_ENVS[\$i]}" = 1 ]; then
           # In the home folder (nvm, a tarball under ~/.hermes): bind only
           # its folder, at a neutral path first on PATH, so the folders
           # around it (and their names) stay hidden. One per distinct folder.
-          d=\$(dirname "\$real")
+          d=\$(dirname "\$r")
           case "\$seen" in
             *"<\$d>"*) ;;
             *)
@@ -649,26 +705,42 @@ while [ "\$i" -lt "\${#CLIS[@]}" ]; do
         else
           exe "\$INTERP" # an absolute #! path must stay where it is
         fi ;;
-      *) ;; # system folders are visible read-only anyway
+      *) exe "\$INTERP" ;;
     esac
   fi
   i=\$((i + 1))
 done
-if [ -n "\$ipath" ]; then a+=(--setenv PATH "\$ipath:\$PATH"); fi
-# The logins of the CLIs above.
-$login
-exec bwrap "\${a[@]}" --unshare-user --unshare-pid --unshare-ipc --die-with-parent --new-session -- "\$@"
+# The command itself (an action's own script, a CLI given by path).
+c=\$(command -v -- "\$1" 2> /dev/null || true)
+case "\$c" in /*) exe "\$c" ;; esac
+# The work folder and the CLI login folders: the only writable places.
+if [ -n "\$work" ]; then mkdir -p -- "\$work"; rw "\$work"; fi
+for d in \${rw[@]+"\${rw[@]}"}; do mkdir -p -- "\$d"; rw "\$d"; done
+for d in \${ro[@]+"\${ro[@]}"}; do ro "\$d"; done
+if [ "\$action" = 1 ]; then
+  # An action may talk to the user's service manager and read its journal.
+  u=/run/user/\$(id -u)
+  if [ -d "\$u" ]; then a+=(--bind "\$u" "\$u"); fi
+  for p in /etc/machine-id /var/log/journal /run/log/journal; do
+    if [ -e "\$p" ]; then a+=(--ro-bind "\$p" "\$p"); fi
+  done
+fi
+# Belt and braces with the bot's own allowlist (K1): only these names.
+a+=(--clearenv)
+for v in \$(compgen -e); do
+  case "\$v" in
+    PATH|HOME|USER|LOGNAME|LANG|LC_*|TZ|TERM|CLAUDE_CONFIG_DIR|CODEX_HOME|JAY_*) a+=(--setenv "\$v" "\${!v}") ;;
+    XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS) if [ "\$action" = 1 ]; then a+=(--setenv "\$v" "\${!v}"); fi ;;
+  esac
+done
+a+=(--setenv TMPDIR /tmp)
+if [ -n "\$ipath" ]; then a+=(--setenv PATH "\$ipath:\${PATH:-/usr/bin:/bin}"); fi
+if [ -n "\$work" ]; then a+=(--chdir "\$work"); fi
+cmd=(bwrap "\${a[@]}" --unshare-user --unshare-pid --unshare-ipc --die-with-parent --new-session -- "\$@")
+if [ "\$print" = 1 ]; then printf '%s\0' "\${cmd[@]}"; exit 0; fi
+exec "\${cmd[@]}"
 EOF
   chmod 700 "$1"
-}
-
-# Prints the cli-<name>.sh wrapper of CLI number $1 (spec A6, F12): with
-# actions the bot starts every CLI through its wrapper, so only the CLIs
-# run in the sandbox. The last line is the command (shown in dry-run).
-cli_wrapper() {
-  printf '#!/bin/sh\n'
-  printf '# Generated by jay-new-bot.sh: runs %s in the bot sandbox (spec A6).\n' "${cl_names[$1]}"
-  printf 'exec %s %s "$@"\n' "$(shq "$bot_dir/sandbox.sh")" "$(shq "${cl_paths[$1]}")"
 }
 
 # Joins words as "a", "a and b", "a, b and c".
@@ -738,9 +810,14 @@ for ((i = 0; i < ncli; i++)); do
 done
 # shellcheck disable=SC2086 # split the distinct names on purpose
 interps_text=$(and_join $interps_text)
+if [ "$sandbox_only" = 1 ]; then
+  mkdir -p "$bot_dir"
+  write_sandbox "$bot_dir/sandbox.sh"
+  exit 0
+fi
 if [ "$ncli" -gt 0 ]; then
   service_path=$(path_join "${svc_dirs[@]}" /usr/local/bin /usr/bin /bin)
-  # The check runs every CLI the way the service will: with the service PATH,
+  # The check runs every CLI the way the bot will: with the service PATH,
   # an empty environment and, on Linux, inside the same bubblewrap sandbox
   # (a CLI or interpreter the sandbox does not bind fails here, not later).
   where=''
@@ -751,7 +828,7 @@ if [ "$ncli" -gt 0 ]; then
     note "service PATH=$service_path${interps_text:+ (includes the dir of $interps_text, which $clis_text $needs)}"
     for ((i = 0; i < ncli; i++)); do
       check_cmd=(env -i "HOME=$HOME" "PATH=$service_path")
-      [ "$sandbox" = 1 ] && check_cmd+=("$bot_dir/sandbox.sh")
+      [ "$sandbox" = 1 ] && check_cmd+=("$bot_dir/sandbox.sh" --work "$bot_dir/work/cli" --)
       check_cmd+=("${cl_paths[$i]}" --version)
       note "would check that ${cl_names[$i]} starts the way the service starts it$where:$(printf ' %q' "${check_cmd[@]}")"
     done
@@ -766,7 +843,7 @@ if [ "$ncli" -gt 0 ]; then
     for ((i = 0; i < ncli; i++)); do
       cli=${cl_names[$i]} interp=${cl_interp[$i]}
       check_cmd=(env -i "HOME=$HOME" "PATH=$service_path")
-      [ -z "$check_dir" ] || check_cmd+=("$check_dir/sandbox.sh")
+      [ -z "$check_dir" ] || check_cmd+=("$check_dir/sandbox.sh" --work "$check_dir/work" --)
       check_cmd+=("${cl_paths[$i]}" --version)
       check_rc=0
       check_out=$("${check_cmd[@]}" 2>&1) || check_rc=$?
@@ -783,29 +860,36 @@ if [ "$ncli" -gt 0 ]; then
     [ -z "$check_dir" ] || rm -rf "$check_dir"
   fi
   for ((i = 0; i < ncli; i++)); do
-    cli=${cl_names[$i]}
-    if [ "$dry" = 0 ] || [ "$check_only" = 1 ]; then
-      if [ "$cli" = claude ]; then
-        "${cl_paths[$i]}" auth status > /dev/null 2>&1 || say "Warning: 'claude auth status' says you are not signed in. Run 'claude' and sign in, or the bot will answer with an error."
-      else
-        "${cl_paths[$i]}" login status > /dev/null 2>&1 || say "Warning: 'codex login status' says you are not signed in. Run 'codex login', or the bot will answer with an error."
-      fi
-    fi
-    say "Using your own $cli at ${cl_paths[$i]} (personal use only; Jay never sees your login)."
+    say "Using your own ${cl_names[$i]} at ${cl_paths[$i]} (personal use only; Jay never sees your login)."
   done
   if [ "$check_only" = 1 ]; then exit 0; fi
 fi
 
-# Spec A6: with actions the bridge must reach the service manager (systemd
-# D-Bus, launchctl), which the sandbox hides. So on Linux the sandbox then
-# wraps only the CLI processes (cli-<name>.sh as CLAUDE_BIN/CODEX_BIN, one
-# per CLI of the chain), not the bridge.
-split_sandbox=0
-if [ "$sandbox" = 1 ] && [ -n "$actions" ]; then split_sandbox=1; fi
-# The value of CLAUDE_BIN/CODEX_BIN for CLI number $1.
-cli_setting() {
-  if [ "$split_sandbox" = 1 ]; then printf '%s' "$bot_dir/cli-${cl_names[$1]}.sh"; else printf '%s' "${cl_paths[$1]}"; fi
-}
+# --- isolation mode (spec 2026-12-09-spaces/arch-key-isolation 2.0) -----------
+# A bot with a local model process (a CLI provider or actions) runs in the
+# protected mode: the bridge probes the sandbox at every start and refuses
+# to start when the model could reach its keys. A NEW bot on a machine
+# without that sandbox is therefore refused here, before anything is
+# written. An EXISTING bot (its store was created by an older version)
+# keeps running, visibly unisolated, so an update never stops it.
+model_proc=0
+{ [ "$ncli" -gt 0 ] || [ -n "$actions" ]; } && model_proc=1
+old_store=0
+{ [ -f "$bot_dir/state/bot.store" ] || [ -f "$bot_dir/data/bot.store" ]; } && old_store=1
+if [ "$model_proc" = 1 ] && [ "$docker" = 0 ] && [ "$sandbox" = 0 ] && [ "$provider" != hermes ]; then
+  what=$clis_text
+  [ -z "$actions" ] || what=$(and_join ${cl_names[@]+"${cl_names[@]}"} actions)
+  if [ "$old_store" = 0 ]; then
+    if [ "$os" = linux ]; then
+      die "$what need the protected sandbox (bubblewrap), which does not work here. Install it (e.g. 'sudo apt install bubblewrap') and run this command again, or use an API provider (--provider anthropic or openai) without --actions."
+    fi
+    die "$what cannot be isolated from the bot's keys on macOS yet, so a new bot with them is refused. Use an API provider (--provider anthropic or openai) without --actions, or run the bot on Linux (see infra/bots/README.md, 'Key isolation')."
+  fi
+  say "WARNING: this existing bot keeps running UNISOLATED: its $what can read the bot's keys. Agent tools and model-driven secrets stay off, and Codex does not run."
+  if [ "$os" = linux ]; then
+    say "  Install bubblewrap (e.g. 'sudo apt install bubblewrap') and run this command again to protect it."
+  fi
+fi
 
 # Spec F8: owners only by default when ANY provider of the chain is a CLI.
 effective_replies=$group_replies
@@ -813,26 +897,13 @@ if [ -z "$effective_replies" ] && [ "$provider" != hermes ]; then
   effective_replies=members
   [ "$ncli" -gt 0 ] && effective_replies=owners
 fi
-if [ "$split_sandbox" = 1 ] && [ "$ncli" -gt 0 ]; then
-  say "Isolation: $clis_text $([ "$ncli" = 1 ] && printf runs || printf run) in a bubblewrap sandbox (sees only $bot_dir and what it needs); the bot itself runs outside it, so its actions reach the service manager."
-elif [ "$split_sandbox" = 1 ]; then
-  say "Isolation: none needed for $chain_text; with actions the bot runs outside the sandbox (its actions must reach the service manager)."
-elif [ "$sandbox" = 1 ]; then
-  say "Isolation: the bot runs in a bubblewrap sandbox (sees only $bot_dir and what its providers need)."
-elif [ "$docker" = 0 ]; then
-  if [ "$ncli" -gt 0 ] && { [ "$effective_replies" = members ] || [ "$public_dm" = on ]; }; then
-    who='group members'
-    [ "$public_dm" = on ] && who='anyone who writes to it'
-    say "WARNING: $who can make this bot run your $clis_text, and there is no sandbox here."
-    if [ "$os" = linux ]; then
-      say "  Install bubblewrap (e.g. 'sudo apt install bubblewrap') and run this command again,"
-    else
-      say "  macOS has no sandbox for it in this setup. Run the bot under a separate macOS user,"
-    fi
-    say "  or use --group-replies owners$([ "$public_dm" = on ] && printf ' and --no-public-dm'). See infra/bots/README.md."
-  elif [ "$os" = linux ]; then
-    say "Note: bubblewrap (bwrap) is not available, so the bot runs without a sandbox."
-  fi
+if [ "$sandbox" = 1 ] && [ "$model_proc" = 1 ]; then
+  verb=run
+  if [ -n "$actions" ]; then what=$(and_join ${cl_names[@]+"${cl_names[@]}"} actions)
+  else what=$clis_text; [ "$ncli" = 1 ] && verb=runs; fi
+  say "Isolation: $what $verb in a bubblewrap sandbox that sees only $bot_dir/work and $([ "$ncli" -gt 0 ] && printf 'their own login folder' || printf 'the system'); the bot runs outside it and alone holds its keys ($bot_dir/state)."
+elif [ "$sandbox" = 1 ] && [ "$provider" != hermes ]; then
+  say "Isolation: none needed for $chain_text (no local model process)."
 fi
 # Spec 2026-11-27-bot-public-dm: say plainly what a public bot costs.
 if [ "$public_dm" = on ]; then
@@ -844,6 +915,37 @@ if [ "$public_dm" = on ]; then
 fi
 
 # --- settings file ------------------------------------------------------------------
+# K2 (spec 2026-12-09-spaces/arch-key-isolation): a native llm_bridge reads
+# its secrets from files in state/ (bot.key, provider.key, <provider>.key),
+# so bot.env holds no secret. A Docker --env-file and hermes_bridge (which
+# reads *_FILE settings from a later version on) keep them inline.
+secret_files=0
+[ "$mode" != docker ] && [ "$provider" != hermes ] && secret_files=1
+state_dir="$bot_dir/state"
+# The file name (in state/) of API key number $1 of the chain.
+key_file_of() {
+  if [ "${key_provs[$1]}" = "$provider" ]; then printf provider.key; else printf '%s.key' "${key_provs[$1]}"; fi
+}
+# An operator's own ISOLATION choice survives a rerun; the script never
+# writes ISOLATION=unisolated by itself (spec 2.0).
+isolation_setting=$(old_value ISOLATION)
+sandbox_ro=''
+[ -n "$rescue" ] && [ -n "$log_file_arg" ] && sandbox_ro=$log_file_arg
+write_secret_files() {
+  local k f
+  mkdir -p "$state_dir"
+  chmod 700 "$state_dir"
+  printf '%s\n' "$store_key" > "$state_dir/bot.key.tmp"
+  chmod 600 "$state_dir/bot.key.tmp"
+  mv -f "$state_dir/bot.key.tmp" "$state_dir/bot.key"
+  for ((k = 0; k < ${#key_vars[@]}; k++)); do
+    [ -n "${key_vals[$k]}" ] || continue
+    f="$state_dir/$(key_file_of "$k")"
+    printf '%s\n' "${key_vals[$k]}" > "$f.tmp"
+    chmod 600 "$f.tmp"
+    mv -f "$f.tmp" "$f"
+  done
+}
 write_settings() {
   local tmp="$env_file.tmp" store_path=$1 quote=$2
   emit() { # KEY VALUE
@@ -851,10 +953,14 @@ write_settings() {
     if [ "$quote" = 1 ]; then printf '%s=%s\n' "$1" "$(shq "$2")"; else printf '%s=%s\n' "$1" "$2"; fi
   }
   {
-    [ "$quote" = 1 ] && printf '# Jay bot settings, written by jay-new-bot.sh. Contains secrets: keep it private (600).\n'
+    if [ "$secret_files" = 1 ]; then
+      printf '# Jay bot settings, written by jay-new-bot.sh. No secrets: the keys are in state/ (600).\n'
+    elif [ "$quote" = 1 ]; then
+      printf '# Jay bot settings, written by jay-new-bot.sh. Contains secrets: keep it private (600).\n'
+    fi
     emit CALLTYPE_API_URL "$api"
     emit BOT_STORE_PATH "$store_path"
-    emit BOT_STORE_KEY "$store_key"
+    if [ "$secret_files" = 1 ]; then emit BOT_STORE_KEY_FILE "$state_dir/bot.key"; else emit BOT_STORE_KEY "$store_key"; fi
     emit ALLOWED_HANDLES "$owner"
     emit BOT_DISPLAY_NAME "$name"
     if [ "$provider" = hermes ]; then
@@ -865,10 +971,15 @@ write_settings() {
       emit LLM_FALLBACK "$fallback"
       emit LLM_MODEL "$model"
       emit LLM_SYSTEM_PROMPT "$prompt"
-      for ((k = 0; k < ${#key_vars[@]}; k++)); do emit "${key_vars[$k]}" "${key_vals[$k]}"; done
+      for ((k = 0; k < ${#key_vars[@]}; k++)); do
+        [ -n "${key_vals[$k]}" ] || continue
+        if [ "$secret_files" = 0 ]; then emit "${key_vars[$k]}" "${key_vals[$k]}"
+        elif [ "${key_provs[$k]}" = "$provider" ]; then emit LLM_API_KEY_FILE "$state_dir/$(key_file_of "$k")"
+        else emit "${key_vars[$k]}_FILE" "$state_dir/$(key_file_of "$k")"; fi
+      done
       emit OPENAI_BASE_URL "$base_url"
       emit GROUP_REPLIES "$group_replies"
-      for ((k = 0; k < ncli; k++)); do emit "${cl_vars[$k]}" "$(cli_setting "$k")"; done
+      for ((k = 0; k < ncli; k++)); do emit "${cl_vars[$k]}" "${cl_paths[$k]}"; done
       emit LLM_ACTIONS "$actions"
       if [ "$public_dm" = on ]; then
         emit PUBLIC_DM on
@@ -876,10 +987,53 @@ write_settings() {
         emit LLM_PUBLIC_DAILY "$public_daily"
         emit LLM_PUBLIC_BOT_RATE "$public_bot_rate"
       fi
+      if [ "$mode" != docker ]; then
+        # K3 layout and the isolation of 3.1 (read by the bridge).
+        emit JAY_BOT_DIR "$bot_dir"
+        emit ISOLATION "$isolation_setting"
+        if [ "$sandbox" = 1 ]; then
+          emit ISOLATION_BACKEND bwrap
+          emit SANDBOX_SCRIPT "$bot_dir/sandbox.sh"
+          emit SANDBOX_RO_PATHS "$sandbox_ro"
+        fi
+      fi
     fi
   } > "$tmp"
   chmod 600 "$tmp"
   mv -f "$tmp" "$env_file"
+}
+
+# K9: each CLI gets its own login folder <bot>/login/<cli>, never the
+# user's ~/.claude or ~/.codex (they hold the operator's other projects).
+# A first setup copies only the credential file of the user's own login
+# (Claude Code: .credentials.json, Codex: auth.json); without one the
+# owner signs in once with the command printed below.
+setup_logins() {
+  local i cli dir src var
+  for ((i = 0; i < ncli; i++)); do
+    cli=${cl_names[$i]}
+    dir="$bot_dir/login/$cli"
+    if [ "$cli" = claude ]; then src="$HOME/.claude/.credentials.json" var=CLAUDE_CONFIG_DIR
+    else src="${CODEX_HOME:-$HOME/.codex}/auth.json" var=CODEX_HOME; fi
+    if [ "$dry" = 1 ]; then
+      note "would create $dir (700) as $var of $cli, with a copy of $src if it exists"
+      continue
+    fi
+    mkdir -p "$dir"
+    chmod 700 "$dir"
+    if [ -z "$(ls -A "$dir" 2> /dev/null)" ] && [ -f "$src" ]; then
+      cp "$src" "$dir/$(basename "$src")"
+      chmod 600 "$dir/$(basename "$src")"
+      say "Copied your $cli login into $dir (the bot's own login folder; your other $cli settings stay private)."
+    fi
+    if [ "$cli" = claude ]; then
+      env "CLAUDE_CONFIG_DIR=$dir" "${cl_paths[$i]}" auth status > /dev/null 2>&1 \
+        || say "Warning: the bot's Claude Code is not signed in. Run once: CLAUDE_CONFIG_DIR=$(shq "$dir") ${cl_paths[$i]}  (then /login)"
+    else
+      env "CODEX_HOME=$dir" "${cl_paths[$i]}" login status > /dev/null 2>&1 \
+        || say "Warning: the bot's Codex is not signed in. Run once: CODEX_HOME=$(shq "$dir") ${cl_paths[$i]} login"
+    fi
+  done
 }
 
 say "Setting up bot '$name' for $owner ($chain_text, $mode) in $bot_dir"
@@ -997,34 +1151,59 @@ else
   if [ "$os" = macos ]; then xattr -dr com.apple.quarantine "$bot_dir/app" 2> /dev/null || true; fi
 fi
 
-if [ "$dry" = 1 ]; then
-  note "would write $env_file (600): settings and secrets, values hidden"
-  note "would write $bot_dir/run.sh (loads the settings, starts app/bin/$bridge, logs to $log_file${service_path:+, PATH=$service_path})"
-  if [ "$sandbox" = 1 ] && { [ "$split_sandbox" = 0 ] || [ "$ncli" -gt 0 ]; }; then
-    sb_clis=''
-    if [ "$ncli" = 1 ]; then sb_clis=", $clis_text read-only and its login"
-    elif [ "$ncli" -gt 1 ]; then sb_clis=", $clis_text read-only with their logins"; fi
-    note "would write $bot_dir/sandbox.sh (bubblewrap: empty home, only $bot_dir read-write$sb_clis${interps_text:+, $interps_text read-only})"
+# --- layout (K3) and migration of an older install ---------------------------
+# state/ (keys, store, sessions, history; 700), work/ (the only folder a
+# model writes), login/<cli>/, app/, bot.env (no secrets), run.sh,
+# sandbox.sh, bot.log. An older install kept the store in data/ and the key
+# in bot.env: both move, the identity (device id, handle) stays.
+migrate_layout() {
+  if [ -d "$bot_dir/data" ] && [ ! -e "$state_dir" ]; then
+    if [ "$dry" = 1 ]; then
+      note "would move $bot_dir/data to $state_dir (same identity)"
+    else
+      mv "$bot_dir/data" "$state_dir"
+      say "Moved $bot_dir/data to $state_dir (same identity)."
+    fi
   fi
-  if [ "$split_sandbox" = 1 ]; then
-    note "run.sh starts the bot outside the sandbox (actions need the service manager)"
-    for ((k = 0; k < ncli; k++)); do
-      note "would write $(cli_setting "$k") as ${cl_vars[$k]}: $(cli_wrapper "$k" | tail -n 1)"
-    done
+  if [ "$dry" = 0 ]; then
+    # The old CLI working folder lay next to the store; the old wrappers
+    # started the CLIs in a sandbox that showed the whole bot folder.
+    rm -rf "$state_dir/bot.store.cli" "$bot_dir/cli.sh" "$bot_dir/cli-claude.sh" "$bot_dir/cli-codex.sh"
+  fi
+}
+
+if [ "$dry" = 1 ]; then
+  migrate_layout
+  if [ "$secret_files" = 1 ]; then
+    note "would write $env_file (600): settings only, no secrets"
+    note "would write $state_dir/bot.key$([ "${#key_vars[@]}" -gt 0 ] && printf ' and the API key files') (600, values hidden)"
+  else
+    note "would write $env_file (600): settings and secrets, values hidden"
+  fi
+  note "would write $bot_dir/run.sh (loads the settings, starts app/bin/$bridge, logs to $log_file${service_path:+, PATH=$service_path})"
+  setup_logins
+  if [ "$sandbox" = 1 ] && [ "$model_proc" = 1 ]; then
+    note "would write $bot_dir/sandbox.sh (bubblewrap for each CLI and action: empty root, system folders read-only${clis_text:+, $clis_text read-only}${interps_text:+, $interps_text read-only}; writable only $bot_dir/work${clis_text:+ and $bot_dir/login/<cli>}; the bot folder itself is not visible)"
+  fi
+  if [ "$model_proc" = 1 ] && [ "$sandbox" = 1 ] && [ "$old_store" = 1 ]; then
+    note "would run the isolation probe; when it passes, this existing bot moves to the protected mode"
   fi
 else
-  mkdir -p "$bot_dir/data"
-  write_settings "$bot_dir/data/bot.store" 1
+  migrate_layout
+  mkdir -p "$state_dir" "$bot_dir/work"
+  chmod 700 "$state_dir" "$bot_dir/work"
+  [ "$secret_files" = 0 ] || write_secret_files
+  write_settings "$state_dir/bot.store" 1
+  setup_logins
   path_line=''
   # The CLI providers start a CLI (and its interpreter): give them the
   # PATH checked above instead of the service manager's minimal one.
   [ -n "$service_path" ] && path_line="PATH=$(shq "$service_path"); export PATH"
-  launcher=''
-  # shellcheck disable=SC2016 # $DIR is run.sh's own variable
-  [ "$sandbox" = 1 ] && [ "$split_sandbox" = 0 ] && launcher='"$DIR/sandbox.sh" '
   cat > "$bot_dir/run.sh" <<EOF
 #!/bin/sh
-# Generated by jay-new-bot.sh: starts the bot '$slug' with its settings.
+# Generated by jay-new-bot.sh: starts the bot '$slug' with its settings. The
+# bot runs outside the sandbox; it starts each CLI and action through
+# sandbox.sh itself (spec 2026-12-09-spaces/arch-key-isolation 3.1).
 DIR=$(shq "$bot_dir")
 $path_line
 set -a
@@ -1034,21 +1213,25 @@ set +a
 if [ -f "\$DIR/bot.log" ] && [ "\$(wc -c < "\$DIR/bot.log")" -gt 5000000 ]; then
   mv -f "\$DIR/bot.log" "\$DIR/bot.log.1"
 fi
-exec ${launcher}"\$DIR/app/bin/$bridge" >> "\$DIR/bot.log" 2>&1
+exec "\$DIR/app/bin/$bridge" >> "\$DIR/bot.log" 2>&1
 EOF
   chmod 700 "$bot_dir/run.sh"
-  if [ "$sandbox" = 1 ] && { [ "$split_sandbox" = 0 ] || [ "$ncli" -gt 0 ]; }; then
+  if [ "$sandbox" = 1 ] && [ "$model_proc" = 1 ]; then
     write_sandbox "$bot_dir/sandbox.sh"
   else
     rm -f "$bot_dir/sandbox.sh"
   fi
-  # One wrapper per CLI of the chain; drop those of an earlier setup.
-  rm -f "$bot_dir/cli.sh" "$bot_dir/cli-claude.sh" "$bot_dir/cli-codex.sh"
-  if [ "$split_sandbox" = 1 ]; then
-    for ((k = 0; k < ncli; k++)); do
-      cli_wrapper "$k" > "$(cli_setting "$k")"
-      chmod 700 "$(cli_setting "$k")"
-    done
+  # Spec 2.0: a rerun moves an existing bot to the protected mode when the
+  # bridge's own probe passes here (it writes the isolation-epoch marker).
+  if [ "$model_proc" = 1 ] && [ "$sandbox" = 1 ] && [ "$old_store" = 1 ] && [ "$bridge" = llm_bridge ] \
+    && [ ! -f "$state_dir/bot.store.isolation-epoch" ]; then
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    if (cd "$bot_dir" && env -i "HOME=$HOME" "PATH=${service_path:-/usr/local/bin:/usr/bin:/bin}" \
+      /bin/sh -c 'set -a; . ./bot.env; set +a; exec ./app/bin/llm_bridge --probe --write-marker') >> "$log_file" 2>&1; then
+      say "Isolation: the probe passed; this bot now runs in the protected mode."
+    else
+      say "WARNING: the isolation probe failed (see $log_file); this existing bot keeps running UNISOLATED."
+    fi
   fi
 fi
 

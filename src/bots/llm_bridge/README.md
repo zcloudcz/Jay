@@ -53,12 +53,18 @@ Contract: `docs/superpowers/specs/2026-11-09-bot-factory.md`.
   exec --sandbox read-only`; Codex can still read files the user can read),
   in an empty working directory, without saving sessions. The prompt goes
   through stdin, never argv (argv is visible to other users in `ps`).
-  Installed by `infra/bots/jay-new-bot.sh` on Linux, the whole bot runs in a
-  bubblewrap sandbox: an empty home folder with only the bot folder, the CLI
-  and its login visible (spec `2026-11-09-bot-access` A7); with
-  `LLM_ACTIONS` only the CLI does (see "Rescue bot"). On macOS and
-  Windows there is no such sandbox; run a CLI bot that answers group members
-  under a separate OS user.
+  Key isolation (spec `docs/superpowers/specs/2026-12-09-spaces/arch-key-isolation.md`):
+  only the bridge holds the keys. Every CLI and every action starts through
+  one launcher with an allowlisted environment (never `BOT_*`, `LLM_*`,
+  `*_KEY`, `*_TOKEN`, `*_SECRET`) and, installed by
+  `infra/bots/jay-new-bot.sh` on Linux, inside a bubblewrap view without the
+  bot folder: the system, the CLI, `work/` and the bot's own
+  `login/<cli>/`. A probe through the same launcher runs at every start; a
+  new bot whose model could reach a protected path exits with code 78. An
+  older bot that cannot be isolated runs in the visible mode `unisolated`
+  (no agent tools, no model-driven secrets, no Codex). macOS and Windows have
+  no isolation yet: a new CLI bot is refused there. `llm_bridge --doctor`
+  checks folder modes, secrets in the environment and the probe.
 - The bot's SQLite session DB is plaintext on disk (see
   `../calltype_bot/README.md`), so the host must be trusted.
 
@@ -121,7 +127,7 @@ want a bot for more people or for heavy use, use an API key (`anthropic` or
 | Variable | Required | Default | Meaning |
 | --- | --- | --- | --- |
 | `CALLTYPE_API_URL` | yes | | Jay API base URL |
-| `BOT_STORE_KEY` | yes | | base64 of exactly 32 bytes (`openssl rand -base64 32`); encrypts the identity store and the chat history |
+| `BOT_STORE_KEY_FILE` / `BOT_STORE_KEY` | one of them | | file with / value of base64 of exactly 32 bytes (`openssl rand -base64 32`); encrypts the identity store and the chat history. The `*_FILE` form wins; the plain variable works with one warning line at start (spec arch-key-isolation K2). The same holds for `ANTHROPIC_API_KEY_FILE`, `OPENAI_API_KEY_FILE`, and `LLM_API_KEY_FILE` (the primary provider's key) |
 | `BOT_STORE_PATH` | no | `/data/bot.store` | identity store; `<path>.sqlite` and `<path>.llm` are created next to it |
 | `ALLOWED_HANDLES` | yes | | comma-separated `CT-XXXX-XXXX` handles of the owner(s) |
 | `BOT_DISPLAY_NAME` | no | `Jay bot` | the bot's name (`@mention` in groups, greeting) |
@@ -147,7 +153,11 @@ want a bot for more people or for heavy use, use an API key (`anthropic` or
 | `LLM_ACTION_SECONDS` | no | `60` | time limit of one action run; the process is killed after it |
 | `PROGRESS_AFTER_SECONDS` | no | `5` | "Working on it..." after this long, then edited with the streamed text (max 30 edits); `0` = never |
 | `CLAUDE_BIN`, `CODEX_BIN` | no | `claude`, `codex` | CLI path (the setup script writes the absolute path, services have a short `PATH`) |
-| `LLM_CLI_WORKDIR` | no | `<BOT_STORE_PATH>.cli` | empty working directory of the CLI |
+| `LLM_CLI_WORKDIR` | no | `<bot>/work/cli` | working directory of the CLI; never inside the state folder (refused). `<bot>` is `JAY_BOT_DIR`, else the parent of a `state/` or `data/` store folder (Docker: `/work`) |
+| `JAY_BOT_DIR` | no | derived | the bot folder (`state/`, `work/`, `login/<cli>/`, `bot.env`) |
+| `ISOLATION` | no | by the store | `required` = fail closed even for an old store; `unisolated` = the operator's explicit choice to run a model that can read the keys (agent tools, model secrets and Codex stay off). Unset: a new store is `required`, an old store without the isolation marker falls back to `unisolated` when the probe fails |
+| `ISOLATION_BACKEND` | no | `bwrap` when `<bot>/sandbox.sh` exists on Linux, else `none` | `bwrap` (`SANDBOX_SCRIPT`), `sudo` (Docker image: `MODEL_USER`, default `model`) or `none` |
+| `SANDBOX_RO_PATHS` | no | | `:`-separated extra read-only paths for the sandbox; a path that covers the bot state is refused at start (K10) |
 | `ACK_REACTIONS` | no | `on` | `on`: 👀 on every message the bot answers, then ✅ / 👍 / ❌ or the model's `[react:EMOJI]` (see "What it does"); `off`: no automatic reactions |
 | `BOT_GREETING` | no | `on` | `off` = no first message to the owners |
 | `GROUP_REPLIES` | no | `members` (API keys), `owners` (CLI providers) | `members` = in a group with an owner, any human member who addresses the bot is answered; `owners` = owners only |
@@ -241,17 +251,19 @@ Presets from the setup scripts (`--rescue-hermes <name>`, Windows
 | Windows Scheduled Task (`-RescueKind task`, default) | `schtasks.exe /query /tn "<name>" /v /fo list` | `schtasks.exe /end` + `/run` through `powershell.exe -Command` | `Get-Content -Tail 200` of `-LogFile` |
 | Windows service (`-RescueKind service`) | `sc.exe query "<name>"` | `Restart-Service -Name '<name>'` (may need admin rights) | as above |
 
-A rescue preset also forces `GROUP_REPLIES=owners`. On Linux the bubblewrap
-sandbox then wraps only the CLIs (`cli-claude.sh` / `cli-codex.sh` as
-`CLAUDE_BIN` / `CODEX_BIN`), not the bridge: the bridge has to reach the
-service manager. Without actions nothing changes. macOS and Windows have no
-sandbox (as before).
+A rescue preset also forces `GROUP_REPLIES=owners`. On Linux the actions
+run in the same bubblewrap sandbox as the CLIs (working directory
+`work/actions`), with the user's `/run/user/<uid>` and the journal visible so
+`systemctl --user` and `journalctl --user` work; the bridge itself runs
+outside. A `--log-file` is added to `SANDBOX_RO_PATHS`. Actions get the
+allowlisted environment plus their declared `${secret-env:...}` values and
+`XDG_RUNTIME_DIR` / `DBUS_SESSION_BUS_ADDRESS`.
 
 Recommended for a `claude-cli` rescue bot: add `--fallback codex-cli`
 (Windows `-Fallback codex-cli`), so Codex answers when Claude is signed out,
 out of quota or hangs. The script checks both CLIs at install time, stores
 `LLM_FALLBACK`, `CLAUDE_BIN` and `CODEX_BIN`, and on Linux the sandbox exposes
-both CLIs with their logins:
+both CLIs, each with its own per-bot login folder:
 
     jay-new-bot.sh --name 'Hermes rescue' --owner CT-XXXX-XXXX \
       --provider claude-cli --fallback codex-cli --rescue-hermes hermes-gateway
@@ -381,7 +393,7 @@ old apps show a readable text instead (`LLM_FORM_LANGUAGE`, `en` or `cs`).
   |---|---|
   | `anthropic` | `image` content block, base64 |
   | `openai` | `image_url` part with a `data:` URL (the model must support vision; a text-only model's error is shown) |
-  | `codex-cli` | `codex exec --image=<file>`; the file is written into `LLM_CLI_WORKDIR` (inside the sandbox) and deleted after the run |
+  | `codex-cli` | `codex exec --image=<file>`; the file is written into `LLM_CLI_WORKDIR` (the work folder the sandbox shows) and deleted after the run |
   | `claude-cli` | `--input-format stream-json --output-format stream-json --verbose`, one user message with an `image` block (checked with Claude Code 2.1.319) |
 
   The history keeps `[image: <name>]` and the caption, never the image, so

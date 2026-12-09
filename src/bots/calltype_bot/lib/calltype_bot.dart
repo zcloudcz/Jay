@@ -31,6 +31,7 @@ import 'package:drift/native.dart';
 import 'src/ack_reactions.dart';
 import 'src/attachment.dart';
 import 'src/encrypted_file_store.dart';
+import 'src/secret_files.dart';
 import 'src/forms.dart';
 import 'src/group_info.dart';
 import 'src/media_tools.dart';
@@ -77,6 +78,10 @@ export 'src/secrets.dart';
 export 'src/bot_talk.dart';
 export 'src/attachment.dart';
 export 'src/encrypted_file_store.dart';
+export 'src/child_env.dart';
+export 'src/isolation.dart';
+export 'src/model_launcher.dart';
+export 'src/secret_files.dart';
 export 'src/group_context.dart';
 export 'src/inbound_policy.dart';
 export 'src/group_info.dart';
@@ -676,8 +681,11 @@ class CallTypeBot {
     Duration preKeyCheckInterval = const Duration(minutes: 30),
   }) async {
     log ??= (line) => stdout.writeln(line);
+    // BOT_STORE_KEY_FILE wins over BOT_STORE_KEY (spec arch-key-isolation
+    // K2), so every bridge reads the key from its state/ file.
     final key = EncryptedFileStore.parseKey(
-      storeKeyBase64 ?? Platform.environment['BOT_STORE_KEY'],
+      storeKeyBase64 ??
+          SecretSettings(Platform.environment).read('BOT_STORE_KEY'),
     );
     final store = await EncryptedFileStore.open(storePath, key);
     // Sessions + seen-message ids. Plaintext SQLite, exactly like the app's

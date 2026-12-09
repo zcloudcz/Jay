@@ -110,4 +110,33 @@ void main() {
       );
     },
   );
+
+  test('A2A_TOKEN_FILE wins over A2A_TOKEN (arch-key-isolation K2)', () {
+    const base = {
+      'CALLTYPE_API_URL': 'https://api.example.invalid',
+      'ALLOWED_HANDLES': 'CT-AAAA-0001',
+      'A2A_AGENT_URL': 'https://agent.example.invalid',
+    };
+    final c = BridgeConfig.fromEnvironment({
+      ...base,
+      'A2A_TOKEN': 'plain-token-1',
+      'A2A_TOKEN_FILE': '/t',
+    }, readFile: (p) => p == '/t' ? 'file-token-1\n' : throw StateError(p));
+    expect(c.token, 'file-token-1');
+    expect(c.secretWarning, isNull);
+    final plain = BridgeConfig.fromEnvironment({
+      ...base,
+      'A2A_TOKEN': 'plain-token-1',
+    });
+    expect(plain.token, 'plain-token-1');
+    expect(plain.secretWarning, contains('A2A_TOKEN'));
+    expect(plain.secretWarning, isNot(contains('plain-token-1')));
+    expect(
+      () => BridgeConfig.fromEnvironment({
+        ...base,
+        'A2A_TOKEN_FILE': '/nonexistent/jay-token',
+      }),
+      throwsA(isA<ConfigException>()),
+    );
+  });
 }

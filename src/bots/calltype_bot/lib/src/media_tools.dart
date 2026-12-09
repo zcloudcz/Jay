@@ -6,6 +6,24 @@ import 'dart:typed_data';
 
 import 'package:calltype_core/media/media_info.dart';
 
+import 'child_env.dart';
+
+// K1 (arch-key-isolation): helper tools get the allowlisted environment,
+// never the bridge's own (which may hold the store key or API keys).
+Future<ProcessResult> _run(String exe, List<String> args) => Process.run(
+  exe,
+  args,
+  environment: childEnvironment(parent: Platform.environment),
+  includeParentEnvironment: false,
+);
+
+Future<Process> _start(String exe, List<String> args) => Process.start(
+  exe,
+  args,
+  environment: childEnvironment(parent: Platform.environment),
+  includeParentEnvironment: false,
+);
+
 /// Optional ffmpeg / ffprobe helpers for outgoing media: voice conversion to
 /// the format every Jay client plays, duration, waveform and thumbnails.
 ///
@@ -35,10 +53,7 @@ class BotMediaTools {
   static Future<bool> _runs(String exe, List<String> args) async {
     if (exe.isEmpty) return false;
     try {
-      final r = await Process.run(
-        exe,
-        args,
-      ).timeout(const Duration(seconds: 10));
+      final r = await _run(exe, args).timeout(const Duration(seconds: 10));
       return r.exitCode == 0;
     } catch (_) {
       return false;
@@ -50,7 +65,7 @@ class BotMediaTools {
   /// records on iOS, Android, macOS and Windows and what `audioplayers` plays
   /// on every platform including web. Throws when ffmpeg fails.
   Future<File> toVoiceM4a(File input, String outPath) async {
-    final r = await Process.run(ffmpeg, [
+    final r = await _run(ffmpeg, [
       '-nostdin', '-hide_banner', '-loglevel', 'error', '-y', //
       '-i', input.path,
       '-vn', '-map_metadata', '-1',
@@ -77,7 +92,7 @@ class BotMediaTools {
   ) async {
     if (!await available) return null;
     try {
-      final process = await Process.start(ffmpeg, [
+      final process = await _start(ffmpeg, [
         '-nostdin', '-hide_banner', '-loglevel', 'error', //
         '-i', audio.path, '-vn', '-ac', '1', '-ar', '8000',
         '-f', 's16le', '-',
@@ -131,7 +146,7 @@ class BotMediaTools {
   Future<({int? width, int? height, int? durationMs})?> probe(File f) async {
     if (!await available) return null;
     try {
-      final r = await Process.run(ffprobe, [
+      final r = await _run(ffprobe, [
         '-v',
         'error',
         '-show_entries',
@@ -173,7 +188,7 @@ class BotMediaTools {
     if (!await available) return null;
     for (final quality in const [5, 10, 18, 31]) {
       try {
-        final process = await Process.start(ffmpeg, [
+        final process = await _start(ffmpeg, [
           '-nostdin', '-hide_banner', '-loglevel', 'error', //
           '-i', f.path, '-frames:v', '1',
           '-vf',

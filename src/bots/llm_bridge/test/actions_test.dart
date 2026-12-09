@@ -149,13 +149,16 @@ void main() {
 
     test('Linux and macOS: argv as configured, no shell', () {
       for (final os in [HostOs.linux, HostOs.macos]) {
-        final r = ActionRunner([
-          one('launchctl kickstart -k gui/501/ai.hermes'),
-        ], os: os);
+        final r = ActionRunner(
+          [one('launchctl kickstart -k gui/501/ai.hermes')],
+          os: os,
+          parentEnvironment: const {'BOT_STORE_KEY': 'x'},
+        );
         final plan = r.launchPlan(r.actions['a']!);
         expect(plan.executable, 'launchctl');
         expect(plan.arguments, ['kickstart', '-k', 'gui/501/ai.hermes']);
         expect(plan.environment, isEmpty);
+        expect(plan.view, LaunchView.action);
       }
     });
 
