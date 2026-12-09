@@ -342,6 +342,29 @@ Bounds on thread keys (any admitted member can name a root that nobody has seen)
   unites logs, recomputes, keeps the local `notify`, and gives every
   restored thread message a row even when the section is missing.
 
+### As built (package S17, bot runtime)
+
+- `BotMessage.thread` (`BotThread`), `conversationKey`, `freshConversationKey` (the message created the key),
+  `addressedByThread`; `CallTypeBot.send(threadRoot:)`, `startThread`, `threadKeys(groupId)`,
+  `onConversationKeyDropped(callback)` (a bridge deletes history or session of a dropped key), `runLoad`.
+- Bot thread roots: the runtime never stores messages, so "the root was sent by this bot or addressed it" is
+  answered from its own records only (never from the sender's `replyTo` claim): `thread-cand:<conversationId>:<id>`
+  in `backupState` for every main-timeline group message the bot sent and every addressed one it handled (newest
+  500 kept), and `thread-root:<conversationId>:<rootId>` = `{title, startedByBot, createdBy?, rootSender?,
+  rootPreview?}` once such a thread is seen or started. Nested roots are not resolved (no message rows).
+- Events: never a handler or context. A `start` sets the title of a bot thread that has none; a `rename` is applied
+  only from the recorded starter (the bot tracks neither group admins nor the start register); `archive` and
+  `unarchive` are ignored (a bot reply into an archived thread stays an "old bot" reply, section 2).
+- Bot replies in a thread go out as ONE normal fan-out (no participant split: the bot does not track
+  participation), so offline members are pushed as for a main-timeline message; `start` is sent silent.
+  `send(threadRoot:)` quotes the root only when the bot recorded its author.
+- Queues: an unaddressed thread message is triaged in the conversation's MAIN queue unless its thread already has a
+  key or is a bot thread, so unknown roots never get a queue entry; a turn decided there is moved to its key's
+  queue. `replyWithoutMention` counts as addressing (it may create keys, bounded by the key limit).
+- Budgets: a turn takes its run slot after the receipt reaction and before typing/handler (button presses too;
+  form-answer handlers and context handlers are not budgeted). Waiters are served in order, but a waiter of a full
+  group does not block another group. Thread keys per group persist in `thread-keys:<groupId>` (LRU order).
+
 ## 8. Tests
 
 Unit (`calltype_protocol`): `parseThreadRef` valid and invalid (wrong `v`, missing root, unknown event,

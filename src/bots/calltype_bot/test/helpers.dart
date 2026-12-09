@@ -5,9 +5,12 @@ import 'dart:typed_data';
 
 import 'package:calltype_core/crypto/device_list.dart';
 import 'package:calltype_core/crypto/key_manager.dart';
+import 'package:calltype_core/crypto/space_crypto.dart';
 import 'package:calltype_core/crypto/session_manager.dart';
 import 'package:calltype_core/media/media_crypto.dart';
 import 'package:calltype_core/media/media_info.dart';
+import 'package:calltype_core/messaging/canvas.dart';
+import 'package:calltype_core/messaging/space_key.dart';
 import 'package:calltype_core/network/hub_transport.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:calltype_core/storage/secret_store.dart';
@@ -244,6 +247,18 @@ class FakeApi {
   /// (status, error body or null for the server's bodyless role 403).
   final channelPostFailures = <(int, Map<String, dynamic>?)>[];
 
+  /// Spaces (arch-spaces-channels.md A2/A3): `GET /spaces/{id}` bodies by
+  /// space id; `GET /spaces` lists every one. Built by [TestSpace].
+  final spaces = <String, Map<String, dynamic>>{};
+
+  /// A18 blobs: `<spaceId>/<scopeId>/<kind>` -> BlobDto JSON.
+  final blobs = <String, Map<String, dynamic>>{};
+
+  /// A20 capability lists by device id; [capabilitiesSupported] false =
+  /// an old server (404).
+  final capabilities = <String, List<String>>{};
+  bool capabilitiesSupported = true;
+
   /// GET /media/{id}: encrypted blobs by media id (lower-case).
   final media = <String, List<int>>{};
 
@@ -392,6 +407,54 @@ class FakeApi {
         'channelId': segments[1],
         'createdAt': DateTime.now().toUtc().toIso8601String(),
         'byBot': true,
+      };
+    } else if (segments.isNotEmpty && segments[0] == 'spaces') {
+      if (segments.length == 1 && request.method == 'GET') {
+        body = [
+          for (final s in spaces.values)
+            {
+              'spaceId': s['spaceId'],
+              'role': s['role'],
+              'keyEpoch': s['keyEpoch'],
+              'memberVersion': s['memberVersion'],
+              'defaultChannelId': s['defaultChannelId'],
+              'stateVersion': 0,
+              'memberCount': (s['members'] as List).length,
+            },
+        ];
+      } else if (segments.length == 2 && request.method == 'GET') {
+        body = spaces[segments[1]];
+      } else if (segments.length == 5 &&
+          segments[2] == 'blobs' &&
+          request.method == 'GET') {
+        body = blobs['${segments[1]}/${segments[3]}/${segments[4]}'];
+        if (body == null) {
+          request.response.statusCode = 404;
+          request.response.headers.contentType = ContentType.json;
+          request.response.write(jsonEncode({'code': 'no_blob'}));
+          await request.response.close();
+          return;
+        }
+      }
+    } else if (segments.length == 3 &&
+        segments[0] == 'devices' &&
+        segments[2] == 'capabilities' &&
+        request.method == 'PUT') {
+      if (capabilitiesSupported) {
+        final sent =
+            jsonDecode(await utf8.decodeStream(request)) as Map<String, dynamic>;
+        capabilities[segments[1]] = [
+          for (final c in sent['capabilities'] as List) c as String,
+        ];
+        body = <String, dynamic>{};
+      }
+    } else if (path == '/devices/capabilities/query' &&
+        request.method == 'POST') {
+      final sent =
+          jsonDecode(await utf8.decodeStream(request)) as Map<String, dynamic>;
+      body = {
+        for (final id in sent['deviceIds'] as List)
+          id as String: capabilities[id] ?? const <String>[],
       };
     } else if (segments.length == 3 && segments[1] == 'by-handle') {
       final id = handles[segments[2]];
@@ -577,4 +640,176 @@ Future<Map<String, Object?>> uploadMedia(
     durationMs: durationMs,
     caption: caption,
   ).toJson();
+}
+
+
+/// A space as its owner's device builds it (arch-spaces-channels.md 5.1/5.2),
+/// served by [FakeApi]: a REAL space key with commitment and signature, and
+/// canvases sealed exactly like the app's editor seals them.
+class TestSpace {
+  TestSpace._(this.api, this.owner, this.spaceId, this.channelId, this.key);
+
+  final FakeApi api;
+  final FakeUser owner;
+  final String spaceId;
+  final String channelId;
+  final Uint8List key;
+  final int epoch = 1;
+  late SpaceKeyProof proof;
+
+  /// identity id -> role (`owner`, `member`); bots are flagged by [bots].
+  final members = <String, String>{};
+  final bots = <String>{};
+
+  /// Channels the space lists: group id -> members (identity ids).
+  final channels = <String, List<String>>{};
+  final _canvasMeta = <String, Map<String, dynamic>>{};
+
+  static Future<TestSpace> create(
+    FakeApi api,
+    FakeUser owner, {
+    String spaceId = '6d0c0000-0000-4000-8000-000000000001',
+    String channelId = '91aa0000-0000-4000-8000-000000000001',
+  }) async {
+    final space = TestSpace._(api, owner, spaceId, channelId, newSpaceKey());
+    space.proof = await commitSpaceKey(
+      scopeKey: space.key,
+      spaceId: spaceId,
+      scopeId: spaceId,
+      epoch: space.epoch,
+      signingKey: await owner.keys.getSigningKeyPair(),
+    );
+    space.members[owner.id] = 'owner';
+    space.channels[channelId] = [owner.id];
+    space.publish();
+    return space;
+  }
+
+  /// Adds [id] to the space and to every channel (and to the channel's
+  /// group membership on [api]).
+  void addMember(String id, {bool bot = false}) {
+    members[id] = 'member';
+    if (bot) bots.add(id);
+    for (final c in channels.values) {
+      if (!c.contains(id)) c.add(id);
+    }
+    publish();
+  }
+
+  void removeMember(String id) {
+    members.remove(id);
+    for (final c in channels.values) {
+      c.remove(id);
+    }
+    publish();
+  }
+
+  /// Writes the current state to [api] (space DTO and group rosters).
+  void publish() {
+    for (final e in channels.entries) {
+      api.groups[e.key] = List.of(e.value);
+    }
+    api.spaces[spaceId] = {
+      'spaceId': spaceId,
+      'role': 'member',
+      'keyEpoch': epoch,
+      'memberVersion': 1,
+      'defaultChannelId': channelId,
+      'key': {
+        'epoch': epoch,
+        'commitment': base64Encode(proof.commitment),
+        'signature': base64Encode(proof.signature),
+        'signer': owner.id,
+        'signerRole': 'owner',
+      },
+      'settings': {'canvasEdit': 'admins'},
+      'members': [
+        for (final m in members.entries)
+          {
+            'deviceId': m.key,
+            'role': m.value,
+            'userHandle': 'CT-${m.key.substring(m.key.length - 4)}-0000',
+            'isBot': bots.contains(m.key),
+          },
+      ],
+      'channels': [
+        for (final c in channels.keys)
+          {
+            'groupId': c,
+            'visibility': 'open',
+            'isMember': true,
+            'canvas': ?_canvasMeta[c],
+          },
+      ],
+      'blobs': {'canvas': ?_canvasMeta[spaceId]},
+    };
+  }
+
+  /// Publishes [text] as the next canvas version of [scopeId] (the space id
+  /// or a channel id), sealed and signed by [owner].
+  Future<int> publishCanvas(String scopeId, String text) async {
+    final keyKind = scopeId == spaceId ? SpaceKeyKind.space : SpaceKeyKind.open;
+    final scopeKey = scopeId == spaceId
+        ? key
+        : await deriveOpenChannelKey(spaceKey: key, groupId: scopeId);
+    final version = ((_canvasMeta[scopeId]?['version'] as int?) ?? 0) + 1;
+    final ct = await sealSpaceBlob(
+      scopeKey: scopeKey,
+      aad: SpaceBlobAad(
+        spaceId: spaceId,
+        scopeId: scopeId,
+        kind: SpaceBlobKind.canvas,
+        keyKind: keyKind,
+        keyEpoch: epoch,
+        version: version,
+      ),
+      content: CanvasContent(
+        text: text,
+        editedAt: 1765270800000,
+        editor: owner.id,
+      ).toJson(),
+      authorDeviceId: owner.id,
+      signingKey: await owner.keys.getSigningKeyPair(),
+    );
+    final meta = {
+      'version': version,
+      'keyKind': keyKind,
+      'keyEpoch': epoch,
+      'updatedBy': owner.id,
+      'authorRole': 'owner',
+    };
+    _canvasMeta[scopeId] = meta;
+    api.blobs['$spaceId/$scopeId/canvas'] = {
+      ...meta,
+      'ciphertext': base64Encode(ct),
+    };
+    publish();
+    return version;
+  }
+
+  /// The `space-key` body the owner sends a new member (5.4).
+  String keyBody({Uint8List? forgedKey}) => SpaceKeyPayload(
+    spaceId: spaceId,
+    keys: [
+      SpaceKeyEntry(
+        scopeId: spaceId,
+        epoch: epoch,
+        key: forgedKey ?? key,
+        commitment: forgedKey == null
+            ? proof.commitment
+            : computeSpaceKeyCommitment(
+                scopeKey: forgedKey,
+                spaceId: spaceId,
+                scopeId: spaceId,
+                epoch: epoch,
+              ),
+      ),
+    ],
+  ).encode();
+
+  /// A `space-key-request` body for the space key.
+  String requestBody() => SpaceKeyRequestPayload(
+    spaceId: spaceId,
+    want: [SpaceKeyWant(scopeId: spaceId, epoch: epoch)],
+  ).encode();
 }

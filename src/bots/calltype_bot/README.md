@@ -242,6 +242,37 @@ Errors: `ArgumentError` (missing file), `BotMediaTooLarge` (over `bot.maxFileByt
 request), `BotMediaRefused` (server 4xx/503 with its code: `media_too_large`, `media_quota_exceeded`,
 `media_rate_limited`, `media_storage_full`), `BotSendException` (unknown target).
 
+### Spaces, threads, canvas (spec 2026-12-09-spaces)
+
+The runtime publishes the capabilities `spaces1`, `threads1` and `canvas1` at every connect (`bot.capabilities`; a
+bridge adds more before `onMessage`).
+
+```dart
+await bot.onMessage((m) async {
+  // m.thread (rootId, title, startedByBot, rootPreview) is null in the main timeline.
+  // m.conversationKey is '<conversationId>' or '<conversationId>#<rootId>': keep history per key.
+  // m.context: typed, untrusted background (group topic, space and channel canvas, ask excerpt).
+  // m.ask: a valid `ask:` request in 1:1 (question, query, sources); m.text is still the whole body.
+  await m.reply('...'); // stays in the thread (thread key + quote); reactions and edits need none
+});
+bot.onConversationKeyDropped((key) => history.remove(key)); // least recently used thread key dropped
+await bot.startThread(groupId: g, rootMessageId: id, title: 'Release 1.1', language: 'cs');
+await bot.send(to: g, text: 'first item', threadRoot: id);
+```
+
+- The handler queue is per conversation key: threads of one channel run in parallel, one thread is serial.
+  `BOT_MAX_PARALLEL_RUNS` (default 4) and `BOT_MAX_PARALLEL_RUNS_PER_GROUP` (default 2) cap the turns that run at
+  once across every key; `BOT_MAX_THREAD_KEYS_PER_GROUP` (default 50) caps the thread keys per group (least recently
+  used idle key dropped, `freshConversationKey` on the next message of it). `start()` arguments override them.
+- Only a message that addresses the bot creates a thread key. Thread chatter of a thread without a key is never
+  context, so unknown roots grow no state. Thread events (start, rename, archive) never reach a handler.
+- Bot thread: a thread on a message the bot sent or was addressed by, or one it started. Every admitted human's
+  message there is addressed (`addressedByThread`); other bots still need a mention.
+- Space keys (`space-key`, `space-key-request`) are handled by calltype_core's `SpaceService`, also from space
+  members the allowlist does not name (only key messages; they never start a turn). Keys and canvases are kept in
+  the encrypted store. A canvas is read at the first message of a scope and again after `SpaceChanged` for it;
+  `CANVAS_CONTEXT_CHARS` (default 8000) cuts each canvas at a line end with `[canvas truncated]`.
+
 ## What the runtime guarantees
 
 - **Registration** with `isBot: true` on first start; identity is reused afterwards.
@@ -269,8 +300,8 @@ request), `BotMediaRefused` (server 4xx/503 with its code: `media_too_large`, `m
 
 | File | Content | Protection |
 | --- | --- | --- |
-| `<storePath>` | identity keys, pre-keys, device secret | AES-256-GCM, key = `BOT_STORE_KEY` (base64, exactly 32 bytes; `openssl rand -base64 32`), atomic temp-file + rename |
-| `<storePath>.sqlite` | Double Ratchet sessions, pinned peer identities, seen message ids | **plaintext on disk — exactly like the app's drift DB today** |
+| `<storePath>` | identity keys, pre-keys, device secret, space keys, decrypted canvases | AES-256-GCM, key = `BOT_STORE_KEY` (base64, exactly 32 bytes; `openssl rand -base64 32`), atomic temp-file + rename |
+| `<storePath>.sqlite` | Double Ratchet sessions, pinned peer identities, seen message ids, space and channel names and rosters, bot thread titles | **plaintext on disk, exactly like the app's drift DB today** |
 
 So `BOT_STORE_KEY` protects the long-term identity, **not** the session state:
 the host running the bot must be trusted. Message bodies are not stored.

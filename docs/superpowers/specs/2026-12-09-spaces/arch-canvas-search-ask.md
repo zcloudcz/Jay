@@ -112,6 +112,15 @@ Future<void> CallTypeBot.setCanvas(String scopeId, String text, {String? summary
   refused | offline, canvas (newest VERIFIED snapshot, fresh or cached), error}`; a listed version not
   newer than the cached one is answered without a request; `onMissingKey(spaceId)` lets the owner of the
   reader ask for keys. Bots pass their own `CanvasCache` (encrypted store), the app `DriftCanvasCache`.
+- As built (S17): `BotCanvas` also carries `spaceId` and `editor`; `CallTypeBot.canvas(scopeId)` finds the space
+  itself; `setCanvas` is left to epic G. Space keys live in the encrypted store as `space-keys:<scopeId>`, verified
+  canvases as `canvas:<scopeId>` (`EncryptedSpaceKeyStore`, `EncryptedCanvasCache`); SpaceService's space rows (names,
+  roster, channel mapping) are in the bot's plaintext SQLite like its sessions. A canvas is read at the first
+  message of a scope per process and again on `SpaceChanged` reason `canvas` for its scope; any other reason
+  re-reads every scope at the next turn. The group topic is a `groupTopic` item with trust `members`. Bots never
+  rotate keys (`autoRotate` off). Key messages from a sender the allowlist refuses are decrypted only when the
+  sender shares a space with the bot (local roster, else the server's list cached 30 s) and are the only thing such
+  a sender can deliver.
 - `CANVAS_CONTEXT_CHARS` (default 8000 per canvas): a longer canvas is cut at a line end and marked
   `[canvas truncated]`. The app data carries this number for a bot with `canvas1`, so the UI can say that
   bots read only the first part of a long canvas.

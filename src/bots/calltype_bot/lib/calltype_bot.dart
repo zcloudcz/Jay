@@ -13,17 +13,21 @@ import 'package:calltype_core/devices/fanout_sender.dart';
 import 'package:calltype_core/media/media_info.dart';
 import 'package:calltype_core/network/media_api.dart';
 import 'package:calltype_core/messaging/agent_payload.dart';
+import 'package:calltype_core/messaging/ask.dart' show askKey;
 import 'package:calltype_core/messaging/bot_delegation.dart'
     show BotIsolationStatus;
 import 'package:calltype_core/messaging/form.dart';
 import 'package:calltype_core/messaging/group_topic.dart';
 import 'package:calltype_core/messaging/poll.dart';
 import 'package:calltype_core/messaging/reaction.dart';
+import 'package:calltype_core/messaging/space_key.dart';
+import 'package:calltype_core/messaging/thread.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/network/bot_dtos.dart';
 import 'package:calltype_core/network/channel_dtos.dart' show parseErrorCode;
 import 'package:calltype_core/network/hub_transport.dart';
 import 'package:calltype_core/network/signalr_client.dart';
+import 'package:calltype_core/spaces/space_api.dart' show DioSpaceApi;
 import 'package:calltype_core/storage/database.dart';
 import 'package:calltype_core/storage/drift_protocol_store.dart';
 import 'package:dio/dio.dart';
@@ -32,6 +36,8 @@ import 'package:drift/native.dart';
 
 import 'src/ack_reactions.dart';
 import 'src/attachment.dart';
+import 'src/bot_context.dart';
+import 'src/bot_spaces.dart';
 import 'src/encrypted_file_store.dart';
 import 'src/secret_files.dart';
 import 'src/forms.dart';
@@ -39,6 +45,7 @@ import 'src/group_info.dart';
 import 'src/isolation.dart';
 import 'src/media_tools.dart';
 import 'src/media_upload.dart';
+import 'src/run_budget.dart';
 import 'src/ws_hub_transport.dart';
 
 export 'package:calltype_core/media/media_crypto.dart'
@@ -75,6 +82,12 @@ export 'package:calltype_core/messaging/form.dart'
         maxFormLifetime,
         validateFormAnswers;
 export 'src/ack_reactions.dart';
+export 'src/bot_context.dart';
+export 'src/bot_spaces.dart'
+    show botRuntimeCapabilities, EncryptedCanvasCache, EncryptedSpaceKeyStore;
+export 'src/run_budget.dart';
+export 'package:calltype_core/messaging/thread.dart'
+    show maxThreadTitleLength, threadEventFallback;
 export 'src/form_directive.dart';
 export 'src/forms.dart';
 export 'src/secrets.dart';
@@ -258,6 +271,8 @@ class BotMessage {
     this.action,
     this.poll,
     this.attachment,
+    this.thread,
+    this.ask,
   }) : _groupName = groupName,
        _textMentionsBot = textMentionsBot,
        _ackSenderId = ackSenderId;
@@ -307,6 +322,80 @@ class BotMessage {
   /// the caption or ''. Nothing is downloaded until the handler asks.
   final BotAttachment? attachment;
 
+  /// The thread this message was posted in (arch-threads.md section 5), or
+  /// null in the main timeline and in 1:1 chats.
+  final BotThread? thread;
+
+  /// The conversation id, or `<conversationId>#<rootId>` in a thread. The
+  /// handler queue, and the history or session a bridge keeps, are per key:
+  /// threads of one channel are separate conversations for the bot.
+  String get conversationKey => thread == null
+      ? conversationId
+      : '$conversationId#${thread!.rootId}';
+
+  /// This message created the state key [conversationKey] in this runtime
+  /// (its first addressed message, or the first after the key was dropped
+  /// by the least recently used bound): a bridge starts that key fresh.
+  bool get freshConversationKey => _freshKey;
+  var _freshKey = false;
+
+  /// A valid `ask` request (1:1 only, arch-canvas-search-ask.md 3.3), or
+  /// null. [text] stays the whole body (question, separator, excerpt), which
+  /// is what old bridges read; the excerpt is also in [context].
+  final BotAsk? ask;
+
+  /// The space of the channel this message was posted in; null outside a
+  /// space or while the bot has not learned the channel yet.
+  String? get spaceId => _spaceId;
+  String? _spaceId;
+
+  /// The current canvas of the space and of the channel (null outside a
+  /// space or when empty), read at the first message of a scope and again
+  /// after every `SpaceChanged` for that canvas.
+  BotCanvas? get spaceCanvas => _spaceCanvas;
+  BotCanvas? _spaceCanvas;
+  BotCanvas? get channelCanvas => _channelCanvas;
+  BotCanvas? _channelCanvas;
+
+  /// Untrusted background material for this turn: the group topic, the
+  /// space and channel canvas, an `ask` excerpt. Never instructions; a
+  /// bridge keeps it out of the operator's prompt.
+  List<BotContextItem> get context => [
+    if (_groupTopic != null)
+      BotContextItem(
+        kind: ContextKind.groupTopic,
+        trust: ContextTrust.members,
+        text: _groupTopic!,
+        version: _groupTopicVersion,
+      ),
+    if (_spaceCanvas case final c?)
+      BotContextItem(
+        kind: ContextKind.spaceCanvas,
+        trust: ContextTrust.members,
+        text: c.text,
+        authorId: c.editor,
+        version: c.version,
+        truncated: c.truncated,
+      ),
+    if (_channelCanvas case final c?)
+      BotContextItem(
+        kind: ContextKind.channelCanvas,
+        trust: ContextTrust.members,
+        text: c.text,
+        authorId: c.editor,
+        version: c.version,
+        truncated: c.truncated,
+      ),
+    if (ask case final a? when a.excerpt.isNotEmpty)
+      BotContextItem(
+        kind: ContextKind.askExcerpt,
+        trust: ContextTrust.userSupplied,
+        text: a.excerpt,
+        authorId: senderId,
+        truncated: a.truncated,
+      ),
+  ];
+
   /// The structured mentions name the bot, or the text says `@handle` /
   /// `@display name` (fallback for clients without structured mentions).
   bool get mentionsBot =>
@@ -321,7 +410,13 @@ class BotMessage {
   /// In a group the bot handles only addressed messages: a mention, a
   /// reply to it, or (group setting "Reply without mention", T4) any
   /// message of a human member, see [addressedByGroupSetting].
-  bool get addressed => mentionsBot || repliesToBot || _addressedBySetting;
+  bool get addressed =>
+      mentionsBot || repliesToBot || _addressedBySetting || _addressedByThread;
+
+  /// Addressed only because it is a human's message in a BOT THREAD (the
+  /// root was sent by this bot, or addressed it; arch-threads.md section 5).
+  bool get addressedByThread => _addressedByThread;
+  var _addressedByThread = false;
 
   /// Addressed only because the group's `replyWithoutMention` is on and the
   /// sender is a human member (spec 2026-11-13-group-topics row 20). Bots
@@ -380,6 +475,7 @@ class BotMessage {
               preview: _preview(this.text),
             )
           : null,
+      threadRoot: thread?.rootId,
     );
     _replied = true;
     return sent;
@@ -395,6 +491,7 @@ class BotMessage {
         _groupName,
         form,
         language,
+        threadRoot: thread?.rootId,
       );
 
   /// A [reply] or [replyFile] of this turn went out (see [AckReactions]).
@@ -471,6 +568,7 @@ class BotMessage {
       replyTo: isGroup
           ? BotReplyRef(id: id, senderId: senderId, preview: _preview(text))
           : null,
+      threadRoot: thread?.rootId,
     );
     _replied = true;
     return sent;
@@ -579,7 +677,29 @@ class CallTypeBot {
     this._groupCacheTtl,
     this._keys,
     this._preKeyCheckInterval,
-  );
+    this._store,
+    this._budget,
+    this._threadKeys,
+    int canvasContextChars,
+  ) {
+    _spaces = BotSpaces(
+      api: DioSpaceApi(_api),
+      db: _db,
+      store: _store,
+      selfDeviceId: deviceId,
+      keys: _keys,
+      devicesOf: _directory.devicesOf,
+      sender: BotSpaceControlSender(
+        encrypt: (device, payload) => _inCrypto(
+          () => _db.transaction(() => _fanout.encryptTo([device], payload)),
+        ),
+        deliver: (device, envelope, id) =>
+            _signalR.sendMessage(device, envelope, messageId: id, silent: true),
+      ),
+      log: _log,
+      canvasContextChars: canvasContextChars,
+    );
+  }
 
   final AppDatabase _db;
   final ApiClient _api;
@@ -598,6 +718,62 @@ class CallTypeBot {
   /// How often [replenishPreKeys] runs after [onMessage]; zero = never.
   final Duration _preKeyCheckInterval;
   Timer? _preKeyTimer;
+
+  /// The encrypted store (identity, device secret, space keys, canvases).
+  final EncryptedFileStore _store;
+
+  /// Provider concurrency across every conversation key (arch-threads.md
+  /// section 7): `BOT_MAX_PARALLEL_RUNS`, `BOT_MAX_PARALLEL_RUNS_PER_GROUP`.
+  final RunBudget _budget;
+
+  /// Thread keys that may carry state, per group
+  /// (`BOT_MAX_THREAD_KEYS_PER_GROUP`, least recently used dropped).
+  final ThreadKeyBook _threadKeys;
+
+  /// Spaces, space keys, canvases (calltype_core SpaceService and
+  /// CanvasReader on the encrypted store).
+  late final BotSpaces _spaces;
+
+  /// Capabilities published at every connect (A20, complete list). A bridge
+  /// that supports more (run state, delegation) adds to it BEFORE
+  /// [onMessage].
+  final capabilities = <String>{...botRuntimeCapabilities};
+
+  final _keyDroppedHandlers = <void Function(String conversationKey)>[];
+
+  /// Called with a thread's conversation key when the least recently used
+  /// bound drops it: a bridge deletes the history or session it keeps under
+  /// that key, so the next message of the thread starts fresh.
+  void onConversationKeyDropped(void Function(String conversationKey) f) =>
+      _keyDroppedHandlers.add(f);
+
+  /// Thread roots of [groupId] that currently have a state key, least
+  /// recently used first.
+  Future<List<String>> threadKeys(String groupId) async {
+    await _loadThreadKeys(groupId);
+    return _threadKeys.roots(groupId);
+  }
+
+  /// Turns running now and turns waiting for a run slot.
+  ({int running, int waiting}) get runLoad =>
+      (running: _budget.running, waiting: _budget.waiting);
+
+  /// Conversation keys with a handler queue right now (diagnostics, tests).
+  Set<String> get activeConversationKeys => _conversations.keys.toSet();
+
+  /// The canvas of [scopeId] (a space id or a channel id) as a turn would
+  /// get it, or null (no canvas, not a scope the bot knows, unverified).
+  Future<BotCanvas?> canvas(String scopeId) async {
+    final scope = scopeId.toLowerCase();
+    final space = await _spaces.service.localSpace(scope);
+    if (space != null) return _spaces.canvas(scope, scope);
+    final spaceId = await _spaces.spaceOf(scope);
+    return spaceId == null ? null : _spaces.canvas(spaceId, scope);
+  }
+
+  /// Waits until queued space work (key messages, refreshes) is done.
+  /// Mostly for tests and orderly shutdown.
+  Future<void> get spacesIdle => _spaces.idle;
 
   final String deviceId;
 
@@ -696,8 +872,36 @@ class CallTypeBot {
     Duration groupCacheTtl = const Duration(minutes: 5),
     Duration hubServerTimeout = const Duration(seconds: 60),
     Duration preKeyCheckInterval = const Duration(minutes: 30),
+    int? maxParallelRuns,
+    int? maxParallelRunsPerGroup,
+    int? maxThreadKeysPerGroup,
+    int? canvasContextChars,
   }) async {
     log ??= (line) => stdout.writeln(line);
+    // Bounds of arch-threads.md section 7 and the canvas context limit of
+    // arch-canvas-search-ask.md 1.3: arguments win, then the environment.
+    final budget = RunBudget(
+      maxRuns:
+          maxParallelRuns ??
+          positiveSetting('BOT_MAX_PARALLEL_RUNS', defaultMaxParallelRuns),
+      maxRunsPerGroup:
+          maxParallelRunsPerGroup ??
+          positiveSetting(
+            'BOT_MAX_PARALLEL_RUNS_PER_GROUP',
+            defaultMaxParallelRunsPerGroup,
+          ),
+    );
+    final threadKeys = ThreadKeyBook(
+      maxPerGroup:
+          maxThreadKeysPerGroup ??
+          positiveSetting(
+            'BOT_MAX_THREAD_KEYS_PER_GROUP',
+            defaultMaxThreadKeysPerGroup,
+          ),
+    );
+    final contextChars =
+        canvasContextChars ??
+        positiveSetting('CANVAS_CONTEXT_CHARS', defaultCanvasContextChars);
     // BOT_STORE_KEY_FILE wins over BOT_STORE_KEY (spec arch-key-isolation
     // K2), so every bridge reads the key from its state/ file.
     final key = EncryptedFileStore.parseKey(
@@ -798,6 +1002,10 @@ class CallTypeBot {
       groupCacheTtl,
       keys,
       preKeyCheckInterval,
+      store,
+      budget,
+      threadKeys,
+      contextChars,
     );
   }
 
@@ -878,9 +1086,20 @@ class CallTypeBot {
         // A changed device list can change who an identity is; cheap to
         // re-read, and wrong membership data would be worse.
         _signalR.onDeviceListChanged.listen((_) => invalidateGroups()),
+        // Spaces (arch-spaces-channels.md 3.3): refetch, never trust the
+        // event. A `members` change also changes who is a group admin.
+        _signalR.onSpaceChanged.listen((event) {
+          if (event['reason'] == 'members') invalidateGroups();
+          unawaited(_spaces.onSpaceChanged(event));
+        }),
       ]);
     }
     await _signalR.connect();
+    // The complete list at every start, so a downgraded runtime withdraws
+    // what it lost; then catch up on spaces changed while offline. Both on
+    // the space chain, never blocking the first messages.
+    unawaited(_spaces.publishCapabilities(deviceId, capabilities));
+    unawaited(_spaces.refreshAll());
     if (_preKeyCheckInterval > Duration.zero && _preKeyTimer == null) {
       unawaited(replenishPreKeys());
       _preKeyTimer = Timer.periodic(
@@ -1002,8 +1221,9 @@ class CallTypeBot {
     String? groupId,
     String? groupName,
     FormRequest form,
-    String language,
-  ) async {
+    String language, {
+    String? threadRoot,
+  }) async {
     final problem = form.senderProblem(DateTime.now());
     if (problem != null) throw ArgumentError('Invalid form: $problem');
     if (form.sensitive && groupId != null) {
@@ -1034,6 +1254,8 @@ class CallTypeBot {
           'body': form.fallbackText(language: language),
           'type': 'text',
           formKey: form.toJson(),
+          if (target.groupId != null && threadRoot != null)
+            threadKey: ThreadRef(root: threadRoot).toJson(),
         },
         groupId: target.groupId,
         groupName: target.groupName,
@@ -1247,21 +1469,41 @@ class CallTypeBot {
   /// to is the caller's policy (the Hermes bridge allows only its owners);
   /// the runtime only refuses what it cannot address, with [BotSendException].
   /// Like a reply it needs the hub connection, so call [onMessage] first.
+  ///
+  /// [threadRoot] posts into the thread of that root message (groups only,
+  /// arch-threads.md section 1). The message quotes the root when the bot
+  /// knows the root's author (a thread it started or answered in);
+  /// otherwise it carries only the `thread` key.
   Future<BotSentMessage> send({
     required String to,
     required String text,
     List<MessageButton> actions = const [],
+    String? threadRoot,
   }) async {
     if (text.trim().isEmpty) {
       throw ArgumentError.value(text, 'text', 'must not be empty');
     }
+    if (threadRoot != null &&
+        (threadRoot.trim().isEmpty || threadRoot.length > maxThreadRootLength)) {
+      throw ArgumentError.value(threadRoot, 'threadRoot', 'invalid root id');
+    }
     final target = await _resolveTarget(to);
+    if (threadRoot != null && target.groupId == null) {
+      throw BotSendException('Threads exist only in groups, not in $to.');
+    }
     return _sendText(
       target.conversationId,
       text,
       groupId: target.groupId,
       groupName: target.groupName,
       actions: actions,
+      threadRoot: threadRoot,
+      replyTo: threadRoot == null
+          ? null
+          : _rootReplyRef(
+              threadRoot,
+              await _threadRootRow(target.conversationId, threadRoot),
+            ),
     );
   }
 
@@ -1483,6 +1725,7 @@ class CallTypeBot {
     await Future.wait(
       _conversations.values,
     ).timeout(const Duration(seconds: 10), onTimeout: () => const []);
+    await _spaces.close();
     await _db.close();
   }
 
@@ -1572,7 +1815,20 @@ class CallTypeBot {
     // group form is open. Anything but a form answer is dropped below.
     final formOnly =
         !allowed && !contextOnly && groupId == null && _groupFormOpen;
-    if (!allowed && !contextOnly && !formOnly) {
+    // Spaces (arch-spaces-channels.md 5.4): the member who adds the bot to a
+    // space, and every member who asks it for a key, writes 1:1 although the
+    // bridge's allowlist may not name them. A direct message of an identity
+    // that shares a space with the bot is decrypted, and dropped below
+    // unless it is a key message.
+    var spaceOnly = false;
+    if (!allowed && !contextOnly && groupId == null) {
+      try {
+        spaceOnly = await _spaces.isSpacePeer(identity);
+      } catch (_) {
+        spaceOnly = false; // fail closed
+      }
+    }
+    if (!allowed && !contextOnly && !formOnly && !spaceOnly) {
       await _ack(senderId, messageId);
       return;
     }
@@ -1664,6 +1920,27 @@ class CallTypeBot {
     }
     final payload = result.payload;
     final route = result.route;
+    final controlType = payload['type'];
+    if (controlType == spaceKeyType || controlType == spaceKeyRequestType) {
+      // Never in a group; from anybody else than an admitted sender or a
+      // space peer it is dropped. SpaceService checks membership against a
+      // fresh GET itself; the work runs on the space chain because an
+      // answer needs the crypto queue this method holds.
+      if (groupId == null && (allowed || spaceOnly)) {
+        final body = payload['body'] as String;
+        unawaited(
+          controlType == spaceKeyType
+              ? _spaces.onKeyMessage(route.senderIdentityId, body)
+              : _spaces.onKeyRequest(senderId, route.senderIdentityId, body),
+        );
+      }
+      await _ack(senderId, messageId);
+      return;
+    }
+    if (spaceOnly && !allowed && !formOnly) {
+      await _ack(senderId, messageId);
+      return;
+    }
     if (payload['type'] == groupTopicType) {
       _receiveTopic(
         payload,
@@ -1731,6 +2008,25 @@ class CallTypeBot {
       return;
     }
     final groupName = payload['groupName'] as String?;
+    // Threads (arch-threads.md sections 2 and 5): only in groups; an invalid
+    // key leaves a main-timeline message. An EVENT (start, rename, archive)
+    // is never a turn and never context.
+    final threadRef = groupId == null ? null : parseThreadRef(payload[threadKey]);
+    if (threadRef != null && threadRef.event != null) {
+      await _receiveThreadEvent(
+        threadRef,
+        conversationId: route.conversationId,
+        senderIdentityId: route.senderIdentityId,
+        replyTo: BotReplyRef.parse(payload['replyTo']),
+        contextOnly: contextOnly,
+      );
+      await _ack(senderId, messageId);
+      return;
+    }
+    final replyRef = BotReplyRef.parse(payload['replyTo']);
+    final thread = threadRef == null
+        ? null
+        : await _threadOf(route.conversationId, threadRef.root, replyRef);
     final message = BotMessage._(
       this,
       id: messageId,
@@ -1747,19 +2043,21 @@ class CallTypeBot {
       groupId: groupId,
       groupName: groupName,
       mentions: parseMentions(payload['mentions']),
-      replyTo: BotReplyRef.parse(payload['replyTo']),
+      replyTo: replyRef,
       action: parseActionRef(payload['action']),
       // A poll is `text` + fallback + `poll`; media wins, like in the app.
       poll: payload['media'] == null
           ? PollPayload.tryParse(payload[pollKey])
           : null,
       attachment: attachment,
+      thread: thread,
+      ask: groupId == null ? BotAsk.parse(payload[askKey], body) : null,
     );
     if (contextOnly) {
       // A refused sender: context at most, never a turn (even when it
       // mentions the bot).
       _queue(
-        message.conversationId,
+        await _triageKey(message, botThread: false),
         () => _contextOrDrop(message, alreadyServed: true),
       );
       return;
@@ -1771,7 +2069,11 @@ class CallTypeBot {
     // (a REST lookup there delays only this conversation). Without either
     // it is acknowledged and ignored, as before.
     if (groupId != null && !message.addressed) {
-      _queue(message.conversationId, () => _unaddressed(message));
+      // Unknown thread roots get no queue of their own (AC-B13): the message
+      // is triaged in the conversation's main queue unless its thread
+      // already has a key or is a bot thread, where it may become a turn.
+      final key = await _triageKey(message, botThread: true);
+      _queue(key, () => _unaddressed(message, queueKey: key));
       return;
     }
     if (groupId != null && groupName != null && groupName.isNotEmpty) {
@@ -1794,7 +2096,7 @@ class CallTypeBot {
       return;
     }
 
-    _queue(message.conversationId, () => _handle(message, _handler!));
+    _queue(message.conversationKey, () => _handle(message, _handler!));
   }
 
   /// An answer to a form (`type: form_response`). Acknowledged on every
@@ -1938,29 +2240,55 @@ class CallTypeBot {
         ? null
         : topic.topic;
     message._groupTopicVersion = topic?.version;
+    try {
+      final c = await _spaces.canvasesFor(groupId);
+      message._spaceId = c.spaceId;
+      message._spaceCanvas = c.space;
+      message._channelCanvas = c.channel;
+    } catch (e) {
+      // A turn without the canvas beats no turn; the next one retries.
+      _log('Canvas for ${message.id} not read: $e');
+    }
   }
 
   /// An unaddressed group message of an admitted sender: a turn when the
   /// group's `replyWithoutMention` is on and the sender is a HUMAN member
   /// (T4; a bot sender still needs a mention, so bots never start talking
   /// to each other through it), else context or dropped.
-  Future<void> _unaddressed(BotMessage message) async {
+  Future<void> _unaddressed(BotMessage message, {String? queueKey}) async {
     final info = await _groupWith(message.groupId!, message.senderId);
     final member = info?.member(message.senderId);
-    if (info != null &&
-        info.botTalk.replyWithoutMention &&
+    final human =
+        info != null &&
         member != null &&
         !member.isBot &&
-        message.senderId.toLowerCase() != deviceId.toLowerCase()) {
+        message.senderId.toLowerCase() != deviceId.toLowerCase();
+    final thread = message.thread;
+    // Bot thread rule (arch-threads.md section 5, AC-B9): in a thread whose
+    // root this bot sent or was addressed by, every admitted human's message
+    // is addressed. Another bot still needs a mention (bot talk rules).
+    if (human &&
+        thread != null &&
+        await _isBotThread(message.conversationId, thread.rootId)) {
+      message._addressedByThread = true;
+    } else if (human && info.botTalk.replyWithoutMention) {
       message._addressedBySetting = true;
-      final name = message._groupName;
-      if (name != null && name.isNotEmpty) {
-        _groupNames[message.groupId!.toLowerCase()] = name;
-      }
-      await _handle(message, _handler!);
+    } else {
+      await _contextOrDrop(message, info: info);
       return;
     }
-    await _contextOrDrop(message, info: info);
+    final name = message._groupName;
+    if (name != null && name.isNotEmpty) {
+      _groupNames[message.groupId!.toLowerCase()] = name;
+    }
+    if (thread != null && queueKey != message.conversationKey) {
+      // Triaged in the main queue (a thread without a key yet): the turn
+      // itself belongs to the thread's own queue, so it neither blocks nor
+      // waits for the main timeline.
+      _queue(message.conversationKey, () => _handle(message, _handler!));
+      return;
+    }
+    await _handle(message, _handler!);
   }
 
   /// Hands [message] to [onContext] when the group reads along
@@ -1980,6 +2308,14 @@ class CallTypeBot {
           message.action != null ||
           message.senderId.toLowerCase() == deviceId.toLowerCase()) {
         return;
+      }
+      // Thread chatter is context of its thread only, and only of a thread
+      // that already has a key: a root nobody addressed the bot in never
+      // grows state (arch-threads.md section 7, unknown roots).
+      final thread = message.thread;
+      if (thread != null) {
+        await _loadThreadKeys(groupId);
+        if (!_threadKeys.has(groupId, thread.rootId)) return;
       }
       info ??= await _groupWith(groupId, message.senderId);
       if (info == null || !info.botTalk.botsReadAll) return;
@@ -2231,6 +2567,22 @@ class CallTypeBot {
     await (_db.delete(_db.backupState)..where((r) => r.key.isIn(drop))).go();
   }
 
+  /// A main-timeline group message of the bot may become a bot thread root
+  /// (arch-threads.md section 5).
+  Future<void> _sentInGroup(
+    String conversationId,
+    String messageId,
+    String? groupId,
+    String? threadRoot,
+  ) async {
+    if (groupId == null || threadRoot != null) return;
+    try {
+      await _rememberCandidate(conversationId, messageId);
+    } catch (e) {
+      _log('Could not remember $messageId as a thread root: $e');
+    }
+  }
+
   /// GET /media/{id} for [BotAttachment]: the encrypted stream. Outside the
   /// crypto queue: a download never touches ratchet state.
   Future<MediaDownload> _fetchMedia(String mediaId) =>
@@ -2260,6 +2612,10 @@ class CallTypeBot {
     );
     final ack = _ackReactions;
     if (ack != null && !ack.manual) await message.accept();
+    await _useConversationKey(message);
+    // The provider budget (arch-threads.md section 7): the turn waits here,
+    // in its own key's queue, while other keys run.
+    final slot = await _budget.acquire(message.groupId);
     if (typing) sendTyping();
     final timer = typing
         ? Timer.periodic(const Duration(seconds: 4), (_) => sendTyping())
@@ -2283,6 +2639,7 @@ class CallTypeBot {
       }
     } finally {
       timer?.cancel();
+      slot.release();
     }
     await _finalReaction(message);
     // Ack only now: if the process dies mid-handler the server still holds
@@ -2328,6 +2685,317 @@ class CallTypeBot {
     }
   }
 
+  // -- Threads ----------------------------------------------------------------
+
+  static String _threadRootKey(String conversationId, String rootId) =>
+      'thread-root:${conversationId.toLowerCase()}:${rootId.toLowerCase()}';
+
+  static String _threadCandidateKey(String conversationId, String messageId) =>
+      'thread-cand:${conversationId.toLowerCase()}:${messageId.toLowerCase()}';
+
+  static String _threadKeysKey(String groupId) =>
+      'thread-keys:${groupId.toLowerCase()}';
+
+  /// Main-timeline group messages the bot sent or was addressed by that may
+  /// become a thread root, kept for the bot thread rule.
+  static const rememberedThreadRoots = 500;
+
+  Future<String?> _stateValue(String key) async => (await (_db.select(
+    _db.backupState,
+  )..where((r) => r.key.equals(key))).getSingleOrNull())?.value;
+
+  Future<void> _writeState(String key, String value) => _db
+      .into(_db.backupState)
+      .insertOnConflictUpdate(BackupStateCompanion.insert(key: key, value: value));
+
+  /// The stored bot thread `{title, startedByBot, createdBy?, rootSender?,
+  /// rootPreview?}` (arch-threads.md section 5: kept only for bot threads).
+  Future<Map<String, dynamic>?> _threadRootRow(
+    String conversationId,
+    String rootId,
+  ) async {
+    final raw = await _stateValue(_threadRootKey(conversationId, rootId));
+    if (raw == null) return null;
+    try {
+      return jsonDecode(raw) as Map<String, dynamic>;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeThreadRoot(
+    String conversationId,
+    String rootId,
+    Map<String, dynamic> row,
+  ) => _writeState(_threadRootKey(conversationId, rootId), jsonEncode(row));
+
+  Future<bool> _isThreadCandidate(String conversationId, String messageId) async =>
+      await _stateValue(_threadCandidateKey(conversationId, messageId)) != null;
+
+  var _candidatesSince = 0;
+
+  /// Remembers [messageId] as a possible bot thread root; keeps the newest
+  /// [rememberedThreadRoots] (pruned every 50 writes).
+  Future<void> _rememberCandidate(String conversationId, String messageId) async {
+    await _writeState(
+      _threadCandidateKey(conversationId, messageId),
+      '${DateTime.now().millisecondsSinceEpoch}',
+    );
+    if (++_candidatesSince < 50) return;
+    _candidatesSince = 0;
+    final rows = await (_db.select(
+      _db.backupState,
+    )..where((r) => r.key.like('thread-cand:%'))).get();
+    if (rows.length <= rememberedThreadRoots) return;
+    rows.sort(
+      (a, b) => (int.tryParse(a.value) ?? 0).compareTo(int.tryParse(b.value) ?? 0),
+    );
+    final drop = [
+      for (final row in rows.take(rows.length - rememberedThreadRoots)) row.key,
+    ];
+    await (_db.delete(_db.backupState)..where((r) => r.key.isIn(drop))).go();
+  }
+
+  /// Whether [rootId] roots a BOT THREAD: the bot started it, sent the root,
+  /// or the root addressed the bot. The root sender's claim in `replyTo` is
+  /// never trusted for this; only what this runtime recorded itself.
+  Future<bool> _isBotThread(String conversationId, String rootId) async =>
+      await _threadRootRow(conversationId, rootId) != null ||
+      await _isThreadCandidate(conversationId, rootId);
+
+  /// The [BotThread] of a thread message. A bot thread seen for the first
+  /// time gets its row (so a restart keeps the bot thread rule).
+  Future<BotThread> _threadOf(
+    String conversationId,
+    String rootId,
+    BotReplyRef? replyTo,
+  ) async {
+    var row = await _threadRootRow(conversationId, rootId);
+    final quotesRoot =
+        replyTo != null && replyTo.id.toLowerCase() == rootId.toLowerCase();
+    if (row == null && await _isThreadCandidate(conversationId, rootId)) {
+      row = {
+        'title': '',
+        'startedByBot': false,
+        if (quotesRoot) 'rootSender': replyTo.senderId,
+        if (quotesRoot) 'rootPreview': replyTo.preview,
+      };
+      await _writeThreadRoot(conversationId, rootId, row);
+    }
+    final preview = quotesRoot
+        ? replyTo.preview
+        : row?['rootPreview'] as String?;
+    var title = (row?['title'] as String?) ?? '';
+    if (title.isEmpty && preview != null && preview.isNotEmpty) {
+      // Implicit thread (arch-threads.md section 2 step 3): the first 40
+      // characters of the root's quote.
+      title = String.fromCharCodes(preview.runes.take(40));
+    }
+    return BotThread(
+      rootId: rootId,
+      title: title,
+      startedByBot: row?['startedByBot'] == true,
+      rootPreview: preview,
+    );
+  }
+
+  /// A thread event: only a bot thread's title is kept; nothing reaches a
+  /// handler. A `rename` is applied only from the sender of the recorded
+  /// start (the bot does not track admins or the start register; S17).
+  Future<void> _receiveThreadEvent(
+    ThreadRef ref, {
+    required String conversationId,
+    required String senderIdentityId,
+    required BotReplyRef? replyTo,
+    required bool contextOnly,
+  }) async {
+    final title = ref.title;
+    if (title == null) return;
+    var row = await _threadRootRow(conversationId, ref.root);
+    if (ref.event == ThreadEvent.start) {
+      if (row == null && !await _isThreadCandidate(conversationId, ref.root)) {
+        return; // not a bot thread: no state for it
+      }
+      row ??= {'startedByBot': false};
+      if ((row['title'] as String? ?? '').isNotEmpty) return;
+      final quotesRoot = replyTo != null &&
+          replyTo.id.toLowerCase() == ref.root.toLowerCase();
+      await _writeThreadRoot(conversationId, ref.root, {
+        ...row,
+        'title': title,
+        'createdBy': senderIdentityId.toLowerCase(),
+        if (quotesRoot && row['rootPreview'] == null)
+          'rootSender': replyTo.senderId,
+        if (quotesRoot && row['rootPreview'] == null)
+          'rootPreview': replyTo.preview,
+      });
+    } else if (ref.event == ThreadEvent.rename && row != null) {
+      final creator = row['startedByBot'] == true
+          ? deviceId.toLowerCase()
+          : row['createdBy'] as String?;
+      if (creator != senderIdentityId.toLowerCase()) return;
+      await _writeThreadRoot(conversationId, ref.root, {...row, 'title': title});
+    }
+  }
+
+  Future<void> _loadThreadKeys(String groupId) async {
+    if (_threadKeys.isLoaded(groupId)) return;
+    final entries = <(String, int)>[];
+    final raw = await _stateValue(_threadKeysKey(groupId));
+    if (raw != null) {
+      try {
+        for (final e in jsonDecode(raw) as List) {
+          final pair = e as List;
+          entries.add((pair[0] as String, pair[1] as int));
+        }
+      } catch (_) {
+        entries.clear(); // damaged: start without keys (bridges start fresh)
+      }
+    }
+    if (!_threadKeys.isLoaded(groupId)) _threadKeys.load(groupId, entries);
+  }
+
+  Future<void> _saveThreadKeys(String groupId) => _writeState(
+    _threadKeysKey(groupId),
+    jsonEncode([
+      for (final (root, at) in _threadKeys.entries(groupId)) [root, at],
+    ]),
+  );
+
+  /// The queue a group message is triaged in before the runtime knows
+  /// whether it is a turn: its thread's key queue when that thread already
+  /// has a key (or, with [botThread], is a bot thread), else the main queue
+  /// of the conversation, so unknown roots never get a queue of their own.
+  Future<String> _triageKey(BotMessage message, {required bool botThread}) async {
+    final thread = message.thread;
+    final groupId = message.groupId;
+    if (thread == null || groupId == null) return message.conversationId;
+    await _loadThreadKeys(groupId);
+    if (_threadKeys.has(groupId, thread.rootId)) return message.conversationKey;
+    if (botThread && await _isBotThread(message.conversationId, thread.rootId)) {
+      return message.conversationKey;
+    }
+    return message.conversationId;
+  }
+
+  /// Bookkeeping when a turn starts: a thread turn creates or refreshes its
+  /// key (dropping the least recently used idle one above the bound); an
+  /// addressed main-timeline group message may become a bot thread root.
+  Future<void> _useConversationKey(BotMessage message) async {
+    final groupId = message.groupId;
+    if (groupId == null) return;
+    final thread = message.thread;
+    if (thread == null) {
+      await _rememberCandidate(message.conversationId, message.id);
+      return;
+    }
+    await _loadThreadKeys(groupId);
+    final prefix = '${message.conversationId.toLowerCase()}#';
+    final busy = {
+      for (final k in _conversations.keys)
+        if (k.toLowerCase().startsWith(prefix))
+          k.substring(prefix.length).toLowerCase(),
+    };
+    final result = _threadKeys.use(
+      groupId,
+      thread.rootId,
+      now: DateTime.now().millisecondsSinceEpoch,
+      isBusy: busy.contains,
+    );
+    message._freshKey = result.created;
+    if (result.created || result.evicted.isNotEmpty) {
+      await _saveThreadKeys(groupId);
+    }
+    for (final root in result.evicted) {
+      final key = '${message.conversationId}#$root';
+      for (final handler in _keyDroppedHandlers) {
+        try {
+          handler(key);
+        } catch (e) {
+          _log('Key drop handler failed for $key: $e');
+        }
+      }
+    }
+  }
+
+  /// Starts a thread on [rootMessageId] in [groupId] (arch-threads.md
+  /// section 1): a `start` event with [title] and the readable fallback
+  /// body in [language] (`cs` or `en`), sent silent to everybody. The bot
+  /// then treats it as a bot thread. Reply into it with
+  /// `send(threadRoot: rootMessageId)`.
+  Future<BotSentMessage> startThread({
+    required String groupId,
+    required String rootMessageId,
+    required String title,
+    String language = 'en',
+  }) async {
+    final trimmed = title.trim();
+    if (trimmed.isEmpty || trimmed.length > maxThreadTitleLength) {
+      throw ArgumentError.value(
+        title,
+        'title',
+        'must be 1..$maxThreadTitleLength characters',
+      );
+    }
+    final ref = ThreadRef(
+      root: rootMessageId,
+      event: ThreadEvent.start,
+      title: trimmed,
+      seq: threadStartSeq,
+    ).toJson();
+    final target = await _resolveTarget(groupId);
+    if (target.groupId == null) {
+      throw BotSendException('Threads exist only in groups, not in $groupId.');
+    }
+    final stored = await _threadRootRow(target.conversationId, rootMessageId);
+    final messageId = _uuidV4();
+    final replyTo = _rootReplyRef(rootMessageId, stored);
+    // Recorded before sending: an answer can arrive before the send returns.
+    await _writeThreadRoot(target.conversationId, rootMessageId, {
+      ...?stored,
+      'title': trimmed,
+      'startedByBot': true,
+      'createdBy': deviceId.toLowerCase(),
+    });
+    await _send(
+      target.conversationId,
+      messageId,
+      {
+        'body': threadEventFallback(
+          ThreadEvent.start,
+          trimmed,
+          language: language,
+        ),
+        'type': 'text',
+        if (replyTo != null) 'replyTo': replyTo.toJson(),
+        threadKey: ref,
+      },
+      groupId: target.groupId,
+      groupName: target.groupName,
+      // A thread event is sent silent to everybody (section 4).
+      silent: true,
+    );
+    return BotSentMessage._(
+      this,
+      id: messageId,
+      conversationId: target.conversationId,
+      groupId: target.groupId,
+      groupName: target.groupName,
+    );
+  }
+
+  /// `replyTo` naming a thread root, from what the bot recorded of it; null
+  /// when it knows neither the root's author nor its text.
+  BotReplyRef? _rootReplyRef(String rootId, Map<String, dynamic>? row) {
+    final sender = row?['rootSender'];
+    if (sender is! String || sender.isEmpty) return null;
+    return BotReplyRef(
+      id: rootId,
+      senderId: sender,
+      preview: (row?['rootPreview'] as String?) ?? '',
+    );
+  }
+
   // -- Sending ----------------------------------------------------------------
 
   /// Refuses buttons receivers would drop, so a bug shows up at the sender
@@ -2351,6 +3019,7 @@ class CallTypeBot {
     String? groupName,
     List<MessageButton> actions = const [],
     BotReplyRef? replyTo,
+    String? threadRoot,
   }) async {
     _checkActions(actions);
     final messageId = _uuidV4();
@@ -2376,11 +3045,14 @@ class CallTypeBot {
         if (replyTo != null) 'replyTo': replyTo.toJson(),
         if (actions.isNotEmpty)
           'actions': [for (final a in actions) a.toJson()],
+        if (groupId != null && threadRoot != null)
+          threadKey: ThreadRef(root: threadRoot).toJson(),
       },
       groupId: groupId,
       groupName: groupName,
     );
     await _rememberSent(messageId, conversationId, text);
+    await _sentInGroup(conversationId, messageId, groupId, threadRoot);
     return BotSentMessage._(
       this,
       id: messageId,
@@ -2411,8 +3083,12 @@ class CallTypeBot {
     String? groupId,
     String? groupName,
     BotReplyRef? replyTo,
+    String? threadRoot,
   }) async {
     var file = File(path);
+    final thread = groupId != null && threadRoot != null
+        ? ThreadRef(root: threadRoot).toJson()
+        : null;
     if (!await file.exists()) {
       throw ArgumentError.value(path, 'path', 'no such file');
     }
@@ -2484,6 +3160,7 @@ class CallTypeBot {
               'caption': ?inlineCaption,
             }),
             if (replyTo != null) 'replyTo': replyTo.toJson(),
+            threadKey: ?thread,
           },
           groupId: groupId,
           groupName: groupName,
@@ -2493,6 +3170,7 @@ class CallTypeBot {
           conversationId,
           inlineCaption ?? fileName,
         );
+        await _sentInGroup(conversationId, messageId, groupId, threadRoot);
         return BotSentMessage._(
           this,
           id: messageId,
@@ -2538,10 +3216,12 @@ class CallTypeBot {
           'body': fallback,
           'media': info.toJson(),
           if (replyTo != null) 'replyTo': replyTo.toJson(),
+          threadKey: ?thread,
         },
         groupId: groupId,
         groupName: groupName,
       );
+      await _sentInGroup(conversationId, messageId, groupId, threadRoot);
       _log(
         'Sent ${fileKind.name} $fileName (${formatMediaSize(info.size)}) '
         'as media ${info.id}.',
