@@ -315,6 +315,110 @@ void main() {
       expect(server.calls[2].message['taskId'], 'task-a');
     });
 
+    test('a crash while an ask: reply is pending keeps the ordinary task: '
+        'the reopened store resumes it, never the ask task', () async {
+      var n = 0;
+      server.onRpc = (call) {
+        n++;
+        return switch (n) {
+          1 => ok({
+            'task': v1Task(
+              'task-a',
+              'TASK_STATE_INPUT_REQUIRED',
+              text: 'Deploy now?',
+              contextId: 'ctx-a',
+            ),
+          }),
+          2 => ok({
+            'task': v1Task(
+              'task-ask',
+              'TASK_STATE_INPUT_REQUIRED',
+              text: 'Which part?',
+              contextId: 'ctx-a',
+            ),
+          }),
+          _ => ok({
+            'task': v1Task(
+              'task-a',
+              'TASK_STATE_COMPLETED',
+              text: 'Deployed',
+              contextId: 'ctx-a',
+            ),
+          }),
+        };
+      };
+      final b = await bridge();
+      await b.handle(conversationId: 'c', text: 'Deploy', sink: FakeSink());
+
+      // The agent answered the ask with input-required and the bridge is
+      // stuck delivering the reply: the process "dies" here (the handle
+      // future never completes in the first bridge's lifetime).
+      final blocked = _BlockingSink();
+      final pending = b.handle(
+        conversationId: 'c',
+        text: 'What was decided?\n---\n[#ops] Jana: yes, go ahead',
+        sink: blocked,
+        ask: true,
+      );
+      await blocked.reached.future;
+
+      // What a restarted bridge reads from disk at that moment.
+      final reopened = await StateStore.open(statePath());
+      expect(reopened.get('c').taskId, 'task-a');
+      expect(reopened.get('c').askTaskId, 'task-ask');
+      expect(reopened.get('c').contextId, 'ctx-a');
+      final onDisk = jsonDecode(await File(statePath()).readAsString()) as Map;
+      expect((onDisk['conversations'] as Map)['c'], {
+        'contextId': 'ctx-a',
+        'taskId': 'task-a',
+        'askTaskId': 'task-ask',
+      });
+
+      // The next ordinary message after the restart answers the waiting
+      // task, and the leftover ask slot is gone with that turn.
+      final restarted = A2aBridge(
+        client: client,
+        state: reopened,
+        card: await client.discover(),
+        timeout: const Duration(seconds: 5),
+        pollInterval: const Duration(milliseconds: 20),
+      );
+      await restarted.handle(
+        conversationId: 'c',
+        text: 'yes',
+        sink: FakeSink(),
+      );
+      expect(server.calls[2].message['taskId'], 'task-a');
+      expect(reopened.get('c').taskId, isNull);
+      expect(reopened.get('c').askTaskId, isNull);
+
+      blocked.release.complete();
+      await pending;
+    });
+
+    test('an ask: that ends normally leaves no ask slot behind, also when '
+        'no ordinary task waits', () async {
+      server.onRpc = (call) => ok({
+        'task': v1Task(
+          'task-ask',
+          'TASK_STATE_INPUT_REQUIRED',
+          text: 'Which part?',
+          contextId: 'ctx-a',
+        ),
+      });
+      final b = await bridge();
+      await b.handle(
+        conversationId: 'c',
+        text: 'What was decided?',
+        sink: FakeSink(),
+        ask: true,
+      );
+      final reopened = await StateStore.open(statePath());
+      expect(reopened.get('c').taskId, isNull);
+      expect(reopened.get('c').askTaskId, isNull);
+      expect(reopened.get('c').contextId, 'ctx-a');
+    });
+
     test('a refused remembered task is retried once as a new task', () async {
       var n = 0;
       server.onRpc = (call) {
@@ -686,4 +790,18 @@ void main() {
       {'text': '[Skill: toolset.web] latest news'},
     ]);
   });
+}
+
+/// A sink whose reply hangs until released: the bridge "crashes" between
+/// persisting a task and delivering its answer.
+class _BlockingSink extends FakeSink {
+  final reached = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> reply(String text) async {
+    if (!reached.isCompleted) reached.complete();
+    await release.future;
+    return super.reply(text);
+  }
 }

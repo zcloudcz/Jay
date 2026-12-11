@@ -8,18 +8,32 @@ import 'package:calltype_bot/calltype_bot.dart' show restrictMode;
 /// or `<conversationId>#<rootId>` for a thread: every thread has its own
 /// agent context and open task, arch-threads.md section 5).
 class ConversationState {
-  const ConversationState({this.contextId, this.taskId});
+  const ConversationState({this.contextId, this.taskId, this.askTaskId});
 
   /// The agent's conversation (A2A `contextId`): keeps the agent's memory of
   /// this chat across messages and bridge restarts.
   final String? contextId;
 
-  /// An `input-required` task waiting for the user's next message.
+  /// An `input-required` task waiting for the user's next ORDINARY message.
   final String? taskId;
 
-  bool get isEmpty => contextId == null && taskId == null;
+  /// The task of an `ask:` turn that is in flight or was cut off by a
+  /// crash. WHY its own slot: an `ask:` runs as a new task beside a waiting
+  /// ordinary one, and its bookkeeping must never share a field with
+  /// [taskId]. A crash at any point of an ask then leaves [taskId] exactly
+  /// as it was, and the next ordinary message can never resume the ask's
+  /// task (which would feed it into an action the excerpt started). Never
+  /// resumed; cleared when the ask ends and by the next ordinary turn.
+  final String? askTaskId;
 
-  Map<String, dynamic> toJson() => {'contextId': ?contextId, 'taskId': ?taskId};
+  bool get isEmpty => contextId == null && taskId == null && askTaskId == null;
+
+  Map<String, dynamic> toJson() => {
+    'contextId': ?contextId,
+    'taskId': ?taskId,
+    // Additive key: an older bridge ignores it.
+    'askTaskId': ?askTaskId,
+  };
 
   static ConversationState fromJson(Object? json) {
     if (json is! Map) return const ConversationState();
@@ -27,6 +41,7 @@ class ConversationState {
     return ConversationState(
       contextId: s(json['contextId']),
       taskId: s(json['taskId']),
+      askTaskId: s(json['askTaskId']),
     );
   }
 }
@@ -114,6 +129,24 @@ class StateStore {
     state.isEmpty ? _data.remove(key) : _data[key] = state;
     return _persist();
   }
+
+  /// The write of an `ask:` turn: the agent context and the ask's own task
+  /// slot change, the ordinary [ConversationState.taskId] is carried over
+  /// from the current state in the SAME atomic file write. There is no
+  /// moment in which the file holds the ask's task as the resumable one or
+  /// lacks the ordinary one.
+  Future<void> setAsk(
+    String conversationId, {
+    required String? contextId,
+    required String? askTaskId,
+  }) => set(
+    conversationId,
+    ConversationState(
+      contextId: contextId,
+      taskId: get(conversationId).taskId,
+      askTaskId: askTaskId,
+    ),
+  );
 
   /// Forgets [conversationId] (the `/reset` command, a dropped thread
   /// key), also what context the agent heard: a new agent context has to

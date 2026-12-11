@@ -279,8 +279,8 @@ class A2aBridge {
     // for the user's next message and may act on it (a pending "shall I
     // deploy?"). A history excerpt sent as that input could advance the
     // action. The ask goes out as a NEW task in the same context, and the
-    // waiting task stays remembered for the next ordinary message.
-    final waitingTask = ask ? state.get(conversationId).taskId : null;
+    // waiting task stays in its own slot of the state store: every write of
+    // an ask turn goes through [_remember] and never touches it.
     final metadata = groupTopic == null || groupTopic.isEmpty
         ? null
         : <String, Object?>{'jayGroupTopic': groupTopic};
@@ -326,18 +326,37 @@ class A2aBridge {
       }
       if (ask) {
         // The ask's own task is never kept either (an agent that answers a
-        // read-only question with "need input" gets no follow-up into it).
+        // read-only question with "need input" gets no follow-up into it):
+        // its slot is emptied once the turn is over. A crash before this
+        // line leaves only that slot behind, which nothing resumes.
         final now = state.get(conversationId);
-        if (now.taskId != waitingTask) {
-          await state.set(
+        if (now.askTaskId != null) {
+          await state.setAsk(
             conversationId,
-            ConversationState(contextId: now.contextId, taskId: waitingTask),
+            contextId: now.contextId,
+            askTaskId: null,
           );
         }
       }
     }
     return true;
   }
+
+  /// Persists what a turn learned. An ordinary turn owns the resumable
+  /// task; an `ask:` turn ([ask]) writes its task into the separate ask
+  /// slot and carries the ordinary task over unchanged (one atomic write,
+  /// see [StateStore.setAsk]).
+  Future<void> _remember(
+    String conversationId, {
+    required bool ask,
+    String? contextId,
+    String? taskId,
+  }) => ask
+      ? state.setAsk(conversationId, contextId: contextId, askTaskId: taskId)
+      : state.set(
+          conversationId,
+          ConversationState(contextId: contextId, taskId: taskId),
+        );
 
   Duration _remaining(DateTime deadline) {
     final left = deadline.difference(DateTime.now());
@@ -356,7 +375,9 @@ class A2aBridge {
     bool resume = true,
   }) async {
     final stored = state.get(conversationId);
-    // Without [resume] the remembered task is not named (see [handle]).
+    // An `ask:` turn: the remembered task is not named and no write of
+    // this turn may touch it (see [handle] and [_remember]).
+    final ask = !resume;
     final before = resume
         ? stored
         : ConversationState(contextId: stored.contextId);
@@ -381,10 +402,7 @@ class A2aBridge {
       // once more as a new task in the same context.
       if (before.taskId == null || e.rpcCode == null) rethrow;
       log('A2A: task ${before.taskId} refused ($e); sending as a new task.');
-      await state.set(
-        conversationId,
-        ConversationState(contextId: before.contextId),
-      );
+      await _remember(conversationId, ask: ask, contextId: before.contextId);
       result = await _orStopped(
         run.cancel,
         client.sendMessage(
@@ -402,16 +420,13 @@ class A2aBridge {
     if (cancel != null && cancel.isStopped) {
       // Stopped while the send was in flight (detached): the answer that
       // came anyway is dropped; the context is kept.
-      await state.set(conversationId, ConversationState(contextId: contextId));
+      await _remember(conversationId, ask: ask, contextId: contextId);
       throw const _TurnStopped();
     }
     switch (result) {
       case A2aMessage():
         // A direct message closes nothing and opens nothing: no task to keep.
-        await state.set(
-          conversationId,
-          ConversationState(contextId: contextId),
-        );
+        await _remember(conversationId, ask: ask, contextId: contextId);
         await run.deliver(
           result.text.isEmpty ? BridgeTexts.empty : result.text,
         );
@@ -427,15 +442,22 @@ class A2aBridge {
           ]);
           if (cancel != null && cancel.isStopped) {
             // Canceled (or detached): the task is not continued.
-            await state.set(
+            await _remember(
               conversationId,
-              ConversationState(contextId: task.contextId ?? contextId),
+              ask: ask,
+              contextId: task.contextId ?? contextId,
             );
             throw const _TurnStopped();
           }
           task = await _poll(task.id, deadline);
         }
-        return _settle(conversationId, task, task.contextId ?? contextId, run);
+        return _settle(
+          conversationId,
+          task,
+          task.contextId ?? contextId,
+          run,
+          ask: ask,
+        );
     }
   }
 
@@ -485,20 +507,20 @@ class A2aBridge {
     String conversationId,
     A2aTask task,
     String? contextId,
-    _Run run,
-  ) async {
+    _Run run, {
+    required bool ask,
+  }) async {
     final text = task.text;
     // Only input-required keeps the task: the next message answers it.
     // auth-required is also "interrupted", but the bridge cannot complete
     // an auth flow, so the user's next message starts a new task instead.
     final keepTask =
         task.state == TaskState.inputRequired && task.id.isNotEmpty;
-    await state.set(
+    await _remember(
       conversationId,
-      ConversationState(
-        contextId: contextId,
-        taskId: keepTask ? task.id : null,
-      ),
+      ask: ask,
+      contextId: contextId,
+      taskId: keepTask ? task.id : null,
     );
     final reason = _short(text);
     final answer = switch (task.state) {
