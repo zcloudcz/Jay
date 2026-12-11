@@ -412,6 +412,102 @@ void main() {
       expect(await bob.svc.keyState(spaceId), SpaceKeyState.ready);
     });
 
+    test('a channel that turns private between A17 begin and the blob '
+        'fetch of a space rotation: its slot is dropped and no private '
+        'content is submitted under the new space key', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      // Bob's channel: bob converts it, the owner (rotator) is a member
+      // and will hold its private key.
+      final groupId = await bob.svc.createChannel(spaceId, name: 'ops');
+      await deliverAll([owner, bob, carol]);
+      await owner.svc.refresh(spaceId);
+
+      // Begin lists the channel as an open slot; K' reaches every space
+      // member; the rotator dies before it fetched a single blob.
+      var crash = true;
+      final steps = <String>[];
+      owner.build(
+        onStep: (s) {
+          steps.add(s);
+          if (s == 'rotate:c' && crash) {
+            crash = false;
+            throw StateError('killed after the send');
+          }
+        },
+      );
+      await expectLater(
+        owner.svc.removeMember(spaceId, carol.id),
+        throwsStateError,
+      );
+      final s = server.spaces[spaceId]!;
+      expect(
+        s.rekeys.values.single.scopeId,
+        spaceId,
+        reason: 'the space rekey is running',
+      );
+      expect(bob.queuedKeys(), hasLength(1), reason: 'bob holds K\'');
+
+      // The conversion commits while the rotator is down, and the private
+      // key reaches the rotator before it resumes.
+      await bob.svc.refresh(spaceId);
+      expect(
+        await bob.svc.setVisibility(spaceId, groupId, 'private'),
+        RotationResult.committed,
+      );
+      final private = s.blobs['$groupId/state']!;
+      expect(private.keyKind, SpaceKeyKind.private);
+      await owner.deliver();
+      expect(
+        await owner.svc.keys.slotKey(
+          spaceId: spaceId,
+          scopeId: groupId,
+          keyKind: SpaceKeyKind.private,
+          keyEpoch: private.keyEpoch,
+        ),
+        isNotNull,
+        reason: 'the rotator could open the private blob',
+      );
+
+      // (The key message may already have resumed the rotation.)
+      await owner.svc.resumeOutbox();
+      await owner.svc.refresh(spaceId);
+
+      // Bob's own conversion staged the channel (under its private key);
+      // the rotator must not have submitted anything for it.
+      expect(
+        server.stageSubmissions
+            .where((x) => x.device == owner.id && x.scopeId == groupId)
+            .length,
+        0,
+        reason: 'nothing of the private channel left the rotator',
+      );
+      expect(
+        server.stageSubmissions.where((x) => x.device == owner.id),
+        isNotEmpty,
+        reason: 'the other slots were staged',
+      );
+      expect(steps, contains('rotate:slot-dropped'));
+      expect(s.keyEpoch, 2);
+      expect(s.rekeyPending, isFalse);
+      // The private blob is the one the conversion wrote.
+      final after = s.blobs['$groupId/state']!;
+      expect(after.keyKind, SpaceKeyKind.private);
+      expect(after.version, private.version);
+      // Every other slot moved to the new space epoch.
+      for (final e in blobsOf(spaceId)) {
+        if (e.key.startsWith('$groupId/')) continue;
+        expect(e.value.keyEpoch, 2, reason: e.key);
+      }
+      await bob.deliver();
+      await bob.svc.refresh(spaceId);
+      expect(
+        (await bob.svc.channels(
+          spaceId,
+        )).firstWhere((x) => x.groupId == groupId).name,
+        'ops',
+      );
+    });
+
     test('AC-A16: a removal during the rotation forces a new key', () async {
       final (owner, bob, carol, spaceId) = await threeMembers();
       final dave = await client();

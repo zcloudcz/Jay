@@ -437,6 +437,10 @@ As built (S08):
   retries). `rekey_not_found` begins again with the same key. A slot whose blob opens only up to the
   signature (`unknownAuthor`, or a role the reader's settings refuse) is re-sealed from its AEAD-verified
   content, which ends the placeholder as 5.2 step 4 promises.
+  A space-wide rotation stages a channel slot only when the fetched blob itself names the open key kind: a
+  channel that turned private after begin is taken off the persisted slot list without being opened or
+  sealed (its content would otherwise be sealed under a key derived from the K' every space member already
+  holds). The server computes the slot set again at commit, so the dropped slot is not required.
 - S05 open point, superseded on 2026-12-11: the receiver accepts a CHANNEL canvas recorded as `manager`
   under either `canvasEdit` setting (a channel manager is an admin of its channel), for both key kinds, so
   a plain manager's rotation and both visibility conversions are covered. The former exception ("newer

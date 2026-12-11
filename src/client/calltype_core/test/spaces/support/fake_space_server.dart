@@ -144,6 +144,11 @@ class FakeSpaceServer {
   /// When set, every request of these devices fails as offline.
   final offline = <String>{};
 
+  /// Every ciphertext a device SUBMITTED to A17 stage, recorded before any
+  /// check: what a real server has received even when it answers an error.
+  final stageSubmissions =
+      <({String device, String scopeId, String kind, List<int> ct})>[];
+
   /// Hook run before each request: (device, method name). A throw there
   /// simulates a crash or a lost answer.
   void Function(String device, String method)? beforeCall;
@@ -779,6 +784,12 @@ class FakeSpaceApi implements SpaceApi {
     required int baseVersion,
     required List<int> ciphertext,
   }) => _run('stageRekeyBlob', () {
+    server.stageSubmissions.add((
+      device: device,
+      scopeId: scopeId,
+      kind: kind,
+      ct: List<int>.of(ciphertext),
+    ));
     final s = server.space(spaceId, me);
     final r = _rekey(s, rekeyId);
     final slot = server

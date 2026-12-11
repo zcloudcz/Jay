@@ -2133,8 +2133,10 @@ class SpaceService {
       try {
         RotationResult? result;
         if (!lostAccess) {
-          for (final s in p['slots'] as List) {
-            await _stageSlot(space, p, pending, s as Map);
+          // A copy: a slot that left the scope is taken off the list
+          // while it is walked.
+          for (final s in [...p['slots'] as List]) {
+            await _stageOrDropSlot(opId, space, p, pending, s as Map);
           }
           _step('rotate:d');
           result = await _commit(opId, space, p, pending);
@@ -2211,7 +2213,44 @@ class SpaceService {
     return (key: pending!.key, keyKind: SpaceKeyKind.private, epoch: epoch);
   }
 
-  Future<void> _stageSlot(
+  /// Stages one slot, or takes it off the persisted slot list when it has
+  /// left the scope of this rotation (see [_stageSlot]), so a resume does
+  /// not walk it again. The server computes the slot set again at commit,
+  /// so a dropped slot is not asked for; one that comes back is named by
+  /// `rekey_incomplete` and staged then.
+  Future<void> _stageOrDropSlot(
+    String opId,
+    SpaceDto space,
+    Map<String, dynamic> p,
+    StoredSpaceKey? pending,
+    Map slot,
+  ) async {
+    if (await _stageSlot(space, p, pending, slot)) return;
+    p['slots'] = [
+      for (final s in p['slots'] as List)
+        if ((s as Map)['scopeId'] != slot['scopeId'] ||
+            s['kind'] != slot['kind'])
+          s,
+    ];
+    await _savePayload(opId, p);
+    _step('rotate:slot-dropped');
+  }
+
+  /// Re-seals one slot under the key of this rotation and stages it.
+  /// Returns false when the slot no longer belongs to the rotation and
+  /// nothing was opened, sealed or sent.
+  ///
+  /// WHY a space-wide rotation insists on an OPEN source blob for every
+  /// channel slot: the slot list is the one of A17 begin, and the channel
+  /// can turn private before its blob is fetched here. A rotator who is a
+  /// member of that channel holds the private key, so it would open the
+  /// newer private blob and seal its content under a key derived from the
+  /// replacement space key, which step c already sent to EVERY space
+  /// member. The server refuses the stage request, but by then it has
+  /// received a ciphertext that members outside the private channel can
+  /// read. The kind the blob itself names is checked before anything is
+  /// opened, like `_currentChannelState` does for edits.
+  Future<bool> _stageSlot(
     SpaceDto space,
     Map<String, dynamic> p,
     StoredSpaceKey? pending,
@@ -2220,7 +2259,12 @@ class SpaceService {
     final slotScope = slot['scopeId'] as String;
     final kind = slot['kind'] as String;
     final blob = await _api.getBlob(space.spaceId, slotScope, kind);
-    if (blob == null) return;
+    if (blob == null) return true;
+    if (p['scopeId'] == space.spaceId &&
+        slotScope != space.spaceId &&
+        blob.keyKind != SpaceKeyKind.open) {
+      return false;
+    }
     final content = await _readForReseal(space, slotScope, kind, blob);
     final k = await _targetKey(space, p, pending, slotScope);
     final ct = await _seal(
@@ -2242,6 +2286,7 @@ class SpaceService {
       ciphertext: ct,
     );
     _step('rotate:stage');
+    return true;
   }
 
   /// The content of a slot for re-sealing: verified like any read. When only
@@ -2393,11 +2438,11 @@ class SpaceService {
               final slot = s as Map;
               final list = (p['slots'] as List)..add(slot);
               p['slots'] = list;
-              await _stageSlot(space, p, pending, slot);
+              await _stageOrDropSlot(opId, space, p, pending, slot);
             }
             await _savePayload(opId, p);
           case 'version_conflict':
-            await _stageSlot(space, p, pending, {
+            await _stageOrDropSlot(opId, space, p, pending, {
               'scopeId': e.body['scopeId'],
               'kind': e.body['kind'],
             });
