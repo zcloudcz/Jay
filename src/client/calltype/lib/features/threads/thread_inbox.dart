@@ -127,6 +127,8 @@ class ThreadInbox {
           senderIdentityId: senderIdentityId,
           selfIdentityId: selfIdentityId,
           createdAt: createdAt,
+          replyToId: replyToId,
+          replyPreview: replyPreview,
         ),
       );
     }
@@ -158,6 +160,8 @@ class ThreadInbox {
     required String senderIdentityId,
     required String selfIdentityId,
     required DateTime createdAt,
+    required String? replyToId,
+    required String? replyPreview,
   }) async {
     final event = ref.event!;
     final sender = senderIdentityId.toLowerCase();
@@ -180,16 +184,16 @@ class ThreadInbox {
       createdAt: createdAt.millisecondsSinceEpoch,
       body: payload['body'] as String,
     );
-    final replyTo = payload['replyTo'];
+    // The quote fields the main inbox already validated: a raw cast of
+    // `replyTo.preview` would throw on a malformed quote, roll back the
+    // inbox transaction and leave the event unacknowledged forever.
     final row = await ensureThreadRow(
       _db,
       conversation.id,
       root,
       createdAt: createdAt,
       start: event == ThreadEvent.start,
-      implicitTitle: replyTo is Map && replyTo['id'] == root
-          ? _implicit(replyTo['preview'] as String?)
-          : '',
+      implicitTitle: replyToId == root ? _implicit(replyPreview) : '',
     );
     if (row == null) return null;
     if (!log.add(record)) return null;

@@ -366,6 +366,19 @@ void main() {
     expect((t.archived, t.unreadCount, t.replyCount), (false, 2, 2));
   });
 
+  test('a valid event with a malformed quote is applied, not retried '
+      'forever', () async {
+    final rx = await receiver();
+    await deliver(rx, 'alice', text('Who does it?'), id: 'root');
+    final start = await deliver(rx, 'alice', {
+      ...event('root', ThreadEvent.start, title: 'T'),
+      'replyTo': {'id': 'root', 'senderId': 'alice', 'preview': 42},
+    });
+    final t = (await rx.thread('root'))!;
+    expect((t.title, t.startEventId), ('T', start));
+    expect(rx.errors, isEmpty);
+  });
+
   test('roster freshness: cached under 60 s, refetched after GroupChanged '
       'or when older (demotion between send and receive)', () async {
     final rx = await receiver();
