@@ -318,6 +318,9 @@ enum AskBoundary { botIsMember, beforeBotJoined, botNotMember, otherPersonDirect
    later attempt of that row, automatic or the bubble's Retry, also when the sources are readable again.
    (The `ask` key exists only inside the dropped sealed payload; a rebuilt payload would carry the excerpt as
    ordinary bot input.) The user asks again and confirms a fresh excerpt.
+   The 24 h expiry of the automatic resend never replaces a stored reason: it reads the row and its
+   `sendfail:` entry again inside its own transaction and writes `expired` only when the row is still
+   unsent and has no reason, so a sweep that started before the denial cannot make the row retryable.
 
 As built (S19): `AskBuilder(search: MessageSearch, roster: AskRoster).preview(query, bot, data, scope)`
 and `AskBuilder.finalize(preview, current: SearchDirectory, source: MessageSource)`. A source is one

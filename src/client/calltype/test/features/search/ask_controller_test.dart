@@ -3,11 +3,13 @@
 // pass, and ChatController.sendAsk end to end over FakeMultiDeviceServer.
 // arch-canvas-search-ask.md 3.1-3.4; AC-F8, AC-F10, AC-F13.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:calltype/features/backup/backup_controller.dart'
     show buildBackupData;
 import 'package:calltype/features/chat/message_sender.dart';
+import 'package:calltype/features/chat/resend_service.dart';
 import 'package:calltype/features/search/ask_controller.dart';
 import 'package:calltype_core/messaging/ask.dart';
 import 'package:calltype_core/messaging/form.dart';
@@ -16,6 +18,7 @@ import 'package:calltype_core/network/bot_dtos.dart';
 import 'package:calltype_core/search/ask_builder.dart';
 import 'package:calltype_core/search/search_query.dart';
 import 'package:calltype_core/storage/database.dart';
+import 'package:calltype/l10n/app_localizations.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -51,6 +54,35 @@ class _MembersApi extends ApiClient {
       GroupMemberInfo(deviceId: me, joinedAt: DateTime.utc(2026)),
       GroupMemberInfo(deviceId: botId, isBot: true, joinedAt: joined),
     ];
+  }
+}
+
+/// A sender whose attempt on [holdId] waits for the test: the expiry sweep
+/// of ResendService is then parked between its snapshot and a later row.
+class _HoldingSender extends MessageSender {
+  _HoldingSender({
+    required super.database,
+    required super.signalRClient,
+    required super.sessionManager,
+    required super.apiClient,
+    required super.directory,
+    required this.holdId,
+  });
+  final String holdId;
+  final reached = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<SendOutcome> send(
+    String messageId, {
+    AppLocalizations? localizations,
+  }) async {
+    if (messageId != holdId) {
+      return super.send(messageId, localizations: localizations);
+    }
+    reached.complete();
+    await release.future;
+    return SendOutcome.skipped;
   }
 }
 
@@ -559,6 +591,125 @@ void main() {
       expect(await state('outbox:$id'), isNull, reason: 'nothing was sealed');
       expect(await state('$sendFailPrefix$id'), 'ask_source_gone');
       expect(askDisclosureFailures, contains('ask_source_gone'));
+    });
+
+    test('the expiry sweep never overwrites a denial: a sweep parked on an '
+        'earlier send while Retry is denied leaves the row denied, and '
+        'Retry sends nothing once the source is back', () async {
+      final mine = await SpaceNode.create(server, me);
+      final bot = await SpaceNode.create(server, botId);
+      nodes.addAll([mine, bot]);
+      await mine.start();
+      final envelopes = <Map<String, dynamic>>[];
+      server.inboxes[botId]!.stream.listen(envelopes.add);
+      await mine.db
+          .into(mine.db.contacts)
+          .insert(
+            ContactsCompanion.insert(
+              deviceId: botId,
+              userHandle: 'CT-B0T0-0001',
+              displayName: const Value('Builder'),
+              identityKey: base64Decode(
+                await bot.device.keys.getPublicIdentityKey(),
+              ),
+              addedAt: DateTime.utc(2026),
+              isBot: const Value(true),
+            ),
+          );
+      await seed(mine.db);
+      await add(mine.db, 'm1', 'pricing stays at 9 EUR');
+      server.groups[sales] = [me, jana];
+
+      // An own failed message the sweep reaches BEFORE the ask row and
+      // still resends (inside the 24 h window when the ask row is not).
+      const earlier = 'earlier-failed';
+      await mine.db
+          .into(mine.db.messages)
+          .insert(
+            MessagesCompanion.insert(
+              id: earlier,
+              conversationId: sales,
+              senderId: me,
+              body: const Value('hello'),
+              status: const Value('failed'),
+              createdAt: DateTime.now().add(const Duration(hours: 23)),
+            ),
+          );
+
+      final chat = mine.chat(botId);
+      addTearDown(chat.dispose);
+      mine.hub.failDirectSends = true;
+      final c = AskController(
+        database: mine.db,
+        selfIdentityId: me,
+        roster: _Roster(),
+        send: chat.sendAsk,
+      );
+      addTearDown(c.dispose);
+      await c.prepare('ask:@Builder pricing in:#sales');
+      await c.confirm();
+      await Future<void>.delayed(Duration.zero);
+      mine.hub.failDirectSends = false;
+      Future<Message> row() async => (await (mine.db.select(
+        mine.db.messages,
+      )..where((m) => m.conversationId.equals(botId))).get()).single;
+      Future<String?> state(String key) async => (await (mine.db.select(
+        mine.db.backupState,
+      )..where((s) => s.key.equals(key))).getSingleOrNull())?.value;
+      final ask = await row();
+      final id = ask.id;
+      expect(ask.status, 'failed');
+      expect(await state('outbox:$id'), isNotNull);
+
+      final holding = _HoldingSender(
+        database: mine.db,
+        signalRClient: mine.hub,
+        sessionManager: mine.device.sessions,
+        apiClient: FakeDeviceApi(server),
+        directory: mine.directory,
+        holdId: earlier,
+      );
+      final resend = ResendService(
+        database: mine.db,
+        sender: () => holding,
+        selfIdentityId: () => me,
+        // The ask row's window is over, the earlier row's is not.
+        clock: () => ask.createdAt
+            .add(ResendService.giveUpAfter)
+            .add(const Duration(minutes: 1)),
+        timer: (_, _) => Timer(Duration.zero, () {}),
+      );
+      addTearDown(resend.dispose);
+
+      // The sweep took its snapshot (no reason stored for the ask row) and
+      // is parked on the earlier send.
+      final sweep = resend.runDue(all: true);
+      await holding.reached.future;
+      expect(await state('$sendFailPrefix$id'), isNull);
+
+      // Meanwhile the source is lost and a manual retry is denied.
+      server.groups.remove(sales);
+      await chat.retryMessage(id);
+      expect(await state('$sendFailPrefix$id'), 'ask_source_gone');
+      expect(await state('outbox:$id'), isNull);
+
+      // The sweep goes on to the ask row with its stale snapshot.
+      holding.release.complete();
+      await sweep;
+      expect(await state('$sendFailPrefix$id'), 'ask_source_gone');
+      expect((await row()).status, 'failed');
+
+      // Access is back: Retry and the shared sender both send nothing.
+      server.groups[sales] = [me, jana];
+      await chat.retryMessage(id);
+      final outcome = await holding.send(id);
+      expect(outcome.status, SendStatus.permanent);
+      expect(outcome.reason, 'ask_source_gone');
+      await Future<void>.delayed(Duration.zero);
+      expect(envelopes, isEmpty, reason: 'the excerpt never left');
+      expect((await row()).status, 'failed');
+      expect(await state('outbox:$id'), isNull, reason: 'nothing was sealed');
+      expect(await state('$sendFailPrefix$id'), 'ask_source_gone');
     });
 
     test('a source deleted while the membership check is open stops the '

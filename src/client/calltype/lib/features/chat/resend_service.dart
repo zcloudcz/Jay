@@ -191,21 +191,40 @@ class ResendService {
   /// R3: the window is over. The row stays (or becomes) `failed` with the
   /// manual button; a leftover control row is dropped, its local effect
   /// stays as it was applied.
+  ///
+  /// WHY everything is read again inside the transaction: [row] and the set
+  /// of stored reasons come from the start of the pass, and the pass waits
+  /// on every earlier send. In that time a manual retry can end this row: a
+  /// denied `ask:` disclosure stores its terminal reason and deletes the
+  /// sealed payload with the `ask` marker (MessageSender._denyAsk). Writing
+  /// `expired` over that reason would make the row retryable again, and
+  /// Retry would send the excerpt as ordinary bot input. So the row's
+  /// CURRENT state decides: a stored reason is kept, and a row that was
+  /// sent or deleted meanwhile is left alone.
   Future<void> _giveUp(Message row) async {
     _forget(row.id);
     await _db.transaction(() async {
-      if (controlTypes.contains(row.type)) {
-        await dropControlRow(_db, row.id);
+      final current = await (_db.select(
+        _db.messages,
+      )..where((m) => m.id.equals(row.id))).getSingleOrNull();
+      if (current == null) return;
+      if (controlTypes.contains(current.type)) {
+        await dropControlRow(_db, current.id);
         return;
       }
-      await (_db.update(_db.messages)..where((m) => m.id.equals(row.id))).write(
-        const MessagesCompanion(status: Value('failed')),
-      );
+      if (current.status != 'failed' && current.status != 'sending') return;
+      final reason =
+          await (_db.select(_db.backupState)
+                ..where((s) => s.key.equals('$sendFailPrefix${current.id}')))
+              .getSingleOrNull();
+      if (reason != null) return;
+      await (_db.update(_db.messages)..where((m) => m.id.equals(current.id)))
+          .write(const MessagesCompanion(status: Value('failed')));
       await _db
           .into(_db.backupState)
-          .insertOnConflictUpdate(
+          .insert(
             BackupStateCompanion.insert(
-              key: '$sendFailPrefix${row.id}',
+              key: '$sendFailPrefix${current.id}',
               value: sendFailExpired,
             ),
           );
