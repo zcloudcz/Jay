@@ -103,8 +103,16 @@ class ThreadInbox {
     // A message stored here may be the root of a provisional thread.
     await promoteProvisionalThread(_db, conversation.id, messageId);
     final ref = parseThreadRef(payload[threadKey]);
-    if (ref == null ||
-        conversation.type != 'group' ||
+    if (ref == null) {
+      return _inferFromQuote(
+        conversation: conversation,
+        messageId: messageId,
+        wireType: wireType,
+        localType: localType,
+        replyToId: replyToId,
+      );
+    }
+    if (conversation.type != 'group' ||
         conversation.organizationId != null ||
         (wireType != 'text' && wireType != 'file') ||
         localType == 'call-event') {
@@ -141,6 +149,49 @@ class ThreadInbox {
       implicitTitle: replyToId == root ? _implicit(replyPreview) : '',
     );
     if (row == null) return const MainTimeline();
+    return ThreadReply(root);
+  }
+
+  /// A reply without a `thread` key that quotes a stored thread reply of
+  /// the SAME conversation goes into that thread (arch-threads.md section
+  /// 2: a reply from an old app is shown in the thread and leaves an
+  /// archived thread archived). WHY: an installed 1.0.0 client replying to
+  /// a thread message it shows as a quote knows nothing of threads, and
+  /// putting its reply in the main timeline would count it there. Quoting
+  /// the root itself stays in the main timeline: that is an ordinary reply
+  /// to a main-timeline message.
+  Future<ThreadPlacement> _inferFromQuote({
+    required Conversation conversation,
+    required String messageId,
+    required String wireType,
+    required String localType,
+    required String? replyToId,
+  }) async {
+    if (replyToId == null ||
+        replyToId == messageId ||
+        conversation.type != 'group' ||
+        conversation.organizationId != null ||
+        (wireType != 'text' && wireType != 'file') ||
+        localType == 'call-event' ||
+        localType == threadEventMessageType) {
+      return const MainTimeline();
+    }
+    final quoted =
+        await (_db.select(_db.messages)..where(
+              (m) =>
+                  m.id.equals(replyToId) &
+                  m.conversationId.equals(conversation.id),
+            ))
+            .getSingleOrNull();
+    final root = quoted?.threadRootId;
+    if (quoted == null || root == null || root == messageId) {
+      return const MainTimeline();
+    }
+    if (quoted.type == threadEventMessageType) return const MainTimeline();
+    // Only an existing thread row: an inferred reply never creates one.
+    if (await threadRow(_db, conversation.id, root) == null) {
+      return const MainTimeline();
+    }
     return ThreadReply(root);
   }
 

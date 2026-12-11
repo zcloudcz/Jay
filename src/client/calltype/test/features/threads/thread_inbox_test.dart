@@ -366,6 +366,42 @@ void main() {
     expect((t.archived, t.unreadCount, t.replyCount), (false, 2, 2));
   });
 
+  test(
+    'a 1.0.0 reply without the thread key that quotes a thread reply of '
+    'the same conversation goes into that thread and leaves it archived',
+    () async {
+      final rx = await receiver();
+      await deliver(rx, 'alice', text('Who does it?'), id: 'root');
+      await deliver(rx, 'alice', event('root', ThreadEvent.start, title: 'T'));
+      final inThread = await deliver(rx, 'bob', reply('root', 'I can'));
+      await deliver(rx, 'alice', event('root', ThreadEvent.archive, seq: 2));
+      final mainBefore = (await rx.conversation()).unreadCount;
+      Map<String, dynamic> quoting(String id) => {
+        'type': 'text',
+        'body': 'old app quote',
+        'replyTo': {'id': id, 'senderId': 'bob', 'preview': 'I can'},
+      };
+      final old = await deliver(rx, 'dave', quoting(inThread));
+      expect((await rx.message(old))!.threadRootId, 'root');
+      final t = (await rx.thread('root'))!;
+      expect((t.archived, t.replyCount), (true, 2));
+      expect((await rx.conversation()).unreadCount, mainBefore);
+
+      // Quoting the root itself is an ordinary main-timeline reply.
+      final toRoot = await deliver(rx, 'dave', quoting('root'));
+      expect((await rx.message(toRoot))!.threadRootId, isNull);
+      // A quoted id of another conversation contributes nothing.
+      final foreign = await deliver(
+        rx,
+        'dave',
+        quoting(inThread),
+        groupId: 'g2',
+      );
+      expect((await rx.message(foreign))!.threadRootId, isNull);
+      expect(rx.errors, isEmpty);
+    },
+  );
+
   test('a valid event with a malformed quote is applied, not retried '
       'forever', () async {
     final rx = await receiver();
