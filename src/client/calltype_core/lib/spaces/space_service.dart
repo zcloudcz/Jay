@@ -1563,7 +1563,13 @@ class SpaceService {
         dto = space.key;
       } else {
         final c = space.channel(entry.scopeId);
-        if (c == null || !c.isMember || !c.isPrivate) {
+        // An OPEN channel is accepted too, for staging only: the rotator of
+        // an open-to-private conversion sends the new key before its commit
+        // lands, and dropping it would lock this member out of the channel
+        // until another key holder answers. It is promoted only once the
+        // server lists the committed private epoch and its proof verifies
+        // (_applyKeys).
+        if (c == null || !c.isMember) {
           dropped++;
           continue;
         }
@@ -1574,7 +1580,7 @@ class SpaceService {
           dropped++;
           continue;
         }
-        dto = c.key;
+        dto = c.isPrivate ? c.key : null;
       }
       final row = _keyRow(
         entry.scopeId,

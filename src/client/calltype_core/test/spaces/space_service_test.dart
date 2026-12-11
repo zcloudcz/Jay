@@ -470,6 +470,46 @@ void main() {
       expect((await owner.svc.spaceState(spaceId))!.name, 'Jay dev');
     });
 
+    test('a private key that arrives before the open-to-private commit is '
+        'staged and promoted after it, not dropped', () async {
+      final (owner, bob, _, spaceId) = await threeMembers();
+      final groupId = await owner.svc.createChannel(spaceId, name: 'ops');
+      await deliverAll([bob]);
+      var crash = true;
+      owner.build(
+        onStep: (s) {
+          if (s == 'rotate:c' && crash) {
+            crash = false;
+            throw StateError('killed after the send');
+          }
+        },
+      );
+      await expectLater(
+        owner.svc.setVisibility(spaceId, groupId, 'private'),
+        throwsStateError,
+      );
+      // The channel is still open on the server when bob gets the key.
+      expect(server.spaces[spaceId]!.channels[groupId]!.visibility, 'open');
+      final early = await bob.deliver();
+      expect(early.single.staged, 1);
+
+      owner.build();
+      await owner.svc.resumeOutbox();
+      expect(server.spaces[spaceId]!.channels[groupId]!.visibility, 'private');
+      // The resent copy is lost; the staged one must be enough.
+      net.queue.removeWhere((m) => m.to == bob.id);
+      await bob.svc.refresh(spaceId);
+      final c = server.spaces[spaceId]!.channels[groupId]!;
+      final k = await bob.svc.keys.current(groupId);
+      expect(k?.epoch, c.keyEpoch);
+      expect(
+        (await bob.svc.channels(
+          spaceId,
+        )).firstWhere((x) => x.groupId == groupId).name,
+        'ops',
+      );
+    });
+
     test('renaming a channel keeps its description', () async {
       final (owner, bob, _, spaceId) = await threeMembers();
       final groupId = await owner.svc.createChannel(
