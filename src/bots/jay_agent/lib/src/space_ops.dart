@@ -584,6 +584,7 @@ class ServiceSpaceOps implements SpaceOps {
       SpaceBlobKind.canvas,
       baseVersion: base,
       keyEpoch: sealed.keyEpoch,
+      keyKind: sealed.keyKind,
       ciphertext: sealed.ciphertext,
     );
     return (result: 'published', version: written.version);

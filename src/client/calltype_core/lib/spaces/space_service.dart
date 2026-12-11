@@ -559,8 +559,21 @@ class SpaceService {
     // summary (epochs, versions, role) unchanged, so a client that missed
     // its SpaceChanged event would keep stale channel metadata. One detail
     // fetch per space on reconnect is the price of never missing it.
+    // WHY one space's failure does not end the pass: a refresh can throw
+    // for a reason local to that space (a pending rotation blocked on a
+    // missing key, one failed request). The spaces after it would then keep
+    // stale channels (a missed removal from a private channel) and the
+    // outbox would not resume. Every space is tried; the first error is
+    // reported at the end so the caller still sees the pass was incomplete.
+    Object? firstError;
+    StackTrace? firstStack;
     for (final s in listed) {
-      await refresh(s.spaceId);
+      try {
+        await refresh(s.spaceId);
+      } catch (e, st) {
+        firstError ??= e;
+        firstStack ??= st;
+      }
     }
     final local = await (_db.select(
       _db.spaces,
@@ -569,6 +582,9 @@ class SpaceService {
       if (!ids.contains(row.id)) await _markRemoved(row.id);
     }
     await resumeOutbox();
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError, firstStack!);
+    }
   }
 
   /// Reacts to the hub's `SpaceChanged {spaceId, reason, scopeId?}` by
@@ -1089,6 +1105,7 @@ class SpaceService {
           SpaceBlobKind.state,
           baseVersion: row.stateVersion,
           keyEpoch: k.epoch,
+          keyKind: k.keyKind,
           ciphertext: ct,
         );
       } on SpaceApiException catch (e) {
@@ -1113,10 +1130,8 @@ class SpaceService {
   /// The newest verified `state` of a channel and its version. Throws
   /// when it cannot be read: editing a state that cannot be verified would
   /// overwrite fields nobody saw.
-  Future<({ChannelState state, int version})> _currentChannelState(
-    String spaceId,
-    String groupId,
-  ) async {
+  Future<({ChannelState state, int version, String visibility})>
+  _currentChannelState(String spaceId, String groupId) async {
     final space = await _api.getSpace(spaceId);
     final c = space.channel(groupId);
     if (c == null) throw const SpaceServiceException('not_allowed');
@@ -1138,7 +1153,13 @@ class SpaceService {
         'blob_${outcome.error?.name ?? 'unreadable'}',
       );
     }
-    return (state: state, version: blob.version);
+    // The visibility of the SAME server answer the state was verified
+    // against: the caller seals its edit under the key of this visibility.
+    return (
+      state: state,
+      version: blob.version,
+      visibility: c.isPrivate ? 'private' : 'open',
+    );
   }
 
   /// Edits a channel's own `state` blob (a channel manager), same retry rule
@@ -1163,10 +1184,15 @@ class SpaceService {
       if (next.validate() != null) {
         throw const SpaceServiceException('invalid_state');
       }
+      // WHY not the cached visibility of the local row: a device that
+      // missed a conversion would seal a private channel's state under the
+      // open key (readable by every space member who gets the ciphertext,
+      // unreadable for the channel). The server's current answer decides,
+      // and the server checks the kind again under its lock (`keyKind`).
       final k = await _sealingKey(
         spaceId,
         groupId,
-        visibility: conv.channelVisibility,
+        visibility: current.visibility,
       );
       final base = current.version;
       final version = base + 1;
@@ -1187,10 +1213,13 @@ class SpaceService {
           SpaceBlobKind.state,
           baseVersion: base,
           keyEpoch: k.epoch,
+          keyKind: k.keyKind,
           ciphertext: ct,
         );
       } on SpaceApiException catch (e) {
-        if (e.code == 'version_conflict') {
+        // A stale epoch or kind: the channel was rotated or converted
+        // between the read and the write; read again.
+        if (e.code == 'version_conflict' || e.code == 'stale_key_epoch') {
           await refresh(spaceId);
           continue;
         }
@@ -1215,7 +1244,11 @@ class SpaceService {
   /// For the canvas editor (canvas_service.dart, S19); throws
   /// [SpaceServiceException] `missing_key` or `not_allowed` (the channel is
   /// not on this device).
-  Future<({Uint8List ciphertext, int keyEpoch})> sealScopeBlob({
+  ///
+  /// The key kind comes from the server's CURRENT visibility of the
+  /// channel, never from the cached row (see [setChannelState]); the caller
+  /// passes [keyKind] of the result to the A19 write.
+  Future<({Uint8List ciphertext, int keyEpoch, String keyKind})> sealScopeBlob({
     required String spaceId,
     required String scopeId,
     required String kind,
@@ -1230,7 +1263,15 @@ class SpaceService {
       if (conv == null || conv.spaceId != spaceId) {
         throw const SpaceServiceException('not_allowed');
       }
-      visibility = conv.channelVisibility;
+      final SpaceDto space;
+      try {
+        space = await _api.getSpace(spaceId);
+      } on SpaceApiException catch (e) {
+        throw SpaceServiceException(e.code, e);
+      }
+      final channel = space.channel(scopeId);
+      if (channel == null) throw const SpaceServiceException('not_allowed');
+      visibility = channel.isPrivate ? 'private' : 'open';
     }
     final k = await _sealingKey(spaceId, scopeId, visibility: visibility);
     final ct = await _seal(
@@ -1243,7 +1284,7 @@ class SpaceService {
       scopeKey: k.key,
       content: content,
     );
-    return (ciphertext: ct, keyEpoch: k.epoch);
+    return (ciphertext: ct, keyEpoch: k.epoch, keyKind: k.keyKind);
   }
 
   /// Flow 6: open <-> private through the staged rekey.
@@ -1713,10 +1754,36 @@ class SpaceService {
       _requestCursor.remove(spaceId);
       return 0;
     }
-    final body = SpaceKeyRequestPayload(
-      spaceId: spaceId,
-      want: wants.take(64).toList(),
-    ).encode();
+    // WHY one request per recipient: the request is readable by whoever
+    // gets it. A private channel's id and epoch must not reach a space
+    // member outside that channel (it would tell them the channel exists),
+    // so each identity is asked only for scopes it belongs to. Our own
+    // devices are asked for everything. A roster that cannot be read
+    // limits that channel's want to our own devices (fail closed).
+    final rosters = <String, Set<String>>{};
+    for (final w in wants) {
+      if (w.scopeId == spaceId) continue;
+      try {
+        rosters[w.scopeId] = (await _api.channelMembers(w.scopeId)).toSet();
+      } on SpaceApiException {
+        rosters[w.scopeId] = const {};
+      }
+    }
+    String? bodyFor(String identity) {
+      final want = [
+        for (final w in wants)
+          if (w.scopeId == spaceId ||
+              identity == selfIdentityId ||
+              (rosters[w.scopeId]?.contains(identity) ?? false))
+            w,
+      ];
+      if (want.isEmpty) return null;
+      return SpaceKeyRequestPayload(
+        spaceId: spaceId,
+        want: want.take(64).toList(),
+      ).encode();
+    }
+
     final targets = <(String, String)>[];
     final cursor = _requestCursor[spaceId] ?? 0;
     if (cursor == 0) {
@@ -1738,13 +1805,17 @@ class SpaceService {
     final batch = candidates.skip(cursor).take(5).toList();
     targets.addAll(batch);
     _requestCursor[spaceId] = cursor + batch.length;
+    var asked = 0;
     for (final (device, identity) in targets) {
+      final body = bodyFor(identity);
+      if (body == null) continue;
       await _sender.send(
         deviceId: device,
         toIdentity: identity,
         type: spaceKeyRequestType,
         body: body,
       );
+      asked++;
     }
     _requestTimers.remove(spaceId)?.cancel();
     if (cursor + batch.length < candidates.length) {
@@ -1753,7 +1824,7 @@ class SpaceService {
         unawaited(requestMissingKeys(spaceId).catchError((_) => 0));
       });
     }
-    return targets.length;
+    return asked;
   }
 
   // -------------------------------------------------------------------------
@@ -2262,6 +2333,15 @@ class SpaceService {
             final before = {for (final r in p['recipients'] as List) r};
             if (before.any((r) => !now.contains(r))) return null;
             // Only additions: send K' to the new members, commit again.
+            // WHY the list is saved BEFORE the send (like step c): after a
+            // crash mid-send a new member may hold K' while the stored list
+            // does not name them. Were they removed and the staged rekey
+            // expired before recovery, nothing would stop the same key
+            // from being committed (the expired rekey's removal flag is
+            // gone with it). The member version moves only after the send:
+            // a crash in between resumes at step c, which sends again.
+            p['recipients'] = {...before, ...now}.toList();
+            await _savePayload(opId, p);
             if (pending != null) {
               await _sendKeys(
                 spaceId,
@@ -2272,7 +2352,7 @@ class SpaceService {
                 [pending],
               );
             }
-            p['recipients'] = {...before, ...now}.toList();
+            _step('rotate:e-added');
             p['memberVersion'] =
                 (e.body['memberVersion'] as int?) ?? fresh.memberVersion;
             await _savePayload(opId, p);

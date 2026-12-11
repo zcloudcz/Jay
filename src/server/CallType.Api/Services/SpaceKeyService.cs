@@ -152,8 +152,16 @@ public class SpaceKeyService(AppDbContext db, SpaceService spaces, ChannelMutati
 
         if (KeyPending(space, scope)) throw new SpaceException(409, "rekey_pending");
         var (keyKind, epoch) = CurrentKey(space, scope);
-        if (keyEpoch != epoch)
-            throw new SpaceException(409, "stale_key_epoch", new Dictionary<string, object?> { ["keyEpoch"] = epoch });
+        // The epoch alone does not name the key: after an open -> private
+        // conversion both the space and the channel can be at epoch 1. A
+        // writer that missed the conversion would seal under the open key
+        // and the server would label the ciphertext "private" (unreadable
+        // for the channel, readable with the open key). The optional
+        // keyKind is checked here, under the space lock; absent = an old
+        // client, epoch check only.
+        if (keyEpoch != epoch || (request.KeyKind is { } sealedKind && sealedKind != keyKind))
+            throw new SpaceException(409, "stale_key_epoch",
+                new Dictionary<string, object?> { ["keyEpoch"] = epoch, ["keyKind"] = keyKind });
         var blob = await db.SpaceBlobs.SingleOrDefaultAsync(
             b => b.SpaceId == spaceId && b.ScopeId == scopeId && b.Kind == kind, ct);
         if ((blob?.Version ?? 0) != baseVersion)
@@ -522,7 +530,7 @@ public class SpaceKeyService(AppDbContext db, SpaceService spaces, ChannelMutati
 
 public record BlobDto(long Version, string KeyKind, int KeyEpoch, Guid UpdatedBy, string AuthorRole,
     DateTimeOffset UpdatedAt, string Ciphertext);
-public record PutBlobRequest(long? BaseVersion, int? KeyEpoch, string? Ciphertext);
+public record PutBlobRequest(long? BaseVersion, int? KeyEpoch, string? Ciphertext, string? KeyKind = null);
 public record BlobWriteResponse(long Version, int KeyEpoch, Guid UpdatedBy, string AuthorRole, DateTimeOffset UpdatedAt);
 public record RekeyBeginRequest(Guid? ScopeId, int? Epoch, KeyProofRequest? Key, string? TargetVisibility);
 public record RekeySlotDto(Guid ScopeId, string Kind, long Version);

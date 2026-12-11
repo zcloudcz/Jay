@@ -10,9 +10,12 @@ import 'package:calltype_core/spaces/lost_channels.dart';
 import 'package:calltype_core/spaces/space_service.dart';
 import 'package:calltype_core/spaces/space_key_store.dart';
 import 'package:calltype_protocol/crypto/space_crypto.dart';
+import 'package:calltype_protocol/messaging/canvas.dart';
 import 'package:calltype_protocol/messaging/space_key.dart';
 import 'package:calltype_protocol/messaging/space_state.dart';
-import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:calltype_core/spaces/space_api.dart';
+import 'package:calltype_core/storage/database.dart';
+import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:test/test.dart';
 
 import 'support/fake_space_server.dart';
@@ -442,6 +445,153 @@ void main() {
       }
       await bob.deliver();
       expect((await bob.svc.keys.current(spaceId))!.epoch, 2);
+    });
+
+    test('a member added during the rotation is recorded before K\' is sent '
+        'to them: a crash, their removal and an expired rekey still discard '
+        'K\'', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      final eve = await client();
+      final s = server.spaces[spaceId]!;
+      var added = false;
+      var crash = true;
+      owner.build(
+        onStep: (step) {
+          if (step == 'rotate:d' && !added) {
+            // Somebody else adds eve after the keys went out.
+            added = true;
+            server.addHuman(s, eve.id, 'member');
+          }
+          if (step == 'rotate:e-added' && crash) {
+            crash = false;
+            throw StateError('killed after K\' reached eve');
+          }
+        },
+      );
+      await expectLater(
+        owner.svc.removeMember(spaceId, carol.id),
+        throwsStateError,
+      );
+      final eveGot = eve.queuedKeys();
+      expect(eveGot, hasLength(1), reason: 'eve holds K\'');
+      // While the rotator is down eve is removed and the staged rekey
+      // expires, taking its removal flag with it.
+      server.removeIdentity(s, eve.id);
+      s.rekeys.clear();
+
+      owner.build();
+      await owner.svc.resumeOutbox();
+      await owner.svc.refresh(spaceId);
+      expect(s.rekeyPending, isFalse);
+      expect(
+        s.keys['$spaceId/${s.keyEpoch}']!.commitment,
+        isNot(eveGot.single.commitment),
+      );
+      await bob.deliver();
+      expect(await bob.svc.keyState(spaceId), SpaceKeyState.ready);
+    });
+
+    test('a channel edit and a canvas seal take the key kind from the '
+        'server, not from a stale local visibility', () async {
+      final (owner, bob, _, spaceId) = await threeMembers();
+      final groupId = await owner.svc.createChannel(spaceId, name: 'ops');
+      await deliverAll([bob]);
+      await bob.svc.refresh(spaceId);
+      expect(
+        await owner.svc.setVisibility(spaceId, groupId, 'private'),
+        RotationResult.committed,
+      );
+      // Bob gets the key but his channel row still says "open".
+      await bob.deliver();
+      await bob.svc.refresh(spaceId);
+      await (bob.device.db.update(
+        bob.device.db.conversations,
+      )..where((c) => c.id.equals(groupId))).write(
+        const ConversationsCompanion(channelVisibility: Value('open')),
+      );
+
+      final sealed = await bob.svc.sealScopeBlob(
+        spaceId: spaceId,
+        scopeId: groupId,
+        kind: SpaceBlobKind.canvas,
+        version: 1,
+        content: CanvasContent(text: 'x', editedAt: 1, editor: bob.id).toJson(),
+      );
+      expect(sealed.keyKind, SpaceKeyKind.private);
+
+      // The server refuses a ciphertext sealed under another kind of key,
+      // also when the epoch number happens to match.
+      final c = server.spaces[spaceId]!.channels[groupId]!;
+      await expectLater(
+        server
+            .api(owner.id)
+            .putBlob(
+              spaceId,
+              groupId,
+              SpaceBlobKind.state,
+              baseVersion:
+                  server.spaces[spaceId]!.blobs['$groupId/state']!.version,
+              keyEpoch: c.keyEpoch,
+              keyKind: SpaceKeyKind.open,
+              ciphertext: Uint8List(40),
+            ),
+        throwsA(
+          isA<SpaceApiException>().having(
+            (e) => e.code,
+            'code',
+            'stale_key_epoch',
+          ),
+        ),
+      );
+
+      // The owner (a manager in the channel) edits with a stale row too.
+      await (owner.device.db.update(
+        owner.device.db.conversations,
+      )..where((c) => c.id.equals(groupId))).write(
+        const ConversationsCompanion(channelVisibility: Value('open')),
+      );
+      await owner.svc.setChannelState(
+        spaceId,
+        groupId,
+        (s) => ChannelState(name: 'ops-2', description: s.description),
+      );
+      expect(server.spaces[spaceId]!.blobs['$groupId/state']!.keyKind, 'p');
+      await bob.svc.refresh(spaceId);
+      expect(
+        (await bob.svc.channels(
+          spaceId,
+        )).firstWhere((x) => x.groupId == groupId).name,
+        'ops-2',
+        reason: 'a channel member can read the edit',
+      );
+    });
+
+    test('a key request names a private channel only to its members', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      final groupId = await owner.svc.createChannel(
+        spaceId,
+        name: 'board',
+        visibility: 'private',
+        memberIds: [bob.id],
+      );
+      // Bob never got the channel key.
+      net.queue.clear();
+      expect(await bob.svc.requestMissingKeys(spaceId), 1);
+      List<String> wanted(String device) => [
+        for (final m in net.to(device))
+          if (m.type == spaceKeyRequestType)
+            ...SpaceKeyRequestPayload.decode(
+              m.body,
+            )!.want.map((w) => w.scopeId),
+      ];
+      expect(wanted(owner.id), [groupId]);
+      expect(wanted(carol.id), isEmpty, reason: 'carol is not in the channel');
+      expect(
+        net.queue.every(
+          (m) => m.to == carol.id ? !m.body.contains(groupId) : true,
+        ),
+        isTrue,
+      );
     });
 
     test('AC-A17 client side: writes and invites wait while the key is '
@@ -919,6 +1069,42 @@ void main() {
     final channel = (await bob.svc.channels(spaceId)).single;
     expect(channel.name, 'general');
     expect(channel.archived, isTrue);
+  });
+
+  test('refreshAll goes on after one space fails: later spaces are '
+      'reconciled and the outbox resumes', () async {
+    final owner = await client();
+    final bob = await client();
+    final first = await createSpace(owner, name: 'First');
+    final second = await createSpace(owner, name: 'Second');
+    for (final id in [first, second]) {
+      await owner.svc.addMember(id, bob.id);
+    }
+    await deliverAll([bob]);
+    await bob.svc.refreshAll();
+    final late = await owner.svc.createChannel(second, name: 'late');
+
+    // The detail fetch of ONE space fails (whichever is listed first).
+    var detailFetches = 0;
+    server.beforeCall = (device, method) {
+      if (device != bob.id || method != 'getSpace') return;
+      detailFetches++;
+      if (detailFetches == 1) throw const SpaceApiException(500, 'boom');
+    };
+    await expectLater(bob.svc.refreshAll(), throwsA(isA<SpaceApiException>()));
+    server.beforeCall = null;
+    expect(detailFetches, greaterThan(1), reason: 'the pass went on');
+    // The other space was reconciled in the same pass. The failing one is
+    // the first listed; `late` shows when `second` was not that one.
+    final listedFirst = (await server.api(bob.id).listSpaces()).first.spaceId;
+    if (listedFirst != second) {
+      expect(
+        (await bob.svc.channels(second)).map((c) => c.groupId),
+        contains(late),
+      );
+    } else {
+      expect((await bob.svc.channels(first)), isNotEmpty);
+    }
   });
 
   test('the outbox payload never carries a key', () async {

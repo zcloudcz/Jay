@@ -546,6 +546,7 @@ class _EventingSpaceApi extends FakeSpaceApi {
     required int baseVersion,
     required int keyEpoch,
     required List<int> ciphertext,
+    String? keyKind,
   }) => _emit(
     spaceId,
     () => super.putBlob(
@@ -554,6 +555,7 @@ class _EventingSpaceApi extends FakeSpaceApi {
       kind,
       baseVersion: baseVersion,
       keyEpoch: keyEpoch,
+      keyKind: keyKind,
       ciphertext: ciphertext,
     ),
   );

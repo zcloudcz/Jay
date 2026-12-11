@@ -512,7 +512,7 @@ class CanvasService {
       final content = _content(draft, note);
       // A merge can grow the text past the limits.
       if (content.validate() != null) return CanvasSaveResult.tooLong;
-      final ({List<int> ciphertext, int keyEpoch}) sealed;
+      final ({List<int> ciphertext, int keyEpoch, String keyKind}) sealed;
       try {
         sealed = await _spaces.sealScopeBlob(
           spaceId: spaceId,
@@ -533,6 +533,7 @@ class CanvasService {
           SpaceBlobKind.canvas,
           baseVersion: base,
           keyEpoch: sealed.keyEpoch,
+          keyKind: sealed.keyKind,
           ciphertext: sealed.ciphertext,
         );
         await _cache.put(

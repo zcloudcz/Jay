@@ -687,7 +687,10 @@ abstract interface class SpaceApi {
   /// A18; null when the slot has no blob (`no_blob`).
   Future<BlobDto?> getBlob(String spaceId, String scopeId, String kind);
 
-  /// A19.
+  /// A19. [keyKind] is the kind of key the ciphertext was sealed under
+  /// (`space`, `open`, `private`): the server refuses a write whose kind is
+  /// not the scope's current one (a channel converted since the writer
+  /// last looked), like a stale epoch.
   Future<BlobWriteDto> putBlob(
     String spaceId,
     String scopeId,
@@ -695,6 +698,7 @@ abstract interface class SpaceApi {
     required int baseVersion,
     required int keyEpoch,
     required List<int> ciphertext,
+    String? keyKind,
   });
 
   /// A20: the FULL current list.
@@ -1009,10 +1013,12 @@ class DioSpaceApi implements SpaceApi {
     required int baseVersion,
     required int keyEpoch,
     required List<int> ciphertext,
+    String? keyKind,
   }) async => BlobWriteDto.fromJson(
     await _send('PUT', '/spaces/$spaceId/blobs/$scopeId/$kind', {
           'baseVersion': baseVersion,
           'keyEpoch': keyEpoch,
+          'keyKind': ?keyKind,
           'ciphertext': base64Encode(ciphertext),
         })
         as Map,

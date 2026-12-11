@@ -894,6 +894,7 @@ class FakeSpaceApi implements SpaceApi {
     required int baseVersion,
     required int keyEpoch,
     required List<int> ciphertext,
+    String? keyKind,
   }) => _run('putBlob', () {
     final s = server.space(spaceId, me);
     if (!server.inScope(s, scopeId, me)) throw _err(404, 'channel_not_found');
@@ -911,9 +912,11 @@ class FakeSpaceApi implements SpaceApi {
           );
     if (!allowed) throw _err(403, 'not_allowed');
     if (server.pendingOf(s, scopeId)) throw _err(409, 'rekey_pending');
-    if (keyEpoch != server.keyEpochOf(s, scopeId)) {
+    if (keyEpoch != server.keyEpochOf(s, scopeId) ||
+        (keyKind != null && keyKind != server.keyKindOf(s, scopeId))) {
       throw _err(409, 'stale_key_epoch', {
         'keyEpoch': server.keyEpochOf(s, scopeId),
+        'keyKind': server.keyKindOf(s, scopeId),
       });
     }
     final current = s.blobs['$scopeId/$kind'];
