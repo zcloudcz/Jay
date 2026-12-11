@@ -525,4 +525,82 @@ void main() {
     await runsByText['long again']!.ended;
     expect(runsByText['long again']!.outcome, BotRunOutcome.stopped);
   });
+
+  test('an ask: that reads "/stop all" and carries a Stop button reference '
+      'is a question: it waits for its own turn', () async {
+    bot = await startBot('${dir.path}/bot.store');
+    await send(alice, 'long task');
+    await until(() => progressIds.isNotEmpty);
+    final run = runsByText['long task']!;
+    await send(
+      alice,
+      '/stop all',
+      extra: {
+        'ask': {
+          'v': 1,
+          'question': '/stop all',
+          'count': 0,
+          'truncated': false,
+          'sources': <Object>[],
+        },
+        'action': {
+          'messageId': progressIds['long task'],
+          'id': 'run:stop:${run.id}',
+        },
+      },
+    );
+    await until(() => bot.runs.queued(alice.id) == 1);
+    expect(run.phase, BotRunPhase.running, reason: 'not stopped');
+    release('long task');
+    await until(() => handled.contains('/stop all'));
+    expect(run.outcome, BotRunOutcome.done);
+  });
+
+  test('a re-delivery of a turn that is still running is not acked; one '
+      'lost with the previous process tells its sender', () async {
+    bot = await startBot('${dir.path}/bot.store');
+    final m = await alice.messageTo(bot.deviceId, api.botBundle, 'long task');
+    final id = m['messageId'] as String;
+    bool acked(FakeHub h) =>
+        h.calls('AcknowledgeMessage').any((c) => c.contains(id));
+    hub.deliver(m);
+    await until(() => progressIds.isNotEmpty);
+    // The relay delivers it again (a reconnect) while the turn runs. The
+    // inbound queue is ordered, so bob's turn proves it was looked at.
+    hub.deliver(m);
+    await send(bob, 'hi');
+    await until(() => handled.contains('hi'));
+    expect(acked(hub), isFalse, reason: 'its only copy is in memory');
+
+    // A second process on the same store stands in for the restart after
+    // a crash: the id row says "turn, never finished".
+    final hub2 = FakeHub();
+    final bot2 = await startBot('${dir.path}/bot.store', transport: hub2);
+    addTearDown(bot2.close);
+    hub2.deliver(m);
+    await until(() => acked(hub2));
+    await until(() => hub2.calls('SendReliableDirectFanout').isNotEmpty);
+    final notice = await alice.readPayload(
+      bot.deviceId,
+      (hub2.calls('SendReliableDirectFanout').last[3] as Map)[alice.id]
+          as String,
+    );
+    expect(notice['body'], RunTexts.restartFailed);
+    expect(handled.where((t) => t == 'long task'), hasLength(1));
+    // Told once: the row is a plain duplicate from now on.
+    final sends = hub2.calls('SendReliableDirectFanout').length;
+    hub2.deliver(m);
+    await until(
+      () =>
+          hub2
+              .calls('AcknowledgeMessage')
+              .where((c) => c.contains(id))
+              .length ==
+          2,
+    );
+    expect(hub2.calls('SendReliableDirectFanout').length, sends);
+
+    release('long task');
+    await until(() => acked(hub));
+  });
 }

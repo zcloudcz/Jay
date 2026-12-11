@@ -34,8 +34,16 @@ class FakeHost implements RunHost {
     return scopes[identity] ?? const {};
   }
 
+  /// When set, reauthorize waits for it (a slow membership lookup).
+  Completer<void>? reauthGate;
+  final reauthorized = <String>[];
+
   @override
-  Future<String?> reauthorize(RunSubject s) async => denied[s.senderId];
+  Future<String?> reauthorize(RunSubject s) async {
+    reauthorized.add(s.id);
+    await reauthGate?.future;
+    return denied[s.senderId];
+  }
 
   @override
   void dispatch(RunSubject s, {List<RunSubject> merged = const []}) =>
@@ -359,6 +367,35 @@ void main() {
         expect(host.dispatched.single.merged, [t.s]);
       },
     );
+
+    test('restart while a mutation is in flight: queued, and no mutation '
+        'starts once a restart was reserved', () async {
+      final t = await started(alice, support: SteerSupport.restart);
+      final call = Completer<void>();
+      final action = t.run.mutating('send', () => call.future);
+      final m2 = msg(alice);
+      await c.admit(m2);
+      // The call may still commit: the prompt must not be answered again.
+      expect(t.run.cancelReason, isNull);
+      expect(c.queued(conv), 1);
+      call.complete();
+      await action;
+      t.complete();
+
+      // Without anything in flight the restart is reserved at once: the
+      // run refuses a mutation that starts while the queue is written.
+      await c.close();
+      c = make();
+      final t2 = FakeTurn(c, msg(alice), support: SteerSupport.restart)
+        ..begin();
+      final admitting = c.admit(msg(alice));
+      expect(
+        () => t2.run.mutating('send', () async {}),
+        throwsA(isA<BotRunStopped>()),
+      );
+      await admitting;
+      expect(t2.run.cancelReason, CancelReason.restart);
+    });
 
     test('restart after a side effect: queued', () async {
       final t = await started(alice, support: SteerSupport.restart);
@@ -797,8 +834,125 @@ void main() {
       await c.replay();
       await Future<void>.delayed(Duration.zero);
       expect(host.dispatched, isEmpty);
+      // Nothing is sent before the runtime connected; the coordinator
+      // keeps holding the message until its sender was told.
+      expect(host.reactions, isEmpty);
+      expect(host.notices, isEmpty);
+      expect(c.holds('ask1'), isTrue);
+      await c.announceLost();
       expect(host.reactions, ['ask1:❌']);
       expect(host.notices, ['ask1:${RunTexts.askLost}']);
+      expect(host.acks, ['ask1']);
+      expect(c.holds('ask1'), isFalse);
+    });
+
+    test('two mutations in flight: the marker survives the cleanup of the '
+        'one that fails', () async {
+      await c.close();
+      c = make(file: await open());
+      final t = await started(alice);
+      await c.admit(msg(bob, id: 'q1'));
+      t.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final q1 = FakeTurn(c, host.dispatched.single.s)..begin();
+      final never = Completer<void>();
+      final began = Completer<void>();
+      unawaited(
+        q1.run.mutating('spaces.members.remove', () {
+          began.complete();
+          return never.future;
+        }),
+      );
+      // Durable BEFORE the call runs: it has not started synchronously.
+      expect(began.isCompleted, isFalse);
+      await began.future;
+      expect(jsonEncode(await (await open()).read()), contains('inFlight'));
+      await expectLater(
+        q1.run.mutating('channels.update', () async => throw StateError('x')),
+        throwsStateError,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(q1.run.inFlight, 'spaces.members.remove');
+      // The process dies while the first call is still in flight.
+      await c.close();
+      expect(jsonEncode(await (await open()).read()), contains('inFlight'));
+
+      final h = FakeHost();
+      host = h;
+      c = make(file: await open());
+      await c.replay();
+      await Future<void>.delayed(Duration.zero);
+      expect(h.dispatched, isEmpty);
+      expect(h.notices.single, contains(RunTexts.restartFailed));
+    });
+
+    test('the head stays in the file while it is re-authorized, although '
+        'another conversation writes the file meanwhile', () async {
+      await c.close();
+      c = make(file: await open());
+      final t = await started(alice);
+      await c.admit(msg(bob, id: 'q1'));
+      host.reauthGate = Completer<void>();
+      t.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(host.reauthorized, ['q1']);
+      // Another key queues a message: the file is rebuilt from memory.
+      const other = '91aa0000-0000-4000-8000-0000000000ff';
+      await started(carol, key: other);
+      await c.admit(msg(carol, id: 'o1', key: other));
+      final raw = jsonEncode(await (await open()).read());
+      expect(raw, contains('"q1"'), reason: 'acknowledged, not yet running');
+      // Still busy: a new message cannot start ahead of the head.
+      expect(await c.admit(msg(alice, id: 'late')), AdmitDecision.handled);
+      // A second wake-up does not take the same head twice.
+      host.reauthGate!.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(host.dispatched.map((d) => d.s.id), ['q1']);
+      expect(host.reauthorized.where((id) => id == 'q1'), hasLength(1));
+    });
+
+    test('a restart merge is recovered as separate turns, each '
+        're-authorized under its own sender', () async {
+      await c.close();
+      c = make(file: await open());
+      final t = await started(alice);
+      await c.admit(msg(alice, id: 'm1', text: 'first'));
+      t.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      // m1 runs as a restart-capable turn and is steered by m2.
+      final m1 = FakeTurn(
+        c,
+        host.dispatched.single.s,
+        support: SteerSupport.restart,
+        stops: false,
+      )..begin();
+      expect(m1.s.id, 'm1');
+      await c.admit(msg(alice, id: 'm2', text: 'second'));
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(m1.run.cancelReason, CancelReason.restart);
+      // The process dies: m1 is still `running`, m2 waits with merge [m1].
+      await c.close();
+      expect(jsonEncode(await (await open()).read()), contains('merge'));
+
+      var h = FakeHost();
+      host = h;
+      c = make(file: await open());
+      await c.replay();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      // m1 once (not twice), alone, re-authorized; m2 after it, alone.
+      expect(h.dispatched.map((d) => (d.s.id, d.merged.length)), [('m1', 0)]);
+      expect(h.reauthorized, ['m1']);
+      await c.close();
+
+      // The sender lost access while the bot was down: nothing runs.
+      h = FakeHost()..denied[alice] = BotRunReason.notAllowed;
+      host = h;
+      c = make(file: await open());
+      await c.replay();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(h.dispatched, isEmpty);
+      expect(h.reauthorized, containsAll(['m1', 'm2']));
+      expect(h.notices, hasLength(2));
     });
 
     test('a failed queue write is never acknowledged; the message still '

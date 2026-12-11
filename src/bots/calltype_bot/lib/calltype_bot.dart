@@ -601,7 +601,7 @@ class BotMessage {
     bool progress = false,
   }) async {
     _checkRun();
-    final sent = await _bot._sendText(
+    Future<BotSentMessage> send() => _bot._sendText(
       conversationId,
       text,
       groupId: isGroup ? conversationId : null,
@@ -616,9 +616,26 @@ class BotMessage {
           : null,
       threadRoot: thread?.rootId,
     );
+    final sent = await _guarded('reply', send, progress: progress);
     _replied = true;
-    if (!progress) _runHandle?.markSideEffect();
     return sent;
+  }
+
+  /// Runs an answer of this turn under the run's durable mutation guard.
+  ///
+  /// WHY not "send, then mark": for a turn that came from the durable queue
+  /// a crash between the send and the side-effect mark reaching the disk
+  /// would let recovery run the turn again and answer twice. The guard
+  /// writes an in-flight marker first, so a restart reports an uncertain
+  /// side effect instead of replaying. A progress message is no side effect
+  /// (section 3.6) and stays outside.
+  Future<T> _guarded<T>(
+    String method,
+    Future<T> Function() send, {
+    bool progress = false,
+  }) {
+    final run = _runHandle;
+    return progress || run == null ? send() : run.mutating(method, send);
   }
 
   /// Asks the person (or the group) of this conversation to fill in [form];
@@ -626,15 +643,17 @@ class BotMessage {
   /// quotes nor counts as this turn's answer.
   Future<BotSentForm> sendForm(FormRequest form, {String language = 'en'}) {
     _checkRun();
-    _runHandle?.markSideEffect();
-    return _bot._sendFormTo(
+    return _guarded(
+      'form',
+      () => _bot._sendFormTo(
         conversationId,
         isGroup ? conversationId : null,
         _groupName,
         form,
         language,
         threadRoot: thread?.rootId,
-      );
+      ),
+    );
   }
 
   /// A [reply] or [replyFile] of this turn went out (see [AckReactions]).
@@ -696,7 +715,7 @@ class BotMessage {
     bool inlineSmallImages = true,
   }) async {
     _checkRun();
-    final sent = await _bot._sendFile(
+    final sent = await _guarded('replyFile', () => _bot._sendFile(
       conversationId,
       path,
       kind: kind,
@@ -713,9 +732,8 @@ class BotMessage {
           ? BotReplyRef(id: id, senderId: senderId, preview: _preview(text))
           : null,
       threadRoot: thread?.rootId,
-    );
+    ));
     _replied = true;
-    _runHandle?.markSideEffect();
     return sent;
   }
 }
@@ -1330,6 +1348,9 @@ class CallTypeBot {
     // anything the server delivers now.
     if (_runs.policy.enabled) await _runs.replay();
     await _signalR.connect();
+    // Only now: the notice of a queued `ask:` that cannot be replayed needs
+    // the connection (sent before it, it was lost and its record dropped).
+    if (_runs.policy.enabled) _trackRunOp(_runs.announceLost());
     // The complete list at every start, so a downgraded runtime withdraws
     // what it lost; then catch up on spaces changed while offline. Both on
     // the space chain, never blocking the first messages.
@@ -2467,6 +2488,22 @@ class CallTypeBot {
       _db.messages,
     )..where((m) => m.id.equals(messageId))).getSingleOrNull();
     if (seen != null) {
+      // WHY not every known id is acked: an ack tells the relay to delete
+      // its copy. A turn whose ack is deliberately held back (its queue
+      // write failed, or it is an `ask:` that never goes to disk) lives in
+      // memory only; acking its re-delivery here would undo that. Its own
+      // path acks it when the turn ends.
+      if (_unackedTurns.contains(messageId)) return;
+      if (seen.status == _turnPending && !_runs.holds(messageId)) {
+        // Admitted as a turn by an earlier process and never finished nor
+        // kept in the queue file: it was lost with that process. Its
+        // content cannot be decrypted a second time, so the sender is told
+        // instead of the message vanishing behind a silent ack.
+        await _markTurnDone(messageId);
+        if (allowed) {
+          _trackRunOp(_noticeLostTurn(seen.conversationId, groupId));
+        }
+      }
       await _ack(senderId, messageId);
       return;
     }
@@ -2690,6 +2727,7 @@ class CallTypeBot {
     final thread = threadRef == null
         ? null
         : await _threadOf(route.conversationId, threadRef.root, replyRef);
+    final ask = groupId == null ? BotAsk.parse(payload[askKey], body) : null;
     final message = BotMessage._(
       this,
       id: messageId,
@@ -2707,14 +2745,18 @@ class CallTypeBot {
       groupName: groupName,
       mentions: parseMentions(payload['mentions']),
       replyTo: replyRef,
-      action: parseActionRef(payload['action']),
+      // WHY an `ask:` never carries an action: it must reach the read-only
+      // turn handler and nothing else. With a button reference it would be
+      // routed to the Stop button or to the bridge's own button handler
+      // (a confirmation) before that handler ever saw it.
+      action: ask == null ? parseActionRef(payload['action']) : null,
       // A poll is `text` + fallback + `poll`; media wins, like in the app.
       poll: payload['media'] == null
           ? PollPayload.tryParse(payload[pollKey])
           : null,
       attachment: attachment,
       thread: thread,
-      ask: groupId == null ? BotAsk.parse(payload[askKey], body) : null,
+      ask: ask,
       run: _runRequestOf(payload),
       createdAt: _createdAtOf(payload),
     );
@@ -2767,7 +2809,10 @@ class CallTypeBot {
       _trackRunOp(_onStop(message, runId: stopRunId));
       return;
     }
-    final stop = _runs.policy.enabled && _runs.policy.stopCommand
+    // An `ask:` whose question reads "/stop all" is still a question: it
+    // goes to its own read-only turn, never to the stop command.
+    final stop =
+        _runs.policy.enabled && _runs.policy.stopCommand && message.ask == null
         ? parseStopCommand(message.text)
         : null;
     if (stop != null && message.attachment == null && action == null) {
@@ -2788,7 +2833,52 @@ class CallTypeBot {
       return;
     }
 
+    // From here the message is a turn: remembered as such (in memory and
+    // in its id row) until it is acked, see the re-delivery rule above.
+    _unackedTurns.add(messageId);
+    await _markTurn(messageId);
     _admit(message);
+  }
+
+  /// `status` of an id row whose message was admitted as a turn and is not
+  /// acked yet (the default `seen` = any other message, or a finished turn).
+  static const _turnPending = 'turn';
+
+  /// Turns of THIS process that are not acked yet.
+  final _unackedTurns = <String>{};
+
+  Future<void> _markTurn(String messageId) async {
+    try {
+      await (_db.update(_db.messages)..where((m) => m.id.equals(messageId)))
+          .write(const MessagesCompanion(status: Value(_turnPending)));
+    } catch (e) {
+      _log('Turn marker of $messageId not stored: ${e.runtimeType}');
+    }
+  }
+
+  Future<void> _markTurnDone(String messageId) async {
+    try {
+      await (_db.update(_db.messages)..where(
+            (m) => m.id.equals(messageId) & m.status.equals(_turnPending),
+          ))
+          .write(const MessagesCompanion(status: Value('seen')));
+    } catch (e) {
+      _log('Turn marker of $messageId not cleared: ${e.runtimeType}');
+    }
+  }
+
+  /// Tells the conversation that a turn was lost with the previous process.
+  Future<void> _noticeLostTurn(String conversationId, String? groupId) async {
+    try {
+      await _sendText(
+        conversationId,
+        RunTexts.restartFailed,
+        groupId: groupId,
+        groupName: groupId == null ? null : _groupNames[groupId.toLowerCase()],
+      );
+    } catch (e) {
+      _log('Notice about a lost turn failed: ${e.runtimeType}');
+    }
   }
 
   /// The busy rules of section 3.2 for an admitted, addressed [message], in
@@ -3584,6 +3674,10 @@ class CallTypeBot {
   }
 
   Future<void> _ack(String senderId, String messageId) async {
+    // An acked turn is finished (or safely in the queue file): a later
+    // re-delivery is a plain duplicate again.
+    _unackedTurns.remove(messageId);
+    await _markTurnDone(messageId);
     try {
       await _signalR.acknowledgeMessage(senderId, messageId);
     } catch (_) {

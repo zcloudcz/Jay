@@ -261,9 +261,15 @@ class RunHandle {
   bool get hasSideEffects => _sideEffects;
   var _sideEffects = false;
 
-  /// The mutating call or action in flight, or null.
-  String? get inFlight => _inFlight;
-  String? _inFlight;
+  /// A mutating call or action in flight (the oldest one), or null.
+  String? get inFlight => _flights.isEmpty ? null : _flights.values.first;
+
+  /// WHY one entry per call: the RPC server dispatches requests
+  /// concurrently, so two mutations of one run can overlap. With a single
+  /// slot the first to finish (or fail) would clear the marker of the one
+  /// still running, and a crash after that one committed would replay the
+  /// turn as if nothing had happened.
+  final _flights = <Object, String>{};
 
   /// Name of the call that was in flight when the run was cancelled.
   String? get ambiguousMethod => _ambiguous;
@@ -306,7 +312,8 @@ class RunHandle {
   /// flight makes [sideEffects] `unknown` with [method] named.
   Future<T> mutating<T>(String method, Future<T> Function() call) async {
     if (!acceptsOutput) throw BotRunStopped(id);
-    _inFlight = method;
+    final flight = Object();
+    _flights[flight] = method;
     // WHY durable before the call: if the process dies after the mutation
     // committed but before markSideEffect reached the disk, a replay would
     // treat the turn as side-effect free and run the action again. The
@@ -324,7 +331,7 @@ class RunHandle {
       markSideEffect();
       return result;
     } finally {
-      if (_inFlight == method) _inFlight = null;
+      _flights.remove(flight);
       // Reached only when the process is alive: the call resolved (either
       // way), so a restart must not report it as uncertain.
       _afterMutation?.call(this);
@@ -474,6 +481,9 @@ class _Key {
   /// turn the coordinator started, even before its bridge began a run.
   RunSubject? dispatched;
   final queue = <_Queued>[];
+
+  /// A dequeue of this key is in progress (see RunCoordinator._next).
+  bool dequeuing = false;
   int seq = 0;
 
   /// Per identity: the newest results of its own messages (max 10).
@@ -658,7 +668,13 @@ class RunCoordinator {
         await _enqueue(k, s);
         return AdmitDecision.handled;
       case SteerSupport.restart:
-        if (s.senderId == run.initiatorId && !run.hasSideEffects) {
+        // A restart answers the original prompt again, so it is allowed
+        // only while nothing of the run can have taken effect: no completed
+        // side effect AND no mutation still in flight (it may commit while
+        // the run is being cancelled).
+        if (s.senderId == run.initiatorId &&
+            !run.hasSideEffects &&
+            run.inFlight == null) {
           await _restart(k, run, s);
           return AdmitDecision.handled;
         }
@@ -744,6 +760,12 @@ class RunCoordinator {
     final merge = [...run.merged, run.subject];
     final q = _Queued(s, host.serialize(s), merge: merge);
     k.queue.insert(0, q);
+    // WHY the cancel starts before the first await: it turns the run
+    // `stopping` synchronously, which refuses every new mutation. Were the
+    // queue file written first, a tool call could start (and commit) in
+    // that gap and the merged prompt would then run it a second time. The
+    // dequeue still waits for [q.ready], so the order of effects is kept.
+    unawaited(_cancel(k, run, CancelReason.restart));
     try {
       final saved = await _persistOk();
       _result(k, s, BotMessageOutcome.restarted);
@@ -753,7 +775,6 @@ class RunCoordinator {
     } finally {
       q.ready.complete();
     }
-    unawaited(_cancel(k, run, CancelReason.restart));
   }
 
   // -- Run lifecycle ----------------------------------------------------------
@@ -791,7 +812,13 @@ class RunCoordinator {
     };
     run._afterMutation = (r) {
       final d = _durable[r.conversationKey]?['running'];
-      if (d is Map && d['id'] == s.id && d.remove('inFlight') != null) {
+      if (d is! Map || d['id'] != s.id) return;
+      // Another mutation of this run is still in flight: its marker stays
+      // on disk (the file already says "in flight", no write needed).
+      final other = r.inFlight;
+      if (other != null) {
+        d['inFlight'] = other;
+      } else if (d.remove('inFlight') != null) {
         unawaited(_persist());
       }
     };
@@ -863,8 +890,8 @@ class RunCoordinator {
 
   void _end(RunHandle run, BotRunOutcome outcome) {
     if (run._phase == BotRunPhase.ended) return;
-    if (run._inFlight != null && run._cancelReason != null) {
-      run._ambiguous = run._inFlight;
+    if (run.inFlight != null && run._cancelReason != null) {
+      run._ambiguous = run.inFlight;
     }
     run._phase = BotRunPhase.ended;
     run._outcome = outcome;
@@ -876,47 +903,70 @@ class RunCoordinator {
   }
 
   /// Takes the next queued message, re-authorized with the rights of now.
+  ///
+  /// WHY the head stays in the queue until it is dispatched: the durable
+  /// lists are rebuilt from memory on every write (also one caused by
+  /// another conversation). A head removed before the awaits below would
+  /// vanish from the file while it has no `running` record yet, and a crash
+  /// in that window would lose an acknowledged message. It leaves the
+  /// queue in the same synchronous step that records it as running (or as
+  /// dropped). Staying queued also keeps the key busy, so a message that
+  /// arrives meanwhile cannot start ahead of it.
   Future<void> _next(_Key k) async {
-    // After close nothing new starts: a run that ends during shutdown must
-    // not dispatch the next queued message into a closing runtime. The queue
-    // stays in the durable file and is replayed on the next start.
-    while (!_closed &&
-        k.run == null &&
-        k.dispatched == null &&
-        k.queue.isNotEmpty) {
-      final q = k.queue.removeAt(0);
-      final s = q.subject;
-      String? reason;
-      if (q.merge == null) {
-        try {
-          reason = await host.reauthorize(s);
-        } catch (e) {
-          reason = BotRunReason.notAllowed;
+    // One dequeue per key at a time: the head is still in the queue during
+    // the awaits, so a second caller would take the same message.
+    if (k.dequeuing) return;
+    k.dequeuing = true;
+    try {
+      // After close nothing new starts: a run that ends during shutdown
+      // must not dispatch the next queued message into a closing runtime.
+      // The queue stays in the durable file and is replayed on the next
+      // start.
+      while (!_closed &&
+          k.run == null &&
+          k.dispatched == null &&
+          k.queue.isNotEmpty) {
+        final q = k.queue.first;
+        final s = q.subject;
+        String? reason;
+        if (q.merge == null) {
+          try {
+            reason = await host.reauthorize(s);
+          } catch (e) {
+            reason = BotRunReason.notAllowed;
+          }
         }
-      }
-      if (reason != null && reason != BotRunReason.modelNotAllowed) {
-        if (reason != BotRunReason.unknownModel) {
+        // `/stop all` emptied the queue, or an interrupt went ahead.
+        if (!identical(k.queue.firstOrNull, q)) continue;
+        if (reason != null &&
+            reason != BotRunReason.modelNotAllowed &&
+            reason != BotRunReason.unknownModel) {
+          k.queue.removeAt(0);
           _dropDurable(k.key, s.id);
+          unawaited(_persist());
           _result(k, s, BotMessageOutcome.dropped, reason: reason);
           _positions(k);
           _touch(k);
+          // Its ack may have been held back (an unsaved write, an `ask:`):
+          // a dropped message is final, the relay copy can go.
+          await host.ack(s);
           await host.react(s, AckEmoji.failed);
           await host.notice(s, RunTexts.dropped);
           continue;
         }
-      }
-      await q.ready.future;
-      if (_closed || k.run != null || k.dispatched != null) {
-        // Something started meanwhile: put it back, in front.
-        k.queue.insert(0, q);
+        await q.ready.future;
+        if (_closed || k.run != null || k.dispatched != null) return;
+        if (!identical(k.queue.firstOrNull, q)) continue;
+        k.queue.removeAt(0);
+        k.dispatched = s;
+        _moveToRunning(k.key, s);
+        _positions(k);
+        _touch(k);
+        host.dispatch(s, merged: q.merge ?? const []);
         return;
       }
-      k.dispatched = s;
-      _moveToRunning(k.key, s);
-      _positions(k);
-      _touch(k);
-      host.dispatch(s, merged: q.merge ?? const []);
-      return;
+    } finally {
+      k.dequeuing = false;
     }
   }
 
@@ -985,6 +1035,7 @@ class RunCoordinator {
     await _persist();
     _touch(k);
     for (final q in dropped) {
+      await host.ack(q.subject);
       await host.react(q.subject, AckEmoji.failed);
     }
   }
@@ -1000,7 +1051,7 @@ class RunCoordinator {
     }
     run._phase = BotRunPhase.stopping;
     run._cancelReason = reason;
-    if (run._inFlight != null) run._ambiguous = run._inFlight;
+    if (run.inFlight != null) run._ambiguous = run.inFlight;
     _touch(k);
     var cancelable = true;
     try {
@@ -1308,6 +1359,33 @@ class RunCoordinator {
       final value = e.value;
       if (value is! Map) continue;
       final k = _k(key);
+      // WHY merged messages come back as turns of their own: the contract
+      // (3.6 "Bridge restart") starts every recovered message
+      // independently, under its own sender's authority of NOW. A restored
+      // merge would skip the dequeue re-authorization, so a sender who lost
+      // access while the bot was down would still be answered.
+      Future<void> addStandalone(Object? merged) async {
+        if (merged is! List) return;
+        for (final m in merged) {
+          if (m is! Map) continue;
+          RunSubject? r;
+          try {
+            r = await host.restore(m.cast<String, dynamic>());
+          } catch (e) {
+            host.log(
+              'A merged message could not be restored: '
+              '${e.runtimeType}',
+            );
+          }
+          if (r == null || k.queue.any((q) => q.subject.id == r!.id)) continue;
+          if (r.redacted) {
+            await _askLost(r);
+            continue;
+          }
+          k.queue.add(_Queued(r, host.serialize(r))..ready.complete());
+        }
+      }
+
       final running = value['running'];
       if (running is Map) {
         final s = await _restoreEntry(running);
@@ -1321,6 +1399,7 @@ class RunCoordinator {
             // committed, so the turn is never run again.
             await _failedByRestart(k, s, running);
           } else {
+            await addStandalone(running['merge']);
             k.queue.add(_Queued(s, host.serialize(s))..ready.complete());
           }
         }
@@ -1334,20 +1413,13 @@ class RunCoordinator {
           continue;
         }
         k.last = s;
-        List<RunSubject>? merge;
-        if (raw['merge'] is List) {
-          merge = [
-            for (final m in raw['merge'] as List)
-              if (m is Map) ?await host.restore(m.cast<String, dynamic>()),
-          ];
-        }
+        await addStandalone(raw['merge']);
+        // The run a restart cancelled may still have been `running` in the
+        // file: it is already queued above, once.
+        if (k.queue.any((q) => q.subject.id == s.id)) continue;
         k.queue.add(
-          _Queued(
-            s,
-            host.serialize(s),
-            interrupt: raw['interrupt'] == true,
-            merge: merge,
-          )..ready.complete(),
+          _Queued(s, host.serialize(s), interrupt: raw['interrupt'] == true)
+            ..ready.complete(),
         );
       }
     }
@@ -1372,9 +1444,43 @@ class RunCoordinator {
     }
   }
 
+  /// A restored `ask:` without content: its sender is told to ask again,
+  /// but only once the runtime is connected ([announceLost]).
   Future<void> _askLost(RunSubject s) async {
-    await host.react(s, AckEmoji.failed);
-    await host.notice(s, RunTexts.askLost);
+    _lost.add(s);
+  }
+
+  final _lost = <RunSubject>[];
+
+  /// Tells the senders of the `ask:` messages [replay] could not restore
+  /// to ask again. The runtime calls it AFTER connecting: [replay] runs
+  /// before the connection, where a reaction or a notice cannot be sent.
+  Future<void> announceLost() async {
+    while (_lost.isNotEmpty) {
+      final s = _lost.first;
+      await host.react(s, AckEmoji.failed);
+      await host.notice(s, RunTexts.askLost);
+      await host.ack(s);
+      _lost.removeAt(0);
+    }
+  }
+
+  /// The coordinator holds the message [id] (waiting, dispatched, running,
+  /// or a lost `ask:` not announced yet): the runtime acks a re-delivery of
+  /// it without treating it as lost.
+  bool holds(String id) {
+    if (_lost.any((s) => s.id == id)) return true;
+    for (final k in _keys.values) {
+      if (k.dispatched?.id == id || k.queue.any((q) => q.subject.id == id)) {
+        return true;
+      }
+      final run = k.run;
+      if (run != null &&
+          [run.subject, ...run.merged, ...run.steered].any((m) => m.id == id)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   Future<void> _failedByRestart(_Key k, RunSubject s, Map running) async {
