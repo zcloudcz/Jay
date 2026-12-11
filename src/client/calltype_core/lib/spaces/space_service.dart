@@ -1953,20 +1953,35 @@ class SpaceService {
       // c. distribute K' to every capable device of every CURRENT member.
       final space = await _api.getSpace(spaceId);
       final members = await _scopeMembers(space, scopeId);
-      if (pending != null) {
-        await _sendKeys(spaceId, members, [pending]);
+      // WHY the recipients are recorded BEFORE the send and only ever grow:
+      // after a crash mid-send, an expired rekey or a retry, anyone who may
+      // already hold K' must stay on the list. If one of them has lost
+      // access since, K' is burnt and the rotation restarts with a new key;
+      // overwriting the list with the current roster would hide exactly
+      // that removal from the commit check.
+      final previous = [
+        for (final r in p['recipients'] as List? ?? const []) r as String,
+      ];
+      final lostAccess = previous.any((r) => !members.contains(r));
+      if (!lostAccess) {
+        p['recipients'] = {...previous, ...members}.toList();
+        await _savePayload(opId, p);
+        if (pending != null) {
+          await _sendKeys(spaceId, members, [pending]);
+        }
+        _step('rotate:c');
       }
-      p['recipients'] = members;
-      await _savePayload(opId, p);
-      _step('rotate:c');
 
       // d. re-seal every slot under the new key.
       try {
-        for (final s in p['slots'] as List) {
-          await _stageSlot(space, p, pending, s as Map);
+        RotationResult? result;
+        if (!lostAccess) {
+          for (final s in p['slots'] as List) {
+            await _stageSlot(space, p, pending, s as Map);
+          }
+          _step('rotate:d');
+          result = await _commit(opId, space, p, pending);
         }
-        _step('rotate:d');
-        final result = await _commit(opId, space, p, pending);
         if (result == null) {
           // A removal since begin: K' reached the removed identity, so it
           // is discarded and the rotation restarts with a new key (a).
@@ -2188,6 +2203,9 @@ class SpaceService {
       } on SpaceApiException catch (e) {
         switch (e.code) {
           case 'membership_changed':
+            // The server records every removal since begin: then K' may be
+            // held by someone who lost access, whatever the rosters say.
+            if (e.body['removed'] == true) return null;
             final fresh = await _api.getSpace(spaceId);
             final now = await _scopeMembers(fresh, scopeId);
             final before = {for (final r in p['recipients'] as List) r};
@@ -2203,7 +2221,7 @@ class SpaceService {
                 [pending],
               );
             }
-            p['recipients'] = now;
+            p['recipients'] = {...before, ...now}.toList();
             p['memberVersion'] =
                 (e.body['memberVersion'] as int?) ?? fresh.memberVersion;
             await _savePayload(opId, p);

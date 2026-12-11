@@ -105,6 +105,9 @@ class FakeRekey {
   final String? target;
   final String startedBy;
   final staged = <String, ({int base, Uint8List ct})>{};
+
+  /// Like the server's `SpaceRekey.MemberRemoved`: a removal since begin.
+  bool memberRemoved = false;
 }
 
 class FakeSpace {
@@ -242,9 +245,16 @@ class FakeSpaceServer {
   /// A7 effects.
   void removeIdentity(FakeSpace s, String identity) {
     s.members.remove(identity);
+    final channels = <String>{};
     for (final c in s.channels.values) {
-      if (c.members.remove(identity) && c.visibility == 'private') {
-        c.rekeyPending = true;
+      if (c.members.remove(identity)) {
+        channels.add(c.id);
+        if (c.visibility == 'private') c.rekeyPending = true;
+      }
+    }
+    for (final r in s.rekeys.values) {
+      if (r.scopeId == s.id || channels.contains(r.scopeId)) {
+        r.memberRemoved = true;
       }
     }
     for (final i in s.invites.values) {
@@ -797,8 +807,11 @@ class FakeSpaceApi implements SpaceApi {
     if (r.epoch != _targetEpoch(s, r.scopeId, r.target)) {
       throw _err(409, 'stale_key_epoch');
     }
-    if (memberVersion != s.memberVersion) {
-      throw _err(409, 'membership_changed', {'memberVersion': s.memberVersion});
+    if (r.memberRemoved || memberVersion != s.memberVersion) {
+      throw _err(409, 'membership_changed', {
+        'memberVersion': s.memberVersion,
+        'removed': r.memberRemoved,
+      });
     }
     final slots = server.slots(s, r.scopeId);
     final missing = [

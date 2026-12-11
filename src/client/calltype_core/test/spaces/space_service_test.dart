@@ -371,6 +371,43 @@ void main() {
       expect(c.name, 'late');
     });
 
+    test('a crash after K\' went out, then a removal of a recipient before '
+        'recovery: K\' is discarded, never committed', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      final dave = await client();
+      await owner.svc.addMember(spaceId, dave.id);
+      await dave.deliver();
+      var crash = true;
+      owner.build(
+        onStep: (s) {
+          if (s == 'rotate:c' && crash) {
+            crash = false;
+            throw StateError('killed after the send');
+          }
+        },
+      );
+      await expectLater(
+        owner.svc.removeMember(spaceId, carol.id),
+        throwsStateError,
+      );
+      final daveGot = dave.queuedKeys();
+      expect(daveGot, hasLength(1), reason: 'dave holds the first K\'');
+      // Dave is removed while the rotator is down.
+      server.removeIdentity(server.spaces[spaceId]!, dave.id);
+
+      owner.build();
+      await owner.svc.resumeOutbox();
+      await owner.svc.refresh(spaceId);
+      final s = server.spaces[spaceId]!;
+      expect(s.rekeyPending, isFalse);
+      expect(
+        s.keys['$spaceId/${s.keyEpoch}']!.commitment,
+        isNot(daveGot.single.commitment),
+      );
+      await bob.deliver();
+      expect(await bob.svc.keyState(spaceId), SpaceKeyState.ready);
+    });
+
     test('AC-A16: a removal during the rotation forces a new key', () async {
       final (owner, bob, carol, spaceId) = await threeMembers();
       final dave = await client();
