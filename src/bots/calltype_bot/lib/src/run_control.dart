@@ -311,9 +311,9 @@ class RunHandle {
   Future<void>? Function(RunHandle, String)? _beforeMutation;
   void Function(RunHandle)? _afterMutation;
 
-  /// Mutations that were handed to the relay and then failed: nobody knows
-  /// whether they committed. Keyed by the mutation's stable key (a reply's
-  /// message id), or by the flight itself when it has none. An entry keeps
+  /// Mutations that were handed to the relay or the API and then failed:
+  /// nobody knows whether they committed. Keyed by the mutation's stable
+  /// key (a reply's message id), or by the flight itself when it has none. An entry keeps
   /// [inFlight] set, so the durable marker stays on disk and a restart
   /// reports an uncertain side effect instead of running the turn again.
   final _uncertain = <Object, String>{};
@@ -322,16 +322,27 @@ class RunHandle {
   /// stopping (no new tool call after a stop). A cancel while it is in
   /// flight makes [sideEffects] `unknown` with [method] named.
   ///
-  /// How a FAILED call is recorded depends on how far it got; the sending
-  /// code reports that through [MutationFlight.current]:
-  /// - it never reached the relay: nothing happened, the marker is cleared;
-  /// - the relay accepted it and a later step threw (local bookkeeping):
-  ///   it IS a side effect, recorded as one;
-  /// - it was submitted and the submission failed: the relay may or may
-  ///   not have stored it. WHY the marker stays: clearing it here made a
-  ///   crash later in the same turn look side-effect free, and recovery
-  ///   answered a second time. A later successful attempt with the same
-  ///   key (a retried reply keeps its message id) settles it.
+  /// One call can make SEVERAL changes, each with its own boundary (a
+  /// `groups.create` is an API request that creates the group, another
+  /// that takes the topic version, then the topic message through the
+  /// relay). How a FAILED call is recorded depends on how far each of them
+  /// got; the code at the boundary reports that through
+  /// [MutationFlight.current] (the relay send routine and, for API
+  /// requests, `MutationBoundary`):
+  /// - nothing reached the relay or the server, or the server refused it:
+  ///   nothing happened, the marker is cleared;
+  /// - one step was accepted and a LATER step threw (the next request, the
+  ///   local bookkeeping): the accepted step IS a side effect, recorded as
+  ///   one. WHY per step: with only the relay reporting, a group that was
+  ///   created followed by a failed topic looked like "nothing happened",
+  ///   the marker was cleared, and a crash later in the turn let recovery
+  ///   run the request again and create a second group;
+  /// - a step was submitted and the submission failed: the relay or the
+  ///   server may or may not have stored it. WHY the marker stays:
+  ///   clearing it here made a crash later in the same turn look
+  ///   side-effect free, and recovery answered a second time. A later
+  ///   successful attempt with the same key (a retried reply keeps its
+  ///   message id) settles it.
   Future<T> mutating<T>(String method, Future<T> Function() call) async {
     if (!acceptsOutput) throw BotRunStopped(id);
     final flight = MutationFlight._();
@@ -357,7 +368,9 @@ class RunHandle {
       return result;
     } catch (_) {
       if (flight._anyAccepted) markSideEffect();
-      if (flight._pending) _uncertain[flight._key ?? flight] = method;
+      for (final key in flight._pending) {
+        _uncertain[key] = method;
+      }
       rethrow;
     } finally {
       flight._closed = true;
@@ -386,13 +399,13 @@ class RunHandle {
 }
 
 /// How far one [RunHandle.mutating] call got, reported by the code that
-/// talks to the relay.
+/// talks to the relay or to the API, once per change the call makes.
 ///
 /// WHY a zone value and not a parameter: the mutation closures come from
 /// the bridges and reach the relay through many public send methods; the
-/// one place that knows the boundary is the runtime's send routine, far
-/// below them. It asks for [current] and reports; outside a mutation
-/// [current] is null and nothing is recorded.
+/// places that know a boundary are the runtime's send routine and the HTTP
+/// client, far below them. They ask for [current] and report; outside a
+/// mutation [current] is null and nothing is recorded.
 final class MutationFlight {
   MutationFlight._();
 
@@ -404,29 +417,39 @@ final class MutationFlight {
     return f is MutationFlight && !f._closed ? f : null;
   }
 
-  /// Submitted and not accepted yet.
-  var _pending = false;
+  /// The steps that were submitted and are neither accepted nor refused,
+  /// by key (the flight itself stands for a step without one). WHY a set:
+  /// one call has several boundaries (see [RunHandle.mutating]) and each
+  /// is settled on its own; a single flag let the acceptance of one step
+  /// hide another that was still open.
+  final _pending = <Object>{};
   var _anyAccepted = false;
   var _closed = false;
-  Object? _key;
   final _settled = <Object>{};
 
-  /// About to hand the mutation to the relay: from here on a failure
-  /// leaves its outcome unknown. [key] names it across attempts (a
+  /// About to hand a step to the relay or the server: from here on a
+  /// failure leaves its outcome unknown. [key] names it across attempts (a
   /// message id that a retry reuses).
   void submitted([Object? key]) {
     if (_closed) return;
-    _pending = true;
-    _key = key;
+    _pending.add(key ?? this);
   }
 
-  /// The relay accepted it. An earlier uncertain attempt with the same
-  /// [key] is settled by this one (receivers drop the duplicate id).
+  /// The relay or the server accepted the step: it is committed. An
+  /// earlier uncertain attempt with the same [key] is settled by this one
+  /// (receivers drop the duplicate id).
   void accepted([Object? key]) {
     if (_closed) return;
-    _pending = false;
+    _pending.remove(key ?? this);
     _anyAccepted = true;
     if (key != null) _settled.add(key);
+  }
+
+  /// The step is KNOWN to have had no effect (the server answered that it
+  /// refused the request, or the connection was never made).
+  void refused([Object? key]) {
+    if (_closed) return;
+    _pending.remove(key ?? this);
   }
 }
 

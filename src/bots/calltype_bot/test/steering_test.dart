@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:calltype_bot/calltype_bot.dart';
+import 'package:crypto/crypto.dart';
 import 'package:test/test.dart';
 
 import 'helpers.dart';
@@ -608,6 +611,143 @@ void main() {
     hub2.deliver(m);
     await until(() => replyIds(hub2).length == 2);
     expect(replyIds(hub2), [ids[0], ids[4]]);
+  });
+
+  test('groups.create whose group was created and whose topic step then '
+      'failed is a committed mutation: after a crash later in the turn the '
+      'request is not run again (no second group)', () async {
+    const request = 'make the ops group';
+    final long = Completer<void>();
+    final turn = Completer<void>();
+    final failed = Completer<Object>();
+    final created = <CallTypeBot>[];
+    late CallTypeBot current;
+    Future<void> creating(BotMessage m) async {
+      final run = m.beginRun(
+        RunControl(
+          support: SteerSupport.queue,
+          cancel: () async {
+            for (final c in [long, turn]) {
+              if (!c.isCompleted) c.complete();
+            }
+          },
+        ),
+      );
+      runsByText[m.text] = run;
+      if (m.text != request) return long.future;
+      created.add(current);
+      try {
+        // What the agent API's `groups.create` does under the run's guard:
+        // one request creates the group, the next step sets its topic.
+        await run.mutating('groups.create', () async {
+          final id = await current.createGroup(
+            name: 'ops',
+            memberIds: [alice.id],
+          );
+          await current.setGroupTopic(id, 'weekly sync');
+        });
+      } on Object catch (e) {
+        if (!failed.isCompleted) failed.complete(e);
+      }
+      // The turn goes on (the model reads the error) and never ends here.
+      await turn.future;
+    }
+
+    Future<CallTypeBot> process(String store, FakeHub h) async {
+      final b = await CallTypeBot.start(
+        apiBaseUrl: api.url,
+        storePath: store,
+        storeKeyBase64: testStoreKey,
+        displayName: 'Builder',
+        transportFactory: (_, _) => h,
+        log: logs.add,
+        sendRetryDelay: Duration.zero,
+        preKeyCheckInterval: Duration.zero,
+      );
+      current = b;
+      b.delegation.operator = OperatorAccess(
+        staticOwners: {alice.id: 'CT-ALIC-0001'},
+      );
+      await b.onMessage(
+        creating,
+        allowSender: (id) => id == alice.id || id == bob.id,
+        busy: const BusyPolicy(),
+        runTimings: const RunTimings(
+          killTimeout: Duration(milliseconds: 300),
+          detachAfter: Duration(milliseconds: 300),
+          coalesce: Duration.zero,
+        ),
+      );
+      return b;
+    }
+
+    // The durable queue as it is on disk right now.
+    Future<String> queueOnDisk(String store) async => jsonEncode(
+      await RunQueueFile(
+        await EncryptedFileStore.open(
+          '$store.queue',
+          Uint8List.fromList(
+            Hmac(
+              sha256,
+              EncryptedFileStore.parseKey(testStoreKey),
+            ).convert(utf8.encode('jay-bot-run-queue-v1')).bytes,
+          ),
+        ),
+      ).read(),
+    );
+
+    api.groups[groupId] = [alice.id, bob.id, FakeApi.botId];
+    bot = await process('${dir.path}/bot.store', hub);
+    api.groups[groupId] = [alice.id, bob.id, bot.deviceId];
+    // The request waits in the durable queue behind a running turn, so it
+    // is a turn recovery knows about.
+    await send(alice, 'long task', group: groupId);
+    await until(() => runsByText.containsKey('long task'));
+    await send(bob, request, group: groupId);
+    await until(() => bot.runs.queued(groupId) == 1);
+    // The group is created; the topic version request is refused.
+    api.topicStatus = 403;
+    long.complete();
+    expect(await failed.future, isA<Exception>());
+    expect(api.createdGroups, hasLength(1));
+    final run = runsByText[request]!;
+    // Committed, not uncertain: the refused topic request had no effect.
+    expect(run.sideEffects, BotRunSideEffects.some);
+    expect(run.inFlight, isNull);
+    await untilAsync(() async {
+      final disk = await queueOnDisk('${dir.path}/bot.store');
+      // The in-flight marker is gone: only the commit record stands
+      // between a crash and a second run.
+      return disk.contains('"sideEffects":true') && !disk.contains('inFlight');
+    });
+
+    // The process dies in the middle of the turn; a new one starts from
+    // the same files.
+    final crash = await Directory('${dir.path}/crash').create();
+    for (final f in ['bot.store', 'bot.store.sqlite', 'bot.store.queue']) {
+      await File('${dir.path}/$f').copy('${crash.path}/$f');
+    }
+    await inbox(bob);
+    final before = cache[bob]!.length;
+    read.remove(bob);
+    final first = bot;
+    final hub2 = FakeHub();
+    final second = await process('${crash.path}/bot.store', hub2);
+    await untilAsync(() async => (await inbox(bob, hub2)).length > before);
+    final said = [
+      for (final p in (await inbox(bob, hub2)).skip(before))
+        if (p['type'] != reactionType && p['type'] != botRunStateType)
+          p['body'] as String,
+    ];
+    expect(said, [
+      '${RunTexts.restartFailed} ${RunTexts.sideEffects}',
+    ], reason: 'the sender is told, the turn is not replayed');
+    expect(created, [first], reason: 'recovery did not run the turn again');
+    expect(api.createdGroups, hasLength(1), reason: 'no second group');
+    await second.close();
+    bot = first;
+    current = first;
+    turn.complete();
   });
 
   test('flow: B without steer is queued at position 1, A steers, the owner '

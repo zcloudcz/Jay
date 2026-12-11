@@ -57,6 +57,7 @@ import 'src/isolation.dart';
 import 'src/media_tools.dart';
 import 'src/media_upload.dart';
 import 'src/run_budget.dart';
+import 'src/mutation_boundary.dart';
 import 'src/run_control.dart';
 import 'src/ws_hub_transport.dart';
 
@@ -104,6 +105,7 @@ export 'src/ack_reactions.dart';
 export 'src/bot_context.dart';
 export 'src/bot_spaces.dart'
     show botRuntimeCapabilities, EncryptedCanvasCache, EncryptedSpaceKeyStore;
+export 'src/mutation_boundary.dart';
 export 'src/run_budget.dart';
 export 'src/run_control.dart';
 export 'package:calltype_core/messaging/thread.dart'
@@ -1217,7 +1219,11 @@ class CallTypeBot {
       baseUrl: apiBaseUrl,
       dio: http(),
     );
-    final api = ApiClient(baseUrl: apiBaseUrl, authService: auth, dio: http());
+    final apiHttp = http();
+    final api = ApiClient(baseUrl: apiBaseUrl, authService: auth, dio: apiHttp);
+    // After ApiClient installed its interceptors (see MutationBoundary).
+    // The space API shares this client, so its requests are covered too.
+    MutationBoundary.attach(apiHttp);
 
     var deviceId = await store.getDeviceId();
     var handle = await store.read('ct_user_handle');

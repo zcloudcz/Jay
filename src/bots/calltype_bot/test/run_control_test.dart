@@ -4,7 +4,24 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:calltype_bot/calltype_bot.dart';
+import 'package:dio/dio.dart';
 import 'package:test/test.dart';
+
+/// An HTTP adapter that answers from a script (or throws like a socket).
+class _Scripted implements HttpClientAdapter {
+  _Scripted(this._answer);
+  final ResponseBody Function(RequestOptions) _answer;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async => _answer(options);
+
+  @override
+  void close({bool force = false}) {}
+}
 
 /// The steering state machine of arch-steering-model.md 3.2-3.6 without
 /// crypto: a fake host records reactions, notices, dispatches and states.
@@ -1036,6 +1053,170 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(h.dispatched, isEmpty);
       expect(h.notices.single, startsWith('q1:${RunTexts.restartFailed}'));
+    });
+
+    // The API boundary (MutationBoundary on the HTTP client): every
+    // changing request of a mutation is a step of its own.
+    Dio api(ResponseBody Function(RequestOptions) answer) {
+      final dio = Dio(BaseOptions(baseUrl: 'http://api.test'))
+        ..httpClientAdapter = _Scripted(answer);
+      MutationBoundary.attach(dio);
+      return dio;
+    }
+
+    ResponseBody status(int code) => ResponseBody.fromString(
+      '{}',
+      code,
+      headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      },
+    );
+
+    test('API steps: a created group followed by a refused step is a side '
+        'effect; refused requests and reads alone leave none', () async {
+      await c.close();
+      c = make(file: await open());
+      final t = await started(alice);
+      await c.admit(msg(bob, id: 'q1'));
+      t.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final q1 = FakeTurn(c, host.dispatched.single.s)..begin();
+      final dio = api(
+        (o) => status(
+          o.method == 'GET'
+              ? 200
+              : o.path == '/groups'
+              ? 200
+              : 403,
+        ),
+      );
+      // Only a read went through, then the call failed.
+      await expectLater(
+        q1.run.mutating('topic.set', () async {
+          await dio.get<dynamic>('/groups/g');
+          throw StateError('not a group');
+        }),
+        throwsStateError,
+      );
+      // The server refused the only changing request.
+      await expectLater(
+        q1.run.mutating('topic.set', () => dio.put<dynamic>('/groups/g/topic')),
+        throwsA(isA<DioException>()),
+      );
+      expect(q1.run.inFlight, isNull);
+      expect(q1.run.sideEffects, BotRunSideEffects.none);
+      // The group is created, the next request of the same call refused.
+      await expectLater(
+        q1.run.mutating('groups.create', () async {
+          await dio.post<dynamic>('/groups');
+          await dio.put<dynamic>('/groups/g/topic');
+        }),
+        throwsA(isA<DioException>()),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(q1.run.inFlight, isNull);
+      expect(q1.run.sideEffects, BotRunSideEffects.some);
+      // The process dies later in the turn.
+      await c.close();
+      final raw = jsonEncode(await (await open()).read());
+      expect(raw, isNot(contains('inFlight')));
+      expect(raw, contains('"sideEffects":true'));
+
+      final h = FakeHost();
+      host = h;
+      c = make(file: await open());
+      await c.replay();
+      await Future<void>.delayed(Duration.zero);
+      expect(h.dispatched, isEmpty, reason: 'no second groups.create');
+      expect(
+        h.notices.single,
+        'q1:${RunTexts.restartFailed} ${RunTexts.sideEffects}',
+      );
+    });
+
+    for (final (name, answer)
+        in <(String, ResponseBody Function(RequestOptions))>[
+          ('a 5xx answer', (o) => status(o.path == '/groups' ? 200 : 502)),
+          (
+            'a connection lost after the request left',
+            (o) => o.path == '/groups'
+                ? status(200)
+                : throw const SocketException('connection reset'),
+          ),
+        ]) {
+      test('API steps: $name leaves that step uncertain although another '
+          'step of the call was accepted; the marker stays and a restart '
+          'never runs the turn again', () async {
+        await c.close();
+        c = make(file: await open());
+        final t = await started(alice);
+        await c.admit(msg(bob, id: 'q1'));
+        t.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        final q1 = FakeTurn(c, host.dispatched.single.s)..begin();
+        final dio = api(answer);
+        await expectLater(
+          q1.run.mutating('groups.create', () async {
+            await dio.post<dynamic>('/groups');
+            await dio.put<dynamic>('/groups/g/topic');
+          }),
+          throwsA(isA<DioException>()),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        expect(q1.run.inFlight, 'groups.create');
+        expect(q1.run.sideEffects, BotRunSideEffects.unknown);
+        await c.close();
+        expect(jsonEncode(await (await open()).read()), contains('inFlight'));
+
+        final h = FakeHost();
+        host = h;
+        c = make(file: await open());
+        await c.replay();
+        await Future<void>.delayed(Duration.zero);
+        expect(h.dispatched, isEmpty);
+        expect(h.notices.single, contains(RunTexts.ambiguous('groups.create')));
+      });
+    }
+
+    test('API steps: a request replayed by another interceptor (the 401 '
+        'retry reuses its options) is one step, settled by the final '
+        'answer', () async {
+      await c.close();
+      c = make(file: await open());
+      final t = await started(alice);
+      await c.admit(msg(bob, id: 'q1'));
+      t.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final q1 = FakeTurn(c, host.dispatched.single.s)..begin();
+      var calls = 0;
+      final dio = Dio(
+        BaseOptions(baseUrl: 'http://api.test'),
+      )..httpClientAdapter = _Scripted((o) => status(calls++ == 0 ? 401 : 200));
+      // Like ApiClient's auth interceptor: installed before the boundary.
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onError: (e, handler) async {
+            if (e.response?.statusCode != 401) return handler.next(e);
+            handler.resolve(await dio.fetch<dynamic>(e.requestOptions));
+          },
+        ),
+      );
+      MutationBoundary.attach(dio);
+      await q1.run.mutating('groups.create', () async {
+        await dio.post<dynamic>('/groups');
+        // A later local step fails: the replayed request must count.
+        expect(calls, 2);
+      });
+      await expectLater(
+        q1.run.mutating('groups.leave', () async {
+          calls = 0;
+          await dio.post<dynamic>('/groups');
+          throw StateError('local bookkeeping');
+        }),
+        throwsStateError,
+      );
+      expect(q1.run.inFlight, isNull, reason: 'the 401 attempt is not open');
+      expect(q1.run.sideEffects, BotRunSideEffects.some);
     });
 
     test('the head stays in the file while it is re-authorized, although '

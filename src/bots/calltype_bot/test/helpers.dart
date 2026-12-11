@@ -500,6 +500,9 @@ class FakeApi {
 
   /// Scripted status of the next `PUT /groups/{id}/members` (e.g. 403).
   int? addMemberStatus;
+
+  /// Scripted status of the next `PUT /groups/{id}/topic` (e.g. 403).
+  int? topicStatus;
   int _nextGroup = 1;
 
   /// Routes the agent daemon's parity methods use (arch-agent-api.md 3.1):
@@ -573,6 +576,11 @@ class FakeApi {
         segments[2] == 'topic' &&
         method == 'PUT') {
       await utf8.decodeStream(request);
+      final status = topicStatus;
+      if (status != null) {
+        topicStatus = null;
+        return answer(status, {'code': 'not_admin'});
+      }
       final next = (topicVersions[segments[1]] ?? 0) + 1;
       topicVersions[segments[1]] = next;
       return answer(200, {
