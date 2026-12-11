@@ -247,6 +247,20 @@ As built (S05), additions for A14-A19:
   `stale_key_epoch`, `version_conflict`.
 - GDPR: device deletion deletes the identity's invites and staged rekeys (after the leave rules); the
   export lists `spaces.invitesCreated` (no key material) and `spaces.rekeysStarted`.
+- Identity lock (review round 2): rules about ONE identity across spaces are serialized by an advisory
+  transaction lock per identity, taken BEFORE any space row lock and in id order: space creation (A1),
+  admission (A6, join A16), ownership transfer (A8, the new owner), device deletion (every deleted device) and
+  device linking (the primary and every new companion). Under it: the 50 joined spaces limit; the 20 owned
+  spaces limit, which A8 now enforces for a transfer too (409 `space_limit`); the owner check and the
+  membership snapshot of device deletion (no admission or creation can commit behind them); the 256 device
+  cap for a link that races a FIRST admission. A6 re-reads the target after the lock (400
+  `device_not_found` when it was deleted or linked as a companion meanwhile); a join answers 403
+  `companion_cannot_manage_groups` in that case.
+- Device linking: `PUT /devices/{id}/device-list` answers 409 `companion_has_spaces` when a NEW companion is
+  a space member on its own (it leaves or transfers first): its space and channel rows are keyed by its id
+  while its later requests resolve to the new primary. Old apps show their generic linking error.
+- A17 begin check order: a private channel the caller may not see answers 404 `channel_not_found` BEFORE
+  `targetVisibility` is validated, so a non-member cannot tell it from an unknown id by a 400.
 
 `KeyDto` = `{epoch, commitment, signature, signer, signerRole}`. `SpaceDto`:
 

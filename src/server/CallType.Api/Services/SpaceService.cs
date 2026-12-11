@@ -113,8 +113,11 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         // Serializes creates of one identity so two parallel requests cannot
         // both pass the limit check (the space row lock does not exist yet).
-        await db.Database.ExecuteSqlInterpolatedAsync(
-            $"SELECT pg_advisory_xact_lock(7261209, hashtext({caller.Identity.ToString()}))", ct);
+        await channels.LockIdentitiesAsync([caller.Identity], ct);
+        // A device deletion that held the lock is committed now: without
+        // this check the insert below would die on the foreign key.
+        if (!await db.Devices.AnyAsync(d => d.DeviceId == caller.Identity, ct))
+            throw new SpaceException(401, "unauthorized");
         if (await db.Spaces.AnyAsync(s => s.SpaceId == spaceId, ct))
             throw new SpaceException(409, "space_exists");
         if (await db.Groups.AnyAsync(g => g.GroupId == channelId || g.GroupId == spaceId, ct))
@@ -350,6 +353,10 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
             throw new SpaceException(400, "invalid_role");
         target = await deviceLists.PrimaryOfAsync(target, ct);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // A transfer changes how many spaces the target OWNS: serialized
+        // with its creates and with its device deletion (identity lock
+        // first, then the space row, like every other path).
+        if (role == SpaceMember.RoleOwner) await channels.LockIdentitiesAsync([target], ct);
         await channels.LockSpaceAsync(spaceId, ct);
         if (await RoleOr404Async(spaceId, caller.Identity, ct) != SpaceMember.RoleOwner)
             throw new SpaceException(403, "not_allowed");
@@ -362,6 +369,11 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
 
         if (role == SpaceMember.RoleOwner)
         {
+            // The 20 owned spaces limit of A1 holds for a space received by
+            // transfer too, or the limit is one transfer away from useless.
+            if (await db.SpaceMembers.CountAsync(m => m.DeviceId == target && m.Role == SpaceMember.RoleOwner
+                    && m.Space.DeletedAt == null, ct) >= ChannelMutationService.MaxOwnedSpaces)
+                throw new SpaceException(409, "space_limit");
             var owner = await db.SpaceMembers.SingleAsync(m => m.SpaceId == spaceId && m.DeviceId == caller.Identity, ct);
             owner.Role = SpaceMember.RoleAdmin;
         }
@@ -409,6 +421,12 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
     /// first (409 owner_must_transfer, like device_is_auditor). Checked
     /// before anything is deleted.
     /// </summary>
+    /// <remarks>
+    /// The caller holds the identity locks of <paramref name="deviceIds"/>
+    /// (LockIdentitiesAsync) from before this check until its commit: a
+    /// space creation or an ownership transfer to one of them waits, so the
+    /// answer cannot go stale before the device rows are deleted.
+    /// </remarks>
     public Task<bool> OwnsAnySpaceAsync(IReadOnlyCollection<Guid> deviceIds, CancellationToken ct) =>
         db.SpaceMembers.AnyAsync(m => deviceIds.Contains(m.DeviceId) && m.Role == SpaceMember.RoleOwner
             && m.Space.DeletedAt == null, ct);
@@ -417,6 +435,9 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
     /// Runs the leave rules (A7) for every space of the deleted identities,
     /// inside the caller's transaction, before the raw-SQL device delete
     /// would cascade the rows away without manager promotion or rekey flags.
+    /// The caller holds the identity locks (see OwnsAnySpaceAsync): every
+    /// admission takes the same lock first, so no membership can be inserted
+    /// between this snapshot and the device delete.
     /// </summary>
     public async Task LeaveAllSpacesAsync(IReadOnlyCollection<Guid> deviceIds, SpaceChangeBatch batch,
         CancellationToken ct)
@@ -445,6 +466,10 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
         // concurrent member add then either commits before this read or
         // waits for the link to commit and counts the new companions, so
         // the two cannot each fit alone and exceed the cap together.
+        // The caller also holds the identity lock of primaryId, which every
+        // admission takes first: a FIRST admission (no membership row to
+        // find here yet) therefore commits before this read or waits and
+        // counts the new device list.
         var spaceIds = await db.SpaceMembers.Where(m => m.DeviceId == primaryId).Select(m => m.SpaceId)
             .ToArrayAsync(ct);
         if (spaceIds.Length > 0)

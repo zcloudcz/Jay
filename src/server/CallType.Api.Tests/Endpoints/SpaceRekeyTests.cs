@@ -573,4 +573,26 @@ public class SpaceRekeyTests : SpaceTestBase
         await ShouldBeErrorAsync(response, HttpStatusCode.NotFound, "channel_not_found");
         (await response.Content.ReadAsStringAsync()).Should().NotContain("ciphertext");
     }
+
+    /// <summary>
+    /// Review round 2: a space member outside a private channel got 400
+    /// invalid_visibility for it and 404 for an unknown id, which told the
+    /// two apart. Visibility is decided before the target is validated.
+    /// </summary>
+    [Fact]
+    public async Task Begin_on_a_private_channel_the_caller_is_not_in_answers_like_an_unknown_id()
+    {
+        var owner = await DeviceAsync();
+        var member = await DeviceAsync();
+        var space = await CreateSpaceAsync(owner.Http);
+        await AddMemberAsync(owner.Http, space.SpaceId, member.Id);
+        var priv = await CreateChannelAsync(owner.Http, space.SpaceId, "private");
+
+        foreach (var target in new string?[] { "private", "open", "bogus", null })
+            await ShouldBeErrorAsync(await BeginRekeyRawAsync(member.Http, space.SpaceId, priv, 2, target),
+                HttpStatusCode.NotFound, "channel_not_found");
+        // The owner (a member of it) still gets the validation answer.
+        await ShouldBeErrorAsync(await BeginRekeyRawAsync(owner.Http, space.SpaceId, priv, 2, "private"),
+            HttpStatusCode.BadRequest, "invalid_visibility");
+    }
 }

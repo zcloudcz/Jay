@@ -228,6 +228,14 @@ public class SpaceInviteService(AppDbContext db, SpaceService spaces, ChannelMut
         var (found, _) = await UsableAsync(request, track: false, ct);
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Identity lock first (see LockIdentitiesAsync). The caller was a
+        // primary when the request arrived; a link that made it a companion,
+        // or its deletion, may have committed while this request waited.
+        await channels.LockIdentitiesAsync([caller.Identity], ct);
+        if (await db.DeviceListMembers.AnyAsync(m => m.DeviceId == caller.Device, ct))
+            throw new SpaceException(403, "companion_cannot_manage_groups");
+        if (!await db.Devices.AnyAsync(d => d.DeviceId == caller.Identity, ct))
+            throw new SpaceException(401, "unauthorized");
         Space space;
         try { space = await channels.LockSpaceAsync(found.SpaceId, ct); }
         catch (SpaceException) { throw NotFound(); }

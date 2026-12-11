@@ -104,6 +104,13 @@ public static partial class SpaceEndpoints
             var isBot = await db.Devices.Where(d => d.DeviceId == target).Select(d => (bool?)d.IsBot)
                 .SingleOrDefaultAsync(ct) ?? throw new SpaceException(400, "device_not_found");
             await using var tx = await db.Database.BeginTransactionAsync(ct);
+            // Identity lock first (see LockIdentitiesAsync), then the facts
+            // read before it are read again: the device may have been
+            // linked as a companion or deleted while this request waited.
+            await channels.LockIdentitiesAsync([requested, target], ct);
+            if (await deviceLists.PrimaryOfAsync(requested, ct) != target
+                || !await db.Devices.AnyAsync(d => d.DeviceId == target, ct))
+                throw new SpaceException(400, "device_not_found");
             var space = await channels.LockSpaceAsync(spaceId, ct);
             SpaceService.RequireSpaceAdmin(await spaces.RoleOr404Async(spaceId, caller.Identity, ct));
             var member = await channels.AddSpaceMemberAsync(space, target, isBot, caller.Identity, null, batch, ct);

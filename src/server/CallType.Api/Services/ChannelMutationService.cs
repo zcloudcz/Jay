@@ -51,6 +51,29 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
             ?? throw new SpaceException(404, "space_not_found");
     }
 
+    /// <summary>
+    /// Advisory transaction locks on identities (and devices about to
+    /// become one), taken BEFORE any space row lock and always in the same
+    /// order, so two callers never wait on each other in a cycle.
+    ///
+    /// WHY a lock besides the space row: some rules are about ONE IDENTITY
+    /// across spaces, where no single space row covers both sides of the
+    /// race. Two admissions into different spaces both pass the 50 joined
+    /// spaces limit; a device deletion snapshots memberships while an
+    /// admission into a space it does not hold yet commits behind it (the
+    /// FK cascade then drops the row without the A7 rekey flags); linking a
+    /// companion counts channels while a FIRST admission counts the old
+    /// device list. Space creation, admission, ownership transfer, device
+    /// deletion and device linking all take this lock for the identities
+    /// they change, so each sees the other's committed result.
+    /// </summary>
+    public async Task LockIdentitiesAsync(IEnumerable<Guid> identities, CancellationToken ct)
+    {
+        foreach (var id in identities.Distinct().Order())
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock(7261209, hashtext({id.ToString()}))", ct);
+    }
+
     public Task<string?> SpaceRoleAsync(Guid spaceId, Guid identity, CancellationToken ct) =>
         db.SpaceMembers.Where(m => m.SpaceId == spaceId && m.DeviceId == identity)
             .Select(m => m.Role).SingleOrDefaultAsync(ct);

@@ -106,4 +106,31 @@ public class SpacePrivacyTests : SpaceTestBase
         (await QueryDbAsync(db => db.SpaceRekeys.AnyAsync())).Should().BeFalse();
         (await QueryDbAsync(db => db.SpaceRekeyBlobs.AnyAsync())).Should().BeFalse();
     }
+
+    /// <summary>
+    /// Review round 2: the deletion snapshot of memberships and an admission
+    /// committing behind it. Whichever order the two take under the shared
+    /// identity lock, no membership survives the device and a membership
+    /// that existed was removed with the A7 rules (the space key is pending).
+    /// </summary>
+    [Fact]
+    public async Task Device_deletion_racing_an_admission_leaves_no_membership_and_flags_the_rekey()
+    {
+        var owner = await DeviceAsync();
+        var space = await CreateSpaceAsync(owner.Http);
+        for (var round = 0; round < 5; round++)
+        {
+            var leaving = await DeviceAsync();
+            var add = owner.Http.PutAsJsonAsync($"/spaces/{space.SpaceId}/members", new { deviceId = leaving.Id });
+            var delete = leaving.Http.DeleteAsync($"/devices/{leaving.Id}");
+            var results = await Task.WhenAll(add, delete);
+
+            results[1].StatusCode.Should().Be(HttpStatusCode.NoContent);
+            ((int)results[0].StatusCode).Should().BeLessThan(500, "a deleted device is refused, never a server error");
+            (await QueryDbAsync(db => db.SpaceMembers.AnyAsync(m => m.DeviceId == leaving.Id))).Should().BeFalse();
+            (await QueryDbAsync(db => db.GroupMembers.AnyAsync(m => m.DeviceId == leaving.Id))).Should().BeFalse();
+            if (results[0].IsSuccessStatusCode)
+                (await SpaceRowAsync(space.SpaceId)).RekeyPending.Should().BeTrue("the member left with the A7 rules");
+        }
+    }
 }

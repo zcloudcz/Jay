@@ -162,7 +162,7 @@ test (AC-G8). "MCP" = exposed as a tool; "Class" = read (r), write in a conversa
 | `channels.list` | `{spaceId}` | `ChannelRow[]` | r | yes | Channel list |
 | `channels.create` | `{spaceId, name, visibility, members?: [handles], bots?: [handles], category?}` | `{groupId}` | m | yes | Create channel, A9 |
 | `channels.update` | `{groupId, name?, description?, archived?, category?}` | `{}` | m | yes | Edit channel, A10, A19 |
-| `channels.setVisibility` | `{groupId, visibility}` | `{}` | m | yes | Change visibility, A17 |
+| `channels.setVisibility` | `{groupId, visibility}` | `{}` | m | yes | Change visibility, A17. Both the bot and the initiator must be channel managers who are MEMBERS of the channel (a space admin outside a private channel may not open it through a bot) |
 | `channels.delete` | `{groupId}` | `{}` | m | yes | Delete channel, A11 |
 | `channels.members.add` / `.remove` | `{groupId, handle}` (private channel member, or a bot in any channel) | `{}` | m | yes | Add to channel |
 | `groups.create` | `{name, members: [handles], topic?}` | `{groupId}` | m | yes | New group (standalone) |
@@ -195,7 +195,14 @@ Forms have no cancellation in the forms contract (states are `submitted`, `decli
 the form message.
 
 Note on `spaces.join`: a bot device is accepted only when the invite was created with `allowBots: true`
-(A14, A16; default false, so a link shared in public cannot be used to flood a space with bots).
+(A14, A16; default false, so a link shared in public cannot be used to flood a space with bots). For a
+run token the returned `channels` are filtered like `spaces.get`: only channels the initiator may see, none
+when the initiator is not a member of the space (the bot may already be in private channels of it).
+
+As built (review round 2): a read by a run token is authorized again right before its result is returned
+(token alive, `chat` / `agent`, membership, targets), so a revoke during a slow backend call keeps the data in
+the daemon. `messages.sendFile` refuses `threadRoot` (`unsupported_param`) until the runtime's file send has
+one. `ask.send` refuses a question whose read-only `ask` marker cannot be encoded.
 
 Exclusions (NOT in parity in v1; owner question Q12 in `README.md` asks for approval of this list, and
 each row is in the package README with its reason):
@@ -334,7 +341,7 @@ S26). What S25 built differently from or beyond sections 2-4, with the reason:
 | Events | Kept in memory only (24 h, 10000), also with history on; a cursor of another daemon run answers `cursor_expired`. | Persisting events would keep form-answer values (non-sensitive) at rest; restarts also kill every run token, so a durable stream has no run-token reader. |
 | `bot_not_allowed` | A management call the initiator may make but the bot identity may not is refused by the daemon with `bot_not_allowed` before any request. | Section 2.3 asks for `min(bot, initiator)`; the server would refuse too, but without telling which side lacked the right. |
 | Membership re-check | Every `space` or `member` event, every hub `GroupChanged` hint (`CallTypeBot.groupChanges`, subscribed by `BotAgentBackend` itself) and `authorizationChanged()` (to be called by the bridge on a new delegation list, S26) re-checks all run tokens; lookups are cached at most 60 s and dropped on those events. | Section 2.3. |
-| Confirmation | `Confirmer` interface plus `ButtonConfirmer` (Allow / Deny buttons, initiator or `approve`, 5 min = Deny). The daemon without a confirmer answers `not_confirmed` (fail closed). | Posting into the run's conversation and feeding button presses is bridge wiring (S26). |
+| Confirmation | `Confirmer` interface plus `ButtonConfirmer` (Allow / Deny buttons, initiator or `approve`, 5 min = Deny). A press counts only when it names the posted request message and comes from the request's conversation; `approve` is resolved in that conversation. The daemon without a confirmer answers `not_confirmed` (fail closed). | Posting into the run's conversation and feeding button presses is bridge wiring (S26). |
 | `spaces.moveGroup` | Not in the method table (RPC `method_not_found`, no CLI word, no MCP tool). | calltype_core has no client flow for A13 yet (a new channel key and sealed state for the moved group); a tool that always fails must not be advertised. It returns with that flow. |
 | `messages.send` `replyTo`, `mentions`, `silent`, `run` | Accepted by the schema, but a request that uses one (a reply id, a non-empty mention list, `silent: true`, run options) is refused with `-32602 unsupported_param` before anything is sent. | The runtime's send has none of them yet; dropping them would send something other than what was asked. |
 | `spaces.invites.list` `link` | Present only for invites created by this daemon process. | Invite secrets are not read back from storage. |

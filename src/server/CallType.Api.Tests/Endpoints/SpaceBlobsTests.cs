@@ -245,4 +245,37 @@ public class SpaceBlobsTests : SpaceTestBase
         await ShouldBeErrorAsync(await PutBlobAsync(owner.Http, space.SpaceId, priv, "state", 1, 1),
             HttpStatusCode.Conflict, "rekey_pending");
     }
+
+    /// <summary>
+    /// Review round 2: after an open to private conversion both epochs can
+    /// be 1, so the epoch alone does not say which key sealed a write. The
+    /// optional keyKind is checked under the space lock.
+    /// </summary>
+    [Fact]
+    public async Task Write_sealed_under_another_kind_of_key_is_refused_like_a_stale_epoch()
+    {
+        var owner = await DeviceAsync();
+        var space = await CreateSpaceAsync(owner.Http);
+        var channel = await CreateChannelAsync(owner.Http, space.SpaceId, "open");
+        await RotateAsync(owner.Http, space.SpaceId, channel, 1, "private");
+        var state = (await BlobRowAsync(space.SpaceId, channel, "state"))!;
+        (state.KeyKind, state.KeyEpoch).Should().Be(("p", 1));
+
+        Task<HttpResponseMessage> PutAsync(string? keyKind) =>
+            owner.Http.PutAsJsonAsync($"/spaces/{space.SpaceId}/blobs/{channel}/state",
+                new { baseVersion = state.Version, keyEpoch = 1, keyKind, ciphertext = SealedName("renamed") });
+
+        // A writer that still thinks the channel is open (space epoch 1).
+        var refused = await PutAsync("o");
+        await ShouldBeErrorAsync(refused, HttpStatusCode.Conflict, "stale_key_epoch");
+        var body = await refused.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("keyKind").GetString().Should().Be("p");
+        (await BlobRowAsync(space.SpaceId, channel, "state"))!.Version.Should().Be(state.Version);
+
+        (await PutAsync("p")).StatusCode.Should().Be(HttpStatusCode.OK);
+        // Old clients send no kind: the epoch check alone, as before.
+        (await owner.Http.PutAsJsonAsync($"/spaces/{space.SpaceId}/blobs/{channel}/state",
+            new { baseVersion = state.Version + 1, keyEpoch = 1, ciphertext = SealedName("again") }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+    }
 }

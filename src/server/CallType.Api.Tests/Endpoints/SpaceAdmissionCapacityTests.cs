@@ -162,4 +162,68 @@ public class SpaceAdmissionCapacityTests : SpaceTestBase
         await hub.InvokeAsync("SendReliableGroupFanout", space.DefaultChannelId, Guid.NewGuid(), after,
             after.ToDictionary(t => t, _ => Payload));
     }
+
+    private static Task<HttpResponseMessage> PutDeviceListAsync(TestDevice primary, int version, IEnumerable<Guid> devices) =>
+        primary.Http.PutAsJsonAsync($"/devices/{primary.Id}/device-list", new
+        {
+            payload = Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+            {
+                primaryDeviceId = primary.Id, version, devices = devices.Select(d => new { deviceId = d })
+            }))),
+            signature = Convert.ToBase64String(new byte[64])
+        });
+
+    /// <summary>
+    /// Review round 2: a device that is a space member on its own cannot be
+    /// linked as a companion (its rows are keyed by its id, its requests
+    /// would resolve to the new primary); it leaves first.
+    /// </summary>
+    [Fact]
+    public async Task Device_with_its_own_space_membership_cannot_become_a_companion()
+    {
+        var owner = await DeviceAsync();
+        var primary = await DeviceAsync();
+        var space = await CreateSpaceAsync(owner.Http);
+        var cache = Factory.Services.GetRequiredService<IMemoryCache>();
+        cache.Set(DeviceListEndpoints.ConsentKey(owner.Id, primary.Id), true);
+
+        await ShouldBeErrorAsync(await PutDeviceListAsync(primary, 1, [owner.Id]),
+            HttpStatusCode.Conflict, "companion_has_spaces");
+        (await QueryDbAsync(db => db.DeviceLists.AnyAsync(l => l.PrimaryDeviceId == primary.Id))).Should().BeFalse();
+
+        // After the space is gone the same link goes through.
+        (await owner.Http.DeleteAsync($"/spaces/{space.SpaceId}")).IsSuccessStatusCode.Should().BeTrue();
+        (await PutDeviceListAsync(primary, 1, [owner.Id])).StatusCode.Should().Be(HttpStatusCode.NoContent);
+    }
+
+    /// <summary>
+    /// Review round 2: a FIRST admission and a device link of the same
+    /// identity ran under different locks, so each could fit alone and both
+    /// commit. With the shared identity lock at most one of them succeeds
+    /// when together they exceed 256 devices in the default channel.
+    /// </summary>
+    [Fact]
+    public async Task Concurrent_first_admission_and_device_link_never_exceed_256_together()
+    {
+        var owner = await DeviceAsync();
+        var member = await DeviceAsync();
+        var space = await CreateSpaceAsync(owner.Http);
+        await AddCompanionRowsAsync(owner.Id, 250); // 251 devices in the default channel
+        var companions = new List<Guid>();
+        for (var i = 0; i < 5; i++) companions.Add((await DeviceAsync()).Id);
+        var cache = Factory.Services.GetRequiredService<IMemoryCache>();
+        foreach (var c in companions) cache.Set(DeviceListEndpoints.ConsentKey(c, member.Id), true);
+
+        // Alone: the add fits (252), the link fits (no space yet). Together: 257.
+        var add = owner.Http.PutAsJsonAsync($"/spaces/{space.SpaceId}/members", new { deviceId = member.Id });
+        var link = PutDeviceListAsync(member, 1, companions);
+        var results = await Task.WhenAll(add, link);
+
+        var added = results[0].IsSuccessStatusCode;
+        var linked = results[1].IsSuccessStatusCode;
+        (added && linked).Should().BeFalse("the two together exceed the fan-out cap");
+        (added || linked).Should().BeTrue();
+        if (added) await ShouldBeErrorAsync(results[1], HttpStatusCode.Conflict, "space_device_limit");
+        else await ShouldBeErrorAsync(results[0], HttpStatusCode.Conflict, "space_device_limit");
+    }
 }

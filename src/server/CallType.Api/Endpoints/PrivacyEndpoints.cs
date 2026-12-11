@@ -100,7 +100,18 @@ public static class PrivacyEndpoints
         // Spaces (arch-spaces-channels.md 3.1): a sole owner must transfer
         // or delete the space first, like device_is_auditor. Checked for
         // every device of the call BEFORE anything is deleted.
+        //
+        // WHY the transaction starts here and takes the identity locks first:
+        // the owner check and the membership snapshot below must stay true
+        // until the device rows are deleted. Space creation, admission and
+        // ownership transfer take the same lock for the identity they
+        // change, so none of them can commit a new membership (which the FK
+        // cascade would drop without the A7 rekey flags) or a new owned
+        // space (left without an owner) behind this check.
         var spaces = http.RequestServices.GetRequiredService<SpaceService>();
+        var spaceChannels = http.RequestServices.GetRequiredService<ChannelMutationService>();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await spaceChannels.LockIdentitiesAsync(deviceIds, ct);
         if (await spaces.OwnsAnySpaceAsync(deviceIds, ct))
             return Results.Conflict(new { error = "owner_must_transfer", code = "owner_must_transfer" });
 
@@ -111,7 +122,6 @@ public static class PrivacyEndpoints
             .ToListAsync(ct);
 
         var ids = new NpgsqlParameter("@ids", deviceIds.ToArray());
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
 
         // Space memberships go with the same rules as leaving (A7: manager
         // promotion, RekeyPending, MemberVersion) instead of the silent FK

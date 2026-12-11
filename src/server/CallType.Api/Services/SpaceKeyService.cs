@@ -285,6 +285,13 @@ public class SpaceKeyService(AppDbContext db, SpaceService spaces, ChannelMutati
         var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
         var scope = await ScopeAsync(space, scopeId, ct);
         var target = request.TargetVisibility;
+        // Who may SEE the channel is decided before anything about it is
+        // validated: a space member outside a private channel must get the
+        // same 404 as for an unknown id, not a 400 that confirms it exists.
+        if (!scope.IsSpace && scope.Channel!.Visibility == Group.VisibilityPrivate
+            && !ChannelMutationService.IsSpaceAdmin(role)
+            && !await IsChannelMemberAsync(scope.ScopeId, caller.Identity, ct))
+            throw new SpaceException(404, "channel_not_found");
         ValidateTarget(space, scope, target);
         await RotatorRoleAsync(scope, target, caller, role, ct);
 

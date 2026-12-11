@@ -367,4 +367,24 @@ public class SpaceMembersTests : SpaceTestBase
         (await QueryDbAsync(db => db.SpaceMembers.CountAsync(m => m.SpaceId == space.SpaceId && m.Role == "owner")))
             .Should().Be(1);
     }
+
+    /// <summary>Review round 2: a transfer must not lift the target over the 20 owned spaces of A1.</summary>
+    [Fact]
+    public async Task Transfer_to_an_identity_at_the_owned_space_limit_is_refused()
+    {
+        var owner = await DeviceAsync();
+        var heir = await DeviceAsync();
+        for (var i = 0; i < CallType.Api.Services.ChannelMutationService.MaxOwnedSpaces; i++) await CreateSpaceAsync(heir.Http);
+        var space = await CreateSpaceAsync(owner.Http);
+        await AddMemberAsync(owner.Http, space.SpaceId, heir.Id);
+
+        await ShouldBeErrorAsync(
+            await owner.Http.PutAsJsonAsync($"/spaces/{space.SpaceId}/members/{heir.Id}/role", new { role = "owner" }),
+            HttpStatusCode.Conflict, "space_limit");
+        (await QueryDbAsync(db => db.SpaceMembers.Where(m => m.SpaceId == space.SpaceId && m.Role == "owner")
+            .Select(m => m.DeviceId).SingleAsync())).Should().Be(owner.Id);
+        // Admin is no ownership: still allowed.
+        (await owner.Http.PutAsJsonAsync($"/spaces/{space.SpaceId}/members/{heir.Id}/role", new { role = "admin" }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+    }
 }

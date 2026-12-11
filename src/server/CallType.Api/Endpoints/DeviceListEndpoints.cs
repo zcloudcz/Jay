@@ -49,7 +49,8 @@ public static class DeviceListEndpoints
 
     private static async Task<IResult> PutDeviceList(
         Guid primaryId, PutDeviceListRequest request, ClaimsPrincipal user,
-        AppDbContext db, IHubContext<MessengerHub> hub, IMemoryCache cache, SpaceService spaces, CancellationToken ct)
+        AppDbContext db, IHubContext<MessengerHub> hub, IMemoryCache cache, SpaceService spaces,
+        ChannelMutationService channels, CancellationToken ct)
     {
         if (AccountEndpoints.CallerDeviceId(user) != primaryId) return Results.Forbid();
 
@@ -109,6 +110,21 @@ public static class DeviceListEndpoints
             .Where(id => existing is null || existing.Members.All(m => m.DeviceId != id)).ToList();
         if (newCompanions.Any(id => !cache.TryGetValue(ConsentKey(id, primaryId), out _)))
             return Conflict("device_list_consent_missing");
+
+        // Spaces: the identity locks of the primary and of every device that
+        // becomes a companion, the same ones a space admission takes first
+        // (ChannelMutationService.LockIdentitiesAsync), so the two checks
+        // below and a concurrent admission see each other's commit.
+        await channels.LockIdentitiesAsync(newCompanions.Append(primaryId), ct);
+        // A device that is a space member ON ITS OWN cannot become a
+        // companion: its space and channel rows are keyed by its id, while
+        // every later request of it resolves to the new primary. The owner
+        // of a space could then neither transfer nor delete it. It leaves
+        // (or transfers) first, like owner_must_transfer on deletion.
+        if (newCompanions.Count > 0 && await db.SpaceMembers.AnyAsync(
+                m => newCompanions.Contains(m.DeviceId) && m.Space.DeletedAt == null, ct))
+            return Results.Json(new { error = "companion_has_spaces", code = "companion_has_spaces" },
+                statusCode: StatusCodes.Status409Conflict);
 
         // Spaces (arch-spaces-channels.md 3.4): the hub caps a channel
         // fan-out at 256 DEVICES, so a new companion must not push a channel
