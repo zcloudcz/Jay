@@ -28,7 +28,9 @@ class ChatListController extends ChangeNotifier {
   /// outside a space, i.e. 1:1 chats, bot chats and standalone groups exactly
   /// as before spaces. Channels show under their space instead.
   List<Conversation> get homeConversations =>
-      List.unmodifiable(_conversations.where((c) => c.spaceId == null));
+      // Derived from the public getter, not the field, so a subclass that
+      // supplies its own rows (tests, previews) feeds the home list too.
+      List.unmodifiable(conversations.where((c) => c.spaceId == null));
 
   /// Loads all conversations from the database.
   ///
