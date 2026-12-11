@@ -399,10 +399,15 @@ class FakeDeviceApi extends ApiClient {
   Future<List<String>> getGroupMembers(String groupId) async =>
       server.groupMembers(groupId);
 
+  /// Runs while a member list request is open (the world changing during
+  /// the round trip); shared by every instance, reset it in the test.
+  static Future<void> Function()? duringGroupMemberInfos;
+
   /// An unknown group answers 404 like the server answers a group the
   /// caller cannot read (no caller identity is modelled here).
   @override
   Future<List<GroupMemberInfo>> getGroupMemberInfos(String groupId) async {
+    await duringGroupMemberInfos?.call();
     final List<String> members;
     try {
       members = server.groupMembers(groupId);

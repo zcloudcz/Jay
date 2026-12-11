@@ -42,6 +42,11 @@ const askSourcesPrefix = 'asksrc:';
 /// must be delivered before it (see MessageSender._reopenThreadFor).
 const reopenPrefix = 'reopen:';
 
+/// backup_state key `<prefix><conversationId>:<rootId>` -> the id of the
+/// `unarchive` event of that thread that is not delivered yet: every reply
+/// into the thread sends it first (see `_reopenThreadFor`).
+const reopenThreadPrefix = 'reopenthread:';
+
 /// Reason stored under [sendFailPrefix] when the 24 h window of automatic
 /// resends ended (R3).
 const sendFailExpired = 'expired';
@@ -337,7 +342,13 @@ class MessageSender {
   /// channel or deleted a selected message, and the excerpt must then never
   /// reach the bot (arch-canvas-search-ask.md 3.1). An ineligible disclosure
   /// loses its sealed outbox and fails permanently.
-  Future<void> _recheckAskSources(String messageId) async {
+  ///
+  /// With [remote] false only the local rows are checked (no request): the
+  /// last look right before the envelopes are handed to the transport.
+  Future<void> _recheckAskSources(
+    String messageId, {
+    bool remote = true,
+  }) async {
     final row =
         await (_db.select(_db.backupState)
               ..where((s) => s.key.equals('$askSourcesPrefix$messageId')))
@@ -358,31 +369,36 @@ class MessageSender {
       throw const PermanentSendError('ask_sources_invalid');
     }
     if (items.isEmpty) return;
-    final directory = await SearchDirectory.load(_db, selfIdentityId: _me);
-    final rows = {
-      for (final r in await DriftMessageSource(
-        _db,
-      ).byIds(items.map((i) => i.messageId)))
-        r.id: r,
-    };
-    var ok = true;
     final groups = <String>{};
-    for (final item in items) {
-      final source = rows[item.messageId];
-      final conv = directory.conversations[item.conversationId];
-      if (source == null ||
-          source.deleted ||
-          source.conversationId != item.conversationId ||
-          conv == null ||
-          conv.business ||
-          conv.left) {
-        ok = false;
-        break;
+    // The rows and conversations as they are NOW.
+    Future<bool> localOk() async {
+      final directory = await SearchDirectory.load(_db, selfIdentityId: _me);
+      final rows = {
+        for (final r in await DriftMessageSource(
+          _db,
+        ).byIds(items.map((i) => i.messageId)))
+          r.id: r,
+      };
+      groups.clear();
+      for (final item in items) {
+        final source = rows[item.messageId];
+        final conv = directory.conversations[item.conversationId];
+        if (source == null ||
+            source.deleted ||
+            source.conversationId != item.conversationId ||
+            conv == null ||
+            conv.business ||
+            conv.left) {
+          return false;
+        }
+        if (conv.isGroup) groups.add(item.conversationId);
       }
-      if (conv.isGroup) groups.add(item.conversationId);
+      return true;
     }
-    if (ok) {
-      for (final id in groups) {
+
+    var ok = await localOk();
+    if (ok && remote) {
+      for (final id in groups.toList()) {
         try {
           // The group endpoint authorizes the caller, so a removal from a
           // private channel whose row is still here answers 403/404.
@@ -394,6 +410,10 @@ class MessageSender {
           break;
         }
       }
+      // WHY again: the membership requests can take seconds, and the user
+      // may delete a selected message or leave a source meanwhile. The
+      // snapshot read before them must not authorize the delivery.
+      if (ok) ok = await localOk();
     }
     if (ok) return;
     await _dropAskOutbox(messageId);
@@ -465,17 +485,46 @@ class MessageSender {
   ) async {
     final root = message.threadRootId;
     if (root == null || message.type == threadEventMessageType) return null;
-    final pending =
-        await (_db.select(_db.backupState)
-              ..where((s) => s.key.equals('$reopenPrefix${message.id}')))
-            .getSingleOrNull();
-    final String eventId;
-    if (pending != null) {
-      eventId = pending.value;
+    Future<String?> stateOf(String key) async => (await (_db.select(
+      _db.backupState,
+    )..where((s) => s.key.equals(key))).getSingleOrNull())?.value;
+    // An event that still has to go out (failed or sending); a delivered
+    // one, or one gone with a deleted chat, is no dependency any more.
+    Future<bool> undelivered(String id) async {
+      final event = await (_db.select(
+        _db.messages,
+      )..where((m) => m.id.equals(id))).getSingleOrNull();
+      return event != null &&
+          (event.status == 'failed' || event.status == 'sending');
+    }
+
+    // WHY a second key per THREAD: the optimistic unarchive changes the
+    // shared thread row, so a second reply sees an open thread. Were the
+    // dependency known only to the first reply, the second would skip it
+    // and reach members whose thread is still archived. Every reply into
+    // the thread waits for the same pending event.
+    final threadKey = '$reopenThreadPrefix${message.conversationId}:$root';
+    String? eventId;
+    for (final key in ['$reopenPrefix${message.id}', threadKey]) {
+      final id = await stateOf(key);
+      if (id == null) continue;
+      if (await undelivered(id)) {
+        eventId = id;
+        break;
+      }
+      if (key == threadKey) {
+        await (_db.delete(
+          _db.backupState,
+        )..where((s) => s.key.equals(threadKey))).go();
+      }
+    }
+    final String pendingEvent;
+    if (eventId != null) {
+      pendingEvent = eventId;
     } else {
       final thread = await threadRow(_db, message.conversationId, root);
       if (thread == null || !thread.archived) return null;
-      eventId = await _db.transaction(() async {
+      pendingEvent = await _db.transaction(() async {
         final id = await insertOwnThreadEvent(
           _db,
           conversationId: message.conversationId,
@@ -484,32 +533,27 @@ class MessageSender {
           selfIdentityId: _me,
           language: l10n.localeName,
         );
-        await _db
-            .into(_db.backupState)
-            .insertOnConflictUpdate(
-              BackupStateCompanion.insert(
-                key: '$reopenPrefix${message.id}',
-                value: id,
-              ),
-            );
+        for (final key in ['$reopenPrefix${message.id}', threadKey]) {
+          await _db
+              .into(_db.backupState)
+              .insertOnConflictUpdate(
+                BackupStateCompanion.insert(key: key, value: id),
+              );
+        }
         return id;
       });
     }
-    final event = await (_db.select(
-      _db.messages,
-    )..where((m) => m.id.equals(eventId))).getSingleOrNull();
-    // Already delivered (sent or newer), or gone with a deleted chat.
-    if (event == null ||
-        (event.status != 'failed' && event.status != 'sending')) {
-      return null;
-    }
     final registry = OutboxRegistry.forDatabase(_db);
-    registry._inFlight.add(eventId);
+    registry._inFlight.add(pendingEvent);
     try {
-      final outcome = await _sendLocked(eventId, l10n);
-      return outcome.status == SendStatus.sent ? null : outcome;
+      final outcome = await _sendLocked(pendingEvent, l10n);
+      if (outcome.status != SendStatus.sent) return outcome;
+      await (_db.delete(
+        _db.backupState,
+      )..where((s) => s.key.equals(threadKey))).go();
+      return null;
     } finally {
-      registry._inFlight.remove(eventId);
+      registry._inFlight.remove(pendingEvent);
     }
   }
 
@@ -680,6 +724,9 @@ class MessageSender {
           _db.backupState,
         )..where((s) => s.key.equals('outbox:$messageId'))).getSingle();
       }
+      // Sealing, a thread reopen and a recipient lookup may have awaited
+      // since the first check: one more local look before anything leaves.
+      await _recheckAskSources(messageId, remote: false);
       final outbox = jsonDecode(stored.value) as Map<String, dynamic>;
       final envelopes = (outbox['envelopes'] as Map<String, dynamic>)
           .cast<String, String>();

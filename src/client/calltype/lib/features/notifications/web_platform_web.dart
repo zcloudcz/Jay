@@ -198,7 +198,14 @@ class WebPlatform {
   /// web) as a NON-EXTRACTABLE AES-GCM key that can only decrypt: script
   /// that later reads the database cannot export the raw bytes.
   Future<void> storePushKey(Uint8List key) async {
-    if (!_serviceWorkerSupported || !web.window.has('indexedDB')) return;
+    // WHY throw instead of returning: the caller registers SEALED push only
+    // after this mirror succeeded. A browser that hands out a push
+    // subscription but has no usable IndexedDB (private mode, storage
+    // blocked) must not look like a success, or its service worker would
+    // receive routing data it cannot decrypt.
+    if (!_serviceWorkerSupported || !web.window.has('indexedDB')) {
+      throw StateError('push key storage unavailable');
+    }
     final cryptoKey = await web.window.crypto.subtle
         .importKey(
           'raw',
@@ -218,6 +225,11 @@ class WebPlatform {
       tx.onerror = ((web.Event _) {
         if (!done.isCompleted) done.completeError(StateError('idb write'));
       }).toJS;
+      // An abort (quota, a failed request, the database closing) fires
+      // `abort`, not always `error`: without it the write would hang.
+      tx.onabort = ((web.Event _) {
+        if (!done.isCompleted) done.completeError(StateError('idb abort'));
+      }).toJS;
       tx.objectStore(pushKeyStore).put(cryptoKey, pushKeyRecord.toJS);
       await done.future;
     } finally {
@@ -227,7 +239,14 @@ class WebPlatform {
 
   static Future<web.IDBDatabase> _openPushKeyDb() {
     final done = Completer<web.IDBDatabase>();
-    final request = web.window.indexedDB.open(pushKeyDb, 1);
+    final web.IDBOpenDBRequest request;
+    try {
+      // Some browsers throw here (storage disabled) instead of firing
+      // `error` on the request.
+      request = web.window.indexedDB.open(pushKeyDb, 1);
+    } on Object {
+      return Future.error(StateError('idb open'));
+    }
     request.onupgradeneeded = ((web.Event _) {
       final db = request.result as web.IDBDatabase;
       if (!db.objectStoreNames.contains(pushKeyStore)) {
@@ -239,6 +258,11 @@ class WebPlatform {
     }).toJS;
     request.onerror = ((web.Event _) {
       if (!done.isCompleted) done.completeError(StateError('idb open'));
+    }).toJS;
+    // Another tab holding an older version open: fail instead of waiting
+    // forever (the next reconnect tries again).
+    request.onblocked = ((web.Event _) {
+      if (!done.isCompleted) done.completeError(StateError('idb blocked'));
     }).toJS;
     return done.future;
   }

@@ -477,6 +477,44 @@ void main() {
     }
   });
 
+  test(
+    'a second reply waits for the first reply\'s failed unarchive too',
+    () async {
+      final root = await rootWithThread();
+      expect((await bob.threads.setArchived(groupId, root, true)).ok, isTrue);
+      await settle();
+      dave.hub.failFanout = (_) => true;
+      final first = await replyIn(dave, root, 'first, during the outage');
+      final failed = await (dave.db.select(
+        dave.db.messages,
+      )..where((m) => m.status.equals('failed'))).get();
+      final event = failed.map((m) => m.id).singleWhere((id) => id != first);
+      // Only the unarchive event still fails; the thread looks open locally.
+      dave.hub
+        ..failFanout = ((id) => id == event)
+        ..fanoutCalls.clear();
+      final second = await replyIn(dave, root, 'second');
+      expect(dave.hub.fanoutCalls, isEmpty, reason: 'nothing passed the event');
+      expect((await bob.thread(root))!.archived, isTrue);
+      final row = await (dave.db.select(
+        dave.db.messages,
+      )..where((m) => m.id.equals(second))).getSingle();
+      expect(row.status, 'failed');
+
+      dave.hub.failFanout = null;
+      final chat = dave.chat(thread: root);
+      addTearDown(chat.dispose);
+      await chat.retryMessage(second);
+      await settle();
+      final ids = [for (final c in dave.hub.fanoutCalls) c.messageId];
+      expect(ids.first, event, reason: 'the unarchive goes first');
+      expect(ids.last, second);
+      for (final n in nodes) {
+        expect((await n.thread(root))!.archived, isFalse, reason: n.device.id);
+      }
+    },
+  );
+
   test('rename and archive by a plain member are refused at the sender; the '
       'creator and an admin may (AC-B3, permissions)', () async {
     final root = await rootWithThread();

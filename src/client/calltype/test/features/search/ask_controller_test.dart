@@ -5,6 +5,8 @@
 
 import 'dart:convert';
 
+import 'package:calltype/features/backup/backup_controller.dart'
+    show buildBackupData;
 import 'package:calltype/features/search/ask_controller.dart';
 import 'package:calltype_core/messaging/ask.dart';
 import 'package:calltype_core/messaging/form.dart';
@@ -468,6 +470,73 @@ void main() {
       await chat.retryMessage(lost.id);
       expect(await statusOf(lost.id), 'failed');
       expect(envelopes, hasLength(1));
+    });
+
+    test('a source deleted while the membership check is open stops the '
+        'retry, and a pending disclosure is not part of a backup', () async {
+      final mine = await SpaceNode.create(server, me);
+      final bot = await SpaceNode.create(server, botId);
+      nodes.addAll([mine, bot]);
+      await mine.start();
+      final envelopes = <Map<String, dynamic>>[];
+      server.inboxes[botId]!.stream.listen(envelopes.add);
+      await mine.db
+          .into(mine.db.contacts)
+          .insert(
+            ContactsCompanion.insert(
+              deviceId: botId,
+              userHandle: 'CT-B0T0-0001',
+              displayName: const Value('Builder'),
+              identityKey: base64Decode(
+                await bot.device.keys.getPublicIdentityKey(),
+              ),
+              addedAt: DateTime.utc(2026),
+              isBot: const Value(true),
+            ),
+          );
+      await seed(mine.db);
+      await add(mine.db, 'm1', 'pricing stays at 9 EUR');
+      server.groups[sales] = [me, jana];
+
+      final chat = mine.chat(botId);
+      addTearDown(chat.dispose);
+      mine.hub.failDirectSends = true;
+      final c = AskController(
+        database: mine.db,
+        selfIdentityId: me,
+        roster: _Roster(),
+        send: chat.sendAsk,
+      );
+      addTearDown(c.dispose);
+      await c.prepare('ask:@Builder pricing in:#sales');
+      await c.confirm();
+      await Future<void>.delayed(Duration.zero);
+      mine.hub.failDirectSends = false;
+      final row = (await (mine.db.select(
+        mine.db.messages,
+      )..where((m) => m.conversationId.equals(botId))).get()).single;
+      expect(row.status, 'failed');
+
+      // The excerpt is retryable only with local send state a backup does
+      // not carry: the row stays out of it.
+      List<Object?> backedUp(Map<String, Object?> data) => [
+        for (final m in data['messages'] as List) (m as Map)['id'],
+      ];
+      expect(backedUp(await buildBackupData(mine.db)), isNot(contains(row.id)));
+      expect(backedUp(await buildBackupData(mine.db)), contains('m1'));
+
+      // The user deletes the selected message while the server is asked
+      // whether the source group is still readable.
+      FakeDeviceApi.duringGroupMemberInfos = () =>
+          (mine.db.update(mine.db.messages)..where((m) => m.id.equals('m1')))
+              .write(const MessagesCompanion(deleted: Value(true)));
+      addTearDown(() => FakeDeviceApi.duringGroupMemberInfos = null);
+      await chat.retryMessage(row.id);
+      final after = await (mine.db.select(
+        mine.db.messages,
+      )..where((m) => m.id.equals(row.id))).getSingle();
+      expect(after.status, 'failed');
+      expect(envelopes, isEmpty, reason: 'the excerpt never left');
     });
   });
 }

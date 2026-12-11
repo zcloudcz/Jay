@@ -16,6 +16,7 @@ import 'package:calltype_core/network/backup_api.dart';
 import 'backup_import.dart';
 import '../bots/bot_delegation_service.dart'
     show botDelegationBackupSection, botDelegationsBackupKey;
+import '../chat/message_sender.dart' show askSourcesPrefix;
 import '../chat/participant_colors.dart' show participantColorKeyPrefix;
 import '../groups/group_topic_store.dart';
 import '../spaces/space_backup.dart';
@@ -406,8 +407,23 @@ Future<Map<String, Object?>> buildBackupData(
       // Additive (arch-delegation.md section 5): the per-bot delegation
       // records; older apps ignore the key.
       await botDelegationBackupSection(db),
+      // The ids of `ask:` disclosures that are not delivered yet (the key
+      // is removed when the send succeeds).
+      await (db.select(
+        db.backupState,
+      )..where((s) => s.key.like('$askSourcesPrefix%'))).get(),
     ),
   );
+  // WHY pending `ask:` rows are left out: their body is the full excerpt
+  // and their status is retryable, but the confirmed-source list and the
+  // read-only `ask` marker live only in local send state, which a backup
+  // does not carry. Restored, a retry would send the excerpt as ordinary
+  // bot input without any source recheck (also on a 1.0.0 importer, which
+  // knows neither). The disclosure never left the device, so it is simply
+  // not part of the history.
+  final pendingAsk = {
+    for (final row in snapshot.$11) row.key.substring(askSourcesPrefix.length),
+  };
   final contacts = snapshot.$1;
   final conversations = snapshot.$2;
   final keep = withMessages == null
@@ -420,7 +436,10 @@ Future<Map<String, Object?>> buildBackupData(
       keep == null || keep.contains(conversationId);
   final messages = [
     for (final m in snapshot.$3)
-      if (kept(m.conversationId)) m,
+      if (kept(m.conversationId) &&
+          !(pendingAsk.contains(m.id) &&
+              (m.status == 'failed' || m.status == 'sending')))
+        m,
   ];
   // arch-threads.md section 3: the `threads` section and the `thread` key
   // of each thread message (read after the snapshot; a thread event that
