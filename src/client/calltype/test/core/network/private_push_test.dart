@@ -121,7 +121,12 @@ class _Provider implements PushProvider, PushKeyMirror {
   @override
   Future<void> release() async {}
   @override
-  Future<void> mirrorPushKey(Uint8List key) async => mirrored.add(key);
+  bool mirrorFails = false;
+  @override
+  Future<void> mirrorPushKey(Uint8List key) async {
+    if (mirrorFails) throw StateError('IndexedDB refused the write');
+    mirrored.add(key);
+  }
 }
 
 class _Voip implements VoipTokenSource {
@@ -290,6 +295,26 @@ void main() {
       await push.register();
       expect(server.writes.single.data!['platform'], 'gateway');
     });
+
+    test(
+      'a rejected key mirror: nothing is registered, no sealed transport',
+      () async {
+        server.offer = gw.offer();
+        final provider = _Provider('webpush')..mirrorFails = true;
+        final push = service(provider, seal: sealing());
+        await push.register();
+        // Neither sealed (the worker could not decrypt) nor legacy (that
+        // would hand the server the raw token).
+        expect(server.writes, isEmpty);
+        expect(push.alertTransport, isNot(PushTransport.sealed));
+
+        // The next reconnect mirrors and seals.
+        provider.mirrorFails = false;
+        await push.register();
+        expect(server.writes.single.data!['platform'], 'gateway');
+        expect(provider.mirrored.single, keys.value);
+      },
+    );
 
     test('a token change is sealed again with the same push key', () async {
       server.offer = gw.offer();

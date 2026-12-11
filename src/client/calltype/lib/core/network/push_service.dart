@@ -316,11 +316,13 @@ class PushService {
     if (pushKey == null) return null;
     final provider = _provider;
     if (provider is PushKeyMirror) {
-      try {
-        // Before the server can push v2 data: the native handler must be
-        // able to decrypt the first one.
-        await (provider as PushKeyMirror).mirrorPushKey(pushKey);
-      } catch (_) {}
+      // Before the server can push v2 data: the native handler (or the
+      // browser service worker) must be able to decrypt the first one. A
+      // failed mirror (e.g. IndexedDB refused the write) must not lead to a
+      // sealed registration nobody can decrypt, and falling back to legacy
+      // would hand the server a raw token, so the error propagates and the
+      // caller skips this round; the next reconnect or refresh tries again.
+      await (provider as PushKeyMirror).mirrorPushKey(pushKey);
     }
     try {
       final sealed = await sealToPinnedGateway(
