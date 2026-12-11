@@ -1168,6 +1168,7 @@
   "askNever": "Az üzleti csevegések, érzékeny űrlapadatok, törölt üzenetek, elhagyott csevegések, médiafájlok és közös jegyzetek soha nem kerülnek elküldésre.",
   "askLineCount": "{count, plural, other {{count} idézet}}",
   "canvasAdminsEdit": "A tulajdonosok és az adminisztrátorok szerkeszthetik a jegyzeteket.",
+  "canvasChannelAdminsEdit": "A tulajdonosok, az adminisztrátorok és a csatornakezelők szerkeszthetik a jegyzeteket.",
   "offlineCached": "Nincs kapcsolat. A mentett tartalom látható.",
   "delegationActions": "Műveletek futtatása",
   "delegationAdd": "Támogatás hozzáadása",

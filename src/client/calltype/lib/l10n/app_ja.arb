@@ -1168,6 +1168,7 @@
   "askNever": "仕事用チャット、フォームの機密データ、削除済みメッセージ、退出済みチャット、メディアファイル、共有ノートは送信されません。",
   "askLineCount": "{count, plural, other {抜粋 {count} 件}}",
   "canvasAdminsEdit": "オーナーと管理者がこのノートを編集できます。",
+  "canvasChannelAdminsEdit": "オーナー、管理者、チャンネル管理者がこのノートを編集できます。",
   "offlineCached": "オフラインです。保存済みの内容を表示しています。",
   "delegationActions": "アクションの実行",
   "delegationAdd": "助成金の追加",

@@ -1168,6 +1168,7 @@
   "askNever": "Nunca se envían chats empresariales, datos sensibles de formularios, mensajes eliminados, chats que abandonaste, archivos multimedia ni notas compartidas.",
   "askLineCount": "{count, plural, one {1 fragmento} other {{count} fragmentos}}",
   "canvasAdminsEdit": "Los propietarios y administradores pueden editar estas notas.",
+  "canvasChannelAdminsEdit": "Los propietarios, administradores y gestores del canal pueden editar estas notas.",
   "offlineCached": "Sin conexión. Se muestra el contenido guardado.",
   "delegationActions": "Ejecutar acciones",
   "delegationAdd": "Agregar subvención",

@@ -1168,6 +1168,7 @@
   "askNever": "Ne sont jamais envoyés : conversations professionnelles, données sensibles de formulaires, messages supprimés, conversations quittées, fichiers multimédias et notes partagées.",
   "askLineCount": "{count, plural, one {{count} extrait} other {{count} extraits}}",
   "canvasAdminsEdit": "Les propriétaires et les administrateurs peuvent modifier ces notes.",
+  "canvasChannelAdminsEdit": "Les propriétaires, les administrateurs et les gestionnaires du canal peuvent modifier ces notes.",
   "offlineCached": "Hors ligne. Affichage du contenu enregistré.",
   "delegationActions": "Exécuter des actions",
   "delegationAdd": "Ajouter une subvention",

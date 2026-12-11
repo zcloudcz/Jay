@@ -326,6 +326,29 @@ void main() {
         ),
         isFalse,
       );
+      // AC-F4: canvasEdit = admins (the default of `space`) includes the
+      // manager of a channel for that channel's canvas only.
+      const board = GroupView(
+        groupId: 'g',
+        spaceId: 's',
+        visibility: 'open',
+        members: {'m1': 'admin', 'm2': 'member', 'bot': 'admin'},
+      );
+      bool canvas(String who, {bool bot = false, bool spaceScope = false}) =>
+          mayManage(
+            'canvas.set',
+            who,
+            target: ManageTarget(
+              space: space,
+              group: spaceScope ? null : board,
+              scopeIsSpace: spaceScope,
+            ),
+            isBot: bot,
+          );
+      expect(canvas('m1'), isTrue, reason: 'the channel manager');
+      expect(canvas('m1', spaceScope: true), isFalse);
+      expect(canvas('admin1', spaceScope: true), isTrue);
+      expect(canvas('bot', bot: true), isFalse, reason: 'botsEditCanvas');
     });
 
     test('groups: admin for topic and members, member for leave', () {

@@ -42,6 +42,8 @@ bot identity that created the space itself: it is its `owner` (D23). Promoting a
 | Create a channel (with its name) | yes | yes | if `membersCanCreateChannels` | if `membersCanCreateChannels` |
 | Rename a channel, edit its description (channel `state` blob) | yes, when a member of it | yes, when a member of it | channel manager | channel manager |
 | Archive, delete a channel, change visibility | yes | yes | channel manager | channel manager |
+| Edit the space canvas (epic F) | yes | yes | if `canvasEdit = members` | if `botsEditCanvas` |
+| Edit a channel canvas (epic F; a member of the channel) | yes | yes | channel manager; every member if `canvasEdit = members` | if `botsEditCanvas` |
 | Add or remove members of a private channel, add a bot to a channel | yes | yes | channel manager | no |
 | Rotate the space key | yes | yes | no | no |
 | Rotate a private channel key | when a member of it | when a member of it | channel manager | no |
@@ -235,11 +237,10 @@ As built (S05), additions for A14-A19:
   `GroupChanged`. Expired rekeys are deleted by `SpaceCleanupService` (hourly), which also purges dead
   invites 30 days after they died.
 - `AuthorRole` of re-sealed slots: the rotator's space role when it is `owner` or `admin`, else `manager`
-  (`bot` for a canvas re-sealed by a bot manager). OPEN POINT for the client (S08): with `canvasEdit =
-  admins`, `spaceBlobWriteAllowed` refuses a canvas that a plain channel manager re-sealed during a private
-  channel rotation or a visibility change. The server records the role honestly instead of borrowing the
-  previous author's; the receiver should accept such a canvas as a re-seal when its `keyEpoch` is newer
-  than the stored one and its author is the verified signer of that key epoch.
+  (`bot` for a canvas re-sealed by a bot manager). Closed (owner decision 2026-12-11): `canvasEdit =
+  admins` includes the channel's managers for the canvas of their channel, so `manager` is a role that may
+  write a channel canvas (A19 gate and `spaceBlobWriteAllowed`) and a canvas re-sealed by a plain manager
+  is accepted by the ordinary role check. No protocol or signature change.
 - A18: a scope the caller is not a member of answers 404 `channel_not_found` (also an open channel a bot
   was not added to). A19: 400 `invalid_kind`, 400 `invalid_request` (missing `baseVersion`/`keyEpoch`), a
   first write uses `baseVersion: 0`; `stale_key_epoch` carries the current `keyEpoch`. Check order under
@@ -436,10 +437,14 @@ As built (S08):
   retries). `rekey_not_found` begins again with the same key. A slot whose blob opens only up to the
   signature (`unknownAuthor`, or a role the reader's settings refuse) is re-sealed from its AEAD-verified
   content, which ends the placeholder as 5.2 step 4 promises.
-- S05 open point, decided: the receiver accepts a canvas recorded as `manager` when its key kind is `p`,
-  its `keyEpoch` is newer than the stored one, and its author is the signer of the scope's `KeyDto` for
-  that epoch. A plain manager's private-to-open conversion (kind `o`, no key signed by the rotator) is NOT
-  covered: with `canvasEdit = admins` that canvas shows as refused until an owner or admin republishes it.
+- S05 open point, superseded on 2026-12-11: the receiver accepts a CHANNEL canvas recorded as `manager`
+  under either `canvasEdit` setting (a channel manager is an admin of its channel), for both key kinds, so
+  a plain manager's rotation and both visibility conversions are covered. The former exception ("newer
+  `keyEpoch` and author = signer of that epoch's key") is removed from `SpaceBlobOpener`.
+- Channel edits (`setChannelState`): the space and the state blob come from two requests. Before the blob
+  is opened or anything is sealed, the blob's `keyKind` must equal the kind of the channel's visibility in
+  the space answer (`p` for private, `o` for open). On disagreement (a conversion committed in between)
+  both are read again, at most 3 times, then `conflict`; private state is never sealed under the open key.
 - `requestMissingKeys` runs (awaited, best effort) inside every refresh that finds a missing key. Key
   answers go to the requesting device only; the requester's other devices ask for themselves.
 - `SignerResolver` keeps grant keys in memory: they are the first trust root during preview and join; a
@@ -551,8 +556,9 @@ enum SpaceBlobError { rollback, unchanged, badSlot, oversize, decrypt, badEnvelo
 
 Implementation notes (package S01): `openSpaceBlob` takes the same optional checks and returns null on
 any refusal. The role table the receiver applies (`spaceBlobWriteAllowed`): space `state` = `owner`,
-`admin`; channel `state` = `owner`, `admin`, `manager`; `canvas` = `owner`, `admin`, plus `member` and
-`manager` when `canvasEdit = members`, plus `bot` when `botsEditCanvas`. The key signer role
+`admin`; channel `state` = `owner`, `admin`, `manager`; `canvas` = `owner`, `admin`, plus `manager` for a
+channel canvas (for the space canvas `manager` counts like `member`), plus `member` when
+`canvasEdit = members`, plus `bot` when `botsEditCanvas`. The key signer role
 (`spaceKeySignerRoleAllowed`): space key `owner`, `admin`; private channel key `owner`, `admin`,
 `manager`. The sealer refuses (throws) content a receiver would refuse and ciphertext over the slot
 limit. Channel `state` content is limited to 8 KiB of canonical JSON, `order` to 500 entries (the 32 KiB

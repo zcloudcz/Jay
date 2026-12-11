@@ -30,6 +30,7 @@ import 'package:drift/drift.dart';
 import '../storage/database.dart';
 import 'canvas_merge.dart';
 import 'canvas_reader.dart';
+import 'lost_channels.dart';
 import 'space_api.dart';
 import 'space_service.dart';
 
@@ -351,10 +352,24 @@ class CanvasService {
     final settings = SpaceSettings.fromJson(
       space.settingsJson == null ? null : jsonDecode(space.settingsJson!),
     );
+    // WHY `manager`: `canvasEdit = admins` includes the channel's managers
+    // for the canvas of THEIR channel (a manager is the admin of its
+    // channel; owner decision 2026-12-11). Space owners and admins keep
+    // their own role, a bot is always judged as a bot (botsEditCanvas),
+    // like the server does.
+    var role = self?.isBot == true ? 'bot' : space.role;
+    if (role == 'member' && scopeId != spaceId) {
+      final manages =
+          await (_db.select(
+                _db.backupState,
+              )..where((r) => r.key.equals('$channelManagerKeyPrefix$scopeId')))
+              .getSingleOrNull();
+      if (manages != null) role = 'manager';
+    }
     return spaceBlobWriteAllowed(
       kind: SpaceBlobKind.canvas,
       spaceScope: scopeId == spaceId,
-      authorRole: self?.isBot == true ? 'bot' : space.role,
+      authorRole: role,
       canvasEdit: settings.canvasEdit,
       botsEditCanvas: settings.botsEditCanvas,
     );

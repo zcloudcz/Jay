@@ -1168,6 +1168,7 @@
   "askNever": "Nigdy nie wysyłamy rozmów służbowych, poufnych danych formularzy, usuniętych wiadomości, opuszczonych rozmów, plików multimedialnych ani wspólnych notatek.",
   "askLineCount": "{count, plural, one {1 fragment} few {{count} fragmenty} many {{count} fragmentów} other {{count} fragmentu}}",
   "canvasAdminsEdit": "Właściciele i administratorzy mogą edytować te notatki.",
+  "canvasChannelAdminsEdit": "Właściciele, administratorzy i menedżerowie kanału mogą edytować te notatki.",
   "offlineCached": "Brak połączenia. Wyświetlamy zapisaną zawartość.",
   "delegationActions": "Uruchom działania",
   "delegationAdd": "Dodaj dotację",

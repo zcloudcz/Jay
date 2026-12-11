@@ -1168,6 +1168,7 @@
   "askNever": "绝不会发送：商务聊天、敏感表单数据、已删除的消息、已退出的聊天、媒体文件或共享笔记。",
   "askLineCount": "{count, plural, other {{count} 条摘录}}",
   "canvasAdminsEdit": "所有者和管理员可以编辑这些笔记。",
+  "canvasChannelAdminsEdit": "所有者、管理员和频道管理者可以编辑这些笔记。",
   "offlineCached": "离线。正在显示已保存的内容。",
   "delegationActions": "运行动作",
   "delegationAdd": "添加补助金",

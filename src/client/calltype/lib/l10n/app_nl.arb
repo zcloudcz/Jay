@@ -1168,6 +1168,7 @@
   "askNever": "Nooit verzonden: zakelijke chats, gevoelige formuliergegevens, verwijderde berichten, verlaten chats, mediabestanden of gedeelde notities.",
   "askLineCount": "{count, plural, one {1 fragment} other {{count} fragmenten}}",
   "canvasAdminsEdit": "Eigenaars en beheerders kunnen deze notities bewerken.",
+  "canvasChannelAdminsEdit": "Eigenaars, beheerders en kanaalbeheerders kunnen deze notities bewerken.",
   "offlineCached": "Offline. Opgeslagen inhoud wordt getoond.",
   "delegationActions": "Acties uitvoeren",
   "delegationAdd": "Subsidie ​​toevoegen",

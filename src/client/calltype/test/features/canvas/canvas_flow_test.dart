@@ -156,6 +156,32 @@ void main() {
     expect((await a.view(spaceId)).state, CanvasState.stale);
   });
 
+  test('AC-F4: canvasEdit=admins includes the channel manager: a member who '
+      'manages a channel edits its canvas and every receiver accepts it; the '
+      'space canvas stays admin only', () async {
+    final (owner, bob, spaceId) = await space(members: false);
+    // Bob (a plain member) creates a channel and so manages it.
+    final groupId = await bob.spaces.service!.createChannel(
+      spaceId,
+      name: 'board',
+    );
+    await settings(owner, spaceId);
+    await settings(bob, spaceId);
+    final b = canvas(bob);
+    expect((await b.view(groupId)).canEdit, isTrue);
+    expect((await b.view(spaceId)).canEdit, isFalse);
+    await b.saveDraft(groupId, 'board rules');
+    expect(await b.publish(groupId), CanvasSaveResult.saved);
+    expect(
+      server.spaceServer.spaces[spaceId]!.blobs['$groupId/canvas']!.authorRole,
+      'manager',
+    );
+    final a = canvas(owner);
+    expect(await a.refresh(spaceId, groupId), CanvasReadStatus.fresh);
+    expect((await a.view(groupId)).text, 'board rules');
+    expect((await a.view(groupId)).state, isNot(CanvasState.stale));
+  });
+
   test('a companion publishes a canvas; other members verify it through the '
       'signed device list', () async {
     final (owner, bob, spaceId) = await space(members: false);

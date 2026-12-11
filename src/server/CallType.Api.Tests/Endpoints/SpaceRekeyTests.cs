@@ -389,9 +389,14 @@ public class SpaceRekeyTests : SpaceTestBase
         foreach (var d in new[] { manager, other, bot })
             await AddMemberAsync(owner.Http, space.SpaceId, d.Id);
         var channel = await CreateChannelAsync(manager.Http, space.SpaceId, "open", bots: [bot.Id]);
-        (await PutBlobAsync(manager.Http, space.SpaceId, channel, "canvas", 0, 1)).StatusCode
+        // canvasEdit admins: the channel manager is an admin of its channel
+        // (AC-F4), another member is not.
+        (await PutBlobAsync(other.Http, space.SpaceId, channel, "canvas", 0, 1)).StatusCode
             .Should().Be(HttpStatusCode.Forbidden, "canvasEdit admins");
-        (await PutBlobAsync(owner.Http, space.SpaceId, channel, "canvas", 0, 1)).StatusCode
+        (await PutBlobAsync(manager.Http, space.SpaceId, channel, "canvas", 0, 1)).StatusCode
+            .Should().Be(HttpStatusCode.OK);
+        (await BlobRowAsync(space.SpaceId, channel, "canvas"))!.AuthorRole.Should().Be("manager");
+        (await PutBlobAsync(owner.Http, space.SpaceId, channel, "canvas", 1, 1)).StatusCode
             .Should().Be(HttpStatusCode.OK);
         var members = (await ChannelMembersAsync(channel)).Select(m => m.DeviceId).ToList();
         members.Should().BeEquivalentTo(new[] { owner.Id, manager.Id, other.Id, bot.Id });

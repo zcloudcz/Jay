@@ -151,6 +151,63 @@ public class SpaceBlobsTests : SpaceTestBase
     }
 
     [Fact]
+    public async Task Canvas_admins_includes_the_channel_manager_for_its_channel_only()
+    {
+        // AC-F4, owner decision 2026-12-11: canvasEdit = admins includes
+        // channel managers (a manager is the admin of its channel).
+        var owner = await DeviceAsync();
+        var manager = await DeviceAsync();
+        var managerCompanion = await DeviceAsync();
+        var member = await DeviceAsync();
+        var bot = await DeviceAsync(isBot: true);
+        var space = await CreateSpaceAsync(owner.Http);
+        foreach (var d in new[] { manager, member, bot })
+            await AddMemberAsync(owner.Http, space.SpaceId, d.Id);
+        await LinkAsync(manager.Id, managerCompanion.Id);
+        var open = await CreateChannelAsync(manager.Http, space.SpaceId, "open");
+        var priv = await CreateChannelAsync(manager.Http, space.SpaceId, "private", [member.Id]);
+        var botChannel = await CreateChannelAsync(bot.Http, space.SpaceId, "open");
+
+        foreach (var channel in new[] { open, priv })
+        {
+            await ShouldBeErrorAsync(await PutBlobAsync(member.Http, space.SpaceId, channel, "canvas", 0, 1),
+                HttpStatusCode.Forbidden, "canvas_edit_not_allowed");
+            var put = await PutBlobAsync(manager.Http, space.SpaceId, channel, "canvas", 0, 1);
+            put.StatusCode.Should().Be(HttpStatusCode.OK, await put.Content.ReadAsStringAsync());
+            (await put.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("authorRole").GetString()
+                .Should().Be("manager");
+            (await BlobRowAsync(space.SpaceId, channel, "canvas"))!.AuthorRole.Should().Be("manager");
+        }
+        // A companion publishes with its identity's role, here the manager's.
+        var byCompanion = await PutBlobAsync(managerCompanion.Http, space.SpaceId, open, "canvas", 1, 1);
+        byCompanion.StatusCode.Should().Be(HttpStatusCode.OK, await byCompanion.Content.ReadAsStringAsync());
+        var row = await BlobRowAsync(space.SpaceId, open, "canvas");
+        (row!.UpdatedBy, row.AuthorRole).Should().Be((managerCompanion.Id, "manager"));
+
+        // Not the space canvas, not another manager's channel.
+        await ShouldBeErrorAsync(await PutBlobAsync(manager.Http, space.SpaceId, space.SpaceId, "canvas", 0, 1),
+            HttpStatusCode.Forbidden, "canvas_edit_not_allowed");
+        await ShouldBeErrorAsync(await PutBlobAsync(manager.Http, space.SpaceId, space.DefaultChannelId, "canvas", 0, 1),
+            HttpStatusCode.Forbidden, "canvas_edit_not_allowed");
+        await ShouldBeErrorAsync(await PutBlobAsync(manager.Http, space.SpaceId, botChannel, "canvas", 0, 1),
+            HttpStatusCode.Forbidden, "canvas_edit_not_allowed");
+        // A bot that manages a channel still needs botsEditCanvas.
+        await ShouldBeErrorAsync(await PutBlobAsync(bot.Http, space.SpaceId, botChannel, "canvas", 0, 1),
+            HttpStatusCode.Forbidden, "canvas_edit_not_allowed");
+
+        // With canvasEdit = members the manager is still recorded as manager,
+        // so its canvas stays valid for readers after a switch back.
+        (await owner.Http.PatchAsJsonAsync($"/spaces/{space.SpaceId}", new { canvasEdit = "members" }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await PutBlobAsync(manager.Http, space.SpaceId, priv, "canvas", 1, 1)).StatusCode
+            .Should().Be(HttpStatusCode.OK);
+        (await BlobRowAsync(space.SpaceId, priv, "canvas"))!.AuthorRole.Should().Be("manager");
+        (await PutBlobAsync(member.Http, space.SpaceId, priv, "canvas", 2, 1)).StatusCode
+            .Should().Be(HttpStatusCode.OK);
+        (await BlobRowAsync(space.SpaceId, priv, "canvas"))!.AuthorRole.Should().Be("member");
+    }
+
+    [Fact]
     public async Task Canvas_gate_for_members_bots_and_companions()
     {
         var owner = await DeviceAsync();

@@ -1168,6 +1168,7 @@
   "askNever": "Nie gesendet werden geschäftliche Chats, sensible Formulardaten, gelöschte Nachrichten, verlassene Chats, Mediendateien oder gemeinsame Notizen.",
   "askLineCount": "{count, plural, one {1 Auszug} other {{count} Auszüge}}",
   "canvasAdminsEdit": "Eigentümer und Administratoren können diese Notizen bearbeiten.",
+  "canvasChannelAdminsEdit": "Eigentümer, Administratoren und Kanalverwalter können diese Notizen bearbeiten.",
   "offlineCached": "Offline. Gespeicherte Inhalte werden angezeigt.",
   "delegationActions": "Aktionen ausführen",
   "delegationAdd": "Zuschuss hinzufügen",

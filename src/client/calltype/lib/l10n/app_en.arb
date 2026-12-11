@@ -3349,6 +3349,10 @@
   "@canvasAdminsEdit": {
     "description": "Canvas and history search interface: canvasAdminsEdit."
   },
+  "canvasChannelAdminsEdit": "Owners, admins and channel managers can edit these notes.",
+  "@canvasChannelAdminsEdit": {
+    "description": "Canvas of a channel, shown when only admins may edit: owners, admins and the managers of that channel can."
+  },
   "offlineCached": "Offline. Showing saved content.",
   "@offlineCached": {
     "description": "Canvas and history search interface: offlineCached."

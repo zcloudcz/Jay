@@ -4,6 +4,7 @@ import 'package:calltype/features/canvas/canvas_screen.dart';
 import 'package:calltype/l10n/l10n.dart';
 import 'package:calltype_core/spaces/canvas_reader.dart';
 import 'package:calltype_core/spaces/canvas_service.dart';
+import 'package:calltype_core/spaces/space_api.dart' show SpaceSettings;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -220,6 +221,35 @@ void main() {
     expect(find.text(l10nEn.canvasRotation), findsOneWidget);
     expect(save().onPressed, isNull);
     expect(canvas.attempts, 0);
+  });
+
+  testWidgets('who may edit under canvasEdit=admins: the channel canvas '
+      'names its managers too, the space canvas does not (AC-F4)', (
+    tester,
+  ) async {
+    final space = _Canvas()..show(text: 'Space notes');
+    final channel = _Canvas(scopeId: 'board')..show(text: 'Board notes');
+    addTearDown(space.dispose);
+    addTearDown(channel.dispose);
+    await tester.pumpWidget(
+      localizedApp(
+        home: CanvasScreen(
+          space: space,
+          spaceName: 'Studio',
+          channel: channel,
+          channelName: 'board',
+          identityId: '00000000-0000-4000-8000-000000000001',
+          editPolicy: (_) => const SpaceSettings(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Board notes'), findsOneWidget);
+    expect(find.text(l10nEn.canvasChannelAdminsEdit), findsOneWidget);
+    expect(find.text(l10nEn.canvasAdminsEdit), findsNothing);
+    await tapText(tester, l10nEn.canvasSpace);
+    expect(find.text(l10nEn.canvasAdminsEdit), findsOneWidget);
+    expect(find.text(l10nEn.canvasChannelAdminsEdit), findsNothing);
   });
 
   testWidgets(

@@ -1168,6 +1168,7 @@
   "askNever": "İş sohbetleri, hassas form verileri, silinen mesajlar, ayrıldığınız sohbetler, medya dosyaları ve ortak notlar asla gönderilmez.",
   "askLineCount": "{count, plural, other {{count} alıntı}}",
   "canvasAdminsEdit": "Sahipler ve yöneticiler bu notları düzenleyebilir.",
+  "canvasChannelAdminsEdit": "Sahipler, yöneticiler ve kanal yöneticileri bu notları düzenleyebilir.",
   "offlineCached": "Çevrimdışı. Kaydedilen içerik gösteriliyor.",
   "delegationActions": "Eylemleri çalıştır",
   "delegationAdd": "Hibe ekle",

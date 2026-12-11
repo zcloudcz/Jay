@@ -42,10 +42,14 @@ class SpaceBlobOpener {
 
   /// Opens [blob] of the slot (spaceId, scopeId, kind).
   ///
-  /// [storedVersion] / [storedKeyEpoch]: what this device holds for the slot
-  /// (0 = nothing). [scopeKey] is the server's KeyDto of the scope (the space
-  /// key for `s`, the private channel key for `p`), used only for the
-  /// re-seal rule below.
+  /// [storedVersion]: what this device holds for the slot (0 = nothing).
+  ///
+  /// The recorded author role is checked against the slot and the space
+  /// settings with no exception. A channel canvas re-sealed by a plain
+  /// channel manager (rotation, visibility change) is recorded as `manager`,
+  /// a role that may write its channel's canvas under either `canvasEdit`
+  /// setting (owner decision 2026-12-11), so the former "re-seal by the key
+  /// signer" exception is gone.
   Future<BlobOpenOutcome> open({
     required String spaceId,
     required String scopeId,
@@ -53,8 +57,6 @@ class SpaceBlobOpener {
     required BlobDto blob,
     required SpaceSettings settings,
     int storedVersion = 0,
-    int storedKeyEpoch = 0,
-    KeyDto? scopeKey,
   }) async {
     final aad = SpaceBlobAad(
       spaceId: spaceId,
@@ -90,46 +92,20 @@ class SpaceBlobOpener {
     Future<List<int>?> signingKeyOf(String deviceId) async =>
         deviceId == blob.updatedBy ? signer.signingKey : null;
 
-    Future<SpaceBlobOpenResult> attempt(String? role) => openSpaceBlobChecked(
+    final result = await openSpaceBlobChecked(
       scopeKey: key,
       aad: aad,
       ciphertext: blob.ciphertext,
       signingKeyOf: signingKeyOf,
       storedVersion: storedVersion,
       expectedAuthor: blob.updatedBy,
-      authorRole: role,
+      authorRole: blob.authorRole,
       canvasEdit: settings.canvasEdit,
       botsEditCanvas: settings.botsEditCanvas,
     );
-
-    var result = await attempt(blob.authorRole);
-    if (result.error == SpaceBlobError.roleNotAllowed &&
-        _isRotationReseal(blob, kind, storedKeyEpoch, scopeKey)) {
-      result = await attempt(null);
-    }
     final opened = result.blob;
     return opened != null
         ? BlobOpenOutcome.ok(opened)
         : BlobOpenOutcome.failed(result.error!);
   }
-
-  /// The S05 open point (arch-spaces-channels.md "As built (S05)"): a plain
-  /// channel manager re-seals the canvas during a private channel rotation
-  /// and the server honestly records `manager`, which `canvasEdit = admins`
-  /// does not allow. Such a blob is accepted as a re-seal when it is under a
-  /// NEWER key epoch than the stored one and its author is the device that
-  /// signed that epoch's key (so it is the rotator, not an editor).
-  static bool _isRotationReseal(
-    BlobDto blob,
-    String kind,
-    int storedKeyEpoch,
-    KeyDto? scopeKey,
-  ) =>
-      kind == SpaceBlobKind.canvas &&
-      blob.authorRole == 'manager' &&
-      scopeKey != null &&
-      blob.keyKind != SpaceKeyKind.open &&
-      scopeKey.epoch == blob.keyEpoch &&
-      blob.keyEpoch > storedKeyEpoch &&
-      scopeKey.signer == blob.updatedBy;
 }

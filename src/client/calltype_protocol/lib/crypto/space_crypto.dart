@@ -427,9 +427,11 @@ class SpaceBlobOpenResult {
 ///
 /// `state` of the space: owner, admin. `state` of a channel: a channel
 /// manager (the server records `owner`, `admin` or `manager`). `canvas`:
-/// owner and admin always; a human member (`member`, also a `manager` that
-/// is not admin) when [canvasEdit] is `members`; a bot when
-/// [botsEditCanvas] (arch-canvas-search-ask.md 1.1).
+/// owner and admin always, and for a CHANNEL canvas its channel manager
+/// (`manager`: the admin of that channel, so `admins` includes it); a human
+/// `member` when [canvasEdit] is `members`; a bot when [botsEditCanvas]
+/// (arch-canvas-search-ask.md 1.1). The space canvas has no manager: that
+/// role there is treated like a member's.
 bool spaceBlobWriteAllowed({
   required String kind,
   required bool spaceScope,
@@ -448,8 +450,9 @@ bool spaceBlobWriteAllowed({
       case 'owner':
       case 'admin':
         return true;
-      case 'member':
       case 'manager':
+        return !spaceScope || canvasEdit == 'members';
+      case 'member':
         return canvasEdit == 'members';
       case 'bot':
         return botsEditCanvas;

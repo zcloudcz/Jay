@@ -527,6 +527,46 @@ void main() {
         await openError(canvasAad, canvas, role: 'nobody'),
         SpaceBlobError.roleNotAllowed,
       );
+
+      // AC-F4: `admins` includes the channel manager for the canvas of its
+      // channel, never for the space canvas.
+      expect(
+        await openError(canvasAad, canvas, role: 'manager'),
+        SpaceBlobError.roleNotAllowed,
+        reason: 'the space canvas has no manager',
+      );
+      for (final kind in [SpaceKeyKind.open, SpaceKeyKind.private]) {
+        final channelCanvasAad = aadOf(
+          scope: openId,
+          kind: SpaceBlobKind.canvas,
+          keyKind: kind,
+        );
+        final channelCanvas = await seal(
+          channelCanvasAad,
+          CanvasContent(text: 't', editedAt: 0, editor: author).toJson(),
+        );
+        expect(
+          await openError(channelCanvasAad, channelCanvas, role: 'manager'),
+          isNull,
+        );
+        expect(
+          await openError(
+            channelCanvasAad,
+            channelCanvas,
+            role: 'manager',
+            canvasEdit: 'members',
+          ),
+          isNull,
+        );
+        expect(
+          await openError(channelCanvasAad, channelCanvas, role: 'member'),
+          SpaceBlobError.roleNotAllowed,
+        );
+        expect(
+          await openError(channelCanvasAad, channelCanvas, role: 'bot'),
+          SpaceBlobError.roleNotAllowed,
+        );
+      }
     });
 
     test('padding and envelope violations', () async {

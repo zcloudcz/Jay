@@ -105,8 +105,9 @@ public class SpaceKeyService(AppDbContext db, SpaceService spaces, ChannelMutati
     /// The role a write of <paramref name="kind"/> to the scope is authorized
     /// under, recorded as AuthorRole, or the refusal (section 2 and epic F):
     /// space state = owner/admin; channel state = a channel manager who is a
-    /// member (StateAuthorRole); canvas = owner/admin, every human member when
-    /// canvasEdit = members, a bot member when botsEditCanvas.
+    /// member (StateAuthorRole); canvas = owner/admin, for a CHANNEL canvas
+    /// also its channel managers, every human member when canvasEdit =
+    /// members, a bot member when botsEditCanvas.
     /// </summary>
     private async Task<string> WriteRoleAsync(Space space, Scope scope, string kind, SpaceCaller caller, string role,
         CancellationToken ct)
@@ -129,6 +130,15 @@ public class SpaceKeyService(AppDbContext db, SpaceService spaces, ChannelMutati
         if (ChannelMutationService.IsSpaceAdmin(role)) return role;
         if (caller.IsBot)
             return space.BotsEditCanvas ? "bot" : throw new SpaceException(403, "canvas_edit_not_allowed");
+        // WHY a manager under canvasEdit "admins" (owner decision 2026-12-11):
+        // a channel manager is the admin of its channel. It already renames
+        // the channel and re-seals its canvas in a rotation (A17), so a gate
+        // that refused its direct write protected nothing. Recorded as
+        // "manager" in both settings, so the canvas stays valid for readers
+        // when the space switches back from "members" to "admins". The space
+        // canvas has no manager: only owner and admin there.
+        if (!scope.IsSpace && await IsChannelManagerAsync(scope.ScopeId, caller.Identity, ct))
+            return "manager";
         return space.CanvasEdit == Space.CanvasEditMembers
             ? SpaceMember.RoleMember
             : throw new SpaceException(403, "canvas_edit_not_allowed");
@@ -520,9 +530,10 @@ public class SpaceKeyService(AppDbContext db, SpaceService spaces, ChannelMutati
     /// <summary>
     /// The role a re-sealed slot is recorded under: owner or admin as
     /// themselves; a channel manager (plain member) as "manager", and a bot
-    /// rotator of a canvas as "bot". A re-seal by a plain manager under
-    /// canvasEdit "admins" is therefore recorded honestly as "manager"; the
-    /// receiver rule for such re-seals is noted in the spec (As built S05).
+    /// rotator of a canvas as "bot". A manager may write its channel's
+    /// canvas also under canvasEdit "admins" (WriteRoleAsync), so a canvas
+    /// it re-seals here is one it was allowed to write: readers accept the
+    /// role "manager" for a channel canvas in both settings.
     /// </summary>
     private static string SlotAuthorRole(SpaceBlob slot, string role, SpaceCaller caller)
     {

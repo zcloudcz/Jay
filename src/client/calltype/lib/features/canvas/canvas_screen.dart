@@ -375,8 +375,14 @@ class _CanvasScreenState extends State<CanvasScreen> {
                       if (widget.editPolicy?.call(view.scopeId)
                           case final policy?) ...[
                         Text(
+                          // `admins` includes the managers of the
+                          // channel for a channel canvas (AC-F4); the
+                          // space canvas has none.
                           policy.canvasEdit == 'members'
                               ? l.spaceCanvasMembers
+                              : view.spaceId != null &&
+                                    view.scopeId != view.spaceId
+                              ? l.canvasChannelAdminsEdit
                               : l.canvasAdminsEdit,
                         ),
                         if (policy.botsEditCanvas) Text(l.spaceCanvasBots),

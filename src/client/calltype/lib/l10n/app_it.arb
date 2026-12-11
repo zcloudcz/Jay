@@ -1168,6 +1168,7 @@
   "askNever": "Non vengono mai inviate chat aziendali, dati sensibili dei moduli, messaggi eliminati, chat lasciate, file multimediali o note condivise.",
   "askLineCount": "{count, plural, one {1 estratto} other {{count} estratti}}",
   "canvasAdminsEdit": "I proprietari e gli amministratori possono modificare queste note.",
+  "canvasChannelAdminsEdit": "I proprietari, gli amministratori e i gestori del canale possono modificare queste note.",
   "offlineCached": "Offline. Sono mostrati i contenuti salvati.",
   "delegationActions": "Esegui azioni",
   "delegationAdd": "Aggiungi sovvenzione",

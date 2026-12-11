@@ -4,6 +4,7 @@
 
 import 'dart:convert';
 
+import 'package:calltype_core/spaces/lost_channels.dart';
 import 'package:calltype_core/spaces/canvas_merge.dart';
 import 'package:calltype_core/spaces/canvas_reader.dart';
 import 'package:calltype_core/spaces/canvas_service.dart';
@@ -257,6 +258,59 @@ void main() {
     await ed.saveDraft(spaceId, 'a' * maxCanvasTextBytes);
     expect(await ed.publish(spaceId), CanvasSaveResult.saved);
     expect(putCalls, 1);
+  });
+
+  test('AC-F4: canvasEdit=admins includes the channel manager for the '
+      'canvas of its channel: locally, on the server and for receivers; '
+      'not another member, not the space canvas', () async {
+    final (owner, bob, spaceId) = await space(members: false);
+    final carol = await client();
+    await owner.svc.addMember(spaceId, carol.id);
+    await carol.deliver();
+    // Bob (a plain space member) creates a channel: he is its manager.
+    final groupId = await bob.svc.createChannel(spaceId, name: 'board');
+    for (final c in [owner, bob, carol]) {
+      await c.svc.refresh(spaceId);
+    }
+    final b = editor(bob);
+    expect((await b.view(groupId)).canEdit, isTrue);
+    expect((await b.view(spaceId)).canEdit, isFalse, reason: 'space canvas');
+    await b.saveDraft(groupId, 'board rules');
+    expect(await b.publish(groupId), CanvasSaveResult.saved);
+    expect(
+      server.spaces[spaceId]!.blobs['$groupId/canvas']!.authorRole,
+      'manager',
+    );
+    await b.saveDraft(spaceId, 'not mine');
+    expect(await b.publish(spaceId), CanvasSaveResult.notAllowed);
+    expect(server.spaces[spaceId]!.blobs['$spaceId/canvas'], isNull);
+
+    // Every receiver accepts the manager's canvas under `admins`.
+    final a = editor(owner);
+    expect(await a.refresh(spaceId, groupId), CanvasReadStatus.fresh);
+    expect((await a.view(groupId)).text, 'board rules');
+
+    // Carol is in the channel (open) but manages nothing.
+    final c = editor(carol);
+    expect(await c.refresh(spaceId, groupId), CanvasReadStatus.fresh);
+    expect((await c.view(groupId)).canEdit, isFalse);
+    await c.saveDraft(groupId, 'mine');
+    expect(await c.publish(groupId), CanvasSaveResult.notAllowed);
+    // Also with a stale local marker: the server refuses her write.
+    await carol.device.db
+        .into(carol.device.db.backupState)
+        .insert(
+          BackupStateCompanion.insert(
+            key: '$channelManagerKeyPrefix$groupId',
+            value: '1',
+          ),
+        );
+    expect((await c.view(groupId)).canEdit, isTrue);
+    expect(await c.publish(groupId), CanvasSaveResult.notAllowed);
+    expect((await a.view(groupId)).text, 'board rules');
+    // The next refresh of the space takes the stale marker away.
+    await carol.svc.refresh(spaceId);
+    expect((await c.view(groupId)).canEdit, isFalse);
   });
 
   test('AC-F4: a member under canvasEdit=admins is refused locally, by the '

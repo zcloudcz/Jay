@@ -195,8 +195,9 @@ void main() {
       expect(accepted.canvas!.text, 'by a member');
     });
 
-    test('S05 open point: a manager re-seal under a newer epoch signed by '
-        'the key signer is accepted, a manager edit is not', () async {
+    test('AC-F4: under canvasEdit=admins a channel manager is an admin of '
+        'its channel: its re-seal and its edit of the channel canvas are '
+        'accepted, the space canvas is not', () async {
       final (owner, bob, spaceId) = await space();
       final groupId = await bob.svc.createChannel(
         spaceId,
@@ -231,7 +232,8 @@ void main() {
       expect(resealed.canvas!.keyEpoch, 2);
       expect(resealed.canvas!.text, 'channel goal');
 
-      // The same manager EDITING at the same epoch is not a re-seal.
+      // The same manager EDITING at the same epoch: its own right now, no
+      // longer an exception for re-seals only.
       final blob = server.spaces[spaceId]!.blobs['$groupId/canvas']!;
       final key = (await bob.svc.keys.current(groupId))!;
       blob
@@ -255,8 +257,42 @@ void main() {
         )
         ..version = blob.version + 1;
       final edit = await r.refresh(spaceId, groupId);
-      expect(edit.error, SpaceBlobError.roleNotAllowed);
-      expect(edit.canvas!.text, 'channel goal');
+      expect(edit.status, CanvasReadStatus.fresh);
+      expect(edit.canvas!.text, 'manager edit');
+
+      // A plain member of the channel is still refused.
+      blob.authorRole = 'member';
+      blob.version++;
+      blob.ciphertext = await sealSpaceBlob(
+        scopeKey: key.key,
+        aad: SpaceBlobAad(
+          spaceId: spaceId,
+          scopeId: groupId,
+          kind: 'canvas',
+          keyKind: 'p',
+          keyEpoch: 2,
+          version: blob.version,
+        ),
+        content: CanvasContent(
+          text: 'member edit',
+          editedAt: 2,
+          editor: bob.id,
+        ).toJson(),
+        authorDeviceId: bob.id,
+        signingKey: await bob.device.keys.getSigningKeyPair(),
+      );
+      final byMember = await r.refresh(spaceId, groupId);
+      expect(byMember.error, SpaceBlobError.roleNotAllowed);
+      expect(byMember.canvas!.text, 'manager edit');
+
+      // The SPACE canvas has no manager: that role is refused there.
+      await publish(owner, spaceId, spaceId, 'space notes');
+      expect((await r.refresh(spaceId, spaceId)).canvas!.text, 'space notes');
+      await publish(owner, spaceId, spaceId, 'not by an admin');
+      server.spaces[spaceId]!.blobs['$spaceId/canvas']!.authorRole = 'manager';
+      final spaceCanvas = await r.refresh(spaceId, spaceId);
+      expect(spaceCanvas.error, SpaceBlobError.roleNotAllowed);
+      expect(spaceCanvas.canvas!.text, 'space notes');
     });
 
     test('a missing key reports missingKey and asks for it', () async {

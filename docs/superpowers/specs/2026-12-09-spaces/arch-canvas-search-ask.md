@@ -47,15 +47,21 @@ a 413 from the server. A character counter in the UI is therefore not enough; th
 `encodedBytes` and the limit. Summary: 0..120 characters and at most 480 bytes.
 
 Server rule for `PUT .../blobs/{scopeId}/canvas` (A19 role gate): space canvas = owner and admin, plus
-every human member when `canvasEdit = members`; channel canvas = the same, and the caller must be a member
-of the channel; a bot member only when `botsEditCanvas` is true (and the same member rule). 403
-`canvas_edit_not_allowed` otherwise; 409 `rekey_pending` while the scope's key waits for a rotation. A
-companion device may publish a canvas (the role of its identity decides; the author is that device, epic A
-5.2). The server records the role it enforced as `authorRole` (`owner`, `admin`, `member`, `bot`);
-receivers check that this role may write a canvas under the settings they hold, and the signature, as for
-any blob. As built (S05): a rotation or visibility change re-seals the canvas under the rotator's
-signature and records its role; for a plain channel manager that is `manager` (see the open point in
-`arch-spaces-channels.md` "As built (S05)" for the receiver rule).
+every human member when `canvasEdit = members`; channel canvas = owner, admin and the channel's managers
+(owner decision 2026-12-11: `admins` INCLUDES channel managers, a channel manager is the admin of its
+channel), plus every human member when `canvasEdit = members`, and the caller must be a member of the
+channel; a bot member only when `botsEditCanvas` is true (and the same member rule), also when the bot
+manages the channel. 403 `canvas_edit_not_allowed` otherwise; 409 `rekey_pending` while the scope's key
+waits for a rotation. A companion device may publish a canvas (the role of its identity decides; the author
+is that device, epic A 5.2). The server records the role it enforced as `authorRole` (`owner`, `admin`,
+`manager`, `member`, `bot`; a human channel manager who is not owner or admin is recorded as `manager`
+under either setting); receivers check that this role may write a canvas under the settings they hold
+(`manager` only for a channel canvas, never for the space canvas), and the signature, as for any blob. A
+rotation or visibility change (A17) re-seals the canvas under the rotator's signature and records its
+role; for a plain channel manager that is `manager`, the same role its direct write gets, so a re-sealed
+canvas needs no special receiver rule. The local edit check (`CanvasService.canEdit`) knows "I manage this
+channel" from the `managers` list of the last space refresh (`BackupState` key
+`space-channel-manager:<groupId>`); it is a UI hint, the server decides.
 
 Markdown is rendered as text with formatting only: no remote images, no HTML, links open through the
 existing link confirmation (`2026-11-10-clickable-links.md`).
@@ -448,7 +454,10 @@ present, also when the user tries to include them); a bot without a data declara
 - AC-F2: Two members who edit different lines at the same time both keep their change (automatic merge).
 - AC-F3: Overlapping edits return `conflict` with both texts; nothing is overwritten silently.
 - AC-F4: With `canvasEdit = admins` a member's publish is refused by the server (403) and a forged blob
-  from that member is refused by every receiver.
+  from that member is refused by every receiver. `admins` means owner and admin, and for a channel canvas
+  also the managers of that channel: a manager's publish is accepted by the server (recorded as `manager`)
+  and by every receiver; the same person's publish to the space canvas, or to a channel it does not manage,
+  is refused like a member's.
 - AC-F5: A bot's turn in a channel of a space carries the current space canvas and channel canvas, and a
   canvas change reaches the next turn without a bot restart.
 - AC-F6: Each filter of section 2.1 returns exactly the expected rows of the test database, alone and

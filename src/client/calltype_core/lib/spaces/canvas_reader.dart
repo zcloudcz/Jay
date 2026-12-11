@@ -225,19 +225,17 @@ class CanvasReader {
   /// [listed] is the canvas summary from `GET /spaces/{id}` when the caller
   /// has it: a version not newer than the cached one is answered from the
   /// cache without a request ("cached by version", section 1.3).
-  /// [settings] are the space settings the role check uses; [scopeKey] is
-  /// the scope's KeyDto (re-seal rule of the S05 open point).
+  /// [settings] are the space settings the role check uses.
   Future<CanvasReadResult> read({
     required String spaceId,
     required String scopeId,
     required SpaceSettings settings,
     BlobMeta? listed,
     bool listedKnown = false,
-    KeyDto? scopeKey,
   }) {
     final running = _inFlight[scopeId];
     if (running != null) return running;
-    final run = _read(spaceId, scopeId, settings, listed, listedKnown, scopeKey)
+    final run = _read(spaceId, scopeId, settings, listed, listedKnown)
         .whenComplete(() {
           // A block, not an arrow: `remove` returns this very future, and
           // whenComplete would wait for it, i.e. for itself.
@@ -247,7 +245,7 @@ class CanvasReader {
     return run;
   }
 
-  /// [read] with the settings, listing and key of a fresh `GET /spaces/{id}`.
+  /// [read] with the settings and listing of a fresh `GET /spaces/{id}`.
   Future<CanvasReadResult> refresh(String spaceId, String scopeId) async {
     final SpaceDto space;
     try {
@@ -268,7 +266,6 @@ class CanvasReader {
         settings: space.settings,
         listed: space.canvas,
         listedKnown: true,
-        scopeKey: space.key,
       );
     }
     final channel = space.channel(scopeId);
@@ -278,7 +275,6 @@ class CanvasReader {
       settings: space.settings,
       listed: channel?.canvas,
       listedKnown: channel != null,
-      scopeKey: channel?.key,
     );
   }
 
@@ -288,7 +284,6 @@ class CanvasReader {
     SpaceSettings settings,
     BlobMeta? listed,
     bool listedKnown,
-    KeyDto? scopeKey,
   ) async {
     final cached = await _cache.get(scopeId);
     if (listedKnown && listed == null) {
@@ -322,8 +317,6 @@ class CanvasReader {
       blob: blob,
       settings: settings,
       storedVersion: cached?.version ?? 0,
-      storedKeyEpoch: cached?.keyEpoch ?? 0,
-      scopeKey: scopeKey,
     );
     if (outcome.missingKey) {
       onMissingKey?.call(spaceId);

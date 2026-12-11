@@ -139,6 +139,10 @@ bool mayManage(
       }
       if (managesSpace) return true;
       if (isBot && !rules.botsEditCanvas) return false;
+      // `admins` includes the managers of a channel for the canvas of that
+      // channel (a manager is the admin of its channel; AC-F4, server A19).
+      // A bot is judged as a bot above, and the space canvas has no manager.
+      if (!isBot && !target.scopeIsSpace && groupAdmin) return true;
       return rules.canvasEdit == 'members';
   }
   // A method without a rule here is refused: new management methods must

@@ -1168,6 +1168,7 @@
   "askNever": "Nikdy se neposílají pracovní chaty, citlivé údaje z formulářů, smazané zprávy, opuštěné chaty, soubory médií ani sdílené poznámky.",
   "askLineCount": "{count, plural, one {1 úryvek} few {{count} úryvky} many {{count} úryvku} other {{count} úryvků}}",
   "canvasAdminsEdit": "Poznámky mohou upravovat vlastníci a správci.",
+  "canvasChannelAdminsEdit": "Poznámky mohou upravovat vlastníci, správci a správci kanálu.",
   "offlineCached": "Jste offline. Zobrazuje se uložený obsah.",
   "delegationActions": "Spustit akce",
   "delegationAdd": "Přidat oprávnění",

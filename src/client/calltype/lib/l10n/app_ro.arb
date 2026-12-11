@@ -1168,6 +1168,7 @@
   "askNever": "Nu se trimit niciodată conversații de serviciu, date sensibile din formulare, mesaje șterse, conversații părăsite, fișiere media sau note partajate.",
   "askLineCount": "{count, plural, one {1 fragment} few {{count} fragmente} other {{count} de fragmente}}",
   "canvasAdminsEdit": "Proprietarii și administratorii pot edita aceste note.",
+  "canvasChannelAdminsEdit": "Proprietarii, administratorii și managerii canalului pot edita aceste note.",
   "offlineCached": "Offline. Se afișează conținutul salvat.",
   "delegationActions": "Rulați acțiuni",
   "delegationAdd": "Adăugați grant",

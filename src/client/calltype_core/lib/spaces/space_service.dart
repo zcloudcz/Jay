@@ -669,7 +669,6 @@ class SpaceService {
       blob: blob,
       settings: space.settings,
       storedVersion: row.stateVersion,
-      scopeKey: space.key,
     );
     final opened = outcome.blob;
     if (opened == null) {
@@ -725,6 +724,23 @@ class SpaceService {
       await (_db.delete(
         _db.backupState,
       )..where((r) => r.key.equals('$lostChannelKeyPrefix${c.groupId}'))).go();
+      // Whether this identity manages the channel, for the local canvas
+      // edit check (CanvasService.canEdit: a channel manager may write its
+      // channel's canvas). Only a UI hint: the server decides on the write
+      // and readers check the recorded role. In the key-value table, so no
+      // schema version is needed.
+      final managerKey = '$channelManagerKeyPrefix${c.groupId}';
+      if (c.managers.contains(selfIdentityId)) {
+        await _db
+            .into(_db.backupState)
+            .insertOnConflictUpdate(
+              BackupStateCompanion.insert(key: managerKey, value: '1'),
+            );
+      } else {
+        await (_db.delete(
+          _db.backupState,
+        )..where((r) => r.key.equals(managerKey))).go();
+      }
     }
     // Lost channels: history stays, sending is disabled (as built: the
     // conversation is marked archived), keys and canvas of the scope go.
@@ -771,7 +787,6 @@ class SpaceService {
       blob: blob,
       settings: space.settings,
       storedVersion: conv.channelStateVersion,
-      scopeKey: c.key,
     );
     final opened = outcome.blob;
     final state = opened == null ? null : ChannelState.fromJson(opened.content);
@@ -1157,7 +1172,6 @@ class SpaceService {
         kind: SpaceBlobKind.state,
         blob: blob,
         settings: space.settings,
-        scopeKey: c.key,
       );
       final opened = outcome.blob;
       final state = opened == null
@@ -2248,9 +2262,6 @@ class SpaceService {
       kind: kind,
       blob: blob,
       settings: space.settings,
-      scopeKey: slotScope == space.spaceId
-          ? space.key
-          : space.channel(slotScope)?.key,
     );
     if (outcome.blob != null) return outcome.blob!.content;
     if (outcome.missingKey) throw const SpaceServiceException('missing_key');
