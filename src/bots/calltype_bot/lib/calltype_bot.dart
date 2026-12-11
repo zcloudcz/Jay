@@ -463,7 +463,12 @@ class BotMessage {
     createdAt: createdAt,
     text: text,
     ref: this,
+    ask: ask != null,
+    redacted: _redacted,
   );
+
+  /// Restored from a durable record without content (see [_stored]).
+  bool _redacted = false;
 
   /// Throws [BotRunStopped] when this turn's run is stopping or ended: its
   /// output is dropped by run id (section 3.6).
@@ -2714,7 +2719,11 @@ class CallTypeBot {
       createdAt: _createdAtOf(payload),
     );
     message._stored = {
-      'p': payload,
+      // WHY redacted: the contract keeps `ask:` excerpts out of the queue
+      // file. The record only lets a restart tell the sender to ask again.
+      'p': message.ask == null
+          ? payload
+          : {'v': 1, 'id': messageId, 'type': 'text', 'body': '', 'askLost': true},
       'a': senderId,
       's': route.senderIdentityId,
       'c': route.conversationId,
@@ -2877,6 +2886,7 @@ class CallTypeBot {
       createdAt: _createdAtOf(payload),
     );
     message._stored = stored;
+    message._redacted = payload['askLost'] == true;
     return message;
   }
 

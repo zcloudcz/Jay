@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -24,9 +25,14 @@ class FakeHost implements RunHost {
   @override
   void log(String line) => logs.add(line);
 
+  /// When set, scopesOf waits for it (a slow lookup racing a run's end).
+  Completer<void>? scopesGate;
+
   @override
-  Future<Set<BotScope>> scopesOf(String identity, RunSubject s) async =>
-      scopes[identity] ?? const {};
+  Future<Set<BotScope>> scopesOf(String identity, RunSubject s) async {
+    await scopesGate?.future;
+    return scopes[identity] ?? const {};
+  }
 
   @override
   Future<String?> reauthorize(RunSubject s) async => denied[s.senderId];
@@ -73,7 +79,9 @@ class FakeHost implements RunHost {
     'id': s.id,
     'from': s.senderId,
     'key': s.conversationKey,
-    'text': s.text,
+    // Like the runtime: an `ask:` is stored without its content.
+    'text': s.ask ? '' : s.text,
+    if (s.ask) 'askLost': true,
   };
 
   @override
@@ -84,6 +92,7 @@ class FakeHost implements RunHost {
       conversationKey: json['key'] as String,
       conversationId: (json['key'] as String).split('#').first,
       text: json['text'] as String,
+      redacted: json['askLost'] == true,
     );
     subjects[s.id] = s;
     return s;
@@ -110,6 +119,8 @@ RunSubject msg(
   RunRequest? run,
   DateTime? createdAt,
   String? id,
+  bool ask = false,
+  String text = '',
 }) => RunSubject(
   id: id ?? 'm${_n++}',
   senderId: from,
@@ -119,7 +130,20 @@ RunSubject msg(
   threadRoot: key.contains('#') ? key.split('#').last : null,
   request: run,
   createdAt: createdAt,
+  ask: ask,
+  text: text,
 );
+
+/// A queue file whose writes fail (disk full).
+class FailingQueueFile extends RunQueueFile {
+  FailingQueueFile(super.store);
+  var fail = true;
+  @override
+  Future<void> write(Map<String, dynamic> value) async {
+    if (fail) throw const FileSystemException('disk full');
+    return super.write(value);
+  }
+}
 
 RunRequest req({RunMode? mode, String? runId}) => RunRequest(
   bot: '77f00000-0000-4000-8000-000000000077',
@@ -229,6 +253,40 @@ void main() {
     t.begin(scopes: scopes);
     return t;
   }
+
+  group('ask: turns stay standalone and read-only', () {
+    test('an ask: is never steered into a native run', () async {
+      final t = await started(alice, support: SteerSupport.native);
+      final a = msg(alice, ask: true, text: 'q\n---\nexcerpt');
+      expect(await c.admit(a), AdmitDecision.handled);
+      expect(t.injected, isEmpty);
+      expect(host.reactions, ['${a.id}:⏳']);
+      t.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(host.dispatched.single.s, a);
+      expect(host.dispatched.single.merged, isEmpty);
+    });
+
+    test('an ask: never restarts a run as a merged turn', () async {
+      final t = await started(alice, support: SteerSupport.restart);
+      await c.admit(msg(alice, ask: true));
+      expect(t.run.phase, BotRunPhase.running);
+      expect(host.reactions.single, endsWith('⏳'));
+    });
+
+    test('an ordinary message never merges into a running ask:', () async {
+      final a = msg(alice, ask: true);
+      expect(await c.admit(a), AdmitDecision.start);
+      final t = FakeTurn(c, a, support: SteerSupport.restart)..begin();
+      final m2 = msg(alice);
+      await c.admit(m2);
+      expect(t.run.phase, BotRunPhase.running);
+      expect(host.reactions, ['${m2.id}:⏳']);
+      final n = FakeTurn(c, a, support: SteerSupport.native)..begin();
+      await c.admit(msg(alice));
+      expect(n.injected, isEmpty);
+    });
+  });
 
   group('busy decision (3.2)', () {
     test('idle key: the message starts; unaffected by other keys', () async {
@@ -475,6 +533,24 @@ void main() {
       expect(host.lastFor(bob)!.results.last.reason, BotRunReason.stopAll);
     });
 
+    test('a late /stop all never clears a successor\'s queue', () async {
+      host.scopes[bob] = {BotScope.chat, BotScope.steer};
+      final t = await started(alice);
+      final waiting = msg(carol, id: 'next');
+      host.scopes[carol] = {BotScope.chat};
+      await c.admit(waiting);
+      host.scopesGate = Completer<void>();
+      final stopping = c.stop(msg(bob), all: true);
+      // The run ends while bob's scopes are read.
+      t.complete();
+      await Future<void>.delayed(Duration.zero);
+      host.scopesGate!.complete();
+      final r = await stopping;
+      expect(r.result, StopResult.alreadyEnded);
+      expect(host.dispatched.single.s, waiting);
+      expect(host.reactions, isNot(contains('next:❌')));
+    });
+
     test('a backend that does not stop: stop_failed, then detached', () async {
       final t = await started(alice, stops: false);
       final r = await c.stop(msg(alice), runId: t.run.id);
@@ -703,6 +779,70 @@ void main() {
         Uint8List(32),
       ),
     );
+
+    test('a queued ask: is acked only after its turn and its excerpt never '
+        'reaches the file; a restart asks the sender to ask again', () async {
+      await c.close();
+      c = make(file: await open());
+      await started(alice);
+      final a = msg(bob, id: 'ask1', ask: true, text: 'q\n---\nSECRET');
+      await c.admit(a);
+      expect(host.acks, isNot(contains('ask1')));
+      await c.close();
+      final raw = await (await open()).read();
+      expect(jsonEncode(raw), isNot(contains('SECRET')));
+
+      host = FakeHost();
+      c = make(file: await open());
+      await c.replay();
+      await Future<void>.delayed(Duration.zero);
+      expect(host.dispatched, isEmpty);
+      expect(host.reactions, ['ask1:❌']);
+      expect(host.notices, ['ask1:${RunTexts.askLost}']);
+    });
+
+    test('a failed queue write is never acknowledged; the message still '
+        'runs from memory', () async {
+      await c.close();
+      final store = await EncryptedFileStore.open(
+        '${dir.path}/bot.store.queue',
+        Uint8List(32),
+      );
+      final file = FailingQueueFile(store);
+      c = make(file: file);
+      final t = await started(alice);
+      final m2 = msg(alice, id: 'q1');
+      await c.admit(m2);
+      expect(host.acks, isEmpty);
+      expect(host.logs.join('\n'), contains('kept in memory only'));
+      t.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(host.dispatched.single.s, m2);
+    });
+
+    test('a mutation in flight at a crash is never run again', () async {
+      await c.close();
+      c = make(file: await open());
+      final t = await started(alice);
+      await c.admit(msg(bob, id: 'q1'));
+      t.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final q1 = FakeTurn(c, host.dispatched.single.s)..begin();
+      final never = Completer<void>();
+      unawaited(q1.run.mutating('spaces.members.remove', () => never.future));
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      // The process dies while the call is in flight.
+      await c.close();
+
+      final h = FakeHost();
+      host = h;
+      c = make(file: await open());
+      await c.replay();
+      await Future<void>.delayed(Duration.zero);
+      expect(h.dispatched, isEmpty);
+      expect(h.reactions, contains('q1:❌'));
+      expect(h.notices.single, contains('spaces.members.remove'));
+    });
 
     test(
       'restart replays each queued message in order as its own run',

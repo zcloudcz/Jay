@@ -212,7 +212,10 @@ class A2aBridge {
   /// the topic is metadata `jayGroupTopic` on every group turn that has
   /// one. [groupContext] (`[Meanwhile in the group: ...]`) is a leading
   /// text part too. An `ask:` message goes as it is (body with the
-  /// excerpt): the agent keeps its context.
+  /// excerpt): the agent keeps its context. [ask] marks such a turn: its
+  /// text is a question, never a slash command, so a question starting
+  /// with `/reset` or a skill name neither erases the context nor selects
+  /// a skill.
   Future<bool> handle({
     required String conversationId,
     required String text,
@@ -224,11 +227,12 @@ class A2aBridge {
     List<BotContextItem> context = const [],
     A2aTurnCancel? cancel,
     String? note,
+    bool ask = false,
   }) async {
     var outgoing = text.trim();
     if (outgoing.isEmpty) return false;
 
-    final slash = parseSlashCommand(outgoing);
+    final slash = ask ? null : parseSlashCommand(outgoing);
     if (slash != null && slash.command == resetCommand) {
       await _context.forget(conversationId);
       await state.reset(conversationId);

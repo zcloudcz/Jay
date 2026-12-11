@@ -153,15 +153,9 @@ Future<void> main(List<String> args) async {
     bridge: bridge,
     allowedIds: allowedIds,
     ackReactions: config.ackReactions,
+    dataNote: config.dataNote,
     log: log,
   );
-  final note = config.dataNote;
-  if (note != null && await bot.setRunOptions(BotRunOptions(data: note))) {
-    log(
-      'Published the data note (processing ${note.processing.name}, '
-      'retention ${note.retention.name}).',
-    );
-  }
   log(
     'Connected. Waiting for messages (acknowledgement reactions: '
     '${config.ackReactions ? 'on' : 'off'}).',

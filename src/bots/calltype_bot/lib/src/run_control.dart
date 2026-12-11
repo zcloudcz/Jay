@@ -184,6 +184,8 @@ class RunSubject {
     this.createdAt,
     this.text = '',
     this.ref,
+    this.ask = false,
+    this.redacted = false,
   });
 
   final String id;
@@ -202,6 +204,16 @@ class RunSubject {
   final DateTime? createdAt;
   final String text;
   final Object? ref;
+
+  /// A valid `ask:` message (arch-canvas-search-ask.md 3.3): it must run as
+  /// its own read-only turn, so it is never steered into a run, never
+  /// merged by a restart, and an ordinary message never merges into it.
+  final bool ask;
+
+  /// Restored from a durable record that kept no content (an `ask:` whose
+  /// excerpt must not reach the queue file): it cannot run again, its
+  /// sender is told to ask again.
+  final bool redacted;
 }
 
 /// A turn in progress for one conversation key (section 3.1).
@@ -286,6 +298,8 @@ class RunHandle {
   }
 
   void Function(RunHandle)? _onSideEffect;
+  Future<void>? Function(RunHandle, String)? _beforeMutation;
+  void Function(RunHandle)? _afterMutation;
 
   /// Runs a mutating call or action of this run. Refused once the run is
   /// stopping (no new tool call after a stop). A cancel while it is in
@@ -293,12 +307,27 @@ class RunHandle {
   Future<T> mutating<T>(String method, Future<T> Function() call) async {
     if (!acceptsOutput) throw BotRunStopped(id);
     _inFlight = method;
+    // WHY durable before the call: if the process dies after the mutation
+    // committed but before markSideEffect reached the disk, a replay would
+    // treat the turn as side-effect free and run the action again. The
+    // in-flight marker makes a restart report an uncertain side effect
+    // instead. A failed write refuses the mutation.
+    // Null when there is no durable record to mark (no queue file): then
+    // the call starts synchronously, as before.
+    final marking = _beforeMutation?.call(this, method);
     try {
+      if (marking != null) {
+        await marking;
+        if (!acceptsOutput) throw BotRunStopped(id);
+      }
       final result = await call();
       markSideEffect();
       return result;
     } finally {
       if (_inFlight == method) _inFlight = null;
+      // Reached only when the process is alive: the call resolved (either
+      // way), so a restart must not report it as uncertain.
+      _afterMutation?.call(this);
     }
   }
 
@@ -386,6 +415,12 @@ abstract final class RunTexts {
   static const restartFailed =
       'Your earlier request was interrupted by a restart of the bot.';
   static const sideEffects = 'An action may have completed.';
+
+  /// A queued `ask:` lost to a restart: its excerpt is never written to
+  /// the queue file, so it cannot be replayed.
+  static const askLost =
+      'Your question was not answered because the bot restarted. Please '
+      'ask again.';
   static String ambiguous(String method) =>
       'An action may have completed ($method was in progress).';
 
@@ -570,6 +605,19 @@ class RunCoordinator {
       await _enqueue(k, s);
       return AdmitDecision.handled;
     }
+    // An `ask:` turn is read-only (no tools, no actions). Steering or a
+    // restart merge would put its excerpt into a tool-enabled turn, or an
+    // ordinary instruction into the read-only one, so either side being an
+    // `ask:` makes the message wait for its own turn.
+    if (s.ask || run.subject.ask || run.merged.any((m) => m.ask)) {
+      if (mode == RunMode.interrupt) {
+        // Interrupt runs the message as its own turn after the run ends;
+        // no merge happens, so it stays allowed (permission checked below).
+      } else {
+        await _enqueue(k, s);
+        return AdmitDecision.handled;
+      }
+    }
     final scopes = s.senderId == run.initiatorId
         ? const <BotScope>{}
         : await host.scopesOf(s.senderId, s);
@@ -637,10 +685,10 @@ class RunCoordinator {
     try {
       // Durable BEFORE the reaction and the state (section 5), and before
       // the ack: once acked, the file is the only copy.
-      await _persist();
+      final saved = await _persistOk();
       _positions(k, reason: reason, subject: s);
       _touch(k);
-      await host.ack(s);
+      await _ackIfKept(s, saved: saved);
       await host.react(s, AckEmoji.queued);
     } finally {
       q.ready.complete();
@@ -663,15 +711,29 @@ class RunCoordinator {
     }
   }
 
+  /// Acks a message that waits in the queue only when the queue file holds
+  /// a complete copy of it. Otherwise (a failed write, or an `ask:` whose
+  /// excerpt never goes to disk) the ack waits for the end of its turn
+  /// (the handler acks then), so the relay keeps its copy meanwhile and a
+  /// failed write is never reported as delivered.
+  Future<void> _ackIfKept(RunSubject s, {required bool saved}) async {
+    if (!saved) {
+      host.log('Run queue not saved: message ${s.id} is kept in memory only.');
+      return;
+    }
+    if (s.ask) return;
+    await host.ack(s);
+  }
+
   Future<void> _interrupt(_Key k, RunHandle run, RunSubject s) async {
     // M2 starts right after R ends, ahead of the waiting messages.
     final q = _Queued(s, host.serialize(s), interrupt: true);
     k.queue.insert(0, q);
     try {
-      await _persist();
+      final saved = await _persistOk();
       _result(k, s, BotMessageOutcome.interrupted);
       _positions(k);
-      await host.ack(s);
+      await _ackIfKept(s, saved: saved);
     } finally {
       q.ready.complete();
     }
@@ -683,10 +745,10 @@ class RunCoordinator {
     final q = _Queued(s, host.serialize(s), merge: merge);
     k.queue.insert(0, q);
     try {
-      await _persist();
+      final saved = await _persistOk();
       _result(k, s, BotMessageOutcome.restarted);
       _positions(k);
-      await host.ack(s);
+      await _ackIfKept(s, saved: saved);
       await host.react(s, AckEmoji.steered);
     } finally {
       q.ready.complete();
@@ -719,6 +781,20 @@ class RunCoordinator {
       startedAt: _now(),
       merged: merged,
     );
+    run._beforeMutation = (r, method) {
+      final d = _durable[r.conversationKey]?['running'];
+      if (d is! Map || d['id'] != s.id || file == null) return null;
+      d['inFlight'] = method;
+      return _persistOk().then((ok) {
+        if (!ok) throw StateError('run queue not saved before $method');
+      });
+    };
+    run._afterMutation = (r) {
+      final d = _durable[r.conversationKey]?['running'];
+      if (d is Map && d['id'] == s.id && d.remove('inFlight') != null) {
+        unawaited(_persist());
+      }
+    };
     run._onSideEffect = (r) {
       final d = _durable[r.conversationKey]?['running'];
       if (d is Map && d['id'] == s.id) {
@@ -880,12 +956,17 @@ class RunCoordinator {
       _touch(k);
       return (result: StopResult.notAllowed, run: run);
     }
-    if (all) await _dropQueue(k);
-    if (run.phase == BotRunPhase.ended) {
-      // Completion won the race while the scopes were read.
+    if (!identical(k.run, run) || run.phase == BotRunPhase.ended) {
+      // Completion won the race while the scopes were read. The queue now
+      // belongs to a successor (or waits for one): `/stop all` must not
+      // clear it.
       return (result: StopResult.alreadyEnded, run: null);
     }
-    final result = await _cancel(k, run, CancelReason.stop);
+    // _cancel turns the run `stopping` synchronously, before its first
+    // await, so nothing dequeues between that and dropping the queue.
+    final cancelling = _cancel(k, run, CancelReason.stop);
+    if (all) await _dropQueue(k);
+    final result = await cancelling;
     return (result: result, run: run);
   }
 
@@ -1175,7 +1256,14 @@ class RunCoordinator {
     unawaited(_persist());
   }
 
-  Future<void> _persist() {
+  /// [_persist], true when the file write succeeded (or there is no file).
+  Future<bool> _persistOk() async {
+    var ok = true;
+    await _persist(onError: () => ok = false);
+    return ok;
+  }
+
+  Future<void> _persist({void Function()? onError}) {
     // Rebuild the queue lists from memory (order, interrupts at the head).
     for (final k in _keys.values) {
       final stored = [
@@ -1201,6 +1289,7 @@ class RunCoordinator {
     final result = _fileTail.then((_) => f.write(snapshot));
     _fileTail = result.catchError((Object e) {
       host.log('Run queue not saved: ${e.runtimeType}');
+      onError?.call();
     });
     return _fileTail;
   }
@@ -1224,7 +1313,12 @@ class RunCoordinator {
         final s = await _restoreEntry(running);
         if (s != null) {
           k.last = s;
-          if (running['sideEffects'] == true) {
+          if (s.redacted) {
+            await _askLost(s);
+          } else if (running['sideEffects'] == true ||
+              running['inFlight'] != null) {
+            // An unresolved in-flight marker: the mutation may have
+            // committed, so the turn is never run again.
             await _failedByRestart(k, s, running);
           } else {
             k.queue.add(_Queued(s, host.serialize(s))..ready.complete());
@@ -1235,6 +1329,10 @@ class RunCoordinator {
         if (raw is! Map) continue;
         final s = await _restoreEntry(raw);
         if (s == null) continue;
+        if (s.redacted) {
+          await _askLost(s);
+          continue;
+        }
         k.last = s;
         List<RunSubject>? merge;
         if (raw['merge'] is List) {
@@ -1274,6 +1372,11 @@ class RunCoordinator {
     }
   }
 
+  Future<void> _askLost(RunSubject s) async {
+    await host.react(s, AckEmoji.failed);
+    await host.notice(s, RunTexts.askLost);
+  }
+
   Future<void> _failedByRestart(_Key k, RunSubject s, Map running) async {
     final runId = running['runId'];
     final startedAt = running['startedAt'];
@@ -1291,12 +1394,18 @@ class RunCoordinator {
           : _now(),
     );
     run._sideEffects = true;
+    final inFlight = running['inFlight'];
+    if (inFlight is String) run._ambiguous = inFlight;
     _end(run, BotRunOutcome.failed);
     _result(k, s, BotMessageOutcome.started);
     k.endedRun = run;
     _touch(k);
     await host.react(s, AckEmoji.failed);
-    await host.notice(s, '${RunTexts.restartFailed} ${RunTexts.sideEffects}');
+    await host.notice(
+      s,
+      '${RunTexts.restartFailed} '
+      '${inFlight is String ? RunTexts.ambiguous(inFlight) : RunTexts.sideEffects}',
+    );
   }
 }
 

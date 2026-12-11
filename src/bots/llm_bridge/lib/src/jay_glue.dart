@@ -504,6 +504,9 @@ Future<void> runJayGlue(
                   imageGenerationAllowed: !stranger,
                   context: message.context,
                   thread: message.thread,
+                  // An `ask` with an attachment stays read only: the bridge
+                  // drops actions, image generation and forms for it.
+                  ask: ask != null,
                   formsAllowed: forms && !stranger,
                   sensitiveFormsAllowed: forms && actionsAllowedForForms,
                 ),

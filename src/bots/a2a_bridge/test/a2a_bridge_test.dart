@@ -564,6 +564,31 @@ void main() {
       expect((await StateStore.open(statePath())).get('c').isEmpty, isTrue);
     });
 
+    test(
+      'an ask: question starting with /reset is sent, not a reset',
+      () async {
+        final store = await StateStore.open(statePath());
+        await store.set('c', const ConversationState(contextId: 'ctx'));
+        server.onRpc = (call) => ok({
+          'message': {
+            'parts': [
+              {'text': 'ok'},
+            ],
+          },
+        });
+        final card = await client.discover();
+        final b = A2aBridge(client: client, state: store, card: card);
+        await b.handle(
+          conversationId: 'c',
+          text: '/reset what does this mean?\n---\nexcerpt',
+          sink: FakeSink(),
+          ask: true,
+        );
+        expect(server.calls, hasLength(1));
+        expect(store.get('c').contextId, 'ctx');
+      },
+    );
+
     test('a corrupt state file is moved aside, not fatal', () async {
       await File(statePath()).writeAsString('{not json');
       final store = await StateStore.open(statePath());

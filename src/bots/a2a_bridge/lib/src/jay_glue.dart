@@ -63,6 +63,7 @@ Future<void> runJayGlue(
   bool ackReactions = true,
   BusyPolicy busy = const BusyPolicy(),
   RunTimings runTimings = const RunTimings(),
+  BotRunDataNote? dataNote,
   required void Function(String) log,
 }) async {
   // An agent skill named `stop` keeps its name; the runtime then leaves
@@ -80,9 +81,18 @@ Future<void> runJayGlue(
   }
   // arch-steering-model.md 2.2, 3.3, 3.5: an A2A agent takes no message
   // while it works (queue), can be stopped (CancelTask), has no models.
-  await bot.setRunOptions(
-    const BotRunOptions(steer: SteerSupport.queue, stop: true),
-  );
+  // One options object with the data note: setRunOptions replaces the
+  // whole published set, so a second call with only the note would drop
+  // the queue mode and the Stop capability.
+  if (await bot.setRunOptions(
+        BotRunOptions(steer: SteerSupport.queue, stop: true, data: dataNote),
+      ) &&
+      dataNote != null) {
+    log(
+      'Published the data note (processing ${dataNote.processing.name}, '
+      'retention ${dataNote.retention.name}).',
+    );
+  }
 
   // Group context (spec 2026-11-13-group-topics T3): what the group said
   // between two owner turns, in memory.
@@ -165,6 +175,7 @@ Future<void> runJayGlue(
       groupContext: message.isGroup
           ? context.take(message.conversationKey)
           : null,
+      ask: message.ask != null,
     );
     if (failed && run.acceptsOutput) message.markFailed();
   }
