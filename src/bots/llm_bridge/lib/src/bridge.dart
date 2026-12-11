@@ -195,6 +195,13 @@ class TurnCancelled implements Exception {
   String toString() => 'TurnCancelled';
 }
 
+/// Carries the result of an action that never started out of
+/// [TurnControl.mutating] (see `_actionRounds`).
+class _ActionNotLaunched implements Exception {
+  const _ActionNotLaunched(this.result);
+  final ActionResult result;
+}
+
 /// The steering and stop hooks of ONE turn (arch-steering-model.md 3.1):
 /// the glue builds it from the runtime's run, the bridge wires its provider
 /// call and progress message into it.
@@ -996,9 +1003,24 @@ class LlmBridge {
         run.status(BridgeTexts.running(name));
         log('LLM: running action $name for $conversationId.');
         final mutating = control?.mutating;
-        final result = mutating == null
-            ? await runner.run(name)
-            : await mutating(name, () => runner.run(name));
+        ActionResult result;
+        if (mutating == null) {
+          result = await runner.run(name);
+        } else {
+          try {
+            result = await mutating(name, () async {
+              final r = await runner.run(name);
+              // WHY thrown out of the mutation: a call that returns counts
+              // as a side effect of the run. A command that was never
+              // started changed nothing, so the run keeps no mark of it
+              // and a recovered turn may ask for the action again.
+              if (!r.launched) throw _ActionNotLaunched(r);
+              return r;
+            });
+          } on _ActionNotLaunched catch (e) {
+            result = e.result;
+          }
+        }
         log('LLM: action $name: ${result.summary}.');
         results.add(result);
       }

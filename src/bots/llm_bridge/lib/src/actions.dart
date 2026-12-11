@@ -9,7 +9,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:calltype_bot/calltype_bot.dart'
-    show BotSecrets, IsolationException, LaunchView, ModelLauncher;
+    show
+        BotSecrets,
+        IsolationException,
+        LaunchView,
+        ModelLauncher,
+        MutationFlight;
 
 import 'config.dart' show ConfigException;
 import 'os_process.dart';
@@ -252,6 +257,10 @@ class ActionResult {
   final String? error;
   final Duration timeout;
 
+  /// The command was started. False = nothing ran ([error] says why), so
+  /// the action had no effect and may be asked for again.
+  bool get launched => error == null;
+
   /// One line for the log.
   String get summary => error != null
       ? 'not run ($error)'
@@ -372,6 +381,18 @@ class ActionRunner {
   }
 
   /// Runs the action called [name]; an unknown name runs nothing.
+  ///
+  /// The process launch is a mutation boundary of the run (spec
+  /// arch-steering-model.md 3.6), reported to [MutationFlight.current] like
+  /// an API request or a relay send: nothing is recorded while the command
+  /// could not be started (the result has [ActionResult.launched] false),
+  /// the step is open from the moment the process exists, and it is settled
+  /// when its exit was observed. WHY: the command changes things outside
+  /// the bridge (a service restart). A failure between launch and exit used
+  /// to look like "nothing happened", the in-flight marker was cleared, and
+  /// a crash later in the turn let recovery run the command a second time.
+  /// Such a failure is thrown (never turned into a result), so the open
+  /// step keeps the marker and the owner is told the outcome is unknown.
   Future<ActionResult> run(String name) async {
     final action = actions[name];
     if (action == null) {
@@ -401,38 +422,76 @@ class ActionRunner {
         error: 'cannot start ${action.argv.first}: ${e.message}',
       );
     }
+    // From here on the command may have changed something.
+    final flight = MutationFlight.current;
+    final step = Object();
+    flight?.submitted(step);
     final out = _Tail(actionOutputChars * 4);
     final err = _Tail(actionOutputChars * 4);
-    final outSub = process.stdout.listen(out.add);
-    final errSub = process.stderr.listen(err.add);
-    unawaited(process.stdin.close().catchError((Object _) {}));
     var exited = false;
     var timedOut = false;
-    final code = await process.exitCode.timeout(
-      timeout,
-      onTimeout: () async {
-        timedOut = true;
-        await killProcessTree(
+    final int code;
+    final Future<Object?> collected;
+    try {
+      final outSub = process.stdout.listen(out.add);
+      final errSub = process.stderr.listen(err.add);
+      unawaited(process.stdin.close().catchError((Object _) {}));
+      // WHY a failure future: a pipe that breaks is an error of the stream,
+      // not of this method. Unobserved it would be an uncaught error of the
+      // zone; here it ends the wait and leaves the step open.
+      final broken = Completer<int>();
+      collected =
+          Future.wait(
+            [outSub.asFuture<void>(), errSub.asFuture<void>()],
+            // Without it the error waits for the OTHER pipe to close.
+            eagerError: true,
+          ).then(
+            (_) => null,
+            onError: (Object e, StackTrace st) {
+              if (!exited && !broken.isCompleted) broken.completeError(e, st);
+              return e;
+            },
+          );
+      code = await Future.any([
+        broken.future,
+        process.exitCode.timeout(
+          timeout,
+          onTimeout: () async {
+            timedOut = true;
+            await killProcessTree(
+              process,
+              os: os,
+              grace: const Duration(seconds: 2),
+              exited: () => exited,
+            );
+            return process.exitCode.timeout(
+              const Duration(seconds: 5),
+              onTimeout: () => -1,
+            );
+          },
+        ),
+      ]);
+    } catch (_) {
+      // The step stays open: nobody saw how the command ended. It is not
+      // left running behind the bridge's back (best effort).
+      unawaited(
+        killProcessTree(
           process,
           os: os,
           grace: const Duration(seconds: 2),
           exited: () => exited,
-        );
-        return process.exitCode.timeout(
-          const Duration(seconds: 5),
-          onTimeout: () => -1,
-        );
-      },
-    );
+        ).catchError((Object _) {}),
+      );
+      rethrow;
+    }
     exited = true;
+    // The exit was observed (or the command was killed at its time limit):
+    // it ran, which is a known side effect and no longer an open question.
+    flight?.accepted(step);
     // A child the command left behind may hold the pipes open: wait only
-    // briefly for the rest of the output.
-    await Future.wait([
-      outSub.asFuture<void>(),
-      errSub.asFuture<void>(),
-    ]).timeout(const Duration(seconds: 2), onTimeout: () => const []);
-    unawaited(outSub.cancel());
-    unawaited(errSub.cancel());
+    // briefly for the rest of the output. A pipe that breaks now only cuts
+    // the output short.
+    await collected.timeout(const Duration(seconds: 2), onTimeout: () => null);
     return ActionResult(
       name: name,
       exitCode: code,
