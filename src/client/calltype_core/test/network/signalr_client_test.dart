@@ -342,6 +342,30 @@ void _silentTests() {
     ]);
   });
 
+  test('fallbackToLoud false: an old server throws SilentMethodUnsupported '
+      'and nothing goes out loud', () async {
+    final (client, transport) = await _connected();
+    transport.unknown.add('SendReliableGroupFanoutSilent');
+    Future<void> leg() => client.sendGroupFanoutPart(
+      'g',
+      {'b1': 'd'},
+      messageId: 'm1',
+      declared: ['a1', 'b1'],
+      silent: true,
+      fallbackToLoud: false,
+    );
+    await expectLater(leg(), throwsA(isA<SilentMethodUnsupported>()));
+    expect(client.silentUnsupported, isTrue);
+    expect(
+      transport.invocations.where((i) => i.first == 'SendReliableGroupFanout'),
+      isEmpty,
+    );
+    // Once known, it refuses without another round trip.
+    final calls = transport.invocations.length;
+    await expectLater(leg(), throwsA(isA<SilentMethodUnsupported>()));
+    expect(transport.invocations, hasLength(calls));
+  });
+
   test('a hub error inside a Silent method is not a fallback', () async {
     late _FailingTransport transport;
     final client = SignalRClient(

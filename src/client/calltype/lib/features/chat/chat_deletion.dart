@@ -12,7 +12,8 @@ import '../media/media_cleanup.dart';
 import '../media/media_service.dart';
 import '../threads/thread_store.dart';
 import 'message_inbox_service.dart' show MessageProcessingQueue;
-import 'message_sender.dart' show askSourcesPrefix, sendFailPrefix;
+import 'message_sender.dart'
+    show askSourcesPrefix, reopenPrefix, sendFailPrefix;
 import 'read_sync.dart' show readUpToPrefix;
 
 /// BackupState key prefix of a deleted chat:
@@ -95,6 +96,7 @@ Future<ChatDeletion> deleteConversationRows(
               'mediaup:$id',
               '$sendFailPrefix$id',
               '$askSourcesPrefix$id',
+              '$reopenPrefix$id',
             ],
           ]),
         ))

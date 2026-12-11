@@ -311,12 +311,13 @@ void main() {
       server.pushes.clear();
       final reply = await replyIn(carol, root, 'I take Android');
       final legs = carol.hub.fanoutCalls;
+      // The silent leg first (arch-threads.md 4, old-server discovery).
       expect(legs.map((c) => (c.messageId, c.silent, c.part)), [
-        (reply, false, true),
         (reply, true, true),
+        (reply, false, true),
       ]);
-      expect(legs[0].devices, devicesOf([aPhoneId, bobId]));
-      expect(legs[1].devices, devicesOf([daveId]));
+      expect(legs[1].devices, devicesOf([aPhoneId, bobId]));
+      expect(legs[0].devices, devicesOf([daveId]));
       expect(legs[0].devices.intersection(legs[1].devices), isEmpty);
       expect(
         server.pushes.map((p) => p.$1).toSet(),
@@ -406,6 +407,23 @@ void main() {
     );
   });
 
+  test('the first mixed send to a server whose missing silent method is not '
+      'known yet still makes ONE normal fan-out', () async {
+    final root = await rootWithThread();
+    carol.hub
+      ..silentMissingUndiscovered = true
+      ..fanoutCalls.clear();
+    final reply = await replyIn(carol, root, 'first after upgrade');
+    expect(carol.hub.fanoutCalls.map((c) => (c.messageId, c.silent, c.part)), [
+      (reply, false, false),
+    ]);
+    expect(
+      carol.hub.fanoutCalls.single.devices,
+      devicesOf([aPhoneId, bobId, daveId]),
+    );
+    expect(carol.hub.silentUnsupported, isTrue);
+  });
+
   test('AC-B5: a reply into an archived thread is preceded by unarchive and '
       'reopens it everywhere', () async {
     final root = await rootWithThread();
@@ -425,6 +443,37 @@ void main() {
       final t = (await n.thread(root))!;
       expect(t.archived, isFalse, reason: n.device.id);
       expect(t.archiveEventId, unarchive);
+    }
+  });
+
+  test('a failed unarchive stays a dependency of the reply: the retry sends '
+      'it first although the thread already looks open locally', () async {
+    final root = await rootWithThread();
+    expect((await bob.threads.setArchived(groupId, root, true)).ok, isTrue);
+    await settle();
+    // Every fan-out fails, so the unarchive event (sent first) fails and
+    // the reply fails with it.
+    dave.hub.failFanout = (_) => true;
+    final reply = await replyIn(dave, root, 'after the outage');
+    final row = await (dave.db.select(
+      dave.db.messages,
+    )..where((m) => m.id.equals(reply))).getSingle();
+    expect(row.status, 'failed');
+    expect((await dave.thread(root))!.archived, isFalse, reason: 'local');
+    expect((await bob.thread(root))!.archived, isTrue);
+
+    dave.hub
+      ..failFanout = null
+      ..fanoutCalls.clear();
+    final chat = dave.chat(thread: root);
+    addTearDown(chat.dispose);
+    await chat.retryMessage(reply);
+    await settle();
+    final ids = [for (final c in dave.hub.fanoutCalls) c.messageId];
+    expect(ids.last, reply);
+    expect(ids.first, isNot(reply), reason: 'the unarchive goes first');
+    for (final n in nodes) {
+      expect((await n.thread(root))!.archived, isFalse, reason: n.device.id);
     }
   });
 

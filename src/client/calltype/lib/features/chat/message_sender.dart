@@ -10,6 +10,8 @@ import 'package:calltype_core/messaging/group_topic.dart' show groupTopicType;
 import 'package:calltype_core/messaging/thread.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/network/organization_api.dart';
+import 'package:calltype_core/network/signalr_client.dart'
+    show SilentMethodUnsupported;
 import 'package:calltype_core/search/message_search.dart'
     show DriftMessageSource, SearchDirectory;
 import 'package:calltype_core/storage/database.dart';
@@ -35,6 +37,10 @@ const sendFailPrefix = 'sendfail:';
 /// list of `{m: messageId, c: conversationId}`), local only: every send
 /// attempt rechecks them (see MessageSender._recheckAskSources).
 const askSourcesPrefix = 'asksrc:';
+
+/// backup_state prefix linking a thread reply to the `unarchive` event that
+/// must be delivered before it (see MessageSender._reopenThreadFor).
+const reopenPrefix = 'reopen:';
 
 /// Reason stored under [sendFailPrefix] when the 24 h window of automatic
 /// resends ended (R3).
@@ -447,24 +453,56 @@ class MessageSender {
   /// first (arch-threads.md section 2: replying reopens, for every member).
   /// Null when none was needed or it went out, else the failed outcome.
   /// Runs inside MessageProcessingQueue, so the event is sent directly.
+  ///
+  /// WHY the event id is kept with the reply ([reopenPrefix]): inserting
+  /// the event reopens the thread locally at once, so after a failed event
+  /// send a retry of the reply would see an open thread and go out while
+  /// recipients still see it archived. The stored dependency makes every
+  /// attempt deliver the event first.
   Future<SendOutcome?> _reopenThreadFor(
     Message message,
     AppLocalizations l10n,
   ) async {
     final root = message.threadRootId;
     if (root == null || message.type == threadEventMessageType) return null;
-    final thread = await threadRow(_db, message.conversationId, root);
-    if (thread == null || !thread.archived) return null;
-    final eventId = await _db.transaction(
-      () => insertOwnThreadEvent(
-        _db,
-        conversationId: message.conversationId,
-        root: root,
-        event: ThreadEvent.unarchive,
-        selfIdentityId: _me,
-        language: l10n.localeName,
-      ),
-    );
+    final pending =
+        await (_db.select(_db.backupState)
+              ..where((s) => s.key.equals('$reopenPrefix${message.id}')))
+            .getSingleOrNull();
+    final String eventId;
+    if (pending != null) {
+      eventId = pending.value;
+    } else {
+      final thread = await threadRow(_db, message.conversationId, root);
+      if (thread == null || !thread.archived) return null;
+      eventId = await _db.transaction(() async {
+        final id = await insertOwnThreadEvent(
+          _db,
+          conversationId: message.conversationId,
+          root: root,
+          event: ThreadEvent.unarchive,
+          selfIdentityId: _me,
+          language: l10n.localeName,
+        );
+        await _db
+            .into(_db.backupState)
+            .insertOnConflictUpdate(
+              BackupStateCompanion.insert(
+                key: '$reopenPrefix${message.id}',
+                value: id,
+              ),
+            );
+        return id;
+      });
+    }
+    final event = await (_db.select(
+      _db.messages,
+    )..where((m) => m.id.equals(eventId))).getSingleOrNull();
+    // Already delivered (sent or newer), or gone with a deleted chat.
+    if (event == null ||
+        (event.status != 'failed' && event.status != 'sending')) {
+      return null;
+    }
     final registry = OutboxRegistry.forDatabase(_db);
     registry._inFlight.add(eventId);
     try {
@@ -678,6 +716,7 @@ class MessageSender {
                 'mediaup:$messageId',
                 '$sendFailPrefix$messageId',
                 '$askSourcesPrefix$messageId',
+                '$reopenPrefix$messageId',
               ]),
             ))
             .go();
@@ -826,6 +865,30 @@ class MessageSender {
     }
     (loud.isNotEmpty ? loud : quiet).addAll(own);
     final declared = envelopes.keys.toList();
+    if (quiet.isNotEmpty) {
+      // WHY the silent leg first and without the loud fallback: on a server
+      // whose missing `...Silent` method this connection has not discovered
+      // yet, sending the loud leg first and then falling back for the quiet
+      // one would make two normal fan-outs. Learning it on the quiet leg
+      // (nothing queued) lets the whole message go as ONE normal fan-out.
+      try {
+        await _signalR.sendGroupFanoutPart(
+          groupId,
+          quiet,
+          messageId: messageId,
+          declared: declared,
+          silent: true,
+          fallbackToLoud: loud.isEmpty,
+        );
+      } on SilentMethodUnsupported {
+        await _signalR.sendGroupFanout(
+          groupId,
+          envelopes,
+          messageId: messageId,
+        );
+        return;
+      }
+    }
     if (loud.isNotEmpty) {
       await _signalR.sendGroupFanoutPart(
         groupId,
@@ -834,15 +897,6 @@ class MessageSender {
         declared: declared,
       );
       await markDone(loud.keys);
-    }
-    if (quiet.isNotEmpty) {
-      await _signalR.sendGroupFanoutPart(
-        groupId,
-        quiet,
-        messageId: messageId,
-        declared: declared,
-        silent: true,
-      );
     }
   }
 

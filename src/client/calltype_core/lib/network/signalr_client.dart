@@ -305,21 +305,28 @@ class SignalRClient {
   /// 'SendReliable...Silent'"), before anything is queued. Sending the same
   /// envelopes with the same message id through the plain method then only
   /// costs the push the old server always sent.
+  ///
+  /// With [fallback] false the caller handles the old server itself: the
+  /// unknown method throws [SilentMethodUnsupported] (nothing was queued)
+  /// instead of being repeated loud.
   Future<void> _invokeReliable(
     HubTransport connection,
     String method,
     List<Object> args, {
     required bool silent,
+    bool fallback = true,
   }) async {
-    if (!silent || _silentUnsupported) {
+    if (!silent || (_silentUnsupported && fallback)) {
       await connection.invoke(method, args);
       return;
     }
+    if (_silentUnsupported) throw const SilentMethodUnsupported();
     try {
       await connection.invoke('${method}Silent', args);
     } catch (e) {
       if (!isUnknownHubMethod(e, '${method}Silent')) rethrow;
       _silentUnsupported = true;
+      if (!fallback) throw const SilentMethodUnsupported();
       await connection.invoke(method, args);
     }
   }
@@ -411,6 +418,7 @@ class SignalRClient {
     required String messageId,
     required Iterable<String> declared,
     bool silent = false,
+    bool fallbackToLoud = true,
   }) => _fanout(
     'SendReliableGroupFanout',
     groupId,
@@ -418,6 +426,7 @@ class SignalRClient {
     encryptedPayloads,
     silent: silent,
     declared: declared.toList(),
+    fallback: fallbackToLoud,
   );
 
   Future<void> _fanout(
@@ -427,6 +436,7 @@ class SignalRClient {
     Map<String, String> encryptedPayloads, {
     required bool silent,
     List<String>? declared,
+    bool fallback = true,
   }) async {
     final connection = _requireConnection();
     // Every call declares the FULL device set: the hub checks completeness
@@ -443,7 +453,7 @@ class SignalRClient {
         messageId,
         all,
         payloads,
-      ], silent: silent);
+      ], silent: silent, fallback: fallback);
     }
   }
 
@@ -642,4 +652,13 @@ class SignalRClient {
   }
 
   void dispose() => close();
+}
+
+/// A silent hub call made with `fallbackToLoud: false` reached a server
+/// without the `...Silent` methods. Nothing was queued by that call.
+class SilentMethodUnsupported implements Exception {
+  const SilentMethodUnsupported();
+
+  @override
+  String toString() => 'SilentMethodUnsupported';
 }

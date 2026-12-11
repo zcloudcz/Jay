@@ -182,11 +182,15 @@ The hub checks completeness on the declared set and allows payloads to be split 
 
 - An EMPTY leg is skipped (the hub rejects a call without payloads): everybody is a participant = one loud
   call; nobody is = one silent call.
-- Order: the loud call first. The hub recomputes the member devices on each call, so the second call can
-  fail with `device_list_stale` after the first succeeded. Recovery: refresh the device lists, encrypt for
-  the NEW complete set and send both legs again with the same message id; every device that was in a loud
-  leg that already SUCCEEDED moves to the silent leg of the retry (its envelope is stored, the insert is
-  idempotent, and it must not be pushed twice). A device that left the group is simply no longer declared.
+- Order: the silent call first, made without the client's loud fallback. Reason: a connection that has not
+  yet learned that the server lacks the silent twin would otherwise send the loud leg, then repeat the quiet
+  leg as a second normal call (two normal fan-outs). An unknown silent method queues nothing, so the client
+  then sends the whole message as ONE normal fan-out. The hub recomputes the member devices on each call,
+  so the second call can fail with `device_list_stale` after the first succeeded. Recovery: refresh the
+  device lists, encrypt for the NEW complete set and send both legs again with the same message id; every
+  device that was in a loud leg that already SUCCEEDED (an earlier attempt) moves to the silent leg of the
+  retry (its envelope is stored, the insert is idempotent, and it must not be pushed twice). A device that
+  left the group is simply no longer declared.
 - Any other failure: the same split is retried with the same message id (automatic resend).
 - A thread EVENT is sent silent to everybody.
 - A server without the silent twin (an older self-hosted build): the message is sent as ONE normal

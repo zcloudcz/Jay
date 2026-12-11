@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:calltype_core/network/api_client.dart';
+import 'package:calltype_core/network/signalr_client.dart'
+    show SilentMethodUnsupported;
 import 'package:calltype/core/network/signalr_client.dart';
 import 'package:calltype/features/devices/device_service.dart';
 import 'package:calltype_core/crypto/device_list.dart';
@@ -629,8 +631,26 @@ class FakeHubClient extends SignalRClient {
   /// A server without the `...Silent` hub methods (arch-threads.md 4).
   bool noSilentTwin = false;
 
+  /// When it answers true for a message id, its group fan-out (whole or a
+  /// split leg) fails like a lost connection.
+  bool Function(String messageId)? failFanout;
+
   @override
   bool get silentUnsupported => noSilentTwin;
+
+  /// A server without the `...Silent` methods that this connection has not
+  /// discovered yet: the first silent call learns it (like the core client).
+  bool silentMissingUndiscovered = false;
+
+  /// Whether a [silent] call goes out loud (fallback) or throws, mirroring
+  /// core `_invokeReliable` on an old server.
+  bool _silentFallsBack(bool silent, bool fallbackToLoud) {
+    if (!silent || !silentMissingUndiscovered) return false;
+    silentMissingUndiscovered = false;
+    noSilentTwin = true;
+    if (!fallbackToLoud) throw const SilentMethodUnsupported();
+    return true;
+  }
 
   /// Runs before each split leg with the number of legs sent so far (tests
   /// change the group's membership between the two legs).
@@ -644,7 +664,10 @@ class FakeHubClient extends SignalRClient {
     required String messageId,
     required Iterable<String> declared,
     bool silent = false,
+    bool fallbackToLoud = true,
   }) async {
+    if (failFanout?.call(messageId) ?? false) throw Exception('offline');
+    if (_silentFallsBack(silent, fallbackToLoud)) silent = false;
     await beforeLeg?.call(_legs);
     _legs++;
     server.fanoutPart(
@@ -672,6 +695,7 @@ class FakeHubClient extends SignalRClient {
     required String messageId,
     bool silent = false,
   }) async {
+    if (failFanout?.call(messageId) ?? false) throw Exception('offline');
     if (silent) silentSends.add(messageId);
     server.fanout(
       sender: deviceId,
