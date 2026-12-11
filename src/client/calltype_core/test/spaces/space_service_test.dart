@@ -6,6 +6,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:calltype_core/spaces/lost_channels.dart';
 import 'package:calltype_core/spaces/space_service.dart';
 import 'package:calltype_core/spaces/space_key_store.dart';
 import 'package:calltype_protocol/crypto/space_crypto.dart';
@@ -467,6 +468,32 @@ void main() {
         throwsA(isA<SpaceServiceException>()),
       );
       expect((await owner.svc.spaceState(spaceId))!.name, 'Jay dev');
+    });
+
+    test('losing a private channel marks it lost (not just archived); '
+        'regaining it clears the mark', () async {
+      final (owner, bob, _, spaceId) = await threeMembers();
+      final groupId = await owner.svc.createChannel(
+        spaceId,
+        name: 'board',
+        visibility: 'private',
+        memberIds: [bob.id],
+      );
+      await deliverAll([bob]);
+      await bob.svc.refresh(spaceId);
+      Future<bool> lost() async =>
+          await (bob.device.db.select(bob.device.db.backupState)
+                ..where((r) => r.key.equals('$lostChannelKeyPrefix$groupId')))
+              .getSingleOrNull() !=
+          null;
+      expect(await lost(), isFalse);
+      final c = server.spaces[spaceId]!.channels[groupId]!;
+      c.members.remove(bob.id);
+      await bob.svc.refresh(spaceId);
+      expect(await lost(), isTrue);
+      c.members.add(bob.id);
+      await bob.svc.refresh(spaceId);
+      expect(await lost(), isFalse);
     });
 
     test('a private channel rotates after a member leaves it, and '

@@ -9,6 +9,7 @@ import 'package:calltype_core/network/bot_dtos.dart';
 import 'package:calltype_core/search/ask_builder.dart';
 import 'package:calltype_core/search/message_search.dart';
 import 'package:calltype_core/search/search_query.dart';
+import 'package:calltype_core/spaces/lost_channels.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:calltype_protocol/messaging/ask.dart';
 import 'package:calltype_protocol/messaging/form.dart';
@@ -397,6 +398,32 @@ void main() {
         .write(const ConversationsCompanion(spaceId: Value(space)));
     await add('m', 'deal');
     expect((await preview('ask: deal')).items, isEmpty);
+  });
+
+  test('a lost private channel of an active space is never part of the '
+      'excerpt, at preview or at send', () async {
+    const space = '10000000-0000-4000-8000-000000000002';
+    await db
+        .into(db.spaces)
+        .insert(SpacesCompanion.insert(id: space, role: 'member'));
+    await (db.update(db.conversations)..where((c) => c.id.equals(withBot)))
+        .write(const ConversationsCompanion(spaceId: Value(space)));
+    await add('m', 'deal');
+    final p = await preview('ask: deal');
+    expect(p.items, isNotEmpty);
+    // Removed from the private channel after the preview.
+    await db
+        .into(db.backupState)
+        .insert(
+          BackupStateCompanion.insert(
+            key: '$lostChannelKeyPrefix$withBot',
+            value: '1',
+          ),
+        );
+    expect((await preview('ask: deal')).items, isEmpty);
+    final out = await send(p);
+    expect(out.sent, isEmpty);
+    expect(out.body, 'deal', reason: 'the question alone');
   });
 
   test('no filter and no hit: only the question is sent', () async {

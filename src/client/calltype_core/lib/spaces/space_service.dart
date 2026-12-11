@@ -32,6 +32,7 @@ import 'package:drift/drift.dart';
 import '../storage/database.dart';
 import 'capabilities.dart';
 import 'signer_resolver.dart';
+import 'lost_channels.dart';
 import 'space_api.dart';
 import 'space_blob_opener.dart';
 import 'space_control_sender.dart';
@@ -710,6 +711,9 @@ class SpaceService {
         );
       }
       await _applyChannelState(space, c);
+      await (_db.delete(
+        _db.backupState,
+      )..where((r) => r.key.equals('$lostChannelKeyPrefix${c.groupId}'))).go();
     }
     // Lost channels: history stays, sending is disabled (as built: the
     // conversation is marked archived), keys and canvas of the scope go.
@@ -720,6 +724,18 @@ class SpaceService {
       if (readable.contains(conv.id)) continue;
       await (_db.update(_db.conversations)..where((x) => x.id.equals(conv.id)))
           .write(const ConversationsCompanion(channelArchived: Value(true)));
+      // WHY a separate marker: `channelArchived` alone cannot tell a lost
+      // channel from one an admin archived, and a lost channel's retained
+      // history must never go into an `ask:` excerpt (search directory).
+      // Kept in the key-value table so no schema version is needed.
+      await _db
+          .into(_db.backupState)
+          .insertOnConflictUpdate(
+            BackupStateCompanion.insert(
+              key: '$lostChannelKeyPrefix${conv.id}',
+              value: '1',
+            ),
+          );
       await _forgetScope(conv.id);
     }
   }

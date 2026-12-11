@@ -24,6 +24,7 @@ import 'package:calltype_protocol/messaging/form.dart';
 import 'package:calltype_protocol/messaging/poll.dart';
 import 'package:drift/drift.dart';
 
+import '../spaces/lost_channels.dart';
 import '../storage/database.dart';
 import 'search_query.dart';
 
@@ -294,6 +295,12 @@ class SearchDirectory {
       }
     }
     final known = {for (final s in spaces) s.id};
+    final lost = {
+      for (final r in await (db.select(
+        db.backupState,
+      )..where((r) => r.key.like('$lostChannelKeyPrefix%'))).get())
+        r.key.substring(lostChannelKeyPrefix.length),
+    };
     final conversations = [
       for (final c in await db.select(db.conversations).get())
         SearchConversation(
@@ -304,9 +311,13 @@ class SearchDirectory {
               : (people[c.id]?.label ?? c.title ?? ''),
           spaceId: c.spaceId,
           business: c.organizationId != null,
+          // A lost private channel counts as left even while its space is
+          // active: its retained history never reaches an excerpt.
           left:
               c.spaceId != null &&
-              (goneSpaces.contains(c.spaceId) || !known.contains(c.spaceId)),
+              (goneSpaces.contains(c.spaceId) ||
+                  !known.contains(c.spaceId) ||
+                  lost.contains(c.id)),
         ),
     ];
     final threads = await db.select(db.threads).get();
