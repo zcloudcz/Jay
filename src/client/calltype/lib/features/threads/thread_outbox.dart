@@ -125,9 +125,16 @@ Future<Map<String, Object?>> threadPayloadKeys(
     keys[threadKey] = ThreadRef(root: root).toJson();
   }
   if (message.replyToId == null) {
-    final rootRow = await (db.select(
-      db.messages,
-    )..where((m) => m.id.equals(root))).getSingleOrNull();
+    // Scoped to this conversation: a root id is advertised by any group
+    // member, and a lookup by id alone would copy a FOREIGN message's text
+    // and sender into this group's payload.
+    final rootRow =
+        await (db.select(db.messages)..where(
+              (m) =>
+                  m.id.equals(root) &
+                  m.conversationId.equals(message.conversationId),
+            ))
+            .getSingleOrNull();
     final thread = await threadRow(db, message.conversationId, root);
     final text = rootRow != null && rootRow.type == 'text' && !rootRow.deleted
         ? (rootRow.body ?? '')
@@ -159,9 +166,11 @@ Future<List<String>> threadLoudIdentities(
   final conversationId = message.conversationId;
   final log = await loadThreadLog(db, conversationId, root);
   final thread = await threadRow(db, conversationId, root);
-  final rootRow = await (db.select(
-    db.messages,
-  )..where((m) => m.id.equals(root))).getSingleOrNull();
+  final rootRow =
+      await (db.select(db.messages)..where(
+            (m) => m.id.equals(root) & m.conversationId.equals(conversationId),
+          ))
+          .getSingleOrNull();
   final posters =
       await (db.selectOnly(db.messages, distinct: true)
             ..addColumns([db.messages.senderId])
