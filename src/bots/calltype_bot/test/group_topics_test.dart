@@ -102,6 +102,23 @@ void main() {
 
   int acks() => hub.calls('AcknowledgeMessage').length;
 
+  test(
+    'onHumanActivity fires for an unaddressed human message, not for bots or addressed ones',
+    () async {
+      serverState();
+      final activity = <(String, String)>[];
+      final seen = <BotMessage>[];
+      bot.onHumanActivity((g, s) => activity.add((g, s)));
+      await bot.onMessage((m) async => seen.add(m));
+      hub.deliver(await textFrom(bob, 'just talking to Alice'));
+      hub.deliver(await textFrom(peer, 'a bot says something'));
+      hub.deliver(await textFrom(alice, '@hermes hi'));
+      await until(() => acks() == 3);
+      expect(activity, [(groupId, bob.id)]);
+      expect(seen.single.senderId, alice.id);
+    },
+  );
+
   group('T2: topic receiver rules', () {
     test(
       'a recorded topic is stored, exposed on group messages and survives a restart',

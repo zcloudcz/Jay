@@ -246,6 +246,49 @@ void main() {
       expect(p.checkIncoming(b, peer), PeerVerdict.allow);
     });
 
+    test('an exchange idle for idleReset starts over', () {
+      final p = policy();
+      final g = makeGroup(maxTurns: 2);
+      final start = t;
+      expect(p.checkIncoming(g, peer), PeerVerdict.allow);
+      t = start.add(const Duration(hours: 1));
+      expect(p.checkIncoming(g, peer), PeerVerdict.allow);
+      // Three hours later: still the same exchange, the limit is hit.
+      t = start.add(const Duration(hours: 4));
+      expect(p.checkIncoming(g, peer), PeerVerdict.notify);
+      t = start.add(const Duration(hours: 4, minutes: 31));
+      expect(p.checkIncoming(g, peer), PeerVerdict.allow);
+      // Four quiet hours: the next turn counts from zero again.
+      t = start.add(const Duration(hours: 8, minutes: 31));
+      expect(p.checkIncoming(g, peer), PeerVerdict.allow);
+      expect(p.checkIncoming(g, peer), PeerVerdict.allow);
+      expect(p.checkIncoming(g, peer), PeerVerdict.notify);
+    });
+
+    test(
+      'turns spread over days with no human hit the limit only without the idle reset',
+      () {
+        final g = makeGroup(maxTurns: 5);
+        final strict = BotTalkPolicy(
+          selfDeviceId: self,
+          ownerIds: {owner},
+          idleReset: const Duration(days: 365),
+          now: () => t,
+        );
+        final relaxed = policy();
+        final start = t;
+        final verdicts = <PeerVerdict>[];
+        final relaxedVerdicts = <PeerVerdict>[];
+        for (var i = 0; i < 6; i++) {
+          t = start.add(Duration(hours: 10 * i));
+          verdicts.add(strict.checkIncoming(g, peer));
+          relaxedVerdicts.add(relaxed.checkIncoming(g, peer));
+        }
+        expect(verdicts.last, PeerVerdict.notify);
+        expect(relaxedVerdicts, everyElement(PeerVerdict.allow));
+      },
+    );
+
     test('limitFor = min(group max, cap)', () {
       expect(policy(cap: 50).limitFor(makeGroup(maxTurns: 7)), 7);
       expect(policy(cap: 3).limitFor(makeGroup(maxTurns: 7)), 3);

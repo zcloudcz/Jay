@@ -60,10 +60,15 @@ enum OwnerRule {
 /// RECEIVING bot refuses too.
 ///
 /// An exchange = the bot turns in a group since the last human message. It
-/// ends when it reaches the limit (or a human speaks); after a limit the next
-/// exchange may start only when the group's pause has passed. WHY an idle
-/// exchange does not end by itself: two bots that answer slowly would
-/// otherwise never hit the limit.
+/// ends when it reaches the limit, when a human speaks in the group (any
+/// message of an admitted human, addressed to this bot or not, see
+/// [humanSpoke]) or after [idleReset] without a bot turn; after a limit the
+/// next exchange may start only when the group's pause has passed.
+/// WHY an idle reset of hours and not minutes: two bots that answer slowly
+/// must still hit the limit, while bots that cooperate on a human's task
+/// over a day must not run into a limit left over from the morning (owner
+/// 2026-12-11: Ops silently dropped Dev's messages after five turns spread
+/// over two days, because the owner rarely addressed Ops directly).
 ///
 /// The clock is injected so tests need no timers.
 // ponytail: in-memory only, counters reset on restart. Persist them if a
@@ -74,6 +79,7 @@ class BotTalkPolicy {
     required Set<String> ownerIds,
     Set<String>? peerFilter,
     this.turnsCap = 50,
+    this.idleReset = const Duration(hours: 4),
     this.ownerRule = OwnerRule.admin,
     DateTime Function()? now,
   }) : _self = selfDeviceId.toLowerCase(),
@@ -92,6 +98,9 @@ class BotTalkPolicy {
   /// The operator's hard cap (env PEER_MAX_TURNS_CAP): a group can lower the
   /// limit but never raise a bot above it.
   final int turnsCap;
+
+  /// No bot turn for this long starts a new exchange (see class doc).
+  final Duration idleReset;
 
   /// How present an owner must be in the group, see [OwnerRule].
   final OwnerRule ownerRule;
@@ -144,7 +153,8 @@ class BotTalkPolicy {
       ..addAll({for (final id in ids) id.toLowerCase()});
   }
 
-  /// An allowed human mentioned the bot in [groupId]: counter and pause reset.
+  /// An admitted human wrote in [groupId] (to this bot or to anyone):
+  /// counter and pause reset.
   void humanSpoke(String groupId) => _exchanges.remove(groupId.toLowerCase());
 
   /// At least one owner of this bot is a member of [group].
@@ -159,6 +169,13 @@ class BotTalkPolicy {
       group.groupId.toLowerCase(),
       _Exchange.new,
     );
+    final last = exchange.lastTurnAt;
+    if (exchange.endedAt == null &&
+        last != null &&
+        now.difference(last) >= idleReset) {
+      exchange.turns = 0;
+    }
+    exchange.lastTurnAt = now;
     final ended = exchange.endedAt;
     if (ended != null) {
       final pause = Duration(minutes: group.botTalk.pauseMinutes);
@@ -183,4 +200,7 @@ class _Exchange {
 
   /// When the limit was hit; the one notice is sent at that moment.
   DateTime? endedAt;
+
+  /// The last bot turn counted (allowed or refused), for [BotTalkPolicy.idleReset].
+  DateTime? lastTurnAt;
 }

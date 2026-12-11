@@ -1694,6 +1694,16 @@ class CallTypeBot {
   /// here. Without a handler such messages are acknowledged and dropped.
   void onContext(BotContextHandler handler) => _contextHandler = handler;
 
+  /// Called for every group message of an admitted HUMAN member that does
+  /// not address this bot (addressed ones reach the message handler), before
+  /// it becomes a turn, context or is dropped. Bridges use it to end a bot
+  /// talk exchange whenever a person speaks in the group
+  /// ([BotTalkPolicy.humanSpoke]). Must not throw; errors are logged.
+  void onHumanActivity(
+    void Function(String groupId, String senderId) handler,
+  ) => _humanActivity = handler;
+  void Function(String groupId, String senderId)? _humanActivity;
+
   /// Publishes the run options the app shows for this bot
   /// (arch-steering-model.md 2.2; replaces the whole object, null clears).
   /// Returns false when the server is older than the endpoint (404, logged)
@@ -3233,6 +3243,13 @@ class CallTypeBot {
         member != null &&
         !member.isBot &&
         message.senderId.toLowerCase() != deviceId.toLowerCase();
+    if (human) {
+      try {
+        _humanActivity?.call(message.groupId!, message.senderId);
+      } catch (e) {
+        _log('Human activity hook failed for ${message.id}: $e');
+      }
+    }
     final thread = message.thread;
     // Bot thread rule (arch-threads.md section 5, AC-B9): in a thread whose
     // root this bot sent or was addressed by, every admitted human's message

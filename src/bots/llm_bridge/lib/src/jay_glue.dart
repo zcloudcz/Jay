@@ -574,6 +574,9 @@ Future<void> runJayGlue(
   // acknowledgements: they never start a turn, so two bots cannot loop.
   // Before onMessage, which connects (queued messages arrive at once).
   bot.onContext(context);
+  // Any human message in a group ends the bot talk exchange there, not only
+  // one that addresses this bot (BotTalkPolicy class doc).
+  bot.onHumanActivity((groupId, _) => access.botTalk.humanSpoke(groupId));
   // A thread key the runtime dropped (least recently used bound): its
   // history and summary go too, so the thread starts fresh next time.
   bot.onConversationKeyDropped((key) {

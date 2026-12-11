@@ -938,6 +938,10 @@ class HermesBridge {
       }
       switch (policy.checkIncoming(group, message.senderId)) {
         case PeerVerdict.drop:
+          _log(
+            'Bot message ${message.id} from ${message.senderId} in $groupId '
+            'dropped: bot talk not allowed or limit reached, waiting for a human.',
+          );
           // Not a turn, but in a group that reads along still context
           // (spec 2026-11-13-group-topics row 19).
           if (group.botTalk.botsReadAll && policy.hasOwner(group)) {
@@ -2086,6 +2090,11 @@ Future<HermesBridge> runBridge(
     });
   });
   bot.onContext(bridge._onContext);
+  // Any owner message in a group ends the bot talk exchange there, not only
+  // one that mentions this bot (BotTalkPolicy class doc).
+  bot.onHumanActivity((groupId, senderId) {
+    if (bridge._owner(senderId) != null) bridge.policy.humanSpoke(groupId);
+  });
   await bot.onMessage(
     bridge._handle,
     allowSender: bridge._allowSender,
