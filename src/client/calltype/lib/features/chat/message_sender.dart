@@ -38,6 +38,11 @@ const sendFailPrefix = 'sendfail:';
 /// attempt rechecks them (see MessageSender._recheckAskSources).
 const askSourcesPrefix = 'asksrc:';
 
+/// Reasons under [sendFailPrefix] that end an `ask:` disclosure for good:
+/// a recheck of its sources denied it (see MessageSender._denyAsk). Unlike
+/// every other stored reason, these also stop a MANUAL retry.
+const askDisclosureFailures = {'ask_source_gone', 'ask_sources_invalid'};
+
 /// backup_state prefix linking a thread reply to the `unarchive` event that
 /// must be delivered before it (see MessageSender._reopenThreadFor).
 const reopenPrefix = 'reopen:';
@@ -341,7 +346,7 @@ class MessageSender {
   /// recheck on every attempt: by a retry the user may have left a source
   /// channel or deleted a selected message, and the excerpt must then never
   /// reach the bot (arch-canvas-search-ask.md 3.1). An ineligible disclosure
-  /// loses its sealed outbox and fails permanently.
+  /// loses its sealed outbox and fails for good (see [_denyAsk]).
   ///
   /// With [remote] false only the local rows are checked (no request): the
   /// last look right before the envelopes are handed to the transport.
@@ -365,7 +370,7 @@ class MessageSender {
       }
     } on Object {
       items.clear();
-      await _dropAskOutbox(messageId);
+      await _denyAsk(messageId, 'ask_sources_invalid');
       throw const PermanentSendError('ask_sources_invalid');
     }
     if (items.isEmpty) return;
@@ -416,13 +421,50 @@ class MessageSender {
       if (ok) ok = await localOk();
     }
     if (ok) return;
-    await _dropAskOutbox(messageId);
+    await _denyAsk(messageId, 'ask_source_gone');
     throw const PermanentSendError('ask_source_gone');
   }
 
-  Future<void> _dropAskOutbox(String messageId) => (_db.delete(
-    _db.backupState,
-  )..where((s) => s.key.equals('outbox:$messageId'))).go();
+  /// Ends a denied `ask:` disclosure: the sealed outbox goes and the denial
+  /// is stored as the row's send failure, in ONE transaction.
+  ///
+  /// WHY the denial is terminal and not just another failed attempt: the
+  /// `ask` key lives in `extra:<id>` only until the first sealing, after
+  /// that only inside the sealed payload dropped here. The row keeps the
+  /// excerpt as its body. Were the row retryable, a user who got the source
+  /// channel back and tapped Retry would pass the recheck, and the sender
+  /// would build a NEW payload from the body: the excerpt as ordinary bot
+  /// input, without the `ask` marker the bot's handling depends on. A
+  /// disclosure is confirmed for the sources as they were; after a denial
+  /// the user asks again and confirms a fresh excerpt.
+  Future<void> _denyAsk(String messageId, String reason) =>
+      _db.transaction(() async {
+        await _status(messageId, 'failed');
+        await (_db.delete(_db.backupState)..where(
+              (s) => s.key.isIn(['outbox:$messageId', 'extra:$messageId']),
+            ))
+            .go();
+        await _db
+            .into(_db.backupState)
+            .insertOnConflictUpdate(
+              BackupStateCompanion.insert(
+                key: '$sendFailPrefix$messageId',
+                value: reason,
+              ),
+            );
+      });
+
+  /// The stored denial of an `ask:` disclosure, or null. Read by every send
+  /// attempt (automatic and manual share [_sendLocked]) before anything
+  /// else happens to the row.
+  Future<String?> _deniedAsk(String messageId) async {
+    final reason =
+        (await (_db.select(_db.backupState)
+                  ..where((s) => s.key.equals('$sendFailPrefix$messageId')))
+                .getSingleOrNull())
+            ?.value;
+    return askDisclosureFailures.contains(reason) ? reason : null;
+  }
 
   Future<Map<String, dynamic>> _loadExtra(String messageId) async {
     final row = await (_db.select(
@@ -569,6 +611,17 @@ class MessageSender {
         message.senderId != _me ||
         (message.status != 'failed' && message.status != 'sending')) {
       return SendOutcome.skipped;
+    }
+    // A denied `ask:` disclosure stays failed whoever retries it, also
+    // when its sources are readable again (see _denyAsk). The row is not
+    // touched: no `sending` flicker, the stored reason stays.
+    final denied = await _deniedAsk(messageId);
+    if (denied != null) {
+      return SendOutcome(
+        SendStatus.permanent,
+        error: PermanentSendError(denied),
+        reason: denied,
+      );
     }
     final conversationId = message.conversationId;
     await _status(messageId, 'sending');

@@ -7,6 +7,7 @@ import 'dart:convert';
 
 import 'package:calltype/features/backup/backup_controller.dart'
     show buildBackupData;
+import 'package:calltype/features/chat/message_sender.dart';
 import 'package:calltype/features/search/ask_controller.dart';
 import 'package:calltype_core/messaging/ask.dart';
 import 'package:calltype_core/messaging/form.dart';
@@ -470,6 +471,94 @@ void main() {
       await chat.retryMessage(lost.id);
       expect(await statusOf(lost.id), 'failed');
       expect(envelopes, hasLength(1));
+    });
+
+    test('a denied ask stays failed for good: after the source channel is '
+        'lost and regained, neither Retry nor an automatic resend sends '
+        'the excerpt (it would go out as ordinary bot input)', () async {
+      final mine = await SpaceNode.create(server, me);
+      final bot = await SpaceNode.create(server, botId);
+      nodes.addAll([mine, bot]);
+      await mine.start();
+      final envelopes = <Map<String, dynamic>>[];
+      server.inboxes[botId]!.stream.listen(envelopes.add);
+      await mine.db
+          .into(mine.db.contacts)
+          .insert(
+            ContactsCompanion.insert(
+              deviceId: botId,
+              userHandle: 'CT-B0T0-0001',
+              displayName: const Value('Builder'),
+              identityKey: base64Decode(
+                await bot.device.keys.getPublicIdentityKey(),
+              ),
+              addedAt: DateTime.utc(2026),
+              isBot: const Value(true),
+            ),
+          );
+      await seed(mine.db);
+      await add(mine.db, 'm1', 'pricing stays at 9 EUR');
+      server.groups[sales] = [me, jana];
+
+      final chat = mine.chat(botId);
+      addTearDown(chat.dispose);
+      // The first send seals the excerpt (the `ask` key now lives only in
+      // the sealed outbox) and fails at the hub.
+      mine.hub.failDirectSends = true;
+      final c = AskController(
+        database: mine.db,
+        selfIdentityId: me,
+        roster: _Roster(),
+        send: chat.sendAsk,
+      );
+      addTearDown(c.dispose);
+      await c.prepare('ask:@Builder pricing in:#sales');
+      await c.confirm();
+      await Future<void>.delayed(Duration.zero);
+      mine.hub.failDirectSends = false;
+      Future<Message> row() async => (await (mine.db.select(
+        mine.db.messages,
+      )..where((m) => m.conversationId.equals(botId))).get()).single;
+      Future<String?> state(String key) async => (await (mine.db.select(
+        mine.db.backupState,
+      )..where((s) => s.key.equals(key))).getSingleOrNull())?.value;
+      final id = (await row()).id;
+      expect((await row()).status, 'failed');
+      expect(await state('outbox:$id'), isNotNull);
+      expect(await state('extra:$id'), isNull);
+      expect(await state('$sendFailPrefix$id'), isNull);
+
+      // Access to the source channel is lost: the retry is denied.
+      server.groups.remove(sales);
+      await chat.retryMessage(id);
+      expect((await row()).status, 'failed');
+      expect(await state('outbox:$id'), isNull);
+      expect(await state('$sendFailPrefix$id'), 'ask_source_gone');
+      expect(envelopes, isEmpty);
+
+      // Access is back. The Retry button of the bubble:
+      server.groups[sales] = [me, jana];
+      await chat.retryMessage(id);
+      expect((await row()).status, 'failed');
+      expect(envelopes, isEmpty, reason: 'a manual retry sends nothing');
+
+      // The shared sender itself, as the automatic resend calls it.
+      final sender = MessageSender(
+        database: mine.db,
+        signalRClient: mine.hub,
+        sessionManager: mine.device.sessions,
+        apiClient: FakeDeviceApi(server),
+        directory: mine.directory,
+      );
+      final outcome = await sender.send(id);
+      expect(outcome.status, SendStatus.permanent);
+      expect(outcome.reason, 'ask_source_gone');
+      await Future<void>.delayed(Duration.zero);
+      expect(envelopes, isEmpty, reason: 'an automatic retry sends nothing');
+      expect((await row()).status, 'failed');
+      expect(await state('outbox:$id'), isNull, reason: 'nothing was sealed');
+      expect(await state('$sendFailPrefix$id'), 'ask_source_gone');
+      expect(askDisclosureFailures, contains('ask_source_gone'));
     });
 
     test('a source deleted while the membership check is open stops the '

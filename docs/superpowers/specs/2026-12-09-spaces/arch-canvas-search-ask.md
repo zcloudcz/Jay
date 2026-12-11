@@ -313,6 +313,11 @@ enum AskBoundary { botIsMember, beforeBotJoined, botNotMember, otherPersonDirect
    still exists and is not deleted, its conversation is still joined and not business, and (on a retry and on
    every resubmission after a `device_list_stale` repair) the server still lets the user read the source
    group. A failed recheck drops the sealed outbox and fails the message for good; nothing is sent.
+   "For good" is stored: the denial (`ask_source_gone` / `ask_sources_invalid`) is written as the row's
+   `sendfail:` reason in the same transaction that drops the outbox, and the shared sender refuses every
+   later attempt of that row, automatic or the bubble's Retry, also when the sources are readable again.
+   (The `ask` key exists only inside the dropped sealed payload; a rebuilt payload would carry the excerpt as
+   ordinary bot input.) The user asks again and confirms a fresh excerpt.
 
 As built (S19): `AskBuilder(search: MessageSearch, roster: AskRoster).preview(query, bot, data, scope)`
 and `AskBuilder.finalize(preview, current: SearchDirectory, source: MessageSource)`. A source is one
