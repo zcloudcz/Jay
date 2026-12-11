@@ -96,9 +96,16 @@ bool mayManage(
     case 'spaces.invites.list':
     case 'spaces.invites.revoke':
     case 'channels.update':
-    case 'channels.setVisibility':
     case 'channels.delete':
       return managesSpace;
+    case 'channels.setVisibility':
+      // Server A17: a visibility change is a key change, so only a channel
+      // manager who is a MEMBER of the channel may start it (a space admin
+      // outside a private channel manages its members but cannot read it).
+      // Space role alone must not be enough here: an outside admin could
+      // otherwise make a bot that manages the channel open it and disclose
+      // its sealed state and canvas to the whole space.
+      return group != null && group.isMember(id) && groupAdmin;
     case 'spaces.members.add':
       // A6: a direct addition is owner or admin only; membersCanInvite
       // lets a member create an invite link, not add someone.

@@ -745,14 +745,32 @@ class BotAgentBackend implements AgentBackend, SearchDirectorySource {
         // `threads.list` reports it back. Each method changes only its own
         // key: setNotify must not mark the thread read, nor markRead reset
         // the notify mode.
+        // Both live in ONE record, and the RPC server runs calls
+        // concurrently: the read-modify-write is serialized per thread, or
+        // an overlapping markRead and setNotify would both report success
+        // while the later write erased the other's change.
         final key = _threadPrefsKey(s('groupId'), s('rootId'));
-        final prefs = await _threadPrefs(s('groupId'), s('rootId'));
-        if (method == 'threads.markRead') {
-          prefs['read'] = DateTime.now().toUtc().toIso8601String();
-        } else {
-          prefs['notify'] = s('notify');
+        final groupId = s('groupId');
+        final rootId = s('rootId');
+        final notify = method == 'threads.setNotify' ? s('notify') : null;
+        final previous = _threadPrefsWrites[key] ?? Future<void>.value();
+        final write = previous.catchError((Object _) {}).then((_) async {
+          final prefs = await _threadPrefs(groupId, rootId);
+          if (notify == null) {
+            prefs['read'] = DateTime.now().toUtc().toIso8601String();
+          } else {
+            prefs['notify'] = notify;
+          }
+          await bot.writeBridgeState(key, jsonEncode(prefs));
+        });
+        _threadPrefsWrites[key] = write;
+        try {
+          await write;
+        } finally {
+          if (identical(_threadPrefsWrites[key], write)) {
+            _threadPrefsWrites.remove(key);
+          }
         }
-        await bot.writeBridgeState(key, jsonEncode(prefs));
         return {};
       case 'messages.send':
         // The runtime's send has no reply quote, mentions, silent flag or
@@ -901,6 +919,9 @@ class BotAgentBackend implements AgentBackend, SearchDirectorySource {
     throw AgentException(AgentErrorCode.methodNotFound);
   }
 
+  /// The tail of the write chain per thread prefs key (see `threads.markRead`).
+  final _threadPrefsWrites = <String, Future<void>>{};
+
   static String _threadPrefsKey(String groupId, String rootId) =>
       'agent:thread:${groupId.toLowerCase()}:$rootId';
 
@@ -967,6 +988,14 @@ class BotAgentBackend implements AgentBackend, SearchDirectorySource {
     Map<String, Object?> p,
     InvokeContext context,
   ) async {
+    // The runtime's file send has no thread root yet. Dropping it would
+    // post a thread attachment into the parent conversation while the call
+    // reports success, so it is refused before anything is uploaded.
+    if (p['threadRoot'] != null) {
+      throw AgentException.invalidParams('unsupported_param', {
+        'params': ['threadRoot'],
+      });
+    }
     final bytes =
         context.fileBytes ?? (throw AgentException.invalidParams('no_content'));
     final name =
@@ -1061,7 +1090,15 @@ class BotAgentBackend implements AgentBackend, SearchDirectorySource {
       current: directory,
       source: h,
     );
-    final sent = await bot.sendAsk(to: botHandle, body: out.body, ask: out.ask);
+    // WHY refuse: the `ask` key is the read-only marker for the receiving
+    // bot. A question whose marker cannot be encoded (too large once JSON
+    // escaped) would arrive as ordinary chat and could start a turn with
+    // tools enabled, so nothing is sent at all.
+    final marker = out.ask;
+    if (marker == null) {
+      throw AgentException.invalidParams('question_too_long');
+    }
+    final sent = await bot.sendAsk(to: botHandle, body: out.body, ask: marker);
     _sent[sent.id] = botId;
     return {
       'messageId': sent.id,

@@ -268,17 +268,25 @@ class LlmAgentTools {
     final action = press.action;
     if (action == null) return false;
     Set<BotScope> scopes = const {};
-    try {
-      scopes = await service.backend.scopesOf(
-        press.senderId,
-        press.conversationKey,
-      );
-    } catch (_) {
-      // Unknown scopes: only the initiator can answer.
+    // `approve` counts only where the request was posted: the scopes are
+    // resolved in the REQUEST's conversation, not in the one the press
+    // came from (a grant in an unrelated conversation must not answer it).
+    final request = confirmer.requestOf(action.id);
+    if (request != null) {
+      try {
+        scopes = await service.backend.scopesOf(
+          press.senderId,
+          request.conversationKey,
+        );
+      } catch (_) {
+        // Unknown scopes: only the initiator can answer.
+      }
     }
     return confirmer.handlePress(
       actionId: action.id,
       senderId: press.senderId,
+      messageId: action.messageId,
+      conversationId: press.conversationId,
       senderScopes: scopes,
     );
   }

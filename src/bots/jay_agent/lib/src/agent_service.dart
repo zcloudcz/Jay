@@ -498,7 +498,23 @@ class AgentService {
     final result = handle != null && m.cls.mutating
         ? await handle.mutating(m.name, perform)
         : await perform();
-    return scope == null ? result : _filterResult(m, result, scope);
+    if (scope == null) return result;
+    final filtered = await _filterResult(m, result, scope);
+    // A read returns data only now, after backend calls and per-row
+    // filtering that can take a while (a file fetch). The decision taken
+    // before dispatch is not reused for the hand-over: `chat`, `agent` or a
+    // membership revoked meanwhile must keep the bytes inside the daemon.
+    // A mutation already happened under its own guard, so it only needs
+    // the token to be alive to learn its result.
+    if (m.cls.mutating) {
+      if (!tokens.alive(token.digest)) throw AgentException.unauthorized();
+    } else if (m.name != 'events.poll' && m.name != 'events.ack') {
+      // (The event calls check visibility per event at delivery.)
+      await _recheck(m, params, token);
+    } else if (!tokens.alive(token.digest)) {
+      throw AgentException.unauthorized();
+    }
+    return filtered;
   }
 
   /// The authorization of [token] for [m], taken again from scratch after
@@ -1135,6 +1151,18 @@ class AgentService {
   ) async {
     if (!scope.agent) return result;
     switch (m.name) {
+      case 'spaces.join':
+        // The bot may already be in the space and in private channels of
+        // it: the join answer lists the BOT's channels. The initiator gets
+        // only what `spaces.get` would show them (nothing when they are
+        // not a member of the space themselves).
+        final r = (result as Map).cast<String, Object?>();
+        invalidate(); // the join changed the roster
+        final view = await _space(r['spaceId'] as String);
+        if (view == null || !view.isMember(scope.initiatorId)) {
+          return {...r, 'channels': const <Object?>[]};
+        }
+        return {...r, 'channels': await _visibleRows(r['channels'], scope)};
       case 'spaces.list':
         final out = <Object?>[];
         for (final row in (result as List? ?? const [])) {

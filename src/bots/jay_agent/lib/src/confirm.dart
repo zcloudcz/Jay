@@ -81,7 +81,7 @@ class ButtonConfirmer implements Confirmer {
 
   final Duration timeout;
   final Random _random;
-  final _pending = <String, ({ConfirmRequest request, Completer<bool> done})>{};
+  final _pending = <String, _Pending>{};
 
   static const _prefix = 'agent-confirm:';
 
@@ -99,10 +99,10 @@ class ButtonConfirmer implements Confirmer {
       6,
       (_) => _random.nextInt(36).toRadixString(36),
     ).join();
-    final done = Completer<bool>();
-    _pending[id] = (request: request, done: done);
+    final entry = _Pending(request);
+    _pending[id] = entry;
     try {
-      await post(request, textOf(request), [
+      entry.messageId = await post(request, textOf(request), [
         MessageButton(id: '$_prefix$id:allow', label: 'Allow'),
         MessageButton(id: '$_prefix$id:deny', label: 'Deny'),
       ]);
@@ -111,17 +111,37 @@ class ButtonConfirmer implements Confirmer {
       return false;
     }
     try {
-      return await done.future.timeout(timeout, onTimeout: () => false);
+      return await entry.done.future.timeout(timeout, onTimeout: () => false);
     } finally {
       _pending.remove(id);
     }
   }
 
+  /// The pending request a press of [actionId] would answer, or null. The
+  /// bridge resolves the presser's scopes in THIS request's conversation
+  /// ([ConfirmRequest.conversationKey]), never in the conversation the
+  /// press arrived from.
+  ConfirmRequest? requestOf(String actionId) {
+    if (!actionId.startsWith(_prefix)) return null;
+    final rest = actionId.substring(_prefix.length).split(':');
+    return rest.length == 2 ? _pending[rest[0]]?.request : null;
+  }
+
   /// A button press. Returns true when it was one of ours (consumed), even
   /// when the presser may not answer (then nothing changes).
+  ///
+  /// WHY [messageId] and [conversationId] are checked: the action id alone
+  /// is not a capability. Without the binding, somebody who saw the request
+  /// could replay its action id from another conversation where they hold
+  /// `approve`, and that unrelated grant would authorize the call. The
+  /// press must name the message this confirmer posted and come from the
+  /// conversation it was posted into; [senderScopes] must be the presser's
+  /// scopes in the request's conversation (see [requestOf]).
   bool handlePress({
     required String actionId,
     required String senderId,
+    required String messageId,
+    required String conversationId,
     Set<BotScope> senderScopes = const {},
   }) {
     if (!actionId.startsWith(_prefix)) return false;
@@ -129,6 +149,13 @@ class ButtonConfirmer implements Confirmer {
     if (rest.length != 2) return true;
     final entry = _pending[rest[0]];
     if (entry == null) return true;
+    final posted = entry.messageId;
+    // A press before the post returned its id cannot be bound: refused.
+    if (posted == null || posted.toLowerCase() != messageId.toLowerCase()) {
+      return true;
+    }
+    final home = entry.request.conversationKey.split('#').first;
+    if (home.toLowerCase() != conversationId.toLowerCase()) return true;
     final may =
         senderId.toLowerCase() == entry.request.initiatorId.toLowerCase() ||
         senderScopes.contains(BotScope.approve);
@@ -139,4 +166,14 @@ class ButtonConfirmer implements Confirmer {
 
   /// Requests waiting for an answer.
   int get pending => _pending.length;
+}
+
+class _Pending {
+  _Pending(this.request);
+
+  final ConfirmRequest request;
+  final done = Completer<bool>();
+
+  /// The id of the posted request message; null until the post returned.
+  String? messageId;
 }

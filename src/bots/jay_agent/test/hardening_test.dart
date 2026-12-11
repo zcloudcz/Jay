@@ -54,6 +54,30 @@ Future<Map> _raw(String path, List<int> bytes) async {
 
 List<int> _line(Map<String, Object?> m) => utf8.encode('${jsonEncode(m)}\n');
 
+/// The production backend with a hook that runs after the backend produced
+/// its result (the world changing while a read is in flight).
+class _HookBackend extends BotAgentBackend {
+  _HookBackend({
+    required super.bot,
+    required super.apiUrl,
+    super.spaces,
+    super.history,
+  });
+
+  FutureOr<void> Function()? afterInvoke;
+
+  @override
+  Future<Object?> invoke(
+    String method,
+    Map<String, Object?> params,
+    InvokeContext context,
+  ) async {
+    final r = await super.invoke(method, params, context);
+    await afterInvoke?.call();
+    return r;
+  }
+}
+
 void main() {
   group('ask.send names its recipient', () {
     late Harness h;
@@ -397,6 +421,187 @@ void main() {
     store = await HistoryStore.open(dir.path, key);
     final page = await store.list(groupG1, limit: 100);
     expect(page.messages, hasLength(20));
+  });
+
+  group('round 2 review', () {
+    late Harness h;
+    setUp(() async => h = await Harness.start());
+    tearDown(() => h.close());
+
+    test('channels.setVisibility needs a manager who is in the channel', () {
+      const space = SpaceView(
+        spaceId: spaceS1,
+        roles: {aliceId: 'owner', bobId: 'admin', carolId: 'member'},
+      );
+      // bob (space admin) is outside the private channel; carol created it.
+      const g = GroupView(
+        groupId: groupG2,
+        members: {aliceId: 'admin', carolId: 'admin', 'm': 'member'},
+        spaceId: spaceS1,
+        visibility: 'private',
+      );
+      bool may(String actor) => mayManage(
+        'channels.setVisibility',
+        actor,
+        target: const ManageTarget(space: space, group: g),
+      );
+      expect(may(bobId), isFalse);
+      expect(may('m'), isFalse);
+      expect(may(aliceId), isTrue);
+      expect(may(carolId), isTrue);
+      // Without the channel there is nothing to be a member of.
+      expect(
+        mayManage(
+          'channels.setVisibility',
+          aliceId,
+          target: const ManageTarget(space: space),
+        ),
+        isFalse,
+      );
+    });
+
+    test('spaces.join shows a run only what its initiator may see', () async {
+      final s1 = h.spaces.spaces[spaceS1]!;
+      final inv =
+          await h.ok('spaces.invites.create', {
+                'spaceId': spaceS1,
+                'allowBots': true,
+              })
+              as Map;
+      // The fake answers like a bot that is already in a private channel.
+      s1.channels[groupG1] = (
+        name: 'general',
+        visibility: 'private',
+        archived: false,
+      );
+      s1.channels[groupG2] = (
+        name: 'open',
+        visibility: 'open',
+        archived: false,
+      );
+      h.api.groups[groupG1]!.remove(aliceId);
+      final t = h.run(aliceId, groupG3, agent: true);
+      final r = await h.ok('spaces.join', {'link': inv['link']}, t) as Map;
+      expect(r['spaceId'], spaceS1);
+      // G2 is listed by the join (open); G1 never (private, alice is out).
+      expect((r['channels'] as List).map((c) => c['groupId']), [groupG2]);
+      // An initiator outside the space learns no channel at all.
+      s1.roles.remove(aliceId);
+      final r2 = await h.ok('spaces.join', {'link': inv['link']}, t) as Map;
+      expect(r2['channels'], isEmpty);
+    });
+
+    test('a read is authorized again before its data is returned', () async {
+      final backend = _HookBackend(
+        bot: h.bot,
+        apiUrl: h.api.url,
+        spaces: h.spaces,
+        history: h.history,
+      );
+      final service = AgentService(
+        backend: backend,
+        config: AgentConfig(allow: AllowList(['*'])),
+        audit: MemoryAuditLog(),
+        history: h.history,
+      );
+      addTearDown(() async {
+        await service.close();
+        await backend.close();
+      });
+      final token = service.tokens.resolve(
+        service.mintRunToken(
+          RunScope(
+            runId: 'run000000009',
+            initiatorId: aliceId,
+            conversationKey: groupG1,
+            agent: true,
+          ),
+        ),
+      )!;
+      const params = {'groupId': groupG3};
+      expect(await service.call('topic.get', params, token), isNotNull);
+      // alice leaves G3 while the backend is still fetching.
+      backend.afterInvoke = () => h.api.groups[groupG3]!.remove(aliceId);
+      await expectLater(
+        service.call('topic.get', params, token),
+        throwsA(
+          isA<AgentException>().having((e) => e.error, 'error', 'out_of_scope'),
+        ),
+      );
+      // The token dying mid-flight is final too.
+      h.api.groups[groupG1]!.add(aliceId);
+      backend.afterInvoke = () => service.tokens.revokeRun('run000000009');
+      await expectLater(
+        service.call('identity.get', const {}, token),
+        throwsA(
+          isA<AgentException>().having(
+            (e) => e.code,
+            'code',
+            AgentErrorCode.unauthorized,
+          ),
+        ),
+      );
+    });
+
+    test(
+      'ask.send refuses a question whose marker cannot be encoded',
+      () async {
+        h.api.handles['CT-BOT2-0002'] = carolId;
+        final before = h.hub.calls('SendReliableDirectFanout').length;
+        // The RPC schema caps a question at 1000 characters, which always
+        // fits. Past the schema the builder refuses the question, and the
+        // send itself refuses a missing marker: either way nothing leaves.
+        await expectLater(
+          h.backend.invoke('ask.send', {
+            'bot': 'CT-BOT2-0002',
+            // Control characters take six bytes each once JSON escaped.
+            'question': '\u0001' * 4000,
+          }, const InvokeContext(operator: true)),
+          throwsA(
+            isA<AgentException>().having(
+              (e) => e.error,
+              'error',
+              anyOf('badQuestion', 'question_too_long'),
+            ),
+          ),
+        );
+        expect(h.hub.calls('SendReliableDirectFanout').length, before);
+      },
+    );
+
+    test('messages.sendFile refuses a thread root it cannot honor', () async {
+      final before = h.hub.calls('SendReliableGroupFanout').length;
+      expect(
+        await h.err('messages.sendFile', {
+          'to': groupG1,
+          'contentBase64': base64Encode(utf8.encode('x')),
+          'filename': 'x.txt',
+          'threadRoot': 'root-1',
+        }),
+        'unsupported_param',
+      );
+      expect(h.hub.calls('SendReliableGroupFanout').length, before);
+    });
+
+    test('overlapping markRead and setNotify both survive', () async {
+      const p = {'groupId': groupG3, 'rootId': 'root-9'};
+      await h.ok('threads.start', {
+        'groupId': groupG3,
+        'rootMessageId': 'root-9',
+        'title': 'T',
+      });
+      await h.store('m-r9', groupG3, aliceId, 'reply', threadRoot: 'root-9');
+      await Future.wait([
+        for (var i = 0; i < 4; i++) ...[
+          h.ok('threads.markRead', p),
+          h.ok('threads.setNotify', {...p, 'notify': 'off'}),
+        ],
+      ]);
+      final row = (await h.ok('threads.list', {'groupId': groupG3}) as List)
+          .singleWhere((t) => t['rootId'] == 'root-9');
+      expect(row['notify'], 'off');
+      expect(row['unreadCount'], 0);
+    });
   });
 
   test('messages.send refuses options the runtime cannot honor', () async {

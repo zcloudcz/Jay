@@ -149,6 +149,8 @@ void main() {
           () => confirmer.handlePress(
             actionId: buttons[allow ? 0 : 1].id,
             senderId: request.initiatorId,
+            messageId: 'confirm-msg',
+            conversationId: request.conversationKey.split('#').first,
           ),
         );
         return 'confirm-msg';

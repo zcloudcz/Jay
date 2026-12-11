@@ -498,24 +498,41 @@ void main() {
         await until(() => posted.length == 1);
         final allow = posted.last.buttons.first.id;
         expect(posted.last.buttons.every((b) => b.isValid), isTrue);
-        expect(bc.handlePress(actionId: allow, senderId: bobId), isTrue);
+        bool press(
+          String action,
+          String sender, {
+          String message = 'msg',
+          String conversation = groupG1,
+          Set<BotScope> scopes = const {},
+        }) => bc.handlePress(
+          actionId: action,
+          senderId: sender,
+          messageId: message,
+          conversationId: conversation,
+          senderScopes: scopes,
+        );
+        expect(press(allow, bobId), isTrue);
         expect(bc.pending, 1); // a stranger's press changes nothing
-        bc.handlePress(actionId: allow, senderId: aliceId);
+        // The press must name the posted message and come from the
+        // request's conversation: an `approve` grant held elsewhere, or a
+        // replayed action id on another message, answers nothing.
+        expect(bc.requestOf(allow)?.conversationKey, groupG1);
+        press(allow, bobId, conversation: groupG2, scopes: {BotScope.approve});
+        press(allow, aliceId, conversation: groupG3);
+        press(allow, aliceId, message: 'other-msg');
+        expect(bc.pending, 1);
+        press(allow, aliceId);
         expect(await f, isTrue);
 
         f = bc.confirm(req);
         await until(() => posted.length == 2);
-        bc.handlePress(
-          actionId: posted.last.buttons.last.id,
-          senderId: bobId,
-          senderScopes: {BotScope.approve},
-        );
+        press(posted.last.buttons.last.id, bobId, scopes: {BotScope.approve});
         expect(await f, isFalse);
 
         f = bc.confirm(req);
         expect(await f, isFalse); // expiry = Deny
         expect(bc.pending, 0);
-        expect(bc.handlePress(actionId: 'other', senderId: aliceId), isFalse);
+        expect(press('other', aliceId), isFalse);
       },
     );
   });
