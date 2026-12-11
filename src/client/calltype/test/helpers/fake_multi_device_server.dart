@@ -396,6 +396,23 @@ class FakeDeviceApi extends ApiClient {
   @override
   Future<List<String>> getGroupMembers(String groupId) async =>
       server.groupMembers(groupId);
+
+  /// An unknown group answers 404 like the server answers a group the
+  /// caller cannot read (no caller identity is modelled here).
+  @override
+  Future<List<GroupMemberInfo>> getGroupMemberInfos(String groupId) async {
+    final List<String> members;
+    try {
+      members = server.groupMembers(groupId);
+    } on StateError {
+      final options = RequestOptions(path: '/groups/$groupId/members');
+      throw DioException(
+        requestOptions: options,
+        response: Response(requestOptions: options, statusCode: 404),
+      );
+    }
+    return [for (final m in members) GroupMemberInfo(deviceId: m)];
+  }
 }
 
 /// The core's fake spaces API plus the hub events of 3.3 when
@@ -568,6 +585,7 @@ class FakeHubClient extends SignalRClient {
     required String messageId,
     bool silent = false,
   }) async {
+    if (failDirectSends) throw Exception('offline');
     if (silent) silentSends.add(messageId);
     server.fanout(
       sender: deviceId,
@@ -581,7 +599,8 @@ class FakeHubClient extends SignalRClient {
   /// recipient device: what a form answer to a bot goes through.
   final directSends = <(String recipient, String messageId)>[];
 
-  /// Makes every single-device send fail like a lost connection.
+  /// Makes every 1:1 send (single-device and fan-out) fail like a lost
+  /// connection.
   bool failDirectSends = false;
 
   @override

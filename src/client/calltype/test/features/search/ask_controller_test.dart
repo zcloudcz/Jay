@@ -344,6 +344,8 @@ void main() {
           );
       await seed(mine.db);
       await add(mine.db, 'm1', 'pricing stays at 9 EUR');
+      // The send rechecks that the source group still lets us read it.
+      server.groups[sales] = [me, jana];
 
       final chat = mine.chat(botId);
       addTearDown(chat.dispose);
@@ -384,6 +386,88 @@ void main() {
       expect(ask.sources.single.conversationId, sales);
 
       expect(() => mine.chat(jana).sendAsk(out), throwsArgumentError);
+    });
+
+    test('a retry rechecks the sources: a deleted source message or a lost '
+        'group stops the queued excerpt', () async {
+      final mine = await SpaceNode.create(server, me);
+      final bot = await SpaceNode.create(server, botId);
+      nodes.addAll([mine, bot]);
+      await mine.start();
+      final envelopes = <Map<String, dynamic>>[];
+      server.inboxes[botId]!.stream.listen(envelopes.add);
+      await mine.db
+          .into(mine.db.contacts)
+          .insert(
+            ContactsCompanion.insert(
+              deviceId: botId,
+              userHandle: 'CT-B0T0-0001',
+              displayName: const Value('Builder'),
+              identityKey: base64Decode(
+                await bot.device.keys.getPublicIdentityKey(),
+              ),
+              addedAt: DateTime.utc(2026),
+              isBot: const Value(true),
+            ),
+          );
+      await seed(mine.db);
+      await add(mine.db, 'm1', 'pricing stays at 9 EUR');
+      server.groups[sales] = [me, jana];
+
+      final chat = mine.chat(botId);
+      addTearDown(chat.dispose);
+      Future<Message> askOnce() async {
+        Future<List<Message>> rows() => (mine.db.select(
+          mine.db.messages,
+        )..where((m) => m.conversationId.equals(botId))).get();
+        final before = {for (final r in await rows()) r.id};
+        mine.hub.failDirectSends = true;
+        final c = AskController(
+          database: mine.db,
+          selfIdentityId: me,
+          roster: _Roster(),
+          send: chat.sendAsk,
+        );
+        addTearDown(c.dispose);
+        await c.prepare('ask:@Builder pricing in:#sales');
+        await c.confirm();
+        await Future<void>.delayed(Duration.zero);
+        mine.hub.failDirectSends = false;
+        final row = (await rows()).singleWhere((r) => !before.contains(r.id));
+        expect(row.status, 'failed');
+        return row;
+      }
+
+      Future<String?> statusOf(String id) async => (await (mine.db.select(
+        mine.db.messages,
+      )..where((m) => m.id.equals(id))).getSingle()).status;
+
+      // Still eligible: the retry delivers it.
+      final ok = await askOnce();
+      await chat.retryMessage(ok.id);
+      expect(await statusOf(ok.id), 'sent');
+      expect(envelopes, hasLength(1));
+
+      // The selected message is deleted before the retry.
+      final gone = await askOnce();
+      await (mine.db.update(mine.db.messages)..where((m) => m.id.equals('m1')))
+          .write(const MessagesCompanion(deleted: Value(true)));
+      await chat.retryMessage(gone.id);
+      expect(await statusOf(gone.id), 'failed');
+      expect(envelopes, hasLength(1), reason: 'the excerpt never left');
+      final outbox = await (mine.db.select(
+        mine.db.backupState,
+      )..where((s) => s.key.equals('outbox:${gone.id}'))).getSingleOrNull();
+      expect(outbox, isNull, reason: 'the sealed excerpt is dropped');
+
+      // Removed from the source group before the retry.
+      await (mine.db.update(mine.db.messages)..where((m) => m.id.equals('m1')))
+          .write(const MessagesCompanion(deleted: Value(false)));
+      final lost = await askOnce();
+      server.groups.remove(sales);
+      await chat.retryMessage(lost.id);
+      expect(await statusOf(lost.id), 'failed');
+      expect(envelopes, hasLength(1));
     });
   });
 }

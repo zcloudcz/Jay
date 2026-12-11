@@ -8,7 +8,8 @@ import 'package:calltype_core/messaging/group_topic.dart' show groupTopicType;
 import 'package:calltype_core/messaging/ask.dart' show askKey;
 import 'package:calltype_core/messaging/run_options.dart'
     show RunRequest, runKey;
-import 'package:calltype_core/search/ask_builder.dart' show AskOutgoing;
+import 'package:calltype_core/search/ask_builder.dart'
+    show AskItem, AskOutgoing;
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
@@ -847,6 +848,7 @@ class ChatController extends ChangeNotifier {
       'text',
       extra: {askKey: ?ask.ask},
       outboxOwnsRetry: true,
+      askSources: ask.sent,
     );
   }
 
@@ -1526,6 +1528,7 @@ class ChatController extends ChangeNotifier {
     bool outboxOwnsRetry = false,
     Message? reply,
     Map<String, Object?> extra = const {},
+    List<AskItem>? askSources,
   }) async {
     if (text.trim().isEmpty) return;
     final id = _uuid.v4();
@@ -1534,6 +1537,21 @@ class ChatController extends ChangeNotifier {
     reply ??= draftReply;
     await _db.transaction(() async {
       await _storeExtra(id, extra);
+      if (askSources != null) {
+        // Kept with the row so a delivery retry can recheck the excerpt's
+        // sources before it ever leaves the device again.
+        await _db
+            .into(_db.backupState)
+            .insertOnConflictUpdate(
+              BackupStateCompanion.insert(
+                key: '$askSourcesPrefix$id',
+                value: jsonEncode([
+                  for (final i in askSources)
+                    {'m': i.messageId, 'c': i.conversationId},
+                ]),
+              ),
+            );
+      }
       await _db
           .into(_db.messages)
           .insert(

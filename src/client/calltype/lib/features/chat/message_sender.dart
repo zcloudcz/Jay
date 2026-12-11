@@ -10,6 +10,8 @@ import 'package:calltype_core/messaging/group_topic.dart' show groupTopicType;
 import 'package:calltype_core/messaging/thread.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/network/organization_api.dart';
+import 'package:calltype_core/search/message_search.dart'
+    show DriftMessageSource, SearchDirectory;
 import 'package:calltype_core/storage/database.dart';
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart';
@@ -28,6 +30,11 @@ import 'polls.dart';
 /// `sendfail:<messageId>` = the reason. The bubble then shows the manual
 /// "send again" button. Local only, never backed up.
 const sendFailPrefix = 'sendfail:';
+
+/// backup_state prefix of an `ask:` disclosure's confirmed sources (JSON
+/// list of `{m: messageId, c: conversationId}`), local only: every send
+/// attempt rechecks them (see MessageSender._recheckAskSources).
+const askSourcesPrefix = 'asksrc:';
 
 /// Reason stored under [sendFailPrefix] when the 24 h window of automatic
 /// resends ended (R3).
@@ -318,6 +325,79 @@ class MessageSender {
     }
   }
 
+  /// An `ask:` disclosure is checked against its sources when the user
+  /// confirms it, but a failed first send leaves it in the outbox. WHY the
+  /// recheck on every attempt: by a retry the user may have left a source
+  /// channel or deleted a selected message, and the excerpt must then never
+  /// reach the bot (arch-canvas-search-ask.md 3.1). An ineligible disclosure
+  /// loses its sealed outbox and fails permanently.
+  Future<void> _recheckAskSources(String messageId) async {
+    final row =
+        await (_db.select(_db.backupState)
+              ..where((s) => s.key.equals('$askSourcesPrefix$messageId')))
+            .getSingleOrNull();
+    if (row == null) return;
+    final items = <({String messageId, String conversationId})>[];
+    try {
+      for (final i in jsonDecode(row.value) as List) {
+        final m = i as Map;
+        items.add((
+          messageId: m['m'] as String,
+          conversationId: m['c'] as String,
+        ));
+      }
+    } on Object {
+      items.clear();
+      await _dropAskOutbox(messageId);
+      throw const PermanentSendError('ask_sources_invalid');
+    }
+    if (items.isEmpty) return;
+    final directory = await SearchDirectory.load(_db, selfIdentityId: _me);
+    final rows = {
+      for (final r in await DriftMessageSource(
+        _db,
+      ).byIds(items.map((i) => i.messageId)))
+        r.id: r,
+    };
+    var ok = true;
+    final groups = <String>{};
+    for (final item in items) {
+      final source = rows[item.messageId];
+      final conv = directory.conversations[item.conversationId];
+      if (source == null ||
+          source.deleted ||
+          source.conversationId != item.conversationId ||
+          conv == null ||
+          conv.business ||
+          conv.left) {
+        ok = false;
+        break;
+      }
+      if (conv.isGroup) groups.add(item.conversationId);
+    }
+    if (ok) {
+      for (final id in groups) {
+        try {
+          // The group endpoint authorizes the caller, so a removal from a
+          // private channel whose row is still here answers 403/404.
+          await _api.getGroupMemberInfos(id);
+        } on DioException catch (e) {
+          final status = e.response?.statusCode;
+          if (status != 403 && status != 404) rethrow;
+          ok = false;
+          break;
+        }
+      }
+    }
+    if (ok) return;
+    await _dropAskOutbox(messageId);
+    throw const PermanentSendError('ask_source_gone');
+  }
+
+  Future<void> _dropAskOutbox(String messageId) => (_db.delete(
+    _db.backupState,
+  )..where((s) => s.key.equals('outbox:$messageId'))).go();
+
   Future<Map<String, dynamic>> _loadExtra(String messageId) async {
     final row = await (_db.select(
       _db.backupState,
@@ -411,6 +491,7 @@ class MessageSender {
     final conversationId = message.conversationId;
     await _status(messageId, 'sending');
     try {
+      await _recheckAskSources(messageId);
       var stored = await (_db.select(
         _db.backupState,
       )..where((s) => s.key.equals('outbox:$messageId'))).getSingleOrNull();
@@ -596,6 +677,7 @@ class MessageSender {
                 'outbox:$messageId',
                 'mediaup:$messageId',
                 '$sendFailPrefix$messageId',
+                '$askSourcesPrefix$messageId',
               ]),
             ))
             .go();
