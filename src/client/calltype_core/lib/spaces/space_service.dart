@@ -896,6 +896,13 @@ class SpaceService {
               'visibility': visibility,
               'state': base64Encode(ct),
               'name': state.name,
+              // Kept so a stale open-channel seal can be redone (below).
+              'description': state.description,
+              // The epoch the state was sealed under. A9 checks it for an
+              // open channel under the space lock, so a removal that rotates
+              // the space key before this entry is sent can never make the
+              // server store state sealed under the old key.
+              if (visibility != 'private') 'keyEpoch': epoch,
               'members': [for (final m in memberIds) m.toLowerCase()],
               'bots': [for (final b in botIds) b.toLowerCase()],
               if (proof != null) 'commitment': base64Encode(proof.commitment),
@@ -917,35 +924,96 @@ class SpaceService {
     final groupId = p['groupId'] as String;
     final private = p['visibility'] == 'private';
     final commitment = private ? base64Decode(p['commitment'] as String) : null;
-    try {
-      await _api.createChannel(
-        spaceId,
-        groupId: groupId,
-        visibility: p['visibility'] as String,
-        state: base64Decode(p['state'] as String),
-        memberDeviceIds: [for (final m in p['members'] as List) m as String],
-        botDeviceIds: [for (final b in p['bots'] as List) b as String],
-        key: private
-            ? KeyProofDto(
-                commitment: commitment!,
-                signature: base64Decode(p['signature'] as String),
-              )
-            : null,
-      );
-    } on SpaceApiException catch (e) {
-      final ours =
-          e.code == 'channel_exists' &&
-          (await _api.getSpace(spaceId)).channel(groupId) != null;
-      if (!ours) {
-        if (_permanent(e)) {
-          if (commitment != null) {
-            await keys.store.remove(groupId, 1, commitment);
-          }
-          await _dropOutbox(opId);
+    for (var round = 0; ; round++) {
+      try {
+        await _api.createChannel(
+          spaceId,
+          groupId: groupId,
+          visibility: p['visibility'] as String,
+          state: base64Decode(p['state'] as String),
+          memberDeviceIds: [for (final m in p['members'] as List) m as String],
+          botDeviceIds: [for (final b in p['bots'] as List) b as String],
+          key: private
+              ? KeyProofDto(
+                  commitment: commitment!,
+                  signature: base64Decode(p['signature'] as String),
+                )
+              : null,
+          keyEpoch: private ? null : p['keyEpoch'] as int?,
+        );
+        break;
+      } on SpaceApiException catch (e) {
+        if (!private && e.code == 'stale_key_epoch') {
+          // Sealed under a space key that was rotated meanwhile: reseal
+          // with the current key and retry. Without a newer key yet the
+          // entry stays in the outbox (never dropped as permanent) and is
+          // retried when the new key has arrived.
+          if (round >= 2 || !await _resealChannelCreate(opId, p)) rethrow;
+          continue;
         }
-        rethrow;
+        await _channelCreateFailed(e, opId, spaceId, groupId, commitment);
+        break;
       }
     }
+    await _channelCreated(opId, spaceId, groupId, p, private);
+  }
+
+  /// Reseals the `state` of a pending open-channel create with the current
+  /// space key. False when no newer key than the sealed one is known.
+  Future<bool> _resealChannelCreate(String opId, Map<String, dynamic> p) async {
+    final spaceId = (await _outbox(opId))?.spaceId;
+    if (spaceId == null) return false;
+    final groupId = p['groupId'] as String;
+    final k = await _sealingKey(spaceId, groupId);
+    final sealed = p['keyEpoch'] as int?;
+    if (sealed != null && k.epoch <= sealed) return false;
+    final state = ChannelState(
+      name: p['name'] as String,
+      description: p['description'] as String? ?? '',
+    );
+    final ct = await _seal(
+      spaceId: spaceId,
+      scopeId: groupId,
+      kind: SpaceBlobKind.state,
+      keyKind: k.keyKind,
+      keyEpoch: k.epoch,
+      version: 1,
+      scopeKey: k.key,
+      content: state.toJson(),
+    );
+    p['state'] = base64Encode(ct);
+    p['keyEpoch'] = k.epoch;
+    await _savePayload(opId, p);
+    return true;
+  }
+
+  Future<void> _channelCreateFailed(
+    SpaceApiException e,
+    String opId,
+    String spaceId,
+    String groupId,
+    List<int>? commitment,
+  ) async {
+    final ours =
+        e.code == 'channel_exists' &&
+        (await _api.getSpace(spaceId)).channel(groupId) != null;
+    if (ours) return;
+    if (_permanent(e)) {
+      if (commitment != null) {
+        await keys.store.remove(groupId, 1, commitment);
+      }
+      await _dropOutbox(opId);
+    }
+    throw e;
+  }
+
+  Future<void> _channelCreated(
+    String opId,
+    String spaceId,
+    String groupId,
+    Map<String, dynamic> p,
+    bool private,
+  ) async {
     _step('channel:b');
     await _db
         .into(_db.conversations)

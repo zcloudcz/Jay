@@ -503,6 +503,7 @@ class FakeSpaceApi implements SpaceApi {
     List<String> memberDeviceIds = const [],
     List<String> botDeviceIds = const [],
     KeyProofDto? key,
+    int? keyEpoch,
   }) => _run('createChannel', () {
     _noCompanion();
     final s = server.space(spaceId, me);
@@ -512,6 +513,9 @@ class FakeSpaceApi implements SpaceApi {
     if (s.channels.containsKey(groupId)) throw _err(409, 'channel_exists');
     if (visibility == 'open' && s.rekeyPending) {
       throw _err(409, 'rekey_pending');
+    }
+    if (visibility == 'open' && keyEpoch != null && keyEpoch != s.keyEpoch) {
+      throw _err(409, 'stale_key_epoch');
     }
     final c = FakeChannel(groupId, visibility, me);
     if (visibility == 'open') {

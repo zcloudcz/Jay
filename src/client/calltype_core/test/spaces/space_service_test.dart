@@ -332,6 +332,45 @@ void main() {
       );
     }
 
+    test('an open channel sealed before a rotation is resealed with the '
+        'new space key, never stored under the old epoch', () async {
+      final (owner, _, carol, spaceId) = await threeMembers();
+      var crash = true;
+      owner.build(
+        onStep: (s) {
+          if (s == 'channel:a' && crash) {
+            crash = false;
+            throw StateError('killed');
+          }
+        },
+      );
+      await expectLater(
+        owner.svc.createChannel(spaceId, name: 'late', description: 'kept'),
+        throwsStateError,
+      );
+      owner.build();
+      await owner.svc.removeMember(spaceId, carol.id);
+      final s = server.spaces[spaceId]!;
+      expect(s.keyEpoch, 2);
+
+      await owner.svc.resumeOutbox();
+      final groupId = s.channels.keys.firstWhere(
+        (id) => id != s.defaultChannelId,
+      );
+      final blob = s.blobs['$groupId/state']!;
+      expect(blob.keyEpoch, 2);
+      final k2 = (await owner.svc.keys.current(spaceId))!;
+      expect(k2.epoch, 2);
+      expect(
+        await opensWith(spaceId, '$groupId/state', blob, k2.key, 2),
+        isTrue,
+      );
+      final c = (await owner.svc.channels(
+        spaceId,
+      )).firstWhere((c) => c.groupId == groupId);
+      expect(c.name, 'late');
+    });
+
     test('AC-A16: a removal during the rotation forces a new key', () async {
       final (owner, bob, carol, spaceId) = await threeMembers();
       final dave = await client();

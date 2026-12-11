@@ -460,6 +460,7 @@ class _EventingSpaceApi extends FakeSpaceApi {
     List<String> memberDeviceIds = const [],
     List<String> botDeviceIds = const [],
     KeyProofDto? key,
+    int? keyEpoch,
   }) => _emit(
     spaceId,
     () => super.createChannel(
@@ -470,6 +471,7 @@ class _EventingSpaceApi extends FakeSpaceApi {
       memberDeviceIds: memberDeviceIds,
       botDeviceIds: botDeviceIds,
       key: key,
+      keyEpoch: keyEpoch,
     ),
   );
 

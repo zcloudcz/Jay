@@ -590,6 +590,9 @@ abstract interface class SpaceApi {
   Future<String> setRole(String spaceId, String deviceId, String role);
 
   /// A9.
+  ///
+  /// [keyEpoch] (open channels): the space key epoch [state] was sealed
+  /// under; the server answers 409 `stale_key_epoch` when it is not current.
   Future<void> createChannel(
     String spaceId, {
     required String groupId,
@@ -598,6 +601,7 @@ abstract interface class SpaceApi {
     List<String> memberDeviceIds = const [],
     List<String> botDeviceIds = const [],
     KeyProofDto? key,
+    int? keyEpoch,
   });
 
   /// A10.
@@ -835,6 +839,7 @@ class DioSpaceApi implements SpaceApi {
     List<String> memberDeviceIds = const [],
     List<String> botDeviceIds = const [],
     KeyProofDto? key,
+    int? keyEpoch,
   }) => _send('POST', '/spaces/$spaceId/channels', {
     'groupId': groupId,
     'visibility': visibility,
@@ -842,6 +847,7 @@ class DioSpaceApi implements SpaceApi {
     'botDeviceIds': botDeviceIds,
     'state': base64Encode(state),
     'key': ?key?.toJson(),
+    'keyEpoch': ?keyEpoch,
   });
 
   @override
