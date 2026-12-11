@@ -166,6 +166,11 @@ class A2aClient {
 
   /// Sends [text] as a user message. [contextId] keeps the conversation,
   /// [taskId] continues an `input-required` task.
+  ///
+  /// [onSubmitted] is called when the connection to the agent stands and
+  /// the request is about to be written: from there on a failure no longer
+  /// means "the agent never saw it". Called again for the version fallback
+  /// (same message id). The bridge records its mutation step with it.
   Future<A2aResult> sendMessage(
     String text, {
     String? contextId,
@@ -173,22 +178,28 @@ class A2aClient {
     List<String> leadingTexts = const [],
     Map<String, Object?>? metadata,
     required Duration timeout,
+    void Function()? onSubmitted,
   }) async {
     final messageId = _uuidV4();
-    Future<Object?> call(A2aVersion v) =>
-        _rpc(v, v == A2aVersion.v1 ? 'SendMessage' : 'message/send', {
-          'message': buildUserMessage(
-            v,
-            messageId: messageId,
-            text: text,
-            contextId: contextId,
-            taskId: taskId,
-            leadingTexts: leadingTexts,
-            metadata: metadata,
-          ),
-          // v1.0: an interface with a tenant requires it echoed in params.
-          if (v == A2aVersion.v1 && _tenant != null) 'tenant': _tenant,
-        }, timeout: timeout);
+    Future<Object?> call(A2aVersion v) => _rpc(
+      v,
+      v == A2aVersion.v1 ? 'SendMessage' : 'message/send',
+      {
+        'message': buildUserMessage(
+          v,
+          messageId: messageId,
+          text: text,
+          contextId: contextId,
+          taskId: taskId,
+          leadingTexts: leadingTexts,
+          metadata: metadata,
+        ),
+        // v1.0: an interface with a tenant requires it echoed in params.
+        if (v == A2aVersion.v1 && _tenant != null) 'tenant': _tenant,
+      },
+      timeout: timeout,
+      onSubmitted: onSubmitted,
+    );
     final result = await _withFallback(call);
     final parsed = parseSendResult(result);
     if (parsed == null) {
@@ -258,6 +269,7 @@ class A2aClient {
     String method,
     Map<String, dynamic> params, {
     required Duration timeout,
+    void Function()? onSubmitted,
   }) async {
     final id = _nextId++;
     final response = await _request(
@@ -267,6 +279,7 @@ class A2aClient {
       timeout: timeout,
       // v1.0: clients MUST send it; an empty header means 0.3 by spec.
       a2aVersion: v == A2aVersion.v1 ? '1.0' : null,
+      onSubmitted: onSubmitted,
     );
     final json = response.json;
     // WHY auth before the JSON-RPC error: servers answer 401 with a JSON-RPC
@@ -304,6 +317,7 @@ class A2aClient {
     Object? body, {
     required Duration timeout,
     String? a2aVersion,
+    void Function()? onSubmitted,
   }) async {
     HttpClientRequest? request;
     // WHY abort instead of only a Future timeout: an abandoned request would
@@ -311,6 +325,9 @@ class A2aClient {
     final timer = Timer(timeout, () => request?.abort(TimeoutException(null)));
     try {
       request = await _http.openUrl(method, uri).timeout(timeout);
+      // Connected: whatever fails from here on, the agent may have the
+      // request. A failed connect above never reaches this line.
+      onSubmitted?.call();
       final t = token;
       if (t != null && t.isNotEmpty) {
         request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $t');

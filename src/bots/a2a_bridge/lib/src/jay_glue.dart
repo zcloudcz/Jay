@@ -176,6 +176,8 @@ Future<void> runJayGlue(
           ? context.take(message.conversationKey)
           : null,
       ask: message.ask != null,
+      // The send to the agent is a mutation of the run (3.6).
+      mutating: run.mutating,
     );
     if (failed && run.acceptsOutput) message.markFailed();
   }

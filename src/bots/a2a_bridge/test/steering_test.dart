@@ -186,7 +186,9 @@ void main() {
     );
     final all = await inbox();
     expect(all.where((t) => t.startsWith('answer')), isEmpty);
-    expect(all, contains(RunTexts.stopped));
+    // The agent had accepted the instruction before the stop: the send is
+    // a side effect of the run (3.6), and the stop says so.
+    expect(all, contains('${RunTexts.stopped} ${RunTexts.sideEffects}'));
     expect(sent, hasLength(1), reason: '/stop is no agent turn');
   });
 
@@ -199,7 +201,9 @@ void main() {
       await say('/stop');
       await until(() => logs.any((l) => l.contains('cannot be cancelled')));
       await untilAsync(
-        () async => (await inbox()).contains(RunTexts.stopFailed),
+        () async => (await inbox()).contains(
+          '${RunTexts.stopFailed} ${RunTexts.sideEffects}',
+        ),
       );
       done.add('t1');
       await until(() => logs.any((l) => l.contains(' ended: ')));

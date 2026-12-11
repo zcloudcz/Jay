@@ -4,9 +4,11 @@ import 'dart:io';
 import 'package:calltype_bot/calltype_bot.dart'
     show
         BotContextItem,
+        BotRunStopped,
         ContextAnnouncer,
         ContextKind,
         ContextTrust,
+        MutationFlight,
         RunNotCancelable,
         RunTexts;
 
@@ -94,6 +96,15 @@ class A2aTurnCancel {
 class _TurnStopped implements Exception {
   const _TurnStopped();
 }
+
+/// Runs [call] as a mutating call of the turn's run (`RunHandle.mutating`,
+/// arch-steering-model.md 3.6).
+typedef A2aMutating =
+    Future<T> Function<T>(String method, Future<T> Function() call);
+
+/// The name of the A2A send in the run's in-flight marker and in the
+/// notice of a recovered turn ("An action may have completed (...)").
+const sendMutation = 'the message to the agent';
 
 /// Replies are cut into chunks of this many characters (same as the Hermes
 /// bridge): readability, and far below the hub's envelope limit.
@@ -224,6 +235,10 @@ class A2aBridge {
   /// text is a question, never a slash command, so a question starting
   /// with `/reset` or a skill name neither erases the context nor selects
   /// a skill.
+  ///
+  /// [mutating] is the durable mutation guard of the turn's run
+  /// (`RunHandle.mutating`): every SendMessage goes through it (see
+  /// [_submit]). Null = no run (tests of the exchange alone).
   Future<bool> handle({
     required String conversationId,
     required String text,
@@ -236,6 +251,7 @@ class A2aBridge {
     A2aTurnCancel? cancel,
     String? note,
     bool ask = false,
+    A2aMutating? mutating,
   }) async {
     var outgoing = text.trim();
     if (outgoing.isEmpty) return false;
@@ -286,7 +302,13 @@ class A2aBridge {
         : <String, Object?>{'jayGroupTopic': groupTopic};
 
     final deadline = DateTime.now().add(timeout);
-    final run = _Run(this, sink, cancel: cancel, note: note);
+    final run = _Run(
+      this,
+      sink,
+      cancel: cancel,
+      note: note,
+      mutating: mutating,
+    );
     try {
       return await _exchange(
         conversationId,
@@ -383,15 +405,16 @@ class A2aBridge {
         : ConversationState(contextId: stored.contextId);
     A2aResult result;
     try {
-      result = await _orStopped(
-        run.cancel,
-        client.sendMessage(
+      result = await _submit(
+        run,
+        (onSubmitted) => client.sendMessage(
           text,
           contextId: before.contextId,
           taskId: before.taskId,
           leadingTexts: leading,
           metadata: metadata,
           timeout: _remaining(deadline),
+          onSubmitted: onSubmitted,
         ),
       );
     } on A2aException catch (e) {
@@ -403,14 +426,15 @@ class A2aBridge {
       if (before.taskId == null || e.rpcCode == null) rethrow;
       log('A2A: task ${before.taskId} refused ($e); sending as a new task.');
       await _remember(conversationId, ask: ask, contextId: before.contextId);
-      result = await _orStopped(
-        run.cancel,
-        client.sendMessage(
+      result = await _submit(
+        run,
+        (onSubmitted) => client.sendMessage(
           text,
           contextId: before.contextId,
           leadingTexts: leading,
           metadata: metadata,
           timeout: _remaining(deadline),
+          onSubmitted: onSubmitted,
         ),
       );
     }
@@ -462,6 +486,65 @@ class A2aBridge {
   }
 
   static Duration _min(Duration a, Duration b) => a < b ? a : b;
+
+  /// One SendMessage as a mutation of the turn's run (arch-steering-model.md
+  /// 3.6), reported to [MutationFlight.current] like a relay send, an API
+  /// request or a named action of the LLM bridge.
+  ///
+  /// WHY the send is a mutation: the message is an instruction ("deploy
+  /// it"), and an agent that accepted it starts acting. Outside the guard a
+  /// crash after the agent had the message left no trace on disk, and
+  /// recovery sent the same instruction a second time. Now:
+  /// - the in-flight marker is on disk BEFORE the request (`mutating`);
+  /// - the step is open from the moment the connection stands;
+  /// - the agent's answer (a message or a task) settles it as accepted: a
+  ///   side effect of the run, so a crash while the task is polled does not
+  ///   send again;
+  /// - a failure after submission (timeout, dropped connection, 5xx, a
+  ///   stop while in flight) leaves it open: the marker stays, recovery
+  ///   does not send again and tells the sender the outcome is unknown;
+  /// - an answer that says the agent did not take it ([_refused]) or a
+  ///   connection that was never made changed nothing: no mark, a
+  ///   recovered turn may send.
+  Future<A2aResult> _submit(
+    _Run run,
+    Future<A2aResult> Function(void Function() onSubmitted) send,
+  ) async {
+    Future<A2aResult> guarded() async {
+      final flight = MutationFlight.current;
+      final step = Object();
+      try {
+        final result = await _orStopped(
+          run.cancel,
+          send(() => flight?.submitted(step)),
+        );
+        flight?.accepted(step);
+        return result;
+      } on A2aException catch (e) {
+        if (_refused(e)) flight?.refused(step);
+        rethrow;
+      }
+    }
+
+    final mutating = run.mutating;
+    if (mutating == null) return guarded();
+    try {
+      return await mutating(sendMutation, guarded);
+    } on BotRunStopped {
+      // The run is already stopping: nothing new goes to the agent.
+      throw const _TurnStopped();
+    }
+  }
+
+  /// The agent answered and did NOT take the message: a JSON-RPC error on
+  /// a normal HTTP answer, or an HTTP refusal (the same rule as
+  /// `MutationBoundary`: below 500 and not 408). A 5xx, also one with an
+  /// error body, may come from a proxy in front of an agent that has it.
+  static bool _refused(A2aException e) {
+    final status = e.httpStatus;
+    if (status == null) return e.rpcCode != null;
+    return status < 500 && status != 408;
+  }
 
   /// [send], unless the turn is stopped first: the blocking send cannot be
   /// cancelled on the agent (no task id yet), so the bridge stops waiting
@@ -551,11 +634,14 @@ class A2aBridge {
 
 /// Per-message progress bookkeeping.
 class _Run {
-  _Run(this.bridge, this.sink, {this.cancel, this.note});
+  _Run(this.bridge, this.sink, {this.cancel, this.note, this.mutating});
 
   final A2aBridge bridge;
   final ChatSink sink;
   final A2aTurnCancel? cancel;
+
+  /// The durable mutation guard of the turn's run, or null (no run).
+  final A2aMutating? mutating;
 
   /// A line in front of the answer ("(Model choice ignored: ...)").
   final String? note;
