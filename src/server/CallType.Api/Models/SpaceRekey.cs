@@ -42,6 +42,14 @@ public class SpaceRekey
 
     public DateTimeOffset ExpiresAt { get; set; }
 
+    /// <summary>
+    /// Set when a member of the scope was removed after begin. The next key
+    /// may already have reached the removed identity, so this rekey can
+    /// never commit (409 membership_changed, removed = true), even when the
+    /// caller supplies the latest MemberVersion (6.4 flow 4).
+    /// </summary>
+    public bool MemberRemoved { get; set; }
+
     public List<SpaceRekeyBlob> Blobs { get; set; } = [];
 
     public static readonly TimeSpan Lifetime = TimeSpan.FromHours(24);

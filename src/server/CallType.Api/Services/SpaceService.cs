@@ -315,7 +315,11 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
         var groups = await db.Groups.Where(g => g.SpaceId == spaceId).ToListAsync(ct);
         foreach (var group in groups)
         {
-            batch.GroupsChanged.Add(group.GroupId);
+            // Each channel's OWN former members hear its GroupChanged (the
+            // rows are gone when it is sent); a member never learns the id of
+            // a private channel it was not in.
+            batch.GroupChanged(group.GroupId, await db.GroupMembers.Where(m => m.GroupId == group.GroupId)
+                .Select(m => m.DeviceId).ToListAsync(ct));
             await channels.DeleteChannelAsync(space, group, null, ct);
         }
         await db.SpaceMembers.Where(m => m.SpaceId == spaceId).ExecuteDeleteAsync(ct);
@@ -331,7 +335,6 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         batch.Add(recipients, spaceId, "deleted");
-        batch.GroupChangedExtra.UnionWith(recipients);
     }
 
     /// <summary>
@@ -367,10 +370,16 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
         // A demotion keeps the identity a member with its keys: no rekey.
         await channels.RederiveRolesAsync(spaceId, null, ct);
         await db.SaveChangesAsync(ct);
+        // A demoted admin may have been the only manager of a private channel
+        // it did not create (a group moved in by A13 whose creator had left):
+        // the section 2 promotion runs in the same transaction, so no private
+        // channel is ever left without a manager.
+        await channels.EnsureManagersAsync(spaceId, ct);
+        await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
 
         batch.Add(await channels.SpaceIdentitiesAsync(spaceId, ct), spaceId, "members");
-        batch.GroupsChanged.UnionWith(await db.Groups.Where(g => g.SpaceId == spaceId).Select(g => g.GroupId)
+        batch.GroupsChangedAll(await db.Groups.Where(g => g.SpaceId == spaceId).Select(g => g.GroupId)
             .ToListAsync(ct));
         return new SpaceRoleResponse(target, role);
     }
@@ -412,8 +421,10 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
     public async Task LeaveAllSpacesAsync(IReadOnlyCollection<Guid> deviceIds, SpaceChangeBatch batch,
         CancellationToken ct)
     {
+        // Ordered by space id like SpaceOverDeviceLimitAsync, so two callers
+        // locking several spaces always lock them in the same order.
         var memberships = await db.SpaceMembers.Where(m => deviceIds.Contains(m.DeviceId) && m.Space.DeletedAt == null)
-            .Select(m => new { m.SpaceId, m.DeviceId }).ToListAsync(ct);
+            .OrderBy(m => m.SpaceId).Select(m => new { m.SpaceId, m.DeviceId }).ToListAsync(ct);
         foreach (var m in memberships)
         {
             var space = await channels.LockSpaceAsync(m.SpaceId, ct);
@@ -428,6 +439,17 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
     /// </summary>
     public async Task<Guid?> SpaceOverDeviceLimitAsync(Guid primaryId, int newDeviceCount, CancellationToken ct)
     {
+        // Same lock protocol as every channel membership growth: the space
+        // rows of the identity are locked (in id order, against deadlocks)
+        // inside the caller's transaction before the counts are read. A
+        // concurrent member add then either commits before this read or
+        // waits for the link to commit and counts the new companions, so
+        // the two cannot each fit alone and exceed the cap together.
+        var spaceIds = await db.SpaceMembers.Where(m => m.DeviceId == primaryId).Select(m => m.SpaceId)
+            .ToArrayAsync(ct);
+        if (spaceIds.Length > 0)
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT 1 FROM \"Spaces\" WHERE \"SpaceId\" = ANY({spaceIds}) ORDER BY \"SpaceId\" FOR UPDATE", ct);
         var channelRows = await db.GroupMembers
             .Where(m => m.DeviceId == primaryId && m.Group.SpaceId != null)
             .Select(m => new { m.GroupId, SpaceId = m.Group.SpaceId!.Value }).ToListAsync(ct);
@@ -458,8 +480,10 @@ public record PatchSpaceRequest(bool? MembersCanCreateChannels, bool? MembersCan
 public record AddSpaceMemberRequest(Guid? DeviceId);
 public record SpaceRoleRequest(string? Role);
 public record SpaceRoleResponse(Guid DeviceId, string Role);
+// KeyEpoch: optional, the space epoch an OPEN channel's state was sealed under
+// (409 stale_key_epoch when it moved); absent for old clients, ignored for private.
 public record CreateSpaceChannelRequest(Guid? GroupId, string? Visibility, Guid[]? MemberDeviceIds, Guid[]? BotDeviceIds,
-    string? State, KeyProofRequest? Key);
+    string? State, KeyProofRequest? Key, int? KeyEpoch = null);
 public record CreateSpaceChannelResponse(Guid GroupId);
 public record PatchChannelRequest(bool? Archived);
 public record DefaultChannelRequest(Guid? GroupId);

@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
 using CallType.Api.Models;
 using CallType.Api.Tests.TestFixtures;
+using Npgsql;
 
 namespace CallType.Api.Tests.Endpoints;
 
@@ -229,6 +230,84 @@ public class SpaceChannelsTests : SpaceTestBase
     }
 
     [Fact]
+    public async Task Role_endpoint_answers_a_hidden_private_channel_like_an_unknown_group()
+    {
+        var owner = await DeviceAsync();
+        var creator = await DeviceAsync();
+        var outside = await DeviceAsync();
+        var space = await CreateSpaceAsync(owner.Http);
+        await AddMemberAsync(owner.Http, space.SpaceId, creator.Id);
+        await AddMemberAsync(owner.Http, space.SpaceId, outside.Id);
+        var priv = await CreateChannelAsync(creator.Http, space.SpaceId, "private");
+        var url = $"/groups/{priv}/members/{creator.Id}/role";
+
+        // A space member who cannot list it learns nothing (same 404 as a random id).
+        (await outside.Http.PutAsJsonAsync(url, new { role = "admin" })).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await outside.Http.PutAsJsonAsync($"/groups/{Guid.NewGuid()}/members/{creator.Id}/role", new { role = "admin" }))
+            .StatusCode.Should().Be(HttpStatusCode.NotFound);
+        // Its members and the owner (who sees it listed) get the derived_role answer.
+        await ShouldBeErrorAsync(await creator.Http.PutAsJsonAsync(url, new { role = "admin" }), HttpStatusCode.Conflict, "derived_role");
+        await ShouldBeErrorAsync(await owner.Http.PutAsJsonAsync(url, new { role = "admin" }), HttpStatusCode.Conflict, "derived_role");
+    }
+
+    [Fact]
+    public async Task Bot_member_cannot_bring_bots_or_members_through_any_route()
+    {
+        var owner = await DeviceAsync();
+        var human = await DeviceAsync();
+        var bot = await DeviceAsync(isBot: true);
+        var otherBot = await DeviceAsync(isBot: true);
+        var botCompanion = await DeviceAsync(isBot: true);
+        await LinkAsync(otherBot.Id, botCompanion.Id);
+        var space = await CreateSpaceAsync(owner.Http);
+        foreach (var d in new[] { human, bot, otherBot }) await AddMemberAsync(owner.Http, space.SpaceId, d.Id);
+
+        // A9: another bot in memberDeviceIds (also named by a companion id) is refused like in botDeviceIds.
+        await ShouldBeErrorAsync(await PostChannelAsync(bot.Http, space.SpaceId, Guid.NewGuid(), "private", [otherBot.Id]),
+            HttpStatusCode.Forbidden, "not_allowed");
+        await ShouldBeErrorAsync(await PostChannelAsync(bot.Http, space.SpaceId, Guid.NewGuid(), "private", [botCompanion.Id]),
+            HttpStatusCode.Forbidden, "not_allowed");
+        await ShouldBeErrorAsync(await PostChannelAsync(bot.Http, space.SpaceId, Guid.NewGuid(), "open", [otherBot.Id]),
+            HttpStatusCode.Forbidden, "not_allowed");
+
+        // Its own channel with a human is fine; adding later through the old route is not.
+        var priv = await CreateChannelAsync(bot.Http, space.SpaceId, "private", [human.Id]);
+        (await ChannelMembersAsync(priv)).Single(m => m.DeviceId == bot.Id).Role.Should().Be("admin");
+        await ShouldBeErrorAsync(await bot.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = otherBot.Id }),
+            HttpStatusCode.Forbidden, "not_allowed");
+        await ShouldBeErrorAsync(await bot.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = owner.Id }),
+            HttpStatusCode.Forbidden, "not_allowed");
+        (await ChannelMembersAsync(priv)).Select(m => m.DeviceId).Should().BeEquivalentTo(new[] { bot.Id, human.Id });
+        // A human manager still adds the bot.
+        (await owner.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = otherBot.Id })).StatusCode
+            .Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task Open_channel_create_checks_the_optional_key_epoch_under_the_lock()
+    {
+        var owner = await DeviceAsync();
+        var space = await CreateSpaceAsync(owner.Http);
+        var url = $"/spaces/{space.SpaceId}/channels";
+        object Body(string visibility, int? keyEpoch) => new
+        {
+            groupId = Guid.NewGuid(), visibility, state = SealedName("c"), keyEpoch,
+            key = visibility == "private" ? KeyProof() : null
+        };
+
+        (await owner.Http.PostAsJsonAsync(url, Body("open", 1))).StatusCode.Should().Be(HttpStatusCode.Created);
+        await RotateAsync(owner.Http, space.SpaceId, space.SpaceId, 2);
+
+        var response = await owner.Http.PostAsJsonAsync(url, Body("open", 1));
+        await ShouldBeErrorAsync(response, HttpStatusCode.Conflict, "stale_key_epoch");
+        (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("keyEpoch").GetInt32().Should().Be(2);
+        (await owner.Http.PostAsJsonAsync(url, Body("open", 2))).StatusCode.Should().Be(HttpStatusCode.Created);
+        // Absent = old clients; private channels have their own key and ignore it.
+        (await owner.Http.PostAsJsonAsync(url, Body("open", null))).StatusCode.Should().Be(HttpStatusCode.Created);
+        (await owner.Http.PostAsJsonAsync(url, Body("private", 1))).StatusCode.Should().Be(HttpStatusCode.Created);
+    }
+
+    [Fact]
     public async Task Group_add_and_remove_on_an_open_channel()
     {
         var owner = await DeviceAsync();
@@ -374,5 +453,62 @@ public class SpaceChannelsTests : SpaceTestBase
         // Nothing of the refused moves was written.
         (await GroupRowAsync(withOutsider))!.SpaceId.Should().BeNull();
         (await QueryDbAsync(db => db.SpaceBlobs.AnyAsync(b => b.ScopeId == withOutsider))).Should().BeFalse();
+    }
+
+    /// <summary>
+    /// A legacy add that passed the "standalone" classification must not
+    /// write after A13 moved the group: the test holds the group row lock
+    /// that A13 takes, lets the add queue behind it, moves the group while
+    /// holding it and releases. The add must then follow the channel rules
+    /// (the target is not a space member), not the standalone ones.
+    /// </summary>
+    [Fact]
+    public async Task Legacy_add_waiting_on_a_move_rechecks_the_space_under_the_lock()
+    {
+        var owner = await DeviceAsync();
+        var a = await DeviceAsync();
+        var outsider = await DeviceAsync();
+        var space = await CreateSpaceAsync(owner.Http);
+        await AddMemberAsync(owner.Http, space.SpaceId, a.Id);
+        var group = await CreateGroupAsync(owner.Http, a.Id);
+        var connectionString = await QueryDbAsync(db => Task.FromResult(db.Database.GetConnectionString()!));
+
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync();
+        await using var tx = await conn.BeginTransactionAsync();
+        await using (var lockCmd = new NpgsqlCommand("""SELECT 1 FROM "Groups" WHERE "GroupId" = @g FOR UPDATE""", conn, tx))
+        {
+            lockCmd.Parameters.AddWithValue("g", group);
+            await lockCmd.ExecuteScalarAsync();
+        }
+
+        var add = owner.Http.PutAsJsonAsync($"/groups/{group}/members", new { deviceId = outsider.Id });
+        // Poll (no fixed sleep) until the request waits on the row lock.
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (true)
+        {
+            await using var probe = new NpgsqlConnection(connectionString);
+            await probe.OpenAsync();
+            await using var cmd = new NpgsqlCommand(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                probe);
+            if ((long)(await cmd.ExecuteScalarAsync())! > 0) break;
+            add.IsCompleted.Should().BeFalse("the add must queue behind the group row lock");
+            DateTime.UtcNow.Should().BeBefore(deadline);
+            await Task.Delay(20);
+        }
+
+        // The move as A13 writes it (the members are space members already).
+        await using (var move = new NpgsqlCommand(
+            """UPDATE "Groups" SET "SpaceId" = @s, "Visibility" = 'private', "KeyEpoch" = 1 WHERE "GroupId" = @g""", conn, tx))
+        {
+            move.Parameters.AddWithValue("s", space.SpaceId);
+            move.Parameters.AddWithValue("g", group);
+            await move.ExecuteNonQueryAsync();
+        }
+        await tx.CommitAsync();
+
+        await ShouldBeErrorAsync(await add, HttpStatusCode.Conflict, "not_a_space_member");
+        (await ChannelMembersAsync(group)).Should().NotContain(m => m.DeviceId == outsider.Id);
     }
 }

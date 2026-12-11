@@ -38,14 +38,30 @@ public sealed class SpaceChangeBatch
 {
     internal readonly List<SpaceChangedEvent> Events = [];
 
-    /// <summary>Channel groups whose members get the legacy GroupChanged hint.</summary>
-    internal readonly HashSet<Guid> GroupsChanged = [];
-
-    /// <summary>Identities that must also hear GroupChanged (removed members).</summary>
-    internal readonly HashSet<Guid> GroupChangedExtra = [];
+    /// <summary>
+    /// Channel groups whose members get the legacy GroupChanged hint, each
+    /// with the identities that must ALSO hear it (removed or former
+    /// members). The extras are kept per group on purpose: one shared set
+    /// would send every group id of the batch (private channels included)
+    /// to every extra identity, e.g. all private channel ids of a deleted
+    /// space to every former member.
+    /// </summary>
+    internal readonly Dictionary<Guid, HashSet<Guid>> GroupsChanged = [];
 
     public void Add(IEnumerable<Guid> identities, Guid spaceId, string reason, Guid? scopeId = null) =>
         Events.Add(new SpaceChangedEvent(identities.ToHashSet(), spaceId, reason, scopeId));
+
+    /// <summary>Queues GroupChanged for the group's current members plus <paramref name="extra"/>.</summary>
+    public void GroupChanged(Guid groupId, IEnumerable<Guid>? extra = null)
+    {
+        if (!GroupsChanged.TryGetValue(groupId, out var set)) GroupsChanged[groupId] = set = [];
+        if (extra is not null) set.UnionWith(extra);
+    }
+
+    public void GroupsChangedAll(IEnumerable<Guid> groupIds)
+    {
+        foreach (var id in groupIds) GroupChanged(id);
+    }
 }
 
 internal sealed record SpaceChangedEvent(HashSet<Guid> Identities, Guid SpaceId, string Reason, Guid? ScopeId);

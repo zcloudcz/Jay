@@ -164,7 +164,10 @@ public static partial class SpaceEndpoints
             var isPrivate = request.Visibility == Group.VisibilityPrivate;
             var state = SpaceService.ParseBlob(request.State, SpaceBlob.KindState);
             (byte[], byte[])? key = isPrivate ? SpaceService.ParseKey(request.Key) : null;
-            // A bot member may create a channel, but never adds other bots (section 2).
+            // A bot member may create a channel, but never adds other bots
+            // (section 2). Early answer only: the binding check runs on the
+            // resolved identities in ChannelMutationService (memberDeviceIds
+            // may name a bot too).
             if (caller.IsBot && (request.BotDeviceIds?.Length ?? 0) > 0)
                 throw new SpaceException(403, "not_allowed");
             var listed = (request.MemberDeviceIds ?? []).Concat(request.BotDeviceIds ?? []).Distinct().ToList();
@@ -178,7 +181,7 @@ public static partial class SpaceEndpoints
             if (!ChannelMutationService.IsSpaceAdmin(role) && !space.MembersCanCreateChannels)
                 throw new SpaceException(403, "not_allowed");
             var group = await channels.CreateChannelAsync(space, caller.Identity, role, groupId, request.Visibility,
-                identities, state, key, batch, ct);
+                identities, state, key, batch, ct, request.KeyEpoch);
             await tx.CommitAsync(ct);
             return Results.Created($"/groups/{group.GroupId}", new CreateSpaceChannelResponse(group.GroupId));
         });

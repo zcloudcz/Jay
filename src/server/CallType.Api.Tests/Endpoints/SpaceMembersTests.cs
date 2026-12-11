@@ -298,6 +298,38 @@ public class SpaceMembersTests : SpaceTestBase
     }
 
     [Fact]
+    public async Task Demotion_of_the_only_manager_of_a_private_channel_promotes_a_member()
+    {
+        var owner = await DeviceAsync();
+        var admin = await DeviceAsync();
+        var member = await DeviceAsync();
+        var founder = await DeviceAsync();
+        var space = await CreateSpaceAsync(owner.Http);
+        await AddMemberAsync(owner.Http, space.SpaceId, admin.Id);
+        await AddMemberAsync(owner.Http, space.SpaceId, member.Id);
+        (await owner.Http.PutAsJsonAsync($"/spaces/{space.SpaceId}/members/{admin.Id}/role", new { role = "admin" }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        // A standalone group whose creator left before the move: after A13 the
+        // space admin is its only manager, and not by the creator rule.
+        var created = await founder.Http.PostAsJsonAsync("/groups", new { memberDeviceIds = new[] { admin.Id, member.Id } });
+        var group = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid();
+        (await founder.Http.PutAsJsonAsync($"/groups/{group}/members/{admin.Id}/role", new { role = "admin" }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await founder.Http.DeleteAsync($"/groups/{group}/members/{founder.Id}")).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await admin.Http.PutAsJsonAsync($"/groups/{group}/space",
+            new { spaceId = space.SpaceId, key = KeyProof(), state = SealedName("moved") })).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await ChannelMembersAsync(group)).Where(m => m.Role == "admin").Select(m => m.DeviceId)
+            .Should().Equal(admin.Id);
+
+        (await owner.Http.PutAsJsonAsync($"/spaces/{space.SpaceId}/members/{admin.Id}/role", new { role = "member" }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var managers = (await ChannelMembersAsync(group)).Where(m => m.Role == "admin").ToList();
+        managers.Should().ContainSingle("a private channel is never left without a manager");
+        (await GroupRowAsync(group))!.CreatedBy.Should().Be(managers.Single().DeviceId);
+    }
+
+    [Fact]
     public async Task Ownership_transfer_makes_the_caller_admin()
     {
         var owner = await DeviceAsync();

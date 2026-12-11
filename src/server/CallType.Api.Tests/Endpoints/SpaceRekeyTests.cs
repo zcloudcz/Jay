@@ -485,4 +485,92 @@ public class SpaceRekeyTests : SpaceTestBase
         await ShouldBeErrorAsync(await BeginRekeyRawAsync(owner.Http, space.SpaceId, channel, 1, "open", withKey: false),
             HttpStatusCode.Conflict, "rekey_pending");
     }
+
+    [Fact]
+    public async Task Removal_since_begin_refuses_the_commit_even_with_the_latest_member_version()
+    {
+        var owner = await DeviceAsync();
+        var manager = await DeviceAsync();
+        var leaver = await DeviceAsync();
+        var space = await CreateSpaceAsync(owner.Http);
+        await AddMemberAsync(owner.Http, space.SpaceId, manager.Id);
+        await AddMemberAsync(owner.Http, space.SpaceId, leaver.Id);
+        var priv = await CreateChannelAsync(manager.Http, space.SpaceId, "private", [leaver.Id]);
+
+        // Space scope: K' went to the leaver before it was removed.
+        var begun = await BeginRekeyAsync(owner.Http, space.SpaceId, space.SpaceId, 2);
+        await StageAllAsync(owner.Http, space.SpaceId, begun);
+        (await owner.Http.DeleteAsync($"/spaces/{space.SpaceId}/members/{leaver.Id}")).StatusCode
+            .Should().Be(HttpStatusCode.NoContent);
+        var latest = (await SpaceRowAsync(space.SpaceId)).MemberVersion;
+        var response = await CommitRekeyAsync(owner.Http, space.SpaceId, begun, memberVersion: latest);
+        await ShouldBeErrorAsync(response, HttpStatusCode.Conflict, "membership_changed");
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("removed").GetBoolean().Should().BeTrue();
+        body.GetProperty("memberVersion").GetInt64().Should().Be(latest);
+        // Retrying with the value from the error changes nothing: the key is burnt.
+        await ShouldBeErrorAsync(await CommitRekeyAsync(owner.Http, space.SpaceId, begun, memberVersion: latest),
+            HttpStatusCode.Conflict, "membership_changed");
+        (await SpaceRowAsync(space.SpaceId)).KeyEpoch.Should().Be(1);
+        // A fresh begin (new key) commits.
+        await RotateAsync(owner.Http, space.SpaceId, space.SpaceId, 2);
+
+        // Private channel scope: a removal from the channel burns its rekey too.
+        var other = await DeviceAsync();
+        await AddMemberAsync(owner.Http, space.SpaceId, other.Id);
+        (await manager.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = other.Id })).StatusCode
+            .Should().Be(HttpStatusCode.OK);
+        var epoch = (await GroupRowAsync(priv))!.KeyEpoch + 1;
+        begun = await BeginRekeyAsync(manager.Http, space.SpaceId, priv, epoch);
+        await StageAllAsync(manager.Http, space.SpaceId, begun);
+        (await manager.Http.DeleteAsync($"/groups/{priv}/members/{other.Id}")).StatusCode.Should().Be(HttpStatusCode.OK);
+        latest = (await SpaceRowAsync(space.SpaceId)).MemberVersion;
+        response = await CommitRekeyAsync(manager.Http, space.SpaceId, begun, memberVersion: latest);
+        await ShouldBeErrorAsync(response, HttpStatusCode.Conflict, "membership_changed");
+        (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("removed").GetBoolean().Should().BeTrue();
+        (await GroupRowAsync(priv))!.RekeyPending.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Open_to_private_is_refused_at_commit_when_the_channel_became_the_default()
+    {
+        var owner = await DeviceAsync();
+        var admin = await DeviceAsync();
+        var space = await CreateSpaceAsync(owner.Http);
+        await AddMemberAsync(owner.Http, space.SpaceId, admin.Id);
+        (await owner.Http.PutAsJsonAsync($"/spaces/{space.SpaceId}/members/{admin.Id}/role", new { role = "admin" }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        var channel = await CreateChannelAsync(owner.Http, space.SpaceId, "open");
+
+        var begun = await BeginRekeyAsync(owner.Http, space.SpaceId, channel, 1, "private");
+        await StageAllAsync(owner.Http, space.SpaceId, begun);
+        (await admin.Http.PutAsJsonAsync($"/spaces/{space.SpaceId}/default-channel", new { groupId = channel }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        await ShouldBeErrorAsync(await CommitRekeyAsync(owner.Http, space.SpaceId, begun,
+            memberVersion: (await SpaceRowAsync(space.SpaceId)).MemberVersion), HttpStatusCode.Conflict, "default_channel");
+        (await GroupRowAsync(channel))!.Visibility.Should().Be("open");
+        (await BlobRowAsync(space.SpaceId, channel, "state"))!.KeyKind.Should().Be("o");
+    }
+
+    [Fact]
+    public async Task Former_manager_cannot_stage_with_an_old_rekey_nor_read_the_current_blob()
+    {
+        var owner = await DeviceAsync();
+        var manager = await DeviceAsync();
+        var other = await DeviceAsync();
+        var space = await CreateSpaceAsync(owner.Http);
+        await AddMemberAsync(owner.Http, space.SpaceId, manager.Id);
+        await AddMemberAsync(owner.Http, space.SpaceId, other.Id);
+        var priv = await CreateChannelAsync(manager.Http, space.SpaceId, "private", [other.Id]);
+        var begun = await BeginRekeyAsync(manager.Http, space.SpaceId, priv, 2);
+
+        // The owner removes the manager from the channel; it stays a space member.
+        (await owner.Http.DeleteAsync($"/groups/{priv}/members/{manager.Id}")).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // A wrong baseVersion used to answer version_conflict WITH the current blob.
+        var response = await StageAsync(manager.Http, space.SpaceId, begun, priv, "state", 99);
+        await ShouldBeErrorAsync(response, HttpStatusCode.NotFound, "channel_not_found");
+        (await response.Content.ReadAsStringAsync()).Should().NotContain("ciphertext");
+    }
 }

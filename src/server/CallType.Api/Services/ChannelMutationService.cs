@@ -195,7 +195,7 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
         await db.SaveChangesAsync(ct);
 
         batch.Add(await SpaceIdentitiesAsync(space.SpaceId, ct), space.SpaceId, "members");
-        batch.GroupsChanged.UnionWith(entered);
+        batch.GroupsChangedAll(entered);
         return member;
     }
 
@@ -238,6 +238,7 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
         MarkRekeyPending(space);
         foreach (var channel in channels.Where(g => g.Visibility == Group.VisibilityPrivate))
             MarkRekeyPending(channel);
+        await FlagRekeysAfterRemovalAsync(space.SpaceId, [space.SpaceId, .. channelIds], ct);
         space.MemberVersion++;
         await db.SaveChangesAsync(ct);
 
@@ -252,8 +253,8 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
             recipients.Remove(identity);
             batch.Add(recipients, space.SpaceId, "members", groupId);
         }
-        batch.GroupsChanged.UnionWith(channelIds);
-        batch.GroupChangedExtra.Add(identity);
+        // The removed identity hears GroupChanged only for the channels it was in.
+        foreach (var channelId in channelIds) batch.GroupChanged(channelId, [identity]);
     }
 
     private void MarkRekeyPending(Space space)
@@ -268,6 +269,42 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
         if (group.RekeyPending) return;
         group.RekeyPending = true;
         group.RekeyPendingSince = clock.GetUtcNow();
+    }
+
+    /// <summary>
+    /// A17 / 6.4 flow 4: the next key of a running rotation of these scopes
+    /// may already have reached the removed identity (the rotator sends it
+    /// to the members it saw after begin). MemberVersion alone cannot tell a
+    /// removal from an addition once the rotator re-reads it, so the removal
+    /// is recorded on the rekey row itself and its commit is refused for
+    /// good; the rotation restarts with a new key.
+    /// </summary>
+    private Task FlagRekeysAfterRemovalAsync(Guid spaceId, IReadOnlyCollection<Guid> scopeIds, CancellationToken ct) =>
+        db.SpaceRekeys.Where(r => r.SpaceId == spaceId && scopeIds.Contains(r.ScopeId) && !r.MemberRemoved)
+            .ExecuteUpdateAsync(u => u.SetProperty(r => r.MemberRemoved, true), ct);
+
+    /// <summary>Runs the manager recovery below for every private channel of the space.</summary>
+    public async Task EnsureManagersAsync(Guid spaceId, CancellationToken ct)
+    {
+        var privates = await db.Groups.Where(g => g.SpaceId == spaceId && g.Visibility == Group.VisibilityPrivate)
+            .ToListAsync(ct);
+        foreach (var group in privates) await EnsureManagerAsync(group, ct);
+    }
+
+    /// <summary>
+    /// Section 2: a bot member never adds bots, and never adds members to a
+    /// channel it already manages. Checked on the RESOLVED identities in the
+    /// shared mutation path, so neither memberDeviceIds of A9 nor the legacy
+    /// PUT /groups/{id}/members of a bot creator can bypass it.
+    /// </summary>
+    private async Task EnsureBotMayAddAsync(Guid actor, IReadOnlyCollection<Guid> entering, bool creating,
+        CancellationToken ct)
+    {
+        if (!await db.Devices.AnyAsync(d => d.DeviceId == actor && d.IsBot, ct)) return;
+        // Creating a channel, a bot may list humans (its own new channel);
+        // any later add, and any other bot, needs a human manager.
+        if (!creating || await db.Devices.AnyAsync(d => entering.Contains(d.DeviceId) && d.DeviceId != actor && d.IsBot, ct))
+            throw new SpaceException(403, "not_allowed");
     }
 
     /// <summary>
@@ -302,12 +339,13 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
     /// Adds space members to one channel (PUT /groups/{id}/members on a
     /// channel). Roles are derived; admission and capacity are checked first.
     /// </summary>
-    public async Task AddChannelMembersAsync(Space space, Group group, IReadOnlyCollection<Guid> identities,
+    public async Task AddChannelMembersAsync(Space space, Group group, Guid actor, IReadOnlyCollection<Guid> identities,
         SpaceChangeBatch batch, CancellationToken ct)
     {
         var current = (await MembersOfAsync([group.GroupId], ct))[group.GroupId];
         var entering = identities.Except(current).ToList();
         if (entering.Count == 0) return;
+        await EnsureBotMayAddAsync(actor, entering, creating: false, ct);
         if (current.Count + entering.Count > MaxMembers)
             throw new SpaceException(409, "space_full");
         await EnsureAdmissionAsync(entering, current, ct);
@@ -324,7 +362,7 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
         space.MemberVersion++;
         await db.SaveChangesAsync(ct);
         await AddChannelEventAsync(space.SpaceId, group, "members", batch, ct);
-        batch.GroupsChanged.Add(group.GroupId);
+        batch.GroupChanged(group.GroupId);
     }
 
     /// <summary>
@@ -343,6 +381,7 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
         await db.GroupMembers.Where(m => m.GroupId == group.GroupId && m.DeviceId == identity).ExecuteDeleteAsync(ct);
         await GroupBotTalkPruning.PruneAsync(db, identity, [group.GroupId], ct);
         if (group.Visibility == Group.VisibilityPrivate) MarkRekeyPending(group);
+        await FlagRekeysAfterRemovalAsync(space.SpaceId, [group.GroupId], ct);
         space.MemberVersion++;
         await db.SaveChangesAsync(ct);
         await EnsureManagerAsync(group, ct);
@@ -352,8 +391,7 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
             batch.Add(recipients, space.SpaceId, "members", group.GroupId);
         else
             batch.Add(await SpaceIdentitiesAsync(space.SpaceId, ct), space.SpaceId, "channels", group.GroupId);
-        batch.GroupsChanged.Add(group.GroupId);
-        batch.GroupChangedExtra.Add(identity);
+        batch.GroupChanged(group.GroupId, [identity]);
     }
 
     // -----------------------------------------------------------------------
@@ -367,7 +405,8 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
     /// </summary>
     public async Task<Group> CreateChannelAsync(Space space, Guid creator, string? creatorSpaceRole,
         Guid groupId, string visibility, IReadOnlyCollection<Guid> listedMembers, byte[] stateCiphertext,
-        (byte[] Commitment, byte[] Signature)? key, SpaceChangeBatch batch, CancellationToken ct)
+        (byte[] Commitment, byte[] Signature)? key, SpaceChangeBatch batch, CancellationToken ct,
+        int? expectedKeyEpoch = null)
     {
         if (await db.Groups.AnyAsync(g => g.GroupId == groupId, ct) || groupId == space.SpaceId)
             throw new SpaceException(409, "channel_exists");
@@ -376,6 +415,14 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
         var isOpen = visibility == Group.VisibilityOpen;
         if (isOpen && space.RekeyPending)
             throw new SpaceException(409, "rekey_pending");
+        // The open channel's state blob is sealed under a key derived from
+        // the space key of the epoch the client used. Checked under the space
+        // lock, so a rotation that commits meanwhile cannot leave the name
+        // sealed under the old epoch while the row claims the new one.
+        // Absent (old clients) keeps the previous behavior.
+        if (isOpen && expectedKeyEpoch is { } clientEpoch && clientEpoch != space.KeyEpoch)
+            throw new SpaceException(409, "stale_key_epoch",
+                new Dictionary<string, object?> { ["keyEpoch"] = space.KeyEpoch });
 
         var spaceMembers = await db.SpaceMembers.Where(m => m.SpaceId == space.SpaceId)
             .Select(m => new { m.DeviceId, m.Role, m.Device.IsBot }).ToListAsync(ct);
@@ -390,6 +437,7 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
             : listedMembers;
         var all = members.Append(creator).Distinct().ToList();
         if (all.Count > MaxMembers) throw new SpaceException(409, "space_full");
+        await EnsureBotMayAddAsync(creator, all, creating: true, ct);
 
         // Everybody is entering a new channel: every pair is checked.
         await EnsureAdmissionAsync(all, [], ct);
@@ -451,7 +499,7 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
         group.ArchivedAt = archived ? clock.GetUtcNow() : null;
         await db.SaveChangesAsync(ct);
         await AddChannelEventAsync(space.SpaceId, group, "channels", batch, ct);
-        batch.GroupsChanged.Add(group.GroupId);
+        batch.GroupChanged(group.GroupId);
     }
 
     /// <summary>A11 (and A5 per channel): the group, its memberships, blobs and key rows.</summary>
@@ -466,8 +514,7 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
             // Old apps and bots only know the group: they hear GroupChanged
             // and find it gone. The rows are deleted below, so the former
             // members ride along as extras.
-            batch.GroupsChanged.Add(group.GroupId);
-            batch.GroupChangedExtra.UnionWith(await db.GroupMembers.Where(m => m.GroupId == group.GroupId)
+            batch.GroupChanged(group.GroupId, await db.GroupMembers.Where(m => m.GroupId == group.GroupId)
                 .Select(m => m.DeviceId).ToListAsync(ct));
         }
         await db.SpaceBlobs.Where(b => b.SpaceId == space.SpaceId && b.ScopeId == group.GroupId).ExecuteDeleteAsync(ct);
@@ -537,7 +584,7 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
         await db.SaveChangesAsync(ct);
 
         await AddChannelEventAsync(space.SpaceId, group, "channels", batch, ct);
-        batch.GroupsChanged.Add(group.GroupId);
+        batch.GroupChanged(group.GroupId);
         return group;
     }
 
@@ -619,7 +666,7 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
                 if (MessengerHub.TryGetConnection(device, out var connectionId))
                     await hub.Clients.Client(connectionId).SendAsync("SpaceChanged", payload, ct);
         }
-        foreach (var groupId in batch.GroupsChanged)
-            await GroupEndpoints.NotifyGroupChangedAsync(groupId, batch.GroupChangedExtra, db, deviceLists, hub);
+        foreach (var (groupId, extra) in batch.GroupsChanged)
+            await GroupEndpoints.NotifyGroupChangedAsync(groupId, extra, db, deviceLists, hub);
     }
 }

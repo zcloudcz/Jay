@@ -337,8 +337,13 @@ public class SpaceKeyService(AppDbContext db, SpaceService spaces, ChannelMutati
         var ciphertext = SpaceService.ParseBlob(request.Ciphertext, kind);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var space = await channels.LockSpaceAsync(spaceId, ct);
-        await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
+        var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
         var rekey = await OwnRekeyAsync(spaceId, rekeyId, caller, ct);
+        // Authority is re-checked NOW, before any slot or conflict data is
+        // returned: a manager who lost the channel (removed, demoted, or the
+        // channel converted) must not use an old rekey id to read the
+        // current ciphertext through version_conflict.
+        await RotatorRoleAsync(await ScopeAsync(space, rekey.ScopeId, ct), rekey.TargetVisibility, caller, role, ct);
         var slots = await SlotsAsync(spaceId, rekey.ScopeId, rekey.ScopeId == space.SpaceId, ct);
         var slot = slots.SingleOrDefault(s => s.ScopeId == scopeId && s.Kind == kind)
             ?? throw new SpaceException(400, "invalid_slot");
@@ -388,10 +393,20 @@ public class SpaceKeyService(AppDbContext db, SpaceService spaces, ChannelMutati
             : scope.Channel!.Visibility == target);
         if (visibilityMoved || rekey.Epoch != TargetEpoch(space, scope, target))
             throw new SpaceException(409, "stale_key_epoch");
+        // Begin validated the target, but the default channel can move onto
+        // this channel between begin and commit; it must stay open.
+        if (target == Group.VisibilityPrivate && rekey.ScopeId == space.DefaultChannelId)
+            throw new SpaceException(409, "default_channel");
         if (toOpen && space.RekeyPending) throw new SpaceException(409, "rekey_pending");
+        // A removal since begin is final for this rekey: K' may have reached
+        // the removed identity, so a retry with the latest MemberVersion must
+        // fail too (the client restarts the rotation with a new key).
+        if (rekey.MemberRemoved)
+            throw new SpaceException(409, "membership_changed",
+                new Dictionary<string, object?> { ["memberVersion"] = space.MemberVersion, ["removed"] = true });
         if (memberVersion != space.MemberVersion)
             throw new SpaceException(409, "membership_changed",
-                new Dictionary<string, object?> { ["memberVersion"] = space.MemberVersion });
+                new Dictionary<string, object?> { ["memberVersion"] = space.MemberVersion, ["removed"] = false });
 
         var slots = await SlotsAsync(spaceId, rekey.ScopeId, scope.IsSpace, ct);
         var missing = slots.Where(s => !rekey.Blobs.Any(b => b.ScopeId == s.ScopeId && b.Kind == s.Kind))
@@ -477,12 +492,12 @@ public class SpaceKeyService(AppDbContext db, SpaceService spaces, ChannelMutati
         if (toOpen)
         {
             batch.Add(await channels.SpaceIdentitiesAsync(spaceId, ct), spaceId, "channels", rekey.ScopeId);
-            batch.GroupsChanged.Add(rekey.ScopeId);
+            batch.GroupChanged(rekey.ScopeId);
         }
         else
         {
             await AddScopeEventAsync(spaceId, scope, "key", batch, ct);
-            if (target is not null) batch.GroupsChanged.Add(rekey.ScopeId);
+            if (target is not null) batch.GroupChanged(rekey.ScopeId);
         }
         return new RekeyCommitResponse(rekey.ScopeId, rekey.Epoch, space.MemberVersion);
     }

@@ -10,6 +10,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.AspNetCore.SignalR.Client;
 using CallType.Api.Tests.TestFixtures;
 
 namespace CallType.Api.Tests.Endpoints;
@@ -70,6 +71,67 @@ public class SpaceEventsAndCapabilitiesTests : SpaceTestBase
         var memberEvents = owners.Where(e => e.GetProperty("reason").GetString() == "members").ToList();
         memberEvents.Should().Contain(e => !HasScope(e));
         memberEvents.Where(HasScope).All(e => Carries(e, priv)).Should().BeTrue();
+    }
+
+    /// <summary>
+    /// A5: every channel's GroupChanged goes to that channel's OWN former
+    /// members, never one merged roster for all of them (which handed every
+    /// private channel id of the space to every former member). Ordering on
+    /// one hub connection gives the sentinel: a later event in another space
+    /// arrives after everything the delete sent, so no fixed wait is needed.
+    /// </summary>
+    [Fact]
+    public async Task Space_delete_sends_each_channel_hint_only_to_its_own_former_members()
+    {
+        var owner = await DeviceAsync();
+        var insider = await DeviceAsync();
+        var outsider = await DeviceAsync();
+        var space = await CreateSpaceAsync(owner.Http);
+        var sentinelSpace = await CreateSpaceAsync(owner.Http);
+        foreach (var d in new[] { insider, outsider }) await AddMemberAsync(owner.Http, space.SpaceId, d.Id);
+        await AddMemberAsync(owner.Http, sentinelSpace.SpaceId, outsider.Id);
+        await AddMemberAsync(owner.Http, sentinelSpace.SpaceId, insider.Id);
+        var priv = await CreateChannelAsync(owner.Http, space.SpaceId, "private", [insider.Id]);
+
+        async Task<(HubConnection Hub, List<JsonElement> Space, List<Guid> Groups)> Listen(string token)
+        {
+            var (hub, events) = await ListenAsync(token);
+            var groups = new List<Guid>();
+            hub.On<JsonElement>("GroupChanged", e => { lock (groups) groups.Add(e.GetProperty("groupId").GetGuid()); });
+            return (hub, events, groups);
+        }
+        var (outsiderHub, outsiderSpace, outsiderGroups) = await Listen(outsider.Token);
+        var (insiderHub, insiderSpace, insiderGroups) = await Listen(insider.Token);
+        await using var _1 = outsiderHub;
+        await using var _2 = insiderHub;
+
+        (await owner.Http.DeleteAsync($"/spaces/{space.SpaceId}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await owner.Http.PatchAsJsonAsync($"/spaces/{sentinelSpace.SpaceId}", new { membersCanInvite = true }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        await WaitForSentinelAsync(outsiderSpace, sentinelSpace.SpaceId);
+        await WaitForSentinelAsync(insiderSpace, sentinelSpace.SpaceId);
+
+        List<Guid> Snapshot(List<Guid> list) { lock (list) return list.ToList(); }
+        Snapshot(outsiderGroups).Should().Contain(space.DefaultChannelId).And.NotContain(priv);
+        Snapshot(insiderGroups).Should().Contain(new[] { space.DefaultChannelId, priv });
+        // SpaceChanged "deleted" reaches every former member and carries no channel id.
+        List<JsonElement> Events(List<JsonElement> list) { lock (list) return list.ToList(); }
+        Events(outsiderSpace).Should().Contain(e => e.GetProperty("reason").GetString() == "deleted" && !HasScope(e));
+        Events(outsiderSpace).Should().NotContain(e => Carries(e, priv));
+    }
+
+    private static async Task WaitForSentinelAsync(List<JsonElement> events, Guid spaceId)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (true)
+        {
+            lock (events)
+                if (events.Any(e => e.GetProperty("spaceId").GetGuid() == spaceId
+                        && e.GetProperty("reason").GetString() == "settings"))
+                    return;
+            DateTime.UtcNow.Should().BeBefore(deadline, "the sentinel event must arrive");
+            await Task.Delay(20);
+        }
     }
 
     [Fact]

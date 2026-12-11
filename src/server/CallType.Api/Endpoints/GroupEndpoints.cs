@@ -246,20 +246,19 @@ public static class GroupEndpoints
     {
         // Channels (arch 3.2, D27): roles come only from the space role
         // model, so an existing group admin cannot create authority outside
-        // it. Any member of the channel's space gets the same answer.
+        // it.
         if (await SpaceOfAsync(groupId, db, ct) is { } channelSpace)
-        {
-            var identity = await deviceLists.PrimaryOfAsync(Caller(user), ct);
-            return await db.SpaceMembers.AnyAsync(m => m.SpaceId == channelSpace && m.DeviceId == identity, ct)
-                ? Error(409, "derived_role") : Results.Forbid();
-        }
+            return await DerivedRoleAnswerAsync(channelSpace, groupId, user, db, deviceLists, ct);
         var denial = await Authorize(groupId, Caller(user), db, true, ct);
         if (denial != null) return denial;
         if (request.Role is not ("admin" or "member")) return Error(400, "invalid_role");
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        await db.Database.ExecuteSqlInterpolatedAsync(
-            $"SELECT 1 FROM \"Groups\" WHERE \"GroupId\" = {groupId} FOR UPDATE", ct);
+        await LockGroupRowAsync(groupId, db, ct);
+        // A13 takes the same row lock: re-read under it, or a role change
+        // could land in a group that has just become a channel.
+        if (await SpaceOfAsync(groupId, db, ct) is { } movedSpace)
+            return await DerivedRoleAnswerAsync(movedSpace, groupId, user, db, deviceLists, ct);
         // Again under the lock: the caller may have been demoted meanwhile.
         denial = await Authorize(groupId, Caller(user), db, true, ct);
         if (denial != null) return denial;
@@ -280,6 +279,55 @@ public static class GroupEndpoints
 
         await NotifyGroupChangedAsync(groupId, [], db, deviceLists, hub);
         return Results.Ok(new MemberRoleDto(deviceId, member.Role));
+    }
+
+    /// <summary>
+    /// The role route on a channel: 409 derived_role for a space member who
+    /// may list the channel; a private channel it may not list answers like
+    /// an unknown group (404), so the route is no existence oracle for
+    /// private channel ids (same visibility rule as GET /spaces/{id}).
+    /// </summary>
+    private static async Task<IResult> DerivedRoleAnswerAsync(Guid spaceId, Guid groupId, ClaimsPrincipal user,
+        AppDbContext db, DeviceListService deviceLists, CancellationToken ct)
+    {
+        var identity = await deviceLists.PrimaryOfAsync(Caller(user), ct);
+        var role = await db.SpaceMembers
+            .Where(m => m.SpaceId == spaceId && m.DeviceId == identity && m.Space.DeletedAt == null)
+            .Select(m => m.Role).SingleOrDefaultAsync(ct);
+        if (role is null) return Results.Forbid();
+        var isPrivate = await db.Groups.AnyAsync(g => g.GroupId == groupId && g.Visibility == Group.VisibilityPrivate, ct);
+        if (isPrivate && !ChannelMutationService.IsSpaceAdmin(role)
+            && !await db.GroupMembers.AnyAsync(m => m.GroupId == groupId && m.DeviceId == identity, ct))
+            return Results.NotFound();
+        return Error(409, "derived_role");
+    }
+
+    private static Task LockGroupRowAsync(Guid groupId, AppDbContext db, CancellationToken ct) =>
+        db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Groups\" WHERE \"GroupId\" = {groupId} FOR UPDATE", ct);
+
+    /// <summary>
+    /// Runs a membership write of a STANDALONE group under the group row
+    /// lock that A13 (PUT /groups/{id}/space) also takes, and re-reads
+    /// SpaceId under it. Classified before any lock, a request could pass
+    /// the standalone checks and then write into a group A13 has just moved
+    /// into a space, bypassing the channel rules. Returns null when the
+    /// group is a channel: the caller then takes the channel path, which
+    /// runs under the space lock (a group never leaves a space again). The
+    /// hub hint of the body runs only after the commit.
+    /// </summary>
+    private static async Task<IResult?> StandaloneLockedAsync(Guid groupId, AppDbContext db,
+        Func<Task<(IResult Result, Func<Task>? AfterCommit)>> body, CancellationToken ct)
+    {
+        (IResult Result, Func<Task>? AfterCommit) outcome;
+        await using (var tx = await db.Database.BeginTransactionAsync(ct))
+        {
+            await LockGroupRowAsync(groupId, db, ct);
+            if (await SpaceOfAsync(groupId, db, ct) is not null) return null;
+            outcome = await body();
+            await tx.CommitAsync(ct);
+        }
+        if (outcome.AfterCommit is { } after) await after();
+        return outcome.Result;
     }
 
     /// <summary>
@@ -357,46 +405,50 @@ public static class GroupEndpoints
         ClaimsPrincipal user, AppDbContext db, HttpContext http, DeviceListService deviceLists,
         IHubContext<MessengerHub> hub, CancellationToken ct)
     {
-        if (await SpaceOfAsync(groupId, db, ct) is { } spaceId)
-            return await AddChannelMemberAsync(spaceId, groupId, request.DeviceId, user, http, ct);
-        var denial = await Authorize(groupId, Caller(user), db, true, ct);
-        if (denial != null) return denial;
-        if (!await db.Devices.AnyAsync(d => d.DeviceId == request.DeviceId, ct))
-            return Results.BadRequest(new { error = "Device not found." });
-        if (await db.GroupMembers.AnyAsync(m => m.GroupId == groupId && m.DeviceId == request.DeviceId, ct))
-            return Results.Conflict(new { error = "Device is already a member." });
-        if (await db.GroupMembers.CountAsync(m => m.GroupId == groupId, ct) >= 100)
-            return Results.BadRequest(new { error = "Group is full." });
-
-        // KB1/KB2: a device joining a business group must be enrolled in the
-        // same organization, or it would receive content the auditor never
-        // sees archived-to it (the fan-out check in the hub only guards the
-        // auditor's own presence, not who else is let in).
-        var organizationId = await db.Groups.Where(g => g.GroupId == groupId)
-            .Select(g => g.OrganizationId).SingleAsync(ct);
-        if (organizationId is { } orgId)
+        var standalone = await StandaloneLockedAsync(groupId, db, async () =>
         {
-            var auditDb = http.RequestServices.GetRequiredService<AuditDbContext>();
-            var enrolled = await auditDb.OrgEnrollments.AnyAsync(e =>
-                e.OrganizationId == orgId && e.DeviceId == request.DeviceId && e.RevokedAt == null, ct);
-            if (!enrolled) return Results.Forbid();
-        }
-        else
-        {
-            // P1: adding a member to an ANONYMOUS group is one of the paths
-            // RequireBusinessConversations covers — adder vs the new member.
-            var communicationPolicy = http.RequestServices.GetRequiredService<OrgCommunicationPolicy>();
-            if (!await communicationPolicy.IsAllowedAsync(Caller(user), request.DeviceId, ct))
-                return Results.Json(new { error = "business_conversation_required", code = "business_conversation_required" }, statusCode: 409);
-        }
+            var denial = await Authorize(groupId, Caller(user), db, true, ct);
+            if (denial != null) return (denial, null);
+            if (!await db.Devices.AnyAsync(d => d.DeviceId == request.DeviceId, ct))
+                return (Results.BadRequest(new { error = "Device not found." }), null);
+            if (await db.GroupMembers.AnyAsync(m => m.GroupId == groupId && m.DeviceId == request.DeviceId, ct))
+                return (Results.Conflict(new { error = "Device is already a member." }), null);
+            if (await db.GroupMembers.CountAsync(m => m.GroupId == groupId, ct) >= 100)
+                return (Results.BadRequest(new { error = "Group is full." }), null);
 
-        db.GroupMembers.Add(new GroupMember { GroupId = groupId, DeviceId = request.DeviceId,
-            Role = "member", JoinedAt = DateTimeOffset.UtcNow });
-        await db.SaveChangesAsync(ct);
-        // "All bots" includes bots added later (D2): bots must learn about
-        // the new member, so membership changes send the same hint.
-        await NotifyGroupChangedAsync(groupId, [], db, deviceLists, hub);
-        return Results.Ok(new { message = "Member added." });
+            // KB1/KB2: a device joining a business group must be enrolled in the
+            // same organization, or it would receive content the auditor never
+            // sees archived-to it (the fan-out check in the hub only guards the
+            // auditor's own presence, not who else is let in).
+            var organizationId = await db.Groups.Where(g => g.GroupId == groupId)
+                .Select(g => g.OrganizationId).SingleAsync(ct);
+            if (organizationId is { } orgId)
+            {
+                var auditDb = http.RequestServices.GetRequiredService<AuditDbContext>();
+                var enrolled = await auditDb.OrgEnrollments.AnyAsync(e =>
+                    e.OrganizationId == orgId && e.DeviceId == request.DeviceId && e.RevokedAt == null, ct);
+                if (!enrolled) return (Results.Forbid(), null);
+            }
+            else
+            {
+                // P1: adding a member to an ANONYMOUS group is one of the paths
+                // RequireBusinessConversations covers: adder vs the new member.
+                var communicationPolicy = http.RequestServices.GetRequiredService<OrgCommunicationPolicy>();
+                if (!await communicationPolicy.IsAllowedAsync(Caller(user), request.DeviceId, ct))
+                    return (Results.Json(new { error = "business_conversation_required", code = "business_conversation_required" }, statusCode: 409), null);
+            }
+
+            db.GroupMembers.Add(new GroupMember { GroupId = groupId, DeviceId = request.DeviceId,
+                Role = "member", JoinedAt = DateTimeOffset.UtcNow });
+            await db.SaveChangesAsync(ct);
+            // "All bots" includes bots added later (D2): bots must learn about
+            // the new member, so membership changes send the same hint.
+            return ((IResult)Results.Ok(new { message = "Member added." }),
+                () => NotifyGroupChangedAsync(groupId, [], db, deviceLists, hub));
+        }, ct);
+        if (standalone is not null) return standalone;
+        var spaceId = await SpaceOfAsync(groupId, db, ct);
+        return await AddChannelMemberAsync(spaceId!.Value, groupId, request.DeviceId, user, http, ct);
     }
 
     private static async Task<IResult> RemoveMember(Guid groupId, Guid deviceId, ClaimsPrincipal user,
@@ -405,34 +457,38 @@ public static class GroupEndpoints
     {
         var caller = Caller(user);
         if (caller == Guid.Empty) return Results.Unauthorized();
-        if (await SpaceOfAsync(groupId, db, ct) is { } spaceId)
-            return await RemoveChannelMemberAsync(spaceId, groupId, deviceId, user, http, ct);
         // Leaving (spec 2026-11-09-delete-chats-contacts D5): any device of an
         // identity may remove that identity's own member device, admin or
         // not. Membership lives on the primary, so a companion leaves by
         // removing its primary. Everybody else needs the admin gate.
         var leaving = await deviceLists.PrimaryOfAsync(caller, ct) == await deviceLists.PrimaryOfAsync(deviceId, ct);
-        // A non-member "leaving" gets the same 403 as any outsider (Authorize).
-        var denial = leaving
-            ? await Authorize(groupId, deviceId, db, false, ct)
-            : await Authorize(groupId, caller, db, true, ct);
-        if (denial != null) return denial;
-        var member = await db.GroupMembers.SingleOrDefaultAsync(m => m.GroupId == groupId && m.DeviceId == deviceId, ct);
-        if (member == null) return Results.NotFound();
-        // KB1: the organization's archive member is a legal invariant, not an
-        // ordinary admin decision — it can never be removed via this endpoint.
-        if (member.Role == "auditor")
-            return Results.Conflict(new { error = "auditor_immutable" });
-        if (member.Role == "admin" && await db.GroupMembers.CountAsync(m => m.GroupId == groupId && m.Role == "admin", ct) <= 1)
-            return Results.Conflict(new { error = "The last administrator cannot be removed.", code = "last_admin" });
-        db.GroupMembers.Remove(member);
-        // A removed bot must not stay "allowed": if it were re-added later it
-        // would silently regain bot talk without the admin ticking it again.
-        // Same SaveChanges as the removal, so the two never disagree.
-        await GroupBotTalkPruning.PruneAsync(db, deviceId, [groupId], ct);
-        await db.SaveChangesAsync(ct);
-        await NotifyGroupChangedAsync(groupId, [deviceId], db, deviceLists, hub);
-        return Results.Ok(new { message = "Member removed." });
+        var standalone = await StandaloneLockedAsync(groupId, db, async () =>
+        {
+            // A non-member "leaving" gets the same 403 as any outsider (Authorize).
+            var denial = leaving
+                ? await Authorize(groupId, deviceId, db, false, ct)
+                : await Authorize(groupId, caller, db, true, ct);
+            if (denial != null) return (denial, null);
+            var member = await db.GroupMembers.SingleOrDefaultAsync(m => m.GroupId == groupId && m.DeviceId == deviceId, ct);
+            if (member == null) return (Results.NotFound(), null);
+            // KB1: the organization's archive member is a legal invariant, not an
+            // ordinary admin decision; it can never be removed via this endpoint.
+            if (member.Role == "auditor")
+                return (Results.Conflict(new { error = "auditor_immutable" }), null);
+            if (member.Role == "admin" && await db.GroupMembers.CountAsync(m => m.GroupId == groupId && m.Role == "admin", ct) <= 1)
+                return (Results.Conflict(new { error = "The last administrator cannot be removed.", code = "last_admin" }), null);
+            db.GroupMembers.Remove(member);
+            // A removed bot must not stay "allowed": if it were re-added later it
+            // would silently regain bot talk without the admin ticking it again.
+            // Same SaveChanges as the removal, so the two never disagree.
+            await GroupBotTalkPruning.PruneAsync(db, deviceId, [groupId], ct);
+            await db.SaveChangesAsync(ct);
+            return ((IResult)Results.Ok(new { message = "Member removed." }),
+                () => NotifyGroupChangedAsync(groupId, [deviceId], db, deviceLists, hub));
+        }, ct);
+        if (standalone is not null) return standalone;
+        var spaceId = await SpaceOfAsync(groupId, db, ct);
+        return await RemoveChannelMemberAsync(spaceId!.Value, groupId, deviceId, user, http, ct);
     }
 
     // -----------------------------------------------------------------------
@@ -477,7 +533,9 @@ public static class GroupEndpoints
                 .SingleOrDefaultAsync(ct) ?? throw new SpaceException(400, "device_not_found");
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             var space = await channels.LockSpaceAsync(spaceId, ct);
-            var group = await db.Groups.SingleAsync(g => g.GroupId == groupId, ct);
+            // Re-read under the space lock: the channel may have been deleted meanwhile.
+            var group = await db.Groups.SingleOrDefaultAsync(g => g.GroupId == groupId && g.SpaceId == spaceId, ct);
+            if (group is null) return Results.NotFound();
             var role = await channels.SpaceRoleAsync(spaceId, caller.Identity, ct);
             if (role is null || !await channels.CanManageChannelAsync(group, caller.Identity, role, ct))
                 return Results.Forbid();
@@ -487,7 +545,7 @@ public static class GroupEndpoints
                 throw new SpaceException(409, "open_channel");
             if (await db.GroupMembers.AnyAsync(m => m.GroupId == groupId && m.DeviceId == target, ct))
                 throw new SpaceException(409, "already_member");
-            await channels.AddChannelMembersAsync(space, group, [target], batch, ct);
+            await channels.AddChannelMembersAsync(space, group, caller.Identity, [target], batch, ct);
             await tx.CommitAsync(ct);
             return Results.Ok(new { message = "Member added." });
         });
@@ -510,7 +568,9 @@ public static class GroupEndpoints
             var target = await deviceLists.PrimaryOfAsync(deviceId, ct);
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             var space = await channels.LockSpaceAsync(spaceId, ct);
-            var group = await db.Groups.SingleAsync(g => g.GroupId == groupId, ct);
+            // Re-read under the space lock: the channel may have been deleted meanwhile.
+            var group = await db.Groups.SingleOrDefaultAsync(g => g.GroupId == groupId && g.SpaceId == spaceId, ct);
+            if (group is null) return Results.NotFound();
             var role = await channels.SpaceRoleAsync(spaceId, caller.Identity, ct);
             if (role is null) return Results.Forbid();
             var leaving = target == caller.Identity;
