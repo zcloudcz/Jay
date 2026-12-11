@@ -446,29 +446,42 @@ class AskBuilder {
           !conv.left;
       (ok ? sent : dropped).add(item);
     }
+    Map<String, dynamic>? askOf(List<AskItem> items) {
+      final counts = <String, int>{};
+      final titles = <String, String>{};
+      for (final i in items) {
+        counts[i.conversationId] = (counts[i.conversationId] ?? 0) + 1;
+        titles[i.conversationId] = i.conversationTitle;
+      }
+      return AskRequest(
+        question: confirmed.question,
+        query: confirmed.query,
+        count: items.length,
+        truncated: confirmed.truncated,
+        sources: [
+          for (final e in counts.entries)
+            AskSourceRef(
+              conversationId: e.key,
+              title: askSourceTitle(titles[e.key]!),
+              count: e.value,
+            ),
+        ],
+      ).fitToJson();
+    }
+
+    var ask = askOf(sent);
+    if (ask == null && sent.isNotEmpty) {
+      // WHY drop the excerpt: the `ask` key is the read-only marker for the
+      // bot. When not even the bare question fits it (only possible with a
+      // question full of escaped control characters), an excerpt sent
+      // without it would reach the bot as ordinary chat with tools enabled.
+      dropped.addAll(sent);
+      sent.clear();
+      ask = askOf(sent);
+    }
     final body = composeAskBody(confirmed.question, [
       for (final i in sent) i.line,
     ]);
-    final counts = <String, int>{};
-    final titles = <String, String>{};
-    for (final i in sent) {
-      counts[i.conversationId] = (counts[i.conversationId] ?? 0) + 1;
-      titles[i.conversationId] = i.conversationTitle;
-    }
-    final ask = AskRequest(
-      question: confirmed.question,
-      query: confirmed.query,
-      count: sent.length,
-      truncated: confirmed.truncated,
-      sources: [
-        for (final e in counts.entries)
-          AskSourceRef(
-            conversationId: e.key,
-            title: askSourceTitle(titles[e.key]!),
-            count: e.value,
-          ),
-      ],
-    ).tryToJson();
     return AskOutgoing(
       botId: confirmed.bot.identityId,
       body: body,

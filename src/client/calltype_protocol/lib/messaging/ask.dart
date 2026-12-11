@@ -177,6 +177,30 @@ class AskRequest {
     return parseAskRequest(json) == this ? json : null;
   }
 
+  /// The wire object, trimmed until it fits: first the filter text, then
+  /// sources from the end. Null only when even the bare question does not
+  /// fit 8 KiB.
+  ///
+  /// WHY trimming instead of omitting the key: the `ask` key is what makes a
+  /// bot answer the turn read-only (no tools, no actions). A body with an
+  /// excerpt but without the key would reach the bot as ordinary chat, so a
+  /// sender must keep the marker and give up only optional metadata (the
+  /// body still carries the full titles and lines).
+  Map<String, dynamic>? fitToJson() {
+    final full = tryToJson();
+    if (full != null) return full;
+    for (var keep = sources.length; keep >= 0; keep--) {
+      final json = AskRequest(
+        question: question,
+        count: count,
+        truncated: truncated,
+        sources: sources.sublist(0, keep),
+      ).tryToJson();
+      if (json != null) return json;
+    }
+    return null;
+  }
+
   @override
   bool operator ==(Object other) {
     if (other is! AskRequest ||

@@ -408,6 +408,32 @@ void main() {
     expect(parseAskRequest(out.ask, body: out.body)!.count, 0);
   });
 
+  test(
+    'an excerpt never goes without the ask marker: a question too big for it '
+    'sends the question alone',
+    () async {
+      await add('m', 'deal');
+      final p = await preview('ask: what about the deal in:#sales');
+      expect(p.selectedItems, isNotEmpty);
+      // Control characters are escaped as six bytes each: no ask object
+      // can carry this question, so the excerpt must be dropped.
+      final big = AskPreview(
+        bot: p.bot,
+        data: p.data,
+        question: 'a${'\u0001' * 1999}',
+        query: p.query,
+        sources: p.sources,
+        items: p.items,
+        truncated: p.truncated,
+      );
+      final out = await send(big);
+      expect(out.ask, isNull);
+      expect(out.sent, isEmpty);
+      expect(out.dropped, isNotEmpty);
+      expect(out.body, big.question);
+    },
+  );
+
   test('an empty or too long question is refused', () async {
     expect(() => preview('ask: in:#sales'), throwsA(isA<AskBuildException>()));
     expect(

@@ -153,6 +153,54 @@ void main() {
     expect(ask.toJson, throwsArgumentError);
   });
 
+  test('fitToJson keeps the marker: drops the query, then sources', () {
+    final ask = AskRequest(
+      question: '\u20ac' * maxAskQuestionLength,
+      query: 'filter',
+      count: 40,
+      truncated: true,
+      sources: [
+        for (var i = 0; i < maxAskSources; i++)
+          AskSourceRef(
+            conversationId: convId(i),
+            title: '\u20ac' * 40,
+            count: 2,
+          ),
+      ],
+    );
+    final json = ask.fitToJson()!;
+    expect(
+      utf8.encode(jsonEncode(json)).length,
+      lessThanOrEqualTo(maxAskObjectBytes),
+    );
+    final parsed = parseAskRequest(json)!;
+    expect(parsed.question, ask.question);
+    expect(parsed.count, 40);
+    expect(parsed.query, '');
+    expect(parsed.sources.length, lessThan(maxAskSources));
+    expect(parsed.sources, ask.sources.sublist(0, parsed.sources.length));
+  });
+
+  test('fitToJson returns the full object when it fits', () {
+    final ask = AskRequest(
+      question: 'q',
+      query: 'f',
+      count: 0,
+      truncated: false,
+    );
+    expect(ask.fitToJson(), ask.toJson());
+  });
+
+  test('fitToJson gives up only when the bare question is too big', () {
+    // Control characters are escaped as six bytes each in JSON.
+    final ask = AskRequest(
+      question: 'a${'\u0001' * 1999}',
+      count: 0,
+      truncated: false,
+    );
+    expect(ask.fitToJson(), isNull);
+  });
+
   test('askSourceTitle cuts to 40 characters and 160 bytes', () {
     expect(askSourceTitle('  sales\nteam\t '), 'sales team');
     expect(askSourceTitle('x' * 50), 'x' * 40);

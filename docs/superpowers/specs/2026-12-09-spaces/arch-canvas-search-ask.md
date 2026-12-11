@@ -355,9 +355,11 @@ Codec details fixed by package S02 (`ask.dart`): the question must not contain t
 titles are trimmed and contain no control characters (`askSourceTitle` cleans and cuts a title to 40
 characters and 160 bytes); source conversation ids are distinct lower-case UUIDs and their counts add up to
 at most 50; `parseAskRequest(raw, body: ...)` also checks the question against the body. The 8 KiB bound is
-NOT reachable for every valid question: 2000 characters of three-byte text with 20 sources exceed it. Such a
-sender omits the `ask` key (`AskRequest.tryToJson` returns null) and sends the body alone, which every bot
-reads. `composeAskBody` writes the header `[History excerpt: N messages]` (`1 message` for one).
+NOT reachable for every valid question: 2000 characters of three-byte text with 20 sources exceed it. The
+`ask` key is the read-only marker for the bot, so a sender never drops it while an excerpt goes along:
+`AskRequest.fitToJson` first empties `query`, then drops `sources` from the end (the body keeps the full titles
+and lines). Only when even the bare question does not fit (a question full of JSON-escaped control characters)
+does the send-time pass drop the whole excerpt and send the question alone without the key. `composeAskBody` writes the header `[History excerpt: N messages]` (`1 message` for one).
 
 Excerpt line format: `[<conversation title>[ > <thread title>] <YYYY-MM-DD HH:mm>] <sender name>: <text>`
 (local time of the asker, newlines in the text replaced by spaces).
