@@ -581,6 +581,26 @@ void main() {
       );
     });
 
+    test('a number JSON cannot re-encode (1e999) is a refusal, not a '
+        'throw', () async {
+      final aad = aadOf();
+      final content = {...spaceState, 'x': 12345};
+      final env = {
+        'v': 1,
+        'author': author,
+        'sig': await signContent(signing, aad, content),
+        'content': content,
+      };
+      // Same length, so the padding stays valid.
+      final text = utf8
+          .decode(padded(env))
+          .replaceFirst('"x":12345', '"x":1e999');
+      expect(
+        await openError(aad, await rawBlob(key(3), aad, utf8.encode(text))),
+        SpaceBlobError.invalidContent,
+      );
+    });
+
     test(
       'content invalid for the slot is refused after the signature',
       () async {

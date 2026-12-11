@@ -643,8 +643,17 @@ Future<SpaceBlobOpenResult> openSpaceBlobChecked({
   if (key == null || key.length != 32) {
     return fail(SpaceBlobError.unknownAuthor);
   }
+  // WHY guarded: decoded JSON can hold values jsonEncode refuses (`1e999`
+  // decodes to infinity). Throwing here would abort a whole refresh on one
+  // bad slot; it is a structured refusal like any other.
+  final String canonical;
+  try {
+    canonical = jsonEncode(content);
+  } on JsonUnsupportedObjectError {
+    return fail(SpaceBlobError.invalidContent);
+  }
   final valid = await _ed25519.verify(
-    _blobSigMessage(aadBytes, jsonEncode(content)),
+    _blobSigMessage(aadBytes, canonical),
     signature: Signature(
       sig,
       publicKey: SimplePublicKey(List<int>.of(key), type: KeyPairType.ed25519),
