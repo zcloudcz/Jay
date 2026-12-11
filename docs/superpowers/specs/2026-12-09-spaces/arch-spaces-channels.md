@@ -290,7 +290,8 @@ New event `SpaceChanged {spaceId, reason, scopeId?}`. A client reacts by refetch
 | Space deleted | every member at the time of deletion | `reason: deleted` |
 
 A device that was offline learns the same from `GET /spaces` at the next connect (a missing space is a
-removal). `GroupChanged {groupId}` keeps firing for channel groups to the group's members (existing clients
+removal), then fetches `GET /spaces/{id}` for EVERY listed space: a channel rename, archive or visibility
+change leaves the A2 summary unchanged, so comparing summaries would miss it. `GroupChanged {groupId}` keeps firing for channel groups to the group's members (existing clients
 and bots invalidate members). Sends to an archived channel are refused with
 `HubException("channel_archived")` in every group send path. No other hub change: channel messages use
 `SendReliableGroupFanout` as today.

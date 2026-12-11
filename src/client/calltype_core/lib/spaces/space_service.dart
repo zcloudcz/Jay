@@ -549,23 +549,18 @@ class SpaceService {
   // Refresh and reconcile (flow 7, 8)
   // -------------------------------------------------------------------------
 
-  /// `GET /spaces`, then `GET /spaces/{id}` for every changed space; a
+  /// `GET /spaces`, then `GET /spaces/{id}` for every listed space; a
   /// locally known space the server no longer lists is a removal.
   Future<void> refreshAll() async {
     final listed = await _api.listSpaces();
     final ids = {for (final s in listed) s.spaceId};
+    // WHY every listed space and not only those whose summary moved: a
+    // channel rename, archive or open-to-private conversion leaves the
+    // summary (epochs, versions, role) unchanged, so a client that missed
+    // its SpaceChanged event would keep stale channel metadata. One detail
+    // fetch per space on reconnect is the price of never missing it.
     for (final s in listed) {
-      final row = await localSpace(s.spaceId);
-      final changed =
-          row == null ||
-          row.deleted ||
-          row.keyEpoch != s.keyEpoch ||
-          row.memberVersion != s.memberVersion ||
-          row.stateVersion != s.stateVersion ||
-          row.rekeyPending != s.rekeyPending ||
-          row.role != s.role ||
-          await keys.verified(s.spaceId, s.keyEpoch) == null;
-      if (changed) await refresh(s.spaceId);
+      await refresh(s.spaceId);
     }
     final local = await (_db.select(
       _db.spaces,
@@ -1115,6 +1110,37 @@ class SpaceService {
     throw const SpaceServiceException('conflict');
   }
 
+  /// The newest verified `state` of a channel and its version. Throws
+  /// when it cannot be read: editing a state that cannot be verified would
+  /// overwrite fields nobody saw.
+  Future<({ChannelState state, int version})> _currentChannelState(
+    String spaceId,
+    String groupId,
+  ) async {
+    final space = await _api.getSpace(spaceId);
+    final c = space.channel(groupId);
+    if (c == null) throw const SpaceServiceException('not_allowed');
+    final blob = await _api.getBlob(spaceId, groupId, SpaceBlobKind.state);
+    if (blob == null) throw const SpaceServiceException('blob_unreadable');
+    final outcome = await opener.open(
+      spaceId: spaceId,
+      scopeId: groupId,
+      kind: SpaceBlobKind.state,
+      blob: blob,
+      settings: space.settings,
+      scopeKey: c.key,
+    );
+    final opened = outcome.blob;
+    final state = opened == null ? null : ChannelState.fromJson(opened.content);
+    if (state == null) {
+      if (outcome.missingKey) throw const SpaceServiceException('missing_key');
+      throw SpaceServiceException(
+        'blob_${outcome.error?.name ?? 'unreadable'}',
+      );
+    }
+    return (state: state, version: blob.version);
+  }
+
   /// Edits a channel's own `state` blob (a channel manager), same retry rule
   /// as [setState].
   Future<ChannelState> setChannelState(
@@ -1129,9 +1155,11 @@ class SpaceService {
       if (conv == null || conv.spaceId != spaceId) {
         throw const SpaceServiceException('not_allowed');
       }
-      final next = edit(
-        ChannelState(name: conv.title?.isNotEmpty == true ? conv.title! : '-'),
-      );
+      // WHY the verified blob and not the local title: the state also holds
+      // the description (and future fields); an edit built from the title
+      // alone would silently clear them, also on a conflict retry.
+      final current = await _currentChannelState(spaceId, groupId);
+      final next = edit(current.state);
       if (next.validate() != null) {
         throw const SpaceServiceException('invalid_state');
       }
@@ -1140,7 +1168,8 @@ class SpaceService {
         groupId,
         visibility: conv.channelVisibility,
       );
-      final version = conv.channelStateVersion + 1;
+      final base = current.version;
+      final version = base + 1;
       final ct = await _seal(
         spaceId: spaceId,
         scopeId: groupId,
@@ -1156,7 +1185,7 @@ class SpaceService {
           spaceId,
           groupId,
           SpaceBlobKind.state,
-          baseVersion: conv.channelStateVersion,
+          baseVersion: base,
           keyEpoch: k.epoch,
           ciphertext: ct,
         );

@@ -470,6 +470,30 @@ void main() {
       expect((await owner.svc.spaceState(spaceId))!.name, 'Jay dev');
     });
 
+    test('renaming a channel keeps its description', () async {
+      final (owner, bob, _, spaceId) = await threeMembers();
+      final groupId = await owner.svc.createChannel(
+        spaceId,
+        name: 'board',
+        description: 'quarterly numbers',
+      );
+      final next = await owner.svc.setChannelState(
+        spaceId,
+        groupId,
+        (c) => ChannelState(name: 'board-2', description: c.description),
+      );
+      expect(next.description, 'quarterly numbers');
+      await bob.deliver();
+      await bob.svc.refresh(spaceId);
+      final renamed = await owner.svc.setChannelState(
+        spaceId,
+        groupId,
+        (c) => ChannelState(name: 'board-3', description: c.description),
+      );
+      expect(renamed.name, 'board-3');
+      expect(renamed.description, 'quarterly numbers');
+    });
+
     test('losing a private channel marks it lost (not just archived); '
         'regaining it clears the mark', () async {
       final (owner, bob, _, spaceId) = await threeMembers();
