@@ -15,6 +15,7 @@ COPY bots/jay_archiver bots/jay_archiver
 # Build stage only: `dart pub get` also resolves dev_dependencies, and the
 # live E2E tests depend on hermes_bridge by path (nothing of it is compiled
 # into the archiver binary).
+COPY bots/jay_agent bots/jay_agent
 COPY bots/hermes_bridge bots/hermes_bridge
 
 # The drift schema's *.g.dart is not committed — generate it first.
