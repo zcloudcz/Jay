@@ -320,9 +320,14 @@ class FakeDeviceApi extends ApiClient {
   Future<Map<String, dynamic>> getKeyBundle(String deviceId) =>
       server.devices[deviceId]!.keyBundle();
 
+  /// Runs while a device-list request is open (a stale repair paused on
+  /// the network); shared by every instance, reset it in the test.
+  static Future<void> Function()? duringDeviceList;
+
   @override
   Future<Map<String, dynamic>?> getDeviceList(String deviceId) async {
     server.deviceListRequests.add(deviceId);
+    await duringDeviceList?.call();
     return server.lists[server.primaryOf(deviceId)];
   }
 

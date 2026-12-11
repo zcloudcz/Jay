@@ -538,5 +538,120 @@ void main() {
       expect(after.status, 'failed');
       expect(envelopes, isEmpty, reason: 'the excerpt never left');
     });
+
+    test('a source deleted while a device-list repair is paused stops the '
+        'resubmission: nothing is sent', () async {
+      const botWebId = 'd0000000-0000-4000-8000-0000000000aa';
+      final mine = await SpaceNode.create(server, me);
+      final bot = await SpaceNode.create(server, botId);
+      final botWeb = await SpaceNode.create(server, botWebId, primary: botId);
+      nodes.addAll([mine, bot, botWeb]);
+      await mine.start();
+      final envelopes = <Map<String, dynamic>>[];
+      server.inboxes[botId]!.stream.listen(envelopes.add);
+      server.inboxes[botWebId]!.stream.listen(envelopes.add);
+      await mine.db
+          .into(mine.db.contacts)
+          .insert(
+            ContactsCompanion.insert(
+              deviceId: botId,
+              userHandle: 'CT-B0T0-0001',
+              displayName: const Value('Builder'),
+              identityKey: base64Decode(
+                await bot.device.keys.getPublicIdentityKey(),
+              ),
+              addedAt: DateTime.utc(2026),
+              isBot: const Value(true),
+            ),
+          );
+      await seed(mine.db);
+      await add(mine.db, 'm1', 'pricing stays at 9 EUR');
+      server.groups[sales] = [me, jana];
+      // The bot links a second device this client has not heard of: the
+      // first submission answers device_list_stale and the repair fetches
+      // the bot's list.
+      await server.link(bot.device, [botWeb.device], version: 1);
+
+      Future<Message> ask() async {
+        Future<List<Message>> rows() => (mine.db.select(
+          mine.db.messages,
+        )..where((m) => m.conversationId.equals(botId))).get();
+        final before = {for (final r in await rows()) r.id};
+        final chat = mine.chat(botId);
+        addTearDown(chat.dispose);
+        final c = AskController(
+          database: mine.db,
+          selfIdentityId: me,
+          roster: _Roster(),
+          send: chat.sendAsk,
+        );
+        addTearDown(c.dispose);
+        await c.prepare('ask:@Builder pricing in:#sales');
+        await c.confirm();
+        await until(
+          () async => (await rows()).any(
+            (r) => !before.contains(r.id) && r.status != 'sending',
+          ),
+        );
+        return (await rows()).singleWhere((r) => !before.contains(r.id));
+      }
+
+      // The repair is paused on the device-list request, and the user
+      // deletes the selected message before it resumes.
+      var paused = 0;
+      FakeDeviceApi.duringDeviceList = () async {
+        paused++;
+        await (mine.db.update(mine.db.messages)
+              ..where((m) => m.id.equals('m1')))
+            .write(const MessagesCompanion(deleted: Value(true)));
+      };
+      addTearDown(() => FakeDeviceApi.duringDeviceList = null);
+      final gone = await ask();
+      expect(paused, greaterThan(0), reason: 'the repair really ran');
+      expect(gone.status, 'failed');
+      expect(envelopes, isEmpty, reason: 'the excerpt never left');
+      final outbox = await (mine.db.select(
+        mine.db.backupState,
+      )..where((s) => s.key.equals('outbox:${gone.id}'))).getSingleOrNull();
+      expect(outbox, isNull, reason: 'the sealed excerpt is dropped');
+
+      // Access lost during the repair: the resubmission asks the server
+      // about the source channel again. (A third device makes the next
+      // first submission stale too.)
+      const botPadId = 'd0000000-0000-4000-8000-0000000000ab';
+      final botPad = await SpaceNode.create(server, botPadId, primary: botId);
+      nodes.add(botPad);
+      server.inboxes[botPadId]!.stream.listen(envelopes.add);
+      await server.link(bot.device, [botWeb.device, botPad.device], version: 2);
+      await (mine.db.update(mine.db.messages)..where((m) => m.id.equals('m1')))
+          .write(const MessagesCompanion(deleted: Value(false)));
+      paused = 0;
+      FakeDeviceApi.duringDeviceList = () async {
+        paused++;
+        server.groups.remove(sales);
+      };
+      final lost = await ask();
+      expect(paused, greaterThan(0));
+      expect(lost.status, 'failed');
+      expect(envelopes, isEmpty);
+
+      // Control: with the sources intact the same repair delivers.
+      const botTvId = 'd0000000-0000-4000-8000-0000000000ac';
+      final botTv = await SpaceNode.create(server, botTvId, primary: botId);
+      nodes.add(botTv);
+      server.inboxes[botTvId]!.stream.listen(envelopes.add);
+      await server.link(bot.device, [
+        botWeb.device,
+        botPad.device,
+        botTv.device,
+      ], version: 3);
+      server.groups[sales] = [me, jana];
+      paused = 0;
+      FakeDeviceApi.duringDeviceList = () async => paused++;
+      final ok = await ask();
+      expect(paused, greaterThan(0));
+      expect(ok.status, 'sent');
+      expect(envelopes, hasLength(4));
+    });
   });
 }

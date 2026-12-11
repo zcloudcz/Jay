@@ -794,6 +794,7 @@ class MessageSender {
               ..where((s) => s.key.equals('outbox:$messageId')))
             .write(BackupStateCompanion(value: Value(jsonEncode(state))));
     final split = groupId == null ? null : state['split'];
+    var submissions = 0;
     try {
       await _fanout.deliver(
         envelopes: envelopes,
@@ -801,38 +802,52 @@ class MessageSender {
         payload: payload,
         maxRounds: _maxFanoutRounds,
         onStale: _onStale,
-        send: (current) => groupId == null
-            ? _signalR.sendDirectFanout(
-                (fanout['identityIds'] as List).single as String,
-                current,
-                messageId: messageId,
-                silent: silent,
-              )
-            : split is Map
-            ? _sendSplit(
-                groupId,
-                messageId,
-                current,
-                loudIdentities: (split['loud'] as List).cast<String>().toSet(),
-                done: () => ((state['split'] as Map)['done'] as List)
-                    .cast<String>()
-                    .toSet(),
-                markDone: (devices) async {
-                  final s = Map<String, dynamic>.from(state['split'] as Map);
-                  s['done'] = {
-                    ...(s['done'] as List).cast<String>(),
-                    ...devices,
-                  }.toList();
-                  state = {...state, 'split': s};
-                  await store();
-                },
-              )
-            : _signalR.sendGroupFanout(
-                groupId,
-                current,
-                messageId: messageId,
-                silent: silent,
-              ),
+        send: (current) async {
+          // WHY inside the transport callback: a `device_list_stale` answer
+          // starts a repair (device-list fetches, new sessions) that can
+          // take seconds, and the same `ask:` excerpt is then submitted
+          // again. The user may delete a selected message or lose a source
+          // channel meanwhile, so EVERY submission looks again right before
+          // the hub call (arch-canvas-search-ask.md 3.1). The first one
+          // follows the full check of this attempt by moments and stays
+          // local; a resubmission asks the server about the channels again.
+          // A failed check drops the sealed outbox and aborts the send.
+          await _recheckAskSources(messageId, remote: submissions++ > 0);
+          return groupId == null
+              ? _signalR.sendDirectFanout(
+                  (fanout['identityIds'] as List).single as String,
+                  current,
+                  messageId: messageId,
+                  silent: silent,
+                )
+              : split is Map
+              ? _sendSplit(
+                  groupId,
+                  messageId,
+                  current,
+                  loudIdentities: (split['loud'] as List)
+                      .cast<String>()
+                      .toSet(),
+                  done: () => ((state['split'] as Map)['done'] as List)
+                      .cast<String>()
+                      .toSet(),
+                  markDone: (devices) async {
+                    final s = Map<String, dynamic>.from(state['split'] as Map);
+                    s['done'] = {
+                      ...(s['done'] as List).cast<String>(),
+                      ...devices,
+                    }.toList();
+                    state = {...state, 'split': s};
+                    await store();
+                  },
+                )
+              : _signalR.sendGroupFanout(
+                  groupId,
+                  current,
+                  messageId: messageId,
+                  silent: silent,
+                );
+        },
         // The hub computes `required` from the CURRENT membership, but the
         // stored identityIds are from the first attempt. Without this a
         // member added before a retry stays "unverified" for good and every
@@ -861,6 +876,8 @@ class MessageSender {
     } catch (e) {
       if (groupId != null &&
           e.toString().contains('fanout_unsupported_in_business_group')) {
+        // One more submission of the same payload: same rule as above.
+        await _recheckAskSources(messageId);
         await _sendBusinessFallback(messageId, groupId, payload);
         return;
       }
