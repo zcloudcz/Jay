@@ -601,7 +601,7 @@ class BotMessage {
     bool progress = false,
   }) async {
     _checkRun();
-    Future<BotSentMessage> send() => _bot._sendText(
+    Future<BotSentMessage> send([String? messageId]) => _bot._sendText(
       conversationId,
       text,
       groupId: isGroup ? conversationId : null,
@@ -615,10 +615,41 @@ class BotMessage {
             )
           : null,
       threadRoot: thread?.rootId,
+      messageId: messageId,
     );
-    final sent = await _guarded('reply', send, progress: progress);
+    // A progress message keeps a random id: when and whether one is posted
+    // depends on timing, so it must not share the numbering of the answers.
+    final sent = progress
+        ? await _guarded('reply', send, progress: true)
+        : await _numbered('reply', (id) => _guarded('reply', () => send(id)));
     _replied = true;
     return sent;
+  }
+
+  /// Next answer number of this turn, per kind (see [_numbered]).
+  final _answerNumbers = <String, int>{};
+
+  /// Runs [send] with the stable message id of this turn's next answer of
+  /// [kind] ([CallTypeBot._replyMessageId]).
+  ///
+  /// WHY a failed attempt gives its number back: whatever is sent next in
+  /// its place (the bridge's retry of the same answer, or this turn run
+  /// again after a crash) must carry the SAME id. If the failed attempt
+  /// did reach the relay after all, receivers drop the second copy instead
+  /// of showing two answers. The number is only reused while no later
+  /// answer took the next one (concurrent sends keep their own).
+  Future<T> _numbered<T>(
+    String kind,
+    Future<T> Function(String messageId) send,
+  ) async {
+    final number = _answerNumbers[kind] ?? 0;
+    _answerNumbers[kind] = number + 1;
+    try {
+      return await send(_bot._replyMessageId(id, kind, number));
+    } catch (_) {
+      if (_answerNumbers[kind] == number + 1) _answerNumbers[kind] = number;
+      rethrow;
+    }
   }
 
   /// Runs an answer of this turn under the run's durable mutation guard.
@@ -715,24 +746,31 @@ class BotMessage {
     bool inlineSmallImages = true,
   }) async {
     _checkRun();
-    final sent = await _guarded('replyFile', () => _bot._sendFile(
-      conversationId,
-      path,
-      kind: kind,
-      caption: caption,
-      name: name,
-      mime: mime,
-      durationMs: durationMs,
-      waveform: waveform,
-      thumbnail: thumbnail,
-      inlineSmallImages: inlineSmallImages,
-      groupId: isGroup ? conversationId : null,
-      groupName: _groupName,
-      replyTo: isGroup
-          ? BotReplyRef(id: id, senderId: senderId, preview: _preview(text))
-          : null,
-      threadRoot: thread?.rootId,
-    ));
+    final sent = await _numbered(
+      'file',
+      (messageId) => _guarded(
+        'replyFile',
+        () => _bot._sendFile(
+          conversationId,
+          path,
+          messageId: messageId,
+          kind: kind,
+          caption: caption,
+          name: name,
+          mime: mime,
+          durationMs: durationMs,
+          waveform: waveform,
+          thumbnail: thumbnail,
+          inlineSmallImages: inlineSmallImages,
+          groupId: isGroup ? conversationId : null,
+          groupName: _groupName,
+          replyTo: isGroup
+              ? BotReplyRef(id: id, senderId: senderId, preview: _preview(text))
+              : null,
+          threadRoot: thread?.rootId,
+        ),
+      ),
+    );
     _replied = true;
     return sent;
   }
@@ -1004,6 +1042,40 @@ class CallTypeBot {
   /// `<store>.queue` (section 5), opened by [start].
   RunQueueFile? _runQueueFile;
 
+  /// Secret of [_replyMessageId], derived from the store key (stable
+  /// across restarts of this bot, unknown to anybody else).
+  List<int> _replyIdKey = const [];
+
+  /// The message id of answer number [index] of kind [kind] to the turn
+  /// [turnId]: always the same for the same turn.
+  ///
+  /// WHY not random: a reply whose send ended uncertain (the relay may
+  /// have stored it) can be sent again, by a retry in the same turn or by
+  /// a turn that runs again after a crash. With the same id the relay and
+  /// every receiver treat the second copy as a redelivery and drop it
+  /// (clients and bots dedupe by message id before decrypting), so the
+  /// conversation never shows the answer twice.
+  /// WHY keyed: the relay sees message ids. A plain hash of the turn id
+  /// would let it link a bot's answer to the message it answers; the HMAC
+  /// under a key only this bot holds looks random to everybody else. The
+  /// bot's own id is in it so two bots answering one message never clash.
+  String _replyMessageId(String turnId, String kind, int index) {
+    final b = Hmac(sha256, _replyIdKey)
+        .convert(
+          utf8.encode(
+            '${deviceId.toLowerCase()}|${turnId.toLowerCase()}|$kind|$index',
+          ),
+        )
+        .bytes
+        .sublist(0, 16);
+    // UUID shape (the hub takes a Guid): version 8 = custom, RFC 9562.
+    b[6] = (b[6] & 0x0f) | 0x80;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    final h = b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+    return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-'
+        '${h.substring(16, 20)}-${h.substring(20)}';
+  }
+
   /// What [setRunOptions] published last (model checks of section 3.5).
   BotRunOptions? _runOptions;
 
@@ -1232,6 +1304,10 @@ class CallTypeBot {
     bot._runQueueFile = RunQueueFile(
       await EncryptedFileStore.open('$storePath.queue', queueKey),
     );
+    bot._replyIdKey = Hmac(
+      sha256,
+      key,
+    ).convert(utf8.encode('jay-bot-reply-id-v1')).bytes;
     return bot;
   }
 
@@ -1344,13 +1420,21 @@ class CallTypeBot {
       delegation.changes.listen((_) => _reevaluateRuns());
     }
     // Queued messages of the previous process, each under its own sender
-    // (3.6 "Bridge restart"); before connecting, so they stay ahead of
-    // anything the server delivers now.
-    if (_runs.policy.enabled) await _runs.replay();
+    // (3.6 "Bridge restart"): restored before connecting, so they stay
+    // ahead of anything the server delivers now, but held behind the
+    // startup gate. Nothing of them is dispatched or announced yet.
+    if (_runs.policy.enabled) await _runs.restore();
+    // No timeout on purpose: recovered work simply waits for the hub. A
+    // failed connect throws here and the queue stays on disk untouched.
     await _signalR.connect();
-    // Only now: the notice of a queued `ask:` that cannot be replayed needs
-    // the connection (sent before it, it was lost and its record dropped).
-    if (_runs.policy.enabled) _trackRunOp(_runs.announceLost());
+    // Only now, connected: recovered turns are dispatched and the notices
+    // of the restart (a turn failed by it, a queued `ask:` that cannot be
+    // replayed) are sent. Before the connection a fast recovered turn used
+    // up its reply attempts and dropped its durable entry unanswered, and
+    // the notices were lost the same way.
+    if (_runs.policy.enabled) {
+      _trackRunOp(_runs.resume().then((_) => _runs.announceLost()));
+    }
     // The complete list at every start, so a downgraded runtime withdraws
     // what it lost; then catch up on spaces changed while offline. Both on
     // the space chain, never blocking the first messages.
@@ -4026,9 +4110,10 @@ class CallTypeBot {
     List<MessageButton> actions = const [],
     BotReplyRef? replyTo,
     String? threadRoot,
+    String? messageId,
   }) async {
     _checkActions(actions);
-    final messageId = _uuidV4();
+    messageId ??= _uuidV4();
     if (actions.isNotEmpty) {
       // Recorded BEFORE sending: a fast press could otherwise arrive before
       // the id is known and land in the (possibly blocked) conversation queue.
@@ -4090,7 +4175,9 @@ class CallTypeBot {
     String? groupName,
     BotReplyRef? replyTo,
     String? threadRoot,
+    String? messageId,
   }) async {
+    final fixedId = messageId;
     var file = File(path);
     final thread = groupId != null && threadRoot != null
         ? ThreadRef(root: threadRoot).toJson()
@@ -4154,7 +4241,7 @@ class CallTypeBot {
         final inlineCaption = text == null || text.runes.length <= 1024
             ? text
             : String.fromCharCodes(text.runes.take(1024)).trimRight();
-        final messageId = _uuidV4();
+        final messageId = fixedId ?? _uuidV4();
         await _send(
           conversationId,
           messageId,
@@ -4211,7 +4298,7 @@ class CallTypeBot {
         retryDelay: _sendRetryDelay,
       );
       final fallback = mediaFallbackText(info);
-      final messageId = _uuidV4();
+      final messageId = fixedId ?? _uuidV4();
       // Contract M7: `text` with a fallback body for old clients plus the
       // `media` object new clients read.
       await _send(
@@ -4354,6 +4441,11 @@ class CallTypeBot {
       () => _db.transaction(() => _fanout.encrypt(identityIds, payload)),
     );
     var businessGroup = false;
+    // The relay boundary of a run's mutation (RunHandle.mutating): a
+    // failure from here on leaves "was it stored?" open, a failure above
+    // (membership lookup, encryption) sent nothing.
+    final flight = MutationFlight.current;
+    flight?.submitted(messageId);
     // ponytail: 3 attempts, then the reply is lost (logged by the caller's
     // error path). Add a persistent outbox like the app's if this bites.
     for (var attempt = 1; ; attempt++) {
@@ -4382,6 +4474,7 @@ class CallTypeBot {
             silent: silent,
           );
         }
+        flight?.accepted(messageId);
         return;
       } catch (e) {
         if (attempt == 3) rethrow;

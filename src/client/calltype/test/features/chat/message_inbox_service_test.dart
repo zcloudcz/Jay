@@ -109,6 +109,46 @@ void main() {
       expect(acknowledgements, [data['messageId'], data['messageId']]);
     },
   );
+  test('a second copy with the same message id but a NEW envelope (a bot '
+      'that sent its reply again after an uncertain send) is acked and '
+      'dropped; the next message still decrypts', () async {
+    // calltype_bot gives every reply an id derived from its turn, so a
+    // retry or a re-run of the turn reuses it. Unlike a relay redelivery
+    // the bytes differ: the sender encrypted again (its ratchet moved on).
+    Future<Map<String, dynamic>> copy(String id, String body) async => {
+      'messageId': id,
+      'senderId': alice.id,
+      'encryptedBody': base64Encode(
+        utf8.encode(
+          await alice.sessions.encryptMessage(
+            bob.id,
+            jsonEncode({'v': 1, 'id': id, 'body': body, 'type': 'text'}),
+          ),
+        ),
+      ),
+      'groupId': null,
+    };
+    const id = '6f1c2a3b-4d5e-8f60-9a7b-0c1d2e3f4a5b';
+    final first = await copy(id, 'the answer');
+    final again = await copy(id, 'the answer, sent again');
+    expect(again['encryptedBody'], isNot(first['encryptedBody']));
+    await add(first);
+    await add(again);
+    final rows = await bob.db.select(bob.db.messages).get();
+    expect(rows, hasLength(1));
+    expect(rows.single.body, 'the answer');
+    expect(
+      (await bob.db.select(bob.db.conversations).get()).single.unreadCount,
+      1,
+    );
+    expect(acknowledgements, [id, id], reason: 'the copy leaves the relay');
+    // The dropped envelope is a skipped ratchet message, not a desync.
+    await add(await payload('next'));
+    expect(
+      (await bob.db.select(bob.db.messages).get()).map((m) => m.body),
+      containsAll(['the answer', 'next']),
+    );
+  });
   test(
     'redelivery after a lost ack does not re-advance the ratchet',
     () async {

@@ -303,6 +303,10 @@ enum AskBoundary { botIsMember, beforeBotJoined, botNotMember, otherPersonDirect
    conversation left or turned business since the preview is dropped). What is sent is exactly the
    confirmed set minus such drops, never more.
 6. Send to the bot's 1:1 conversation (normal fan-out, normal bubble in the own chat with the bot).
+   Every submission to the hub is preceded by a recheck of the confirmed sources: each selected message
+   still exists and is not deleted, its conversation is still joined and not business, and (on a retry and on
+   every resubmission after a `device_list_stale` repair) the server still lets the user read the source
+   group. A failed recheck drops the sealed outbox and fails the message for good; nothing is sent.
 
 As built (S19): `AskBuilder(search: MessageSearch, roster: AskRoster).preview(query, bot, data, scope)`
 and `AskBuilder.finalize(preview, current: SearchDirectory, source: MessageSource)`. A source is one
@@ -394,7 +398,11 @@ Excerpt line format: `[<conversation title>[ > <thread title>] <YYYY-MM-DD HH:mm
   Deviation for `a2a_bridge`: A2A has no per-message switch for an agent's tools either. An `ask` turn is sent as a
   NEW task in the same context and never names a remembered `input-required` task (the excerpt must not become the
   input of a pending action); that task stays remembered for the next ordinary message, the ask's own task is never
-  kept, and a read-only line goes in front as a leading text part (`askReadOnlyHint`, guidance only). The
+  kept, and a read-only line goes in front as a leading text part (`askReadOnlyHint`, guidance only). The state
+  file has two slots per conversation: `taskId` (the ordinary resumable task) and `askTaskId` (the task of an
+  ask in flight, never resumed, emptied when the ask ends). Every write of an ask turn changes only `askTaskId`
+  and carries `taskId` over in the same atomic file write, so a crash at any point of an ask neither loses the
+  ordinary task nor lets the next message resume the ask's task. The
   data note: `BOT_DATA_PROCESSING` / `BOT_DATA_RETENTION` (`dataNoteFromEnv`, a wrong value stops the start with
   exit 78) are published with `CallTypeBot.setRunOptions(BotRunOptions(data: note))` by `hermes_bridge` and
   `a2a_bridge`; unset = nothing published. `setRunOptions` was added here ahead of S23 (same signature as section

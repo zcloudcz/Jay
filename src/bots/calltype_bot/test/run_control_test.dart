@@ -886,6 +886,158 @@ void main() {
       expect(h.notices.single, contains(RunTexts.restartFailed));
     });
 
+    test('startup gate: restore dispatches and announces nothing; resume '
+        'does, and a new message waits behind the recovered ones', () async {
+      await c.close();
+      c = make(file: await open());
+      final t = await started(alice);
+      await c.admit(msg(bob, id: 'q1'));
+      await c.admit(msg(bob, id: 'q2'));
+      t.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final q1 = FakeTurn(c, host.dispatched.single.s)..begin();
+      await q1.run.mutating('reply', () async {});
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      // The process dies: q1 running with a side effect, q2 queued.
+      await c.close();
+
+      final h = FakeHost();
+      host = h;
+      c = make(file: await open());
+      await c.restore();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      // The hub is not connected yet: nothing runs, nothing is sent.
+      expect(h.dispatched, isEmpty);
+      expect(h.reauthorized, isEmpty);
+      expect(h.reactions, isEmpty);
+      expect(h.notices, isEmpty);
+      expect(c.holds('q2'), isTrue);
+      // The key is busy with the recovered turn: a message that arrives
+      // right after the connection cannot start ahead of it.
+      expect(await c.admit(msg(alice, id: 'new')), AdmitDecision.handled);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(h.dispatched, isEmpty);
+
+      await c.resume();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(h.dispatched.single.s.id, 'q2');
+      expect(h.reactions, contains('q1:❌'));
+      expect(
+        h.notices.where((n) => n.startsWith('q1:${RunTexts.restartFailed}')),
+        hasLength(1),
+      );
+      // Opening the gate twice changes nothing.
+      await c.resume();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(h.dispatched, hasLength(1));
+    });
+
+    test('a reply that failed after it was submitted stays uncertain: the '
+        'marker is kept and a restart never runs the turn again', () async {
+      await c.close();
+      c = make(file: await open());
+      final t = await started(alice);
+      await c.admit(msg(bob, id: 'q1'));
+      t.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final q1 = FakeTurn(c, host.dispatched.single.s)..begin();
+      await expectLater(
+        q1.run.mutating('reply', () async {
+          // The send routine reports the relay boundary, then the hub
+          // call fails (a dropped connection: stored or not, unknown).
+          MutationFlight.current!.submitted('reply-0');
+          throw StateError('connection closed');
+        }),
+        throwsStateError,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(q1.run.inFlight, 'reply');
+      expect(q1.run.ambiguousMethod, 'reply');
+      expect(q1.run.sideEffects, BotRunSideEffects.unknown);
+      // The process dies before the turn ends.
+      await c.close();
+      expect(jsonEncode(await (await open()).read()), contains('inFlight'));
+
+      final h = FakeHost();
+      host = h;
+      c = make(file: await open());
+      await c.replay();
+      await Future<void>.delayed(Duration.zero);
+      expect(h.dispatched, isEmpty, reason: 'no second answer');
+      expect(h.notices.single, contains(RunTexts.ambiguous('reply')));
+    });
+
+    test('an uncertain reply is settled by a later accepted attempt with '
+        'the same message id', () async {
+      await c.close();
+      c = make(file: await open());
+      final t = await started(alice);
+      await c.admit(msg(bob, id: 'q1'));
+      t.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final q1 = FakeTurn(c, host.dispatched.single.s)..begin();
+      await expectLater(
+        q1.run.mutating('reply', () async {
+          MutationFlight.current!.submitted('reply-0');
+          throw StateError('connection closed');
+        }),
+        throwsStateError,
+      );
+      expect(q1.run.sideEffects, BotRunSideEffects.unknown);
+      await q1.run.mutating('reply', () async {
+        MutationFlight.current!
+          ..submitted('reply-0')
+          ..accepted('reply-0');
+      });
+      expect(q1.run.inFlight, isNull);
+      expect(q1.run.sideEffects, BotRunSideEffects.some);
+      // The process ends in order: the last write is on disk.
+      await c.close();
+      final raw = jsonEncode(await (await open()).read());
+      expect(raw, isNot(contains('inFlight')));
+      expect(raw, contains('"sideEffects":true'));
+    });
+
+    test('accepted by the relay, then a local step throws: recorded as a '
+        'side effect; a failure before the relay leaves none', () async {
+      await c.close();
+      c = make(file: await open());
+      final t = await started(alice);
+      await c.admit(msg(bob, id: 'q1'));
+      t.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final q1 = FakeTurn(c, host.dispatched.single.s)..begin();
+      // Never reached the relay (a lookup or the encryption failed).
+      await expectLater(
+        q1.run.mutating('reply', () async => throw StateError('no session')),
+        throwsStateError,
+      );
+      expect(q1.run.inFlight, isNull);
+      expect(q1.run.sideEffects, BotRunSideEffects.none);
+      // Stored by the relay, then the bot's own bookkeeping fails.
+      await expectLater(
+        q1.run.mutating('reply', () async {
+          MutationFlight.current!
+            ..submitted('reply-0')
+            ..accepted('reply-0');
+          throw StateError('database is locked');
+        }),
+        throwsStateError,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(q1.run.inFlight, isNull);
+      expect(q1.run.sideEffects, BotRunSideEffects.some);
+      await c.close();
+
+      final h = FakeHost();
+      host = h;
+      c = make(file: await open());
+      await c.replay();
+      await Future<void>.delayed(Duration.zero);
+      expect(h.dispatched, isEmpty);
+      expect(h.notices.single, startsWith('q1:${RunTexts.restartFailed}'));
+    });
+
     test('the head stays in the file while it is re-authorized, although '
         'another conversation writes the file meanwhile', () async {
       await c.close();

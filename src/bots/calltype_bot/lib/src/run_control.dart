@@ -261,8 +261,11 @@ class RunHandle {
   bool get hasSideEffects => _sideEffects;
   var _sideEffects = false;
 
-  /// A mutating call or action in flight (the oldest one), or null.
-  String? get inFlight => _flights.isEmpty ? null : _flights.values.first;
+  /// A mutating call or action in flight (the oldest one), or one whose
+  /// outcome stayed uncertain (see [mutating]), or null.
+  String? get inFlight => _flights.isNotEmpty
+      ? _flights.values.first
+      : _uncertain.values.firstOrNull;
 
   /// WHY one entry per call: the RPC server dispatches requests
   /// concurrently, so two mutations of one run can overlap. With a single
@@ -272,10 +275,11 @@ class RunHandle {
   final _flights = <Object, String>{};
 
   /// Name of the call that was in flight when the run was cancelled.
-  String? get ambiguousMethod => _ambiguous;
+  /// Also a call whose submission failed with an unknown outcome.
+  String? get ambiguousMethod => _ambiguous ?? _uncertain.values.firstOrNull;
   String? _ambiguous;
 
-  BotRunSideEffects get sideEffects => _ambiguous != null
+  BotRunSideEffects get sideEffects => ambiguousMethod != null
       ? BotRunSideEffects.unknown
       : _sideEffects
       ? BotRunSideEffects.some
@@ -307,12 +311,30 @@ class RunHandle {
   Future<void>? Function(RunHandle, String)? _beforeMutation;
   void Function(RunHandle)? _afterMutation;
 
+  /// Mutations that were handed to the relay and then failed: nobody knows
+  /// whether they committed. Keyed by the mutation's stable key (a reply's
+  /// message id), or by the flight itself when it has none. An entry keeps
+  /// [inFlight] set, so the durable marker stays on disk and a restart
+  /// reports an uncertain side effect instead of running the turn again.
+  final _uncertain = <Object, String>{};
+
   /// Runs a mutating call or action of this run. Refused once the run is
   /// stopping (no new tool call after a stop). A cancel while it is in
   /// flight makes [sideEffects] `unknown` with [method] named.
+  ///
+  /// How a FAILED call is recorded depends on how far it got; the sending
+  /// code reports that through [MutationFlight.current]:
+  /// - it never reached the relay: nothing happened, the marker is cleared;
+  /// - the relay accepted it and a later step threw (local bookkeeping):
+  ///   it IS a side effect, recorded as one;
+  /// - it was submitted and the submission failed: the relay may or may
+  ///   not have stored it. WHY the marker stays: clearing it here made a
+  ///   crash later in the same turn look side-effect free, and recovery
+  ///   answered a second time. A later successful attempt with the same
+  ///   key (a retried reply keeps its message id) settles it.
   Future<T> mutating<T>(String method, Future<T> Function() call) async {
     if (!acceptsOutput) throw BotRunStopped(id);
-    final flight = Object();
+    final flight = MutationFlight._();
     _flights[flight] = method;
     // WHY durable before the call: if the process dies after the mutation
     // committed but before markSideEffect reached the disk, a replay would
@@ -327,13 +349,24 @@ class RunHandle {
         await marking;
         if (!acceptsOutput) throw BotRunStopped(id);
       }
-      final result = await call();
+      final result = await runZoned(
+        call,
+        zoneValues: {MutationFlight._zoneKey: flight},
+      );
       markSideEffect();
       return result;
+    } catch (_) {
+      if (flight._anyAccepted) markSideEffect();
+      if (flight._pending) _uncertain[flight._key ?? flight] = method;
+      rethrow;
     } finally {
+      flight._closed = true;
       _flights.remove(flight);
-      // Reached only when the process is alive: the call resolved (either
-      // way), so a restart must not report it as uncertain.
+      for (final key in flight._settled) {
+        _uncertain.remove(key);
+      }
+      // Reached only when the process is alive. With every call resolved
+      // and none uncertain the marker goes; otherwise it stays on disk.
       _afterMutation?.call(this);
     }
   }
@@ -350,6 +383,51 @@ class RunHandle {
 
   @override
   String toString() => 'RunHandle($id, $conversationKey, $_phase)';
+}
+
+/// How far one [RunHandle.mutating] call got, reported by the code that
+/// talks to the relay.
+///
+/// WHY a zone value and not a parameter: the mutation closures come from
+/// the bridges and reach the relay through many public send methods; the
+/// one place that knows the boundary is the runtime's send routine, far
+/// below them. It asks for [current] and reports; outside a mutation
+/// [current] is null and nothing is recorded.
+final class MutationFlight {
+  MutationFlight._();
+
+  static final _zoneKey = Object();
+
+  /// The mutation this code runs in, or null.
+  static MutationFlight? get current {
+    final f = Zone.current[_zoneKey];
+    return f is MutationFlight && !f._closed ? f : null;
+  }
+
+  /// Submitted and not accepted yet.
+  var _pending = false;
+  var _anyAccepted = false;
+  var _closed = false;
+  Object? _key;
+  final _settled = <Object>{};
+
+  /// About to hand the mutation to the relay: from here on a failure
+  /// leaves its outcome unknown. [key] names it across attempts (a
+  /// message id that a retry reuses).
+  void submitted([Object? key]) {
+    if (_closed) return;
+    _pending = true;
+    _key = key;
+  }
+
+  /// The relay accepted it. An earlier uncertain attempt with the same
+  /// [key] is settled by this one (receivers drop the duplicate id).
+  void accepted([Object? key]) {
+    if (_closed) return;
+    _pending = false;
+    _anyAccepted = true;
+    if (key != null) _settled.add(key);
+  }
 }
 
 /// Result of a `/stop` or a Stop button press.
@@ -813,8 +891,9 @@ class RunCoordinator {
     run._afterMutation = (r) {
       final d = _durable[r.conversationKey]?['running'];
       if (d is! Map || d['id'] != s.id) return;
-      // Another mutation of this run is still in flight: its marker stays
-      // on disk (the file already says "in flight", no write needed).
+      // Another mutation of this run is still in flight, or one ended with
+      // an unknown outcome: the marker stays on disk (the file already says
+      // "in flight", no write needed).
       final other = r.inFlight;
       if (other != null) {
         d['inFlight'] = other;
@@ -923,6 +1002,7 @@ class RunCoordinator {
       // The queue stays in the durable file and is replayed on the next
       // start.
       while (!_closed &&
+          !_held &&
           k.run == null &&
           k.dispatched == null &&
           k.queue.isNotEmpty) {
@@ -1345,14 +1425,41 @@ class RunCoordinator {
     return _fileTail;
   }
 
-  /// Replays the durable queue after a restart (section 3.6 "Bridge
-  /// restart"): each message starts as its OWN run under its OWN sender's
-  /// authority, re-authorized at dequeue. The run that was in progress goes
-  /// back to the head without side effects; with side effects its sender
-  /// gets `failed` and it is not run again.
+  /// [restore], then [resume] at once: for a host that can already send.
+  /// The runtime calls the two halves around its hub connection instead.
   Future<void> replay() async {
+    await restore();
+    await resume();
+  }
+
+  /// Recovered turns wait for [resume]; see [restore].
+  var _held = false;
+
+  /// What [restore] found to tell senders (a turn failed by the restart);
+  /// sent by [resume].
+  final _restartNotices = <Future<void> Function()>[];
+
+  /// Restores the durable queue after a restart (section 3.6 "Bridge
+  /// restart") into memory, WITHOUT dispatching or sending anything: each
+  /// message will start as its OWN run under its OWN sender's authority,
+  /// re-authorized at dequeue. The run that was in progress goes back to
+  /// the head without side effects; with side effects its sender gets
+  /// `failed` and it is not run again.
+  ///
+  /// WHY two steps (startup gate): the runtime restores BEFORE it connects
+  /// the hub, so recovered messages stay ahead of anything the server
+  /// delivers now. Dispatching here let a fast recovered turn use up its
+  /// reply attempts during the connection handshake, finish and drop its
+  /// durable entry with the answer lost; restart-failure notices were sent
+  /// into the same void. Everything that needs the connection waits for
+  /// [resume], which the runtime calls once the hub is connected (no
+  /// timeout: a bot that never connects never answers, and its queue stays
+  /// on disk). A key with restored messages counts as busy meanwhile, so a
+  /// new message for it queues behind them.
+  Future<void> restore() async {
     final f = file;
     if (f == null) return;
+    _held = true;
     final saved = await f.read();
     for (final e in saved.entries) {
       final key = e.key;
@@ -1424,12 +1531,23 @@ class RunCoordinator {
       }
     }
     await _persist();
+  }
+
+  /// Opens the startup gate (see [restore]): sends the restart-failure
+  /// notices and dispatches the recovered turns. Call it once the host can
+  /// send (the hub is connected).
+  Future<void> resume() async {
+    if (!_held) return;
+    _held = false;
     for (final k in List.of(_keys.values)) {
       if (k.queue.isNotEmpty) {
         host.log('Replaying ${k.queue.length} queued message(s) of ${k.key}.');
         _positions(k);
         unawaited(_next(k));
       }
+    }
+    while (_restartNotices.isNotEmpty) {
+      await _restartNotices.removeAt(0)();
     }
   }
 
@@ -1506,12 +1624,15 @@ class RunCoordinator {
     _result(k, s, BotMessageOutcome.started);
     k.endedRun = run;
     _touch(k);
-    await host.react(s, AckEmoji.failed);
-    await host.notice(
-      s,
-      '${RunTexts.restartFailed} '
-      '${inFlight is String ? RunTexts.ambiguous(inFlight) : RunTexts.sideEffects}',
-    );
+    // Sent by [resume]: before the hub is connected they would be lost.
+    _restartNotices.add(() async {
+      await host.react(s, AckEmoji.failed);
+      await host.notice(
+        s,
+        '${RunTexts.restartFailed} '
+        '${inFlight is String ? RunTexts.ambiguous(inFlight) : RunTexts.sideEffects}',
+      );
+    });
   }
 }
 

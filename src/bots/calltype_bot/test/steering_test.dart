@@ -469,6 +469,147 @@ void main() {
     bot = first;
   });
 
+  test('startup gate: recovered turns wait for the hub connection, however '
+      'long it takes, and are answered after it', () async {
+    support = SteerSupport.queue;
+    api.groups[groupId] = [alice.id, bob.id, FakeApi.botId];
+    bot = await startBot('${dir.path}/bot.store');
+    api.groups[groupId] = [alice.id, bob.id, bot.deviceId];
+    await send(alice, 'long task', group: groupId);
+    await until(() => progressIds.isNotEmpty);
+    await send(bob, 'from bob', group: groupId);
+    await until(() => bot.runs.queued(groupId) == 1);
+    // The ⏳ follows the durable write of the queue.
+    await untilAsync(
+      () async => (await transcript(alice)).any((l) => l.endsWith(':⏳')),
+    );
+    final crash = await Directory('${dir.path}/crash').create();
+    for (final f in ['bot.store', 'bot.store.sqlite', 'bot.store.queue']) {
+      await File('${dir.path}/$f').copy('${crash.path}/$f');
+    }
+    final hub2 = _SlowHub();
+    final first = bot;
+    final seen = <String>[];
+    final second = await CallTypeBot.start(
+      apiBaseUrl: api.url,
+      storePath: '${crash.path}/bot.store',
+      storeKeyBase64: testStoreKey,
+      transportFactory: (_, _) => hub2,
+      log: logs.add,
+      sendRetryDelay: Duration.zero,
+      preKeyCheckInterval: Duration.zero,
+    );
+    second.delegation.operator = OperatorAccess(staticOwners: {alice.id: 'A'});
+    final listening = second.onMessage(
+      (m) async {
+        seen.add(m.text);
+        await m.reply('answer: ${m.text}');
+      },
+      allowSender: (id) => id == alice.id || id == bob.id,
+      busy: const BusyPolicy(),
+    );
+    // The queue is restored (the connect comes after it) and the handshake
+    // hangs: with dispatch before the connection the turn ran now and its
+    // reply attempts went into a hub that is not there.
+    await hub2.starting.future;
+    expect(second.runs.queued(groupId), 1);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(seen, isEmpty);
+    expect(hub2.invocations, isEmpty);
+    expect(hub2.refused, 0);
+
+    hub2.connected.complete();
+    await listening;
+    await until(() => seen.length == 1);
+    expect(seen, ['from bob']);
+    await until(() => hub2.calls('SendReliableGroupFanout').isNotEmpty);
+    expect(hub2.refused, 0, reason: 'nothing was sent into a closed hub');
+    await second.close();
+    bot = first;
+  });
+
+  test('a reply keeps its message id across a failed attempt and across a '
+      'second run of the same turn; the next reply gets another', () async {
+    Future<void> answering(BotMessage m) async {
+      final run = m.beginRun(
+        RunControl(support: SteerSupport.queue, cancel: () async {}),
+      );
+      runsByText[m.text] = run;
+      try {
+        await m.reply('first');
+      } on StateError {
+        // The bridge tries its answer once more.
+        await m.reply('first, again');
+      }
+      await m.reply('second');
+    }
+
+    Future<CallTypeBot> process(String store, FakeHub h) async {
+      final b = await CallTypeBot.start(
+        apiBaseUrl: api.url,
+        storePath: store,
+        storeKeyBase64: testStoreKey,
+        displayName: 'Builder',
+        transportFactory: (_, _) => h,
+        log: logs.add,
+        sendRetryDelay: Duration.zero,
+        preKeyCheckInterval: Duration.zero,
+      );
+      await b.onMessage(
+        answering,
+        allowSender: (id) => id == bob.id,
+        busy: const BusyPolicy(),
+      );
+      return b;
+    }
+
+    List<String> replyIds(FakeHub h) => [
+      for (final c in h.calls('SendReliableDirectFanout'))
+        if (c[0] == bob.id) c[1] as String,
+    ];
+
+    bot = await process('${dir.path}/bot.store', hub);
+    // The same store before the turn: what a process restarted after a
+    // crash in the middle of the turn starts from.
+    final crash = await Directory('${dir.path}/crash').create();
+    for (final f in ['bot.store', 'bot.store.sqlite', 'bot.store.queue']) {
+      final file = File('${dir.path}/$f');
+      if (await file.exists()) await file.copy('${crash.path}/$f');
+    }
+    final m = await bob.messageTo(bot.deviceId, api.botBundle, 'question');
+
+    // Every attempt of the first send fails after the hub got the call:
+    // stored or not, the bot cannot know.
+    hub.failures['SendReliableDirectFanout'] = [
+      for (var i = 0; i < 3; i++) () => StateError('connection closed'),
+    ];
+    hub.deliver(m);
+    await until(() => replyIds(hub).length == 5);
+    final ids = replyIds(hub);
+    expect(ids.sublist(0, 4).toSet(), hasLength(1), reason: 'one id, retried');
+    expect(ids[4], isNot(ids[0]));
+    expect(
+      RegExp(
+        r'^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+      ).hasMatch(ids[0]),
+      isTrue,
+      reason: 'a UUID the hub accepts',
+    );
+    expect(ids[0], isNot(contains(m['messageId'] as String)));
+    // The uncertain attempt was settled by the accepted one.
+    await runsByText['question']!.ended;
+    expect(runsByText['question']!.sideEffects, BotRunSideEffects.some);
+
+    // The turn runs again in a restarted process: the same ids, so the
+    // relay and the receivers drop both answers as duplicates.
+    final hub2 = FakeHub();
+    final second = await process('${crash.path}/bot.store', hub2);
+    addTearDown(second.close);
+    hub2.deliver(m);
+    await until(() => replyIds(hub2).length == 2);
+    expect(replyIds(hub2), [ids[0], ids[4]]);
+  });
+
   test('flow: B without steer is queued at position 1, A steers, the owner '
       'revokes B while queued (dropped, reason), A stops', () async {
     support = SteerSupport.native;
@@ -603,4 +744,28 @@ void main() {
     release('long task');
     await until(() => acked(hub));
   });
+}
+
+/// A hub whose handshake hangs until [connected] completes; a call before
+/// that fails like a send on a connection that is not up.
+class _SlowHub extends FakeHub {
+  final starting = Completer<void>();
+  final connected = Completer<void>();
+  var refused = 0;
+
+  @override
+  Future<void> start() async {
+    if (!starting.isCompleted) starting.complete();
+    await connected.future;
+    return super.start();
+  }
+
+  @override
+  Future<void> invoke(String method, [List<Object> args = const []]) {
+    if (!isConnected) {
+      refused++;
+      throw StateError('not connected');
+    }
+    return super.invoke(method, args);
+  }
 }
