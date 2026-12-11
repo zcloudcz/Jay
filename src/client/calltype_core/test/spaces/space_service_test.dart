@@ -566,6 +566,82 @@ void main() {
       );
     });
 
+    test('a conversion between the space read and the blob read of a '
+        'channel edit: the pair is read again and nothing is sealed under '
+        'the open key', () async {
+      final (owner, bob, _, spaceId) = await threeMembers();
+      final groupId = await owner.svc.createChannel(spaceId, name: 'ops');
+      await deliverAll([bob]);
+      await bob.svc.refresh(spaceId);
+      expect(
+        await owner.svc.setVisibility(spaceId, groupId, 'private'),
+        RotationResult.committed,
+      );
+      await bob.deliver();
+      await bob.svc.refresh(spaceId);
+      final c = server.spaces[spaceId]!.channels[groupId]!;
+      expect(server.spaces[spaceId]!.blobs['$groupId/state']!.keyKind, 'p');
+
+      // The owner's first space read still shows the channel as it was
+      // BEFORE the conversion; the blob read that follows already returns
+      // the private blob (the private key is promoted locally).
+      var spaceReads = 0;
+      var puts = 0;
+      void hooks({required bool forever}) {
+        spaceReads = 0;
+        puts = 0;
+        server.beforeCall = (device, method) {
+          if (device != owner.id) return;
+          if (method == 'getSpace') {
+            spaceReads++;
+            c.visibility = forever || spaceReads == 1 ? 'open' : 'private';
+          } else if (method == 'getBlob') {
+            c.visibility = 'private';
+          } else if (method == 'putBlob') {
+            puts++;
+          }
+        };
+      }
+
+      hooks(forever: false);
+      await owner.svc.setChannelState(
+        spaceId,
+        groupId,
+        (s) => ChannelState(name: 'ops-2', description: s.description),
+      );
+      server.beforeCall = null;
+      expect(spaceReads, 2, reason: 'the disagreeing pair was read again');
+      expect(puts, 1, reason: 'no ciphertext under the open key left');
+      expect(server.spaces[spaceId]!.blobs['$groupId/state']!.keyKind, 'p');
+      await bob.svc.refresh(spaceId);
+      expect(
+        (await bob.svc.channels(
+          spaceId,
+        )).firstWhere((x) => x.groupId == groupId).name,
+        'ops-2',
+      );
+
+      // A pair that never agrees: a conflict, and nothing is sent at all.
+      hooks(forever: true);
+      await expectLater(
+        owner.svc.setChannelState(
+          spaceId,
+          groupId,
+          (s) => ChannelState(name: 'ops-3', description: s.description),
+        ),
+        throwsA(
+          isA<SpaceServiceException>().having(
+            (e) => e.code,
+            'code',
+            'conflict',
+          ),
+        ),
+      );
+      server.beforeCall = null;
+      c.visibility = 'private';
+      expect(puts, 0);
+    });
+
     test('a key request names a private channel only to its members', () async {
       final (owner, bob, carol, spaceId) = await threeMembers();
       final groupId = await owner.svc.createChannel(

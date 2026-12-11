@@ -1130,36 +1130,57 @@ class SpaceService {
   /// The newest verified `state` of a channel and its version. Throws
   /// when it cannot be read: editing a state that cannot be verified would
   /// overwrite fields nobody saw.
+  ///
+  /// The space (scope metadata) and the blob come from two requests, and a
+  /// visibility conversion can commit between them. WHY the kinds are
+  /// compared before anything is opened or sealed: with the metadata of
+  /// BEFORE the conversion ("open") and the blob of AFTER it (sealed under
+  /// the private key, which a concurrent refresh may already have promoted
+  /// locally), the edit would open the private state and seal it again
+  /// under the OPEN key. The server refuses that write, but it has received
+  /// a ciphertext every holder of the open key can read. On disagreement
+  /// the pair is read again; a pair that never agrees is a `conflict` and
+  /// nothing is sealed.
   Future<({ChannelState state, int version, String visibility})>
   _currentChannelState(String spaceId, String groupId) async {
-    final space = await _api.getSpace(spaceId);
-    final c = space.channel(groupId);
-    if (c == null) throw const SpaceServiceException('not_allowed');
-    final blob = await _api.getBlob(spaceId, groupId, SpaceBlobKind.state);
-    if (blob == null) throw const SpaceServiceException('blob_unreadable');
-    final outcome = await opener.open(
-      spaceId: spaceId,
-      scopeId: groupId,
-      kind: SpaceBlobKind.state,
-      blob: blob,
-      settings: space.settings,
-      scopeKey: c.key,
-    );
-    final opened = outcome.blob;
-    final state = opened == null ? null : ChannelState.fromJson(opened.content);
-    if (state == null) {
-      if (outcome.missingKey) throw const SpaceServiceException('missing_key');
-      throw SpaceServiceException(
-        'blob_${outcome.error?.name ?? 'unreadable'}',
+    for (var read = 0; read < 3; read++) {
+      final space = await _api.getSpace(spaceId);
+      final c = space.channel(groupId);
+      if (c == null) throw const SpaceServiceException('not_allowed');
+      final blob = await _api.getBlob(spaceId, groupId, SpaceBlobKind.state);
+      if (blob == null) throw const SpaceServiceException('blob_unreadable');
+      final expected = c.isPrivate ? SpaceKeyKind.private : SpaceKeyKind.open;
+      if (blob.keyKind != expected) continue;
+      final outcome = await opener.open(
+        spaceId: spaceId,
+        scopeId: groupId,
+        kind: SpaceBlobKind.state,
+        blob: blob,
+        settings: space.settings,
+        scopeKey: c.key,
+      );
+      final opened = outcome.blob;
+      final state = opened == null
+          ? null
+          : ChannelState.fromJson(opened.content);
+      if (state == null) {
+        if (outcome.missingKey) {
+          throw const SpaceServiceException('missing_key');
+        }
+        throw SpaceServiceException(
+          'blob_${outcome.error?.name ?? 'unreadable'}',
+        );
+      }
+      // The visibility of the SAME server answer the state was verified
+      // against, and the kind of key the blob itself names: the caller
+      // seals its edit under the key of this visibility.
+      return (
+        state: state,
+        version: blob.version,
+        visibility: c.isPrivate ? 'private' : 'open',
       );
     }
-    // The visibility of the SAME server answer the state was verified
-    // against: the caller seals its edit under the key of this visibility.
-    return (
-      state: state,
-      version: blob.version,
-      visibility: c.isPrivate ? 'private' : 'open',
-    );
+    throw const SpaceServiceException('conflict');
   }
 
   /// Edits a channel's own `state` blob (a channel manager), same retry rule
