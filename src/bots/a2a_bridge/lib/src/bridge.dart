@@ -119,6 +119,14 @@ List<String> splitMessage(String text, {int limit = maxReplyChars}) {
   return chunks;
 }
 
+/// Put in front of an `ask:` turn (arch-canvas-search-ask.md 3.3). A2A has
+/// no per-message switch that turns an agent's tools off, so this line is
+/// guidance, not enforcement; what the bridge enforces is that the excerpt
+/// never continues an open task (see [A2aBridge.handle]).
+const askReadOnlyHint =
+    '[Read-only question: answer from the text of this message only. Do '
+    'not use tools and do not start, continue or confirm any action.]';
+
 /// User-facing texts, in one place.
 abstract final class BridgeTexts {
   static const working = 'Working on it...';
@@ -262,7 +270,17 @@ class A2aBridge {
     ];
     final before = state.get(conversationId).contextId;
     final due = await _context.take(conversationId, before ?? '', items);
-    final leading = [...due.map(ContextAnnouncer.block), ?groupContext];
+    final leading = [
+      ...due.map(ContextAnnouncer.block),
+      ?groupContext,
+      if (ask) askReadOnlyHint,
+    ];
+    // WHY an `ask:` never continues a task: an `input-required` task waits
+    // for the user's next message and may act on it (a pending "shall I
+    // deploy?"). A history excerpt sent as that input could advance the
+    // action. The ask goes out as a NEW task in the same context, and the
+    // waiting task stays remembered for the next ordinary message.
+    final waitingTask = ask ? state.get(conversationId).taskId : null;
     final metadata = groupTopic == null || groupTopic.isEmpty
         ? null
         : <String, Object?>{'jayGroupTopic': groupTopic};
@@ -277,6 +295,7 @@ class A2aBridge {
         run,
         leading: leading,
         metadata: metadata,
+        resume: !ask,
       );
     } on _TurnStopped {
       // The runtime reports the stop; the progress note says so.
@@ -305,6 +324,17 @@ class A2aBridge {
       if (before == null && after != null) {
         _context.rebind(conversationId, after);
       }
+      if (ask) {
+        // The ask's own task is never kept either (an agent that answers a
+        // read-only question with "need input" gets no follow-up into it).
+        final now = state.get(conversationId);
+        if (now.taskId != waitingTask) {
+          await state.set(
+            conversationId,
+            ConversationState(contextId: now.contextId, taskId: waitingTask),
+          );
+        }
+      }
     }
     return true;
   }
@@ -323,8 +353,13 @@ class A2aBridge {
     _Run run, {
     List<String> leading = const [],
     Map<String, Object?>? metadata,
+    bool resume = true,
   }) async {
-    final before = state.get(conversationId);
+    final stored = state.get(conversationId);
+    // Without [resume] the remembered task is not named (see [handle]).
+    final before = resume
+        ? stored
+        : ConversationState(contextId: stored.contextId);
     A2aResult result;
     try {
       result = await _orStopped(

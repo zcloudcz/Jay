@@ -390,7 +390,11 @@ Excerpt line format: `[<conversation title>[ > <thread title>] <YYYY-MM-DD HH:mm
   Deviation for `hermes_bridge`: Hermes' API server has no per-turn switch for its own toolsets, so "no tools at
   all" cannot be enforced there. The bridge denies every approval request of an `ask` turn without buttons, drops
   form, file and voice directives of the answer, and puts a read-only line in front of the body
-  (`askReadOnlyHint`); Hermes' unapproved tools remain the operator's configuration (stated in the README). The
+  (`askReadOnlyHint`); Hermes' unapproved tools remain the operator's configuration (stated in the README).
+  Deviation for `a2a_bridge`: A2A has no per-message switch for an agent's tools either. An `ask` turn is sent as a
+  NEW task in the same context and never names a remembered `input-required` task (the excerpt must not become the
+  input of a pending action); that task stays remembered for the next ordinary message, the ask's own task is never
+  kept, and a read-only line goes in front as a leading text part (`askReadOnlyHint`, guidance only). The
   data note: `BOT_DATA_PROCESSING` / `BOT_DATA_RETENTION` (`dataNoteFromEnv`, a wrong value stops the start with
   exit 78) are published with `CallTypeBot.setRunOptions(BotRunOptions(data: note))` by `hermes_bridge` and
   `a2a_bridge`; unset = nothing published. `setRunOptions` was added here ahead of S23 (same signature as section

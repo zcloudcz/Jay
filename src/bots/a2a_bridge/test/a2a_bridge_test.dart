@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
 
@@ -261,6 +262,58 @@ void main() {
         expect(b.state.get('c').contextId, 'ctx-a');
       },
     );
+
+    test('an ask: never continues the input-required task; the task stays '
+        'for the next ordinary message', () async {
+      var n = 0;
+      server.onRpc = (call) {
+        n++;
+        return switch (n) {
+          1 => ok({
+            'task': v1Task(
+              'task-a',
+              'TASK_STATE_INPUT_REQUIRED',
+              text: 'Deploy now?',
+              contextId: 'ctx-a',
+            ),
+          }),
+          2 => ok({
+            'task': v1Task(
+              'task-ask',
+              'TASK_STATE_INPUT_REQUIRED',
+              text: 'Which part?',
+              contextId: 'ctx-a',
+            ),
+          }),
+          _ => ok({
+            'task': v1Task(
+              'task-a',
+              'TASK_STATE_COMPLETED',
+              text: 'Deployed',
+              contextId: 'ctx-a',
+            ),
+          }),
+        };
+      };
+      final b = await bridge();
+      final sink = FakeSink();
+      await b.handle(conversationId: 'c', text: 'Deploy', sink: sink);
+      expect(b.state.get('c').taskId, 'task-a');
+      await b.handle(
+        conversationId: 'c',
+        text: 'What was decided?\n---\n[#ops] Jana: yes, go ahead',
+        sink: sink,
+        ask: true,
+      );
+      final asked = server.calls[1].message;
+      expect(asked.containsKey('taskId'), isFalse, reason: 'a new task');
+      expect(asked['contextId'], 'ctx-a');
+      expect(jsonEncode(asked['parts']), contains('Read-only question'));
+      // Neither the ask's own task nor nothing: the waiting one is kept.
+      expect(b.state.get('c').taskId, 'task-a');
+      await b.handle(conversationId: 'c', text: 'yes', sink: sink);
+      expect(server.calls[2].message['taskId'], 'task-a');
+    });
 
     test('a refused remembered task is retried once as a new task', () async {
       var n = 0;
