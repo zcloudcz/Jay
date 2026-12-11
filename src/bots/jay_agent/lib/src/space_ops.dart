@@ -64,7 +64,6 @@ abstract interface class SpaceOps {
   Future<({String spaceId, List<Map<String, Object?>> channels})> join(
     String link,
   );
-  Future<Map<String, Object?>> moveGroup(String groupId, String spaceId);
   Future<List<Map<String, Object?>>> channels(String spaceId);
   Future<String> createChannel(
     String spaceId, {
@@ -427,12 +426,6 @@ class ServiceSpaceOps implements SpaceOps {
       ],
     );
   });
-
-  @override
-  Future<Map<String, Object?>> moveGroup(String groupId, String spaceId) =>
-      // calltype_core has no client flow for A13 yet (a new channel key and
-      // a sealed state for the moved group); the daemon refuses honestly.
-      Future.error(AgentException(AgentErrorCode.serverError, 'not_supported'));
 
   @override
   Future<List<Map<String, Object?>>> channels(String spaceId) =>

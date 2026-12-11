@@ -41,7 +41,12 @@ class BotAgentBackend implements AgentBackend, SearchDirectorySource {
     this.history,
     void Function(String line)? log,
   }) : spaces = spaces ?? ServiceSpaceOps(bot),
-       log = log ?? ((_) {});
+       log = log ?? ((_) {}) {
+    // Wired here rather than by each host, so every daemon and bridge that
+    // builds a backend gets the GroupChanged re-check (arch-agent-api.md
+    // 2.3) without its own subscription.
+    _groupSub = bot.groupChanges.listen(recordGroupChanged);
+  }
 
   /// Operational log (never message text).
   final void Function(String line) log;
@@ -54,6 +59,8 @@ class BotAgentBackend implements AgentBackend, SearchDirectorySource {
   final HistoryStore? history;
 
   final _events = StreamController<AgentEvent>.broadcast();
+  final _groupChanges = StreamController<String>.broadcast();
+  late final StreamSubscription<String> _groupSub;
 
   /// Messages this bot sent (id -> conversation), for edit / delete / react
   /// targets when history is off.
@@ -65,6 +72,9 @@ class BotAgentBackend implements AgentBackend, SearchDirectorySource {
 
   @override
   Stream<AgentEvent> get events => _events.stream;
+
+  @override
+  Stream<String> get groupChanges => _groupChanges.stream;
 
   // -- Lookups --------------------------------------------------------------
 
@@ -365,6 +375,14 @@ class BotAgentBackend implements AgentBackend, SearchDirectorySource {
     );
   }
 
+  /// The hub's `GroupChanged {groupId}` hint (fed from
+  /// [CallTypeBot.groupChanges]).
+  void recordGroupChanged(String groupId) {
+    final id = groupId.toLowerCase();
+    bot.invalidateGroups(id);
+    if (!_groupChanges.isClosed) _groupChanges.add(id);
+  }
+
   /// A member was added, removed or changed role in a space or group.
   void recordMemberChanged({
     String? spaceId,
@@ -613,8 +631,6 @@ class BotAgentBackend implements AgentBackend, SearchDirectorySource {
       case 'spaces.join':
         final r = await spaces.join(s('link'));
         return {'spaceId': r.spaceId, 'channels': r.channels};
-      case 'spaces.moveGroup':
-        return await spaces.moveGroup(s('groupId'), s('spaceId'));
       case 'channels.list':
         return await spaces.channels(s('spaceId'));
       case 'channels.create':
@@ -726,16 +742,34 @@ class BotAgentBackend implements AgentBackend, SearchDirectorySource {
       case 'threads.markRead':
       case 'threads.setNotify':
         // A bot has no unread badge or notification; the choice is kept so
-        // `threads.list` reports it back (unreadCount 0 after markRead).
-        await bot.writeBridgeState(
-          'agent:thread:${s('groupId').toLowerCase()}:${s('rootId')}',
-          jsonEncode({
-            'read': DateTime.now().toUtc().toIso8601String(),
-            'notify': ?o('notify'),
-          }),
-        );
+        // `threads.list` reports it back. Each method changes only its own
+        // key: setNotify must not mark the thread read, nor markRead reset
+        // the notify mode.
+        final key = _threadPrefsKey(s('groupId'), s('rootId'));
+        final prefs = await _threadPrefs(s('groupId'), s('rootId'));
+        if (method == 'threads.markRead') {
+          prefs['read'] = DateTime.now().toUtc().toIso8601String();
+        } else {
+          prefs['notify'] = s('notify');
+        }
+        await bot.writeBridgeState(key, jsonEncode(prefs));
         return {};
       case 'messages.send':
+        // The runtime's send has no reply quote, mentions, silent flag or
+        // run options yet. Dropping them would send something other than
+        // what was asked (a "silent" message that notifies), so a request
+        // that needs one is refused before anything is sent.
+        final unsupported = [
+          if (p['replyTo'] != null) 'replyTo',
+          if ((p['mentions'] as List?)?.isNotEmpty ?? false) 'mentions',
+          if (p['silent'] == true) 'silent',
+          if (p['run'] != null) 'run',
+        ];
+        if (unsupported.isNotEmpty) {
+          throw AgentException.invalidParams('unsupported_param', {
+            'params': unsupported,
+          });
+        }
         final to = await _address(s('to'));
         final actions = [
           for (final a in (p['actions'] as List? ?? const []))
@@ -867,46 +901,66 @@ class BotAgentBackend implements AgentBackend, SearchDirectorySource {
     throw AgentException(AgentErrorCode.methodNotFound);
   }
 
+  static String _threadPrefsKey(String groupId, String rootId) =>
+      'agent:thread:${groupId.toLowerCase()}:$rootId';
+
+  /// The local read / notify choice of a thread (`threads.markRead`,
+  /// `threads.setNotify`); empty when none was made.
+  Future<Map<String, Object?>> _threadPrefs(
+    String groupId,
+    String rootId,
+  ) async {
+    final raw = await bot.readBridgeState(_threadPrefsKey(groupId, rootId));
+    if (raw == null) return {};
+    try {
+      return (jsonDecode(raw) as Map).cast<String, Object?>();
+    } catch (_) {
+      return {};
+    }
+  }
+
   Future<List<Map<String, Object?>>> _threads(String groupId) async {
     final g = groupId.toLowerCase();
     final h = history;
-    final byRoot = <String, Map<String, Object?>>{};
+    // Reply times per root, oldest first, for counts and unread.
+    final replies = <String, List<DateTime>>{};
     if (h != null) {
       final page = await h.list(g, limit: 100000);
       for (final r in page.messages.reversed) {
         final root = r.threadRoot;
         if (root == null) continue;
-        final t = byRoot.putIfAbsent(
-          root,
-          () => {
-            'groupId': g,
-            'rootId': root,
-            'title': '',
-            'createdBy': null,
-            'archived': false,
-            'replyCount': 0,
-            'lastActivityAt': null,
-            'unreadCount': 0,
-          },
-        );
-        t['replyCount'] = (t['replyCount'] as int) + 1;
-        t['lastActivityAt'] = r.createdAt.toUtc().toIso8601String();
+        (replies[root] ??= []).add(r.createdAt.toUtc());
       }
     }
-    for (final root in await bot.threadKeys(g)) {
-      byRoot.putIfAbsent(
-        root,
-        () => {
-          'groupId': g,
-          'rootId': root,
-          'title': '',
-          'archived': false,
-          'replyCount': 0,
-          'unreadCount': 0,
-        },
-      );
+    final roots = <String>{...replies.keys, ...await bot.threadKeys(g)};
+    final out = <Map<String, Object?>>[];
+    for (final root in roots) {
+      // Title, creator and archived come from the runtime's canonical
+      // thread state (the start / rename / archive events it applied); the
+      // read mark and notify mode are the agent's own choices.
+      final info = await bot.threadInfo(g, root);
+      final prefs = await _threadPrefs(g, root);
+      final times = replies[root] ?? const <DateTime>[];
+      final read = DateTime.tryParse(prefs['read'] as String? ?? '');
+      final createdBy =
+          info?['createdBy'] as String? ??
+          (info?['startedByBot'] == true ? selfId : null);
+      out.add({
+        'groupId': g,
+        'rootId': root,
+        'title': info?['title'] as String? ?? '',
+        'createdBy': createdBy,
+        'archived': info?['archived'] == true,
+        'replyCount': times.length,
+        'lastActivityAt': times.isEmpty ? null : times.last.toIso8601String(),
+        'unreadCount': read == null
+            ? times.length
+            : times.where((t) => t.isAfter(read)).length,
+        // Null until setNotify: the bot never chose a mode.
+        'notify': prefs['notify'] as String?,
+      });
     }
-    return byRoot.values.toList();
+    return out;
   }
 
   Future<Object?> _sendFile(
@@ -1017,7 +1071,11 @@ class BotAgentBackend implements AgentBackend, SearchDirectorySource {
     };
   }
 
-  Future<void> close() => _events.close();
+  Future<void> close() async {
+    await _groupSub.cancel();
+    await _groupChanges.close();
+    await _events.close();
+  }
 }
 
 class _Roster implements AskRoster {

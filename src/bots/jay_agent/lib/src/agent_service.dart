@@ -111,7 +111,10 @@ class _Touched {
   /// Conversation ids (group id or peer identity id), lower case.
   final conversations = <String>{};
 
-  /// Space ids.
+  /// Space ids the request names itself (`spaceId`, a space `scopeId`).
+  /// The parent space of a named channel is NOT here: it is metadata for
+  /// the management rules (in [spaceViews]), not a second target, so a
+  /// thread call in the run's own channel stays in the run's conversation.
   final spaces = <String>{};
 
   /// Group views of touched groups (by id).
@@ -146,6 +149,7 @@ class AgentService {
        rate = rateLimiter ?? RateLimiter(now: now),
        _now = now ?? DateTime.now {
     _backendEvents = backend.events.listen(_onBackendEvent);
+    _groupChanges = backend.groupChanges.listen(_onGroupChanged);
     _revokedSub = this.tokens.revoked.listen(rate.forget);
   }
 
@@ -173,6 +177,7 @@ class AgentService {
   final DateTime Function() _now;
 
   late final StreamSubscription<AgentEvent> _backendEvents;
+  late final StreamSubscription<String> _groupChanges;
   late final StreamSubscription<String> _revokedSub;
 
   final _groupCache = <String, ({DateTime at, Future<GroupView?> view})>{};
@@ -246,6 +251,15 @@ class AgentService {
     }
   }
 
+  /// A hub `GroupChanged` hint (a member added, removed or re-roled in a
+  /// standalone group or a channel). Without it a removed initiator kept
+  /// the cached membership, and with it the run token, for up to the 60 s
+  /// cache lifetime.
+  void _onGroupChanged(String groupId) {
+    _groupCache.remove(groupId.toLowerCase());
+    unawaited(authorizationChanged());
+  }
+
   // -- Membership lookups (cached <= membershipTtl) -------------------------
 
   Future<GroupView?> _group(String id) {
@@ -309,7 +323,11 @@ class AgentService {
       if (method is! String) {
         throw AgentException(AgentErrorCode.invalidRequest);
       }
-      final token = tokens.resolve(request['auth'] as String?);
+      final auth = request['auth'];
+      if (auth != null && auth is! String) {
+        throw AgentException(AgentErrorCode.invalidRequest);
+      }
+      final token = tokens.resolve(auth as String?);
       if (token == null) {
         await _auditRefusal(null, method, const [], 'unauthorized');
         throw AgentException.unauthorized();
@@ -359,7 +377,10 @@ class AgentService {
   /// unknown, so a leaked operator token is useless from the model's side.
   Future<Map<String, Object?>?> handleRunOnly(Object? request) async {
     if (request is Map) {
-      final t = tokens.resolve(request['auth'] as String?);
+      // A non-string `auth` is left to [handle], which answers it as an
+      // invalid request (a cast here would escape as an uncaught error).
+      final auth = request['auth'];
+      final t = auth is String ? tokens.resolve(auth) : null;
       if (t != null && t.isOperator) {
         await _auditRefusal(
           null,
@@ -438,7 +459,8 @@ class AgentService {
     if (!rate.take(token.digest, m.cls)) {
       throw AgentException(AgentErrorCode.rateLimited);
     }
-    if (scope != null && _needsConfirmation(m, scope, touched)) {
+    final confirmed = scope != null && _needsConfirmation(m, scope, touched);
+    if (confirmed) {
       final ok =
           await confirmer?.confirm(
             ConfirmRequest(
@@ -463,12 +485,56 @@ class AgentService {
       initiatorId: scope?.initiatorId,
       fileBytes: fileBytes,
     );
-    Future<Object?> perform() => _perform(m, params, token, context);
+    Future<Object?> perform() async {
+      // A pause for confirmation can last minutes: the initiator may have
+      // lost `agent`, a role or a membership meanwhile. The decision taken
+      // before the pause is not reused; it is taken again on fresh data,
+      // inside the run's mutation guard, right before the backend acts.
+      if (confirmed) await _recheck(m, params, token);
+      return _perform(m, params, token, context);
+    }
+
     final handle = token.handle;
     final result = handle != null && m.cls.mutating
         ? await handle.mutating(m.name, perform)
         : await perform();
     return scope == null ? result : _filterResult(m, result, scope);
+  }
+
+  /// The authorization of [token] for [m], taken again from scratch after
+  /// a confirmation pause: the token must be alive, the initiator must
+  /// still hold `chat` (and `agent` for a right-column call) and be in the
+  /// run's conversation, and the targets are resolved and checked again
+  /// with membership looked up fresh (the cache is bypassed).
+  Future<void> _recheck(
+    AgentMethod m,
+    Map<String, Object?> params,
+    AgentToken token,
+  ) async {
+    if (!tokens.alive(token.digest)) throw AgentException.unauthorized();
+    var scope = token.scope;
+    if (scope == null) throw AgentException.unauthorized();
+    // Fresh lookups: what was cached before the pause may be stale.
+    invalidate();
+    final Set<BotScope> scopes;
+    try {
+      scopes = await backend.scopesOf(scope.initiatorId, scope.conversationKey);
+    } catch (_) {
+      throw AgentException.unauthorized();
+    }
+    if (!scopes.contains(BotScope.chat) ||
+        !await _isMember(scope.initiatorId, scope.conversationId)) {
+      throw AgentException.unauthorized();
+    }
+    if (scope.agent && !scopes.contains(BotScope.agent)) {
+      scope = scope.withAgent(false);
+    }
+    final fresh = _Touched();
+    await _resolve(m, params, fresh, strict: true);
+    await _checkRun(m, params, scope, fresh);
+    if (m.name == 'forms.send') await _checkForm(params, scope, fresh);
+    // The token can die during these lookups too.
+    if (!tokens.alive(token.digest)) throw AgentException.unauthorized();
   }
 
   // -- Targets --------------------------------------------------------------
@@ -524,7 +590,7 @@ class AgentService {
           }
           t.groups[id] = g;
           t.conversations.add(id);
-          if (g.spaceId != null) await _addSpace(g.spaceId!, t, strict: false);
+          if (g.spaceId != null) await _addParentSpace(g.spaceId!, t);
         case TargetKind.space:
           await _addSpace(value, t, strict: strict);
         case TargetKind.scope:
@@ -544,14 +610,25 @@ class AgentService {
           }
           t.groups[id] = g;
           t.conversations.add(id);
-          if (g.spaceId != null) await _addSpace(g.spaceId!, t, strict: false);
+          if (g.spaceId != null) await _addParentSpace(g.spaceId!, t);
       }
     }
-    // Handles named in management params are target ids too (audit only).
+    // Handles named in management params are target ids too (audit only);
+    // a param that is a target was recorded above.
     for (final key in const ['handle', 'bot']) {
+      if (m.targets.any((x) => x.param == key)) continue;
       final v = params[key];
       if (v is String) t.ids.add(v.toUpperCase());
     }
+  }
+
+  /// The space of a named channel: its view for the management rules, but
+  /// not a target of its own (see [_Touched.spaces]).
+  Future<void> _addParentSpace(String spaceId, _Touched t) async {
+    final id = spaceId.toLowerCase();
+    if (!t.ids.contains(id)) t.ids.add(id);
+    final s = await _space(id);
+    if (s != null) t.spaceViews[id] = s;
   }
 
   Future<void> _addSpace(
@@ -609,10 +686,21 @@ class AgentService {
       final space = spaceId == null
           ? null
           : (t.spaceViews[spaceId] ?? await _space(spaceId));
+      // The member a removal or role change acts on: the rules compare its
+      // role with the actor's (an admin never removes another admin).
+      String? subject;
+      final handle = params['handle'];
+      if (handle is String &&
+          (m.name == 'spaces.members.remove' ||
+              m.name == 'spaces.members.setRole')) {
+        subject = await backend.identityOfHandle(handle.toUpperCase());
+      }
       final target = ManageTarget(
         space: space,
         group: group,
         scopeIsSpace: t.scopeIsSpace,
+        subjectId: subject,
+        params: params,
       );
       if (!mayManage(m.name, scope.initiatorId, target: target)) {
         throw AgentException.forbidden(ForbiddenReason.initiatorNotAllowed);
@@ -895,11 +983,46 @@ class AgentService {
     if (spaceId == null) return false;
     try {
       final view = await _space(spaceId);
-      return view?.isMember(scope.initiatorId) ?? false;
+      if (view == null || !view.isMember(scope.initiatorId)) return false;
+      // A `SpaceChanged` about one channel (its canvas, name, key) carries
+      // that channel's id. Space membership is not enough for a private
+      // channel: its id alone tells a non-member it exists. A channel whose
+      // visibility cannot be established is suppressed (fail closed).
+      final scopeId = e.payload['scopeId'];
+      if (scopeId is String && scopeId.toLowerCase() != spaceId.toLowerCase()) {
+        return _channelVisible(scope, view, scopeId);
+      }
+      return true;
     } catch (_) {
       return false;
     }
   }
+
+  /// Whether [groupId], a channel of [space], is visible to the initiator
+  /// of [scope]: an open channel to every space member, a private one only
+  /// to its members (arch-spaces-channels.md). Unknown = not visible.
+  Future<bool> _channelVisible(
+    RunScope scope,
+    SpaceView space,
+    String groupId,
+  ) async {
+    final id = groupId.toLowerCase();
+    String? visibility;
+    for (final e in space.channels.entries) {
+      if (e.key.toLowerCase() == id) visibility = e.value;
+    }
+    if (visibility == null) return false;
+    return _rowVisible(scope, id, visibility);
+  }
+
+  /// [_channelVisible] for a ChannelRow: anything but `open` needs the
+  /// initiator in the channel.
+  Future<bool> _rowVisible(
+    RunScope scope,
+    String groupId,
+    Object? visibility,
+  ) async =>
+      visibility == 'open' || await _isMember(scope.initiatorId, groupId);
 
   Future<({Set<String>? types, String? conversation})> _eventFilter(
     Map<String, Object?> params,
@@ -1015,24 +1138,39 @@ class AgentService {
       case 'spaces.list':
         final out = <Object?>[];
         for (final row in (result as List? ?? const [])) {
-          final id = (row as Map)['spaceId'] as String;
-          final view = await _space(id);
-          if (view?.isMember(scope.initiatorId) ?? false) out.add(row);
-        }
-        return out;
-      case 'channels.list':
-        final out = <Object?>[];
-        for (final row in (result as List? ?? const [])) {
-          final r = row as Map;
-          if (r['visibility'] == 'private' &&
-              !await _isMember(scope.initiatorId, r['groupId'] as String)) {
-            continue;
+          final r = (row as Map).cast<String, Object?>();
+          final view = await _space(r['spaceId'] as String);
+          if (view == null || !view.isMember(scope.initiatorId)) continue;
+          // The bot's count includes private channels the initiator is not
+          // in; the number alone would tell that they exist.
+          var count = 0;
+          for (final g in view.channels.keys) {
+            if (await _channelVisible(scope, view, g)) count++;
           }
-          out.add(row);
+          out.add({...r, 'channelCount': count});
         }
         return out;
+      case 'spaces.get':
+        // The nested ChannelRows get the same per-initiator filter as
+        // channels.list: a space member must not read a private channel's
+        // id, name or roster through a bot that is in it.
+        final r = (result as Map).cast<String, Object?>();
+        return {...r, 'channels': await _visibleRows(r['channels'], scope)};
+      case 'channels.list':
+        return _visibleRows(result, scope);
     }
     return result;
+  }
+
+  Future<List<Object?>> _visibleRows(Object? rows, RunScope scope) async {
+    final out = <Object?>[];
+    for (final row in (rows as List? ?? const [])) {
+      final r = row as Map;
+      if (await _rowVisible(scope, r['groupId'] as String, r['visibility'])) {
+        out.add(row);
+      }
+    }
+    return out;
   }
 
   // -- Audit ----------------------------------------------------------------
@@ -1071,6 +1209,7 @@ class AgentService {
 
   Future<void> close() async {
     await _backendEvents.cancel();
+    await _groupChanges.cancel();
     await _revokedSub.cancel();
   }
 }

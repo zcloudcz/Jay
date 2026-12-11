@@ -77,17 +77,21 @@ void main() {
     expect(h.spaces.spaces.containsKey(id), isFalse);
   });
 
-  test('spaces.setDefaultChannel and spaces.moveGroup', () async {
+  test('spaces.setDefaultChannel; spaces.moveGroup is not offered', () async {
     await h.ok('spaces.setDefaultChannel', {
       'spaceId': spaceS1,
       'groupId': groupG2,
     });
+    expect(h.spaces.calls, contains('default $spaceS1 $groupG2'));
     expect(h.spaces.spaces[spaceS1]!.defaultChannel, groupG2);
-    final row =
-        await h.ok('spaces.moveGroup', {'groupId': groupG3, 'spaceId': spaceS1})
-            as Map;
-    expect(row['groupId'], groupG3);
-    expect(h.spaces.calls, contains('move $groupG3 $spaceS1'));
+    // Not advertised until calltype_core has the A13 flow (6.1).
+    expect(
+      await h.code('spaces.moveGroup', {
+        'groupId': groupG3,
+        'spaceId': spaceS1,
+      }),
+      AgentErrorCode.methodNotFound,
+    );
   });
 
   test('spaces.members.add, .remove, .setRole', () async {
@@ -277,8 +281,19 @@ void main() {
         threadRoot: 'root-1',
       );
       final threads = await h.ok('threads.list', {'groupId': groupG3}) as List;
-      final t = threads.firstWhere((t) => t['rootId'] == 'root-1') as Map;
+      var t = threads.firstWhere((t) => t['rootId'] == 'root-1') as Map;
       expect(t['replyCount'], 1);
+      // Canonical thread state (title after the rename, reopened) and the
+      // agent's own notify choice, not placeholders.
+      expect(t['title'], 'Deploy 2');
+      expect(t['archived'], isFalse);
+      expect(t['createdBy'], h.bot.deviceId.toLowerCase());
+      expect(t['notify'], 'mentions');
+      // markRead after the reply clears the unread count and keeps notify.
+      await h.ok('threads.markRead', {'groupId': groupG3, 'rootId': 'root-1'});
+      final again = await h.ok('threads.list', {'groupId': groupG3}) as List;
+      t = again.firstWhere((t) => t['rootId'] == 'root-1') as Map;
+      expect([t['unreadCount'], t['notify']], [0, 'mentions']);
     },
   );
 

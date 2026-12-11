@@ -45,7 +45,7 @@ exact floor and the owner-approved exclusions are in section 3.
 | Item | Rule |
 |---|---|
 | Transport | Unix domain socket `state/agent.sock` (mode 600) on Linux and macOS; a named pipe `\\.\pipe\jay-agent-<slug>` with an ACL for the service user on Windows. For a sandboxed model the bridge creates a second socket inside `work/` (`work/agent.sock`) that accepts run tokens only. `hermes_bridge` additionally serves the same protocol on its existing loopback HTTP port at `POST /rpc` (run tokens only). |
-| Protocol | JSON-RPC 2.0, one JSON object per line (NDJSON) on the socket; request `{"jsonrpc":"2.0","id":1,"method":"messages.send","params":{...},"auth":"<token>"}`. |
+| Protocol | JSON-RPC 2.0, one JSON object per line (NDJSON) on the socket; request `{"jsonrpc":"2.0","id":1,"method":"messages.send","params":{...},"auth":"<token>"}`. A line is limited in BYTES as it arrives (base64 of `AGENT_FILE_MAX_BYTES` plus 64 KiB): a longer one is answered `-32600 too_large` once and dropped up to its newline. A malformed envelope (non-string `auth`, non-object `params`) is `-32600`, never a dropped connection. |
 | Auth | A bearer token on every request. Operator token: random 32 bytes in `state/agent.token` (mode 600), read by the `jay` CLI. Run token: random 32 bytes, minted by a bridge for ONE run (`RunHandle.id`), passed to the model's MCP client as `JAY_AGENT_TOKEN` + `JAY_AGENT_SOCKET` (the only Jay-related variables in the child environment, epic D K1). |
 | Errors | JSON-RPC error with `code` (below) and `data: {"error": "<jay code>", "detail"?: ...}` carrying server codes such as `space_full`. |
 
@@ -95,20 +95,27 @@ class RunScope {
 |---|---|---|
 | Methods | `messages.send`, `messages.react`, `messages.edit`, `messages.delete` (own), `messages.sendFile`, `threads.start` in the CURRENT conversation; read methods on the current conversation | Everything in `AGENT_ALLOW` |
 | Outbound audience (who may receive what the model writes) | The current conversation (and its thread) only | A conversation only when the INITIATOR is a current member of it; a 1:1 only with the initiator, or with a contact when `AGENT_DM=contacts` (default `initiator`) |
-| Data (what the model may read: `messages.list`, `search.query`, `canvas.get`, `topic.get`, `threads.list`, `spaces.get`, events) | The current conversation only. `search.query` is forced to that conversation; hits elsewhere do not exist for the token | Conversations and spaces of which the initiator is a current member; every hit and event is filtered one by one |
+| Data (what the model may read: `messages.list`, `search.query`, `canvas.get`, `topic.get`, `threads.list`, `spaces.get`, events) | The current conversation only (a channel's own threads included: its parent space is not a second target). `search.query` is forced to that conversation; hits elsewhere do not exist for the token | Conversations and spaces of which the initiator is a current member; every hit and event is filtered one by one. A private channel exists only for its members: it is dropped from `channels.list` and the `channels` of `spaces.get`, not counted in `spaces.list` `channelCount`, and a `space` event whose `scopeId` names it (or a channel whose visibility is unknown) is not delivered |
 | Management (`spaces.*`, `channels.*`, members, invites, `canvas.set`, `topic.set`) | Refused (`out_of_scope`) | Allowed when the bot may do it AND the initiator could do the same action in the app (its own space role and channel rights; the daemon checks `min(bot, initiator)`); else `initiator_not_allowed` |
 | Events | `events.poll` for the current conversation, until the run ends | The same data rule as above, until the run ends |
 
 - Why "the initiator could do it": search results and messages from a channel the asking person is not in
   must not be relayed to it through the bot, and a member must not make the bot use an admin right the
   member does not have. Membership and roles come from fresh lookups cached for at most 60 s and
-  invalidated by `SpaceChanged` and `GroupChanged`; a failed lookup = refused.
+  invalidated by `SpaceChanged` and `GroupChanged` (each also re-checks every run token at once); a
+  failed lookup = refused. The management check includes the request: the role of the member acted on
+  (an admin removes plain members only; the owner's own role is never changed here), a direct
+  `spaces.members.add` needs owner or admin, and a member invite (`membersCanInvite`) needs an expiry
+  and is never made by a bot member. Both sides are checked.
+- `ask.send` names its recipient in `bot`: it is a 1:1 target like `to` (audience rule, confirmation).
 - Confirmation (`AGENT_CONFIRM` = `untrusted` (default), `always`, `never`): a mutating call beyond
   answering in the current conversation, made by a run with `untrustedContext` (or by any run with
   `always`), is paused. The bridge posts a request to the initiator in the conversation of the run:
   the method, the target names, and buttons Allow and Deny (`approve` scope or the initiator; expires
   after 5 minutes = Deny). The call returns only after the answer; Deny or expiry = `-32002
-  not_confirmed`. This is what stops a canvas or a quoted message from making the model invite a stranger:
+  not_confirmed`. After Allow the whole decision is taken again on fresh lookups, inside the run's
+  mutation guard: token alive, initiator still holding `chat` (and `agent`), still in the run's
+  conversation, targets and roles still allowed; otherwise the call is refused as if just made. This is what stops a canvas or a quoted message from making the model invite a stranger:
   the limit is enforced by the bridge, outside the model.
 - An `ask` turn gets no run token at all (epic F 3.3).
 - Lifetime: a run token dies when its run ends (done, failed, stopped), when the bridge restarts, and at
@@ -152,7 +159,6 @@ test (AC-G8). "MCP" = exposed as a tool; "Class" = read (r), write in a conversa
 | `spaces.invites.create` | `{spaceId, expiresInHours?, maxUses?, allowBots?}` | `{inviteId, link}` | m | yes | Create invite, A14 |
 | `spaces.invites.list` / `.revoke` | `{spaceId}` / `{spaceId, inviteId}` | `Invite[]` / `{}` | m | yes | Invites, A15 |
 | `spaces.join` | `{link}` | `{spaceId, channels: ChannelRow[]}` | m | yes | Join by link, A16 (note below) |
-| `spaces.moveGroup` | `{groupId, spaceId}` | `ChannelRow` | m | yes | Move a group into a space, A13 |
 | `channels.list` | `{spaceId}` | `ChannelRow[]` | r | yes | Channel list |
 | `channels.create` | `{spaceId, name, visibility, members?: [handles], bots?: [handles], category?}` | `{groupId}` | m | yes | Create channel, A9 |
 | `channels.update` | `{groupId, name?, description?, archived?, category?}` | `{}` | m | yes | Edit channel, A10, A19 |
@@ -226,7 +232,7 @@ ChannelRow {groupId, spaceId, name?, description?, visibility, archived, isMembe
 Invite     {inviteId, createdBy, createdAt, expiresAt?, maxUses?, uses, revoked, allowBots, stale, link?}
             link only when this agent created the invite
 Canvas     {scopeId, text, version, editor?, editedAt?, truncated: false}
-Thread     {groupId, rootId, title, createdBy?, archived, replyCount, lastActivityAt?, unreadCount}
+Thread     {groupId, rootId, title, createdBy?, archived, replyCount, lastActivityAt?, unreadCount, notify?}
 Message    {messageId, conversation, threadRoot?, sender: {deviceId, handle?, displayName?, isBot},
             createdAt, kind: "text"|"file"|"poll"|"form"|"system", text?, replyTo?, mentions: [deviceId],
             file?: {name, size, mime}, edited, deleted}
@@ -327,11 +333,12 @@ S26). What S25 built differently from or beyond sections 2-4, with the reason:
 | Operator `path` root | `AGENT_FILE_ROOT` (default: the service user's home); attachments over the socket are limited by `AGENT_FILE_MAX_BYTES` (default 50 MiB). | "below the given root" needed a setting; the bytes travel base64 in one JSON line. |
 | Events | Kept in memory only (24 h, 10000), also with history on; a cursor of another daemon run answers `cursor_expired`. | Persisting events would keep form-answer values (non-sensitive) at rest; restarts also kill every run token, so a durable stream has no run-token reader. |
 | `bot_not_allowed` | A management call the initiator may make but the bot identity may not is refused by the daemon with `bot_not_allowed` before any request. | Section 2.3 asks for `min(bot, initiator)`; the server would refuse too, but without telling which side lacked the right. |
-| Membership re-check | Every `space` or `member` event and `authorizationChanged()` (to be called by the bridge on a new delegation list, S26) re-checks all run tokens; lookups are cached at most 60 s and dropped on those events. | Section 2.3. |
+| Membership re-check | Every `space` or `member` event, every hub `GroupChanged` hint (`CallTypeBot.groupChanges`, subscribed by `BotAgentBackend` itself) and `authorizationChanged()` (to be called by the bridge on a new delegation list, S26) re-checks all run tokens; lookups are cached at most 60 s and dropped on those events. | Section 2.3. |
 | Confirmation | `Confirmer` interface plus `ButtonConfirmer` (Allow / Deny buttons, initiator or `approve`, 5 min = Deny). The daemon without a confirmer answers `not_confirmed` (fail closed). | Posting into the run's conversation and feeding button presses is bridge wiring (S26). |
-| `spaces.moveGroup` | `ServiceSpaceOps` answers `-32008 not_supported`. | calltype_core has no client flow for A13 yet (a new channel key and sealed state for the moved group); the row is tested against the daemon contract with a scripted `SpaceOps`. |
+| `spaces.moveGroup` | Not in the method table (RPC `method_not_found`, no CLI word, no MCP tool). | calltype_core has no client flow for A13 yet (a new channel key and sealed state for the moved group); a tool that always fails must not be advertised. It returns with that flow. |
+| `messages.send` `replyTo`, `mentions`, `silent`, `run` | Accepted by the schema, but a request that uses one (a reply id, a non-empty mention list, `silent: true`, run options) is refused with `-32602 unsupported_param` before anything is sent. | The runtime's send has none of them yet; dropping them would send something other than what was asked. |
 | `spaces.invites.list` `link` | Present only for invites created by this daemon process. | Invite secrets are not read back from storage. |
-| `threads.markRead` / `setNotify` | Stored locally in the bot's bridge state. | A bot has no unread badge or notification. |
+| `threads.markRead` / `setNotify` | Stored locally in the bot's bridge state, each its own key. `threads.list` merges them (`unreadCount` = replies after the last `markRead`, `notify` = the chosen mode or null) with the runtime's canonical thread state (title, creator, archived). | A bot has no unread badge or notification. |
 | `ask.send` group sources | Used only when the roster gives the target bot's join time; the bot's group roster has none, so in v1 only the agent's own 1:1 with the target bot is a source (fail closed in the core ask builder). For a run token, sources are further limited to conversations the initiator is in. | Section 3.1 note on `ask.send`. |
 | History of attachments | A stored attachment keeps its `media` object (with the media key) in the encrypted history, so `messages.fetchFile` can download it again. Own sent files are not fetchable. | `messages.fetchFile` needs the key; at rest it is under the history key like the text. |
 | Business detection | A group whose business flag cannot be read counts as business (nothing kept). | Fail closed. |

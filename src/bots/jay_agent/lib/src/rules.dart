@@ -18,7 +18,13 @@ import 'backend.dart';
 
 /// The context of one management call.
 class ManageTarget {
-  const ManageTarget({this.space, this.group, this.scopeIsSpace = false});
+  const ManageTarget({
+    this.space,
+    this.group,
+    this.scopeIsSpace = false,
+    this.subjectId,
+    this.params = const {},
+  });
 
   /// The space the call is about (also the space of a channel).
   final SpaceView? space;
@@ -28,6 +34,14 @@ class ManageTarget {
 
   /// `canvas.set` on the space canvas (not a channel canvas).
   final bool scopeIsSpace;
+
+  /// The identity the call acts ON (the `handle` of a member removal or a
+  /// role change), lower case; null when there is none or it is unknown.
+  final String? subjectId;
+
+  /// The request params: some rules depend on them (an invite without
+  /// expiry is an owner and admin decision).
+  final Map<String, Object?> params;
 }
 
 /// Whether [identityId] could perform [method] on [target] in the app.
@@ -46,6 +60,8 @@ bool mayManage(
   final managesSpace = Roles.manages(spaceRole);
   final groupAdmin = group?.members[id] == Roles.admin;
   final rules = space?.rules ?? const SpaceRules();
+  final subject = target.subjectId;
+  final subjectRole = subject == null ? null : space?.roleOf(subject);
   switch (method) {
     // Actions on one's own identity, or that create something new.
     case 'identity.setName':
@@ -61,11 +77,22 @@ bool mayManage(
       return spaceRole != null;
     case 'spaces.delete':
     case 'spaces.transferOwnership':
-    case 'spaces.members.setRole':
       return spaceRole == Roles.owner;
+    case 'spaces.members.setRole':
+      // The server answers owner_must_transfer for the owner's own row; a
+      // role change of the owner is a transfer, never this method.
+      return spaceRole == Roles.owner && subjectRole != Roles.owner;
+    case 'spaces.members.remove':
+      // Server A7: the owner removes anyone but the owner; an admin removes
+      // plain members only, never the owner or another admin. Checked for
+      // the initiator too, or an admin could make an owner bot remove a
+      // fellow admin.
+      if (spaceRole == Roles.owner) return subjectRole != Roles.owner;
+      return spaceRole == Roles.admin &&
+          subjectRole != Roles.owner &&
+          subjectRole != Roles.admin;
     case 'spaces.update':
     case 'spaces.setDefaultChannel':
-    case 'spaces.members.remove':
     case 'spaces.invites.list':
     case 'spaces.invites.revoke':
     case 'channels.update':
@@ -73,13 +100,21 @@ bool mayManage(
     case 'channels.delete':
       return managesSpace;
     case 'spaces.members.add':
+      // A6: a direct addition is owner or admin only; membersCanInvite
+      // lets a member create an invite link, not add someone.
+      return managesSpace;
     case 'spaces.invites.create':
-      return managesSpace || (spaceRole != null && rules.membersCanInvite);
+      if (managesSpace) return true;
+      // Server A14: a human member with membersCanInvite, never a bot
+      // member, and only with an expiry ("no expiry" is an owner and admin
+      // decision).
+      return spaceRole != null &&
+          rules.membersCanInvite &&
+          !isBot &&
+          target.params['expiresInHours'] != null;
     case 'channels.create':
       return managesSpace ||
           (spaceRole != null && rules.membersCanCreateChannels);
-    case 'spaces.moveGroup':
-      return managesSpace && groupAdmin;
     case 'channels.members.add':
     case 'channels.members.remove':
       if (space != null) {
@@ -129,7 +164,6 @@ const managedMethods = {
   'spaces.members.add',
   'spaces.invites.create',
   'channels.create',
-  'spaces.moveGroup',
   'channels.members.add',
   'channels.members.remove',
   'groups.leave',

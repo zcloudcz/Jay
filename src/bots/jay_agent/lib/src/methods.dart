@@ -363,20 +363,10 @@ final List<AgentMethod> agentMethods = [
     ),
     cli: const CliSpec(['spaces', 'join'], positional: 'link'),
   ),
-  _m(
-    'spaces.moveGroup',
-    _mg,
-    params: obj(
-      {'groupId': uuid, 'spaceId': uuid},
-      req: {'groupId', 'spaceId'},
-    ),
-    result: ref('ChannelRow'),
-    targets: const [_space, _group],
-    cli: const CliSpec(
-      ['spaces', 'move-group'],
-      flags: {..._spaceFlags, ..._groupFlags},
-    ),
-  ),
+  // `spaces.moveGroup` (A13) is NOT in the table: calltype_core has no
+  // client flow for it yet (a new channel key and a sealed state for the
+  // moved group), so advertising it over RPC, CLI and MCP would offer a
+  // tool that always fails. It returns with that flow (arch-agent-api.md 6.1).
   _m(
     'channels.list',
     _r,
@@ -819,6 +809,10 @@ final List<AgentMethod> agentMethods = [
       },
       req: {'bot', 'question'},
     ),
+    // The question (with history excerpts) goes to `bot` as a 1:1: the
+    // audience rule and the confirmation must see it as the recipient,
+    // exactly like the `to` of messages.send.
+    targets: const [MethodTarget(TargetKind.conversation, 'bot')],
     result: obj(
       {
         'messageId': str,

@@ -22,6 +22,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:calltype_bot/calltype_bot.dart' show restrictMode;
 
@@ -103,13 +104,17 @@ class _Connection {
   _Connection(this.server, this.socket) {
     _sub = socket
         .cast<List<int>>()
-        .transform(const _LineSplitter())
-        .listen(_line, onError: (_) => close(), onDone: close);
+        .transform(_LineSplitter(server.maxLineBytes))
+        .listen(
+          (frame) => unawaited(_frame(frame)),
+          onError: (_) => close(),
+          onDone: close,
+        );
   }
 
   final AgentSocketServer server;
   final Socket socket;
-  late final StreamSubscription<String> _sub;
+  late final StreamSubscription<_Frame> _sub;
   StreamSubscription<Map<String, Object?>>? _stream;
   final _done = Completer<void>();
   var _closed = false;
@@ -118,73 +123,83 @@ class _Connection {
 
   void _send(Map<String, Object?> message) {
     if (_closed) return;
-    socket.write('${jsonEncode(message)}\n');
+    try {
+      socket.write('${jsonEncode(message)}\n');
+    } catch (_) {
+      // The peer went away mid-answer; the connection closes on its own.
+    }
   }
 
-  Future<void> _line(String line) async {
-    if (line.length > server.maxLineBytes) {
-      _send({
-        'jsonrpc': '2.0',
-        'id': null,
-        'error': AgentException(
-          AgentErrorCode.invalidRequest,
-          'too_large',
-        ).toJson(),
-      });
-      return;
-    }
-    if (line.trim().isEmpty) return;
-    Object? request;
+  void _error(Object? id, AgentException e) =>
+      _send({'jsonrpc': '2.0', 'id': id, 'error': e.toJson()});
+
+  /// One frame, with every failure answered on the connection: this runs
+  /// unawaited per request, so an exception escaping here would be an
+  /// uncaught async error in the daemon, not an answer.
+  Future<void> _frame(_Frame frame) async {
+    Object? id;
     try {
-      request = jsonDecode(line);
-    } on FormatException {
-      _send({
-        'jsonrpc': '2.0',
-        'id': null,
-        'error': AgentException(AgentErrorCode.parseError).toJson(),
-      });
-      return;
-    }
-    if (request is Map && server.runTokensOnly) {
-      final t = server.service.tokens.resolve(request['auth'] as String?);
-      if (t != null && t.isOperator) {
-        _send({
-          'jsonrpc': '2.0',
-          'id': request['id'],
-          'error': AgentException.unauthorized().toJson(),
-        });
+      if (frame.tooLarge) {
+        _error(
+          null,
+          AgentException(AgentErrorCode.invalidRequest, 'too_large'),
+        );
         return;
       }
+      final line = frame.line!;
+      if (line.trim().isEmpty) return;
+      Object? request;
+      try {
+        request = jsonDecode(line);
+      } on FormatException {
+        _error(null, AgentException(AgentErrorCode.parseError));
+        return;
+      }
+      if (request is Map) id = request['id'];
+      if (request is Map && server.runTokensOnly) {
+        final auth = request['auth'];
+        final t = auth is String ? server.service.tokens.resolve(auth) : null;
+        if (t != null && t.isOperator) {
+          _error(id, AgentException.unauthorized());
+          return;
+        }
+      }
+      if (request is Map && request['method'] == 'events.subscribe') {
+        _subscribe(request);
+        return;
+      }
+      final response = await server.service.handle(request);
+      if (response != null) _send(response);
+    } catch (_) {
+      _error(id, AgentException(AgentErrorCode.serverError));
     }
-    if (request is Map && request['method'] == 'events.subscribe') {
-      _subscribe(request);
-      return;
-    }
-    final response = await server.service.handle(request);
-    if (response != null) _send(response);
   }
 
   void _subscribe(Map request) {
     final id = request['id'];
-    final token = server.service.tokens.resolve(request['auth'] as String?);
+    final auth = request['auth'];
+    final params = request['params'] ?? const <String, Object?>{};
+    // The envelope is checked before any cast (a wrong type is a bad
+    // request, not a crash).
+    if (request['jsonrpc'] != '2.0' ||
+        (auth != null && auth is! String) ||
+        params is! Map) {
+      _error(id, AgentException(AgentErrorCode.invalidRequest));
+      return;
+    }
+    final token = server.service.tokens.resolve(auth as String?);
     if (token == null) {
-      _send({
-        'jsonrpc': '2.0',
-        'id': id,
-        'error': AgentException.unauthorized().toJson(),
-      });
+      _error(id, AgentException.unauthorized());
       return;
     }
     if (_stream != null) {
-      _send({
-        'jsonrpc': '2.0',
-        'id': id,
-        'error': AgentException.conflict('stream_open').toJson(),
-      });
+      _error(id, AgentException.conflict('stream_open'));
       return;
     }
-    final params = (request['params'] as Map?)?.cast<String, Object?>() ?? {};
-    final stream = server.service.subscribe(params, token);
+    final stream = server.service.subscribe(
+      params.cast<String, Object?>(),
+      token,
+    );
     _send({
       'jsonrpc': '2.0',
       'id': id,
@@ -219,12 +234,71 @@ class _Connection {
   }
 }
 
-/// Splits UTF-8 bytes into lines (no line length limit here; the caller
-/// checks it per line).
-class _LineSplitter extends StreamTransformerBase<List<int>, String> {
-  const _LineSplitter();
+/// One line of the stream, or the marker of a line over the limit.
+class _Frame {
+  const _Frame.line(String this.line) : tooLarge = false;
+  const _Frame.tooLarge() : line = null, tooLarge = true;
+
+  final String? line;
+  final bool tooLarge;
+}
+
+/// Splits bytes into UTF-8 lines of at most [maxBytes]. The limit is
+/// enforced on the BYTES as they arrive: a peer that never sends a newline
+/// cannot make the daemon buffer more than [maxBytes]. An oversized line is
+/// dropped up to its newline and reported once as [_Frame.tooLarge]; the
+/// connection stays usable for the next line.
+class _LineSplitter extends StreamTransformerBase<List<int>, _Frame> {
+  const _LineSplitter(this.maxBytes);
+
+  final int maxBytes;
 
   @override
-  Stream<String> bind(Stream<List<int>> stream) =>
-      stream.transform(utf8.decoder).transform(const LineSplitter());
+  Stream<_Frame> bind(Stream<List<int>> stream) {
+    final buffer = BytesBuilder(copy: false);
+    var skipping = false;
+    return stream.transform(
+      StreamTransformer<List<int>, _Frame>.fromHandlers(
+        handleData: (chunk, sink) {
+          var start = 0;
+          while (start < chunk.length) {
+            final nl = chunk.indexOf(10, start);
+            final end = nl < 0 ? chunk.length : nl;
+            if (!skipping) {
+              if (buffer.length + (end - start) > maxBytes) {
+                buffer.clear();
+                skipping = true;
+                sink.add(const _Frame.tooLarge());
+              } else {
+                buffer.add(chunk.sublist(start, end));
+              }
+            }
+            if (nl < 0) break;
+            if (!skipping) {
+              final bytes = buffer.takeBytes();
+              try {
+                sink.add(_Frame.line(utf8.decode(bytes)));
+              } on FormatException {
+                // Not UTF-8: answered like any other unparsable line.
+                sink.add(const _Frame.line('\u0000'));
+              }
+            }
+            skipping = false;
+            start = nl + 1;
+          }
+        },
+        handleDone: (sink) {
+          // A last request without its newline still counts.
+          if (!skipping && buffer.isNotEmpty) {
+            try {
+              sink.add(_Frame.line(utf8.decode(buffer.takeBytes())));
+            } on FormatException {
+              sink.add(const _Frame.line('\u0000'));
+            }
+          }
+          sink.close();
+        },
+      ),
+    );
+  }
 }

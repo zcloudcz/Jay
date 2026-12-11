@@ -295,18 +295,6 @@ class FakeSpaceOps implements SpaceOps {
   }
 
   @override
-  Future<Map<String, Object?>> moveGroup(String groupId, String spaceId) async {
-    calls.add('move $groupId $spaceId');
-    final s = _space(spaceId);
-    s.channels[groupId] = (
-      name: 'moved',
-      visibility: 'private',
-      archived: false,
-    );
-    return _row(s, groupId);
-  }
-
-  @override
   Future<List<Map<String, Object?>>> channels(String spaceId) async {
     final s = _space(spaceId);
     return [for (final g in s.channels.keys) _row(s, g)];

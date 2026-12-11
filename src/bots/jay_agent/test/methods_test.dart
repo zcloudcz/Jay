@@ -25,7 +25,6 @@ const _spec = {
   'spaces.invites.list': 'm',
   'spaces.invites.revoke': 'm',
   'spaces.join': 'm',
-  'spaces.moveGroup': 'm',
   'channels.list': 'r',
   'channels.create': 'm',
   'channels.update': 'm',
@@ -92,7 +91,7 @@ const _shapes = {
   'Canvas': ['scopeId', 'text', 'version', 'editor', 'editedAt', 'truncated'],
   'Thread': [
     'groupId', 'rootId', 'title', 'createdBy', 'archived', 'replyCount', //
-    'lastActivityAt', 'unreadCount',
+    'lastActivityAt', 'unreadCount', 'notify',
   ],
   'Message': [
     'messageId', 'conversation', 'threadRoot', 'sender', 'createdAt', //
@@ -298,7 +297,9 @@ void main() {
         ),
       );
       expect(may('channels.create', 'm1', s: open), isTrue);
-      expect(may('spaces.members.add', 'm1', s: open), isTrue);
+      // membersCanInvite allows an invite link, never a direct addition
+      // (server A6 requires owner or admin).
+      expect(may('spaces.members.add', 'm1', s: open), isFalse);
       expect(
         mayManage(
           'canvas.set',

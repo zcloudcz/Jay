@@ -153,7 +153,22 @@ class HistoryStore implements MessageSource {
   final Uint8List _key;
   final EncryptedFileStore _index;
   final int retentionDays;
-  final _chunks = <String, EncryptedFileStore>{};
+
+  /// Open chunks, by name. The FUTURE is kept, not the store: two
+  /// concurrent first uses of a chunk share one open instead of each
+  /// opening its own EncryptedFileStore on the same file (the later write
+  /// would silently replace the earlier one's records).
+  final _chunks = <String, Future<EncryptedFileStore>>{};
+
+  /// Tail of the index lock: the chunk index is a read-modify-write of one
+  /// value, so registration and pruning run one at a time.
+  Future<void> _indexTail = Future.value();
+
+  Future<T> _indexLocked<T>(Future<T> Function() f) {
+    final result = _indexTail.then((_) => f());
+    _indexTail = result.then<void>((_) {}, onError: (_) {});
+    return result;
+  }
 
   /// Opens (or creates) the history under [dir] with the key derived from
   /// [storeKey] (the 32-byte BOT_STORE_KEY).
@@ -187,8 +202,20 @@ class HistoryStore implements MessageSource {
       .toString()
       .substring(0, 32);
 
-  Future<EncryptedFileStore> _chunk(String name) async => _chunks[name] ??=
-      await EncryptedFileStore.open('${_dir.path}/$name.store', _key);
+  Future<EncryptedFileStore> _chunk(String name) {
+    final opening = _chunks[name];
+    if (opening != null) return opening;
+    final f = EncryptedFileStore.open('${_dir.path}/$name.store', _key);
+    _chunks[name] = f;
+    // A failed open is not cached; the next use tries again.
+    f.then<void>(
+      (_) {},
+      onError: (Object _) {
+        if (identical(_chunks[name], f)) _chunks.remove(name);
+      },
+    );
+    return f;
+  }
 
   /// Chunks with their conversation and month, from the index.
   Future<List<({String name, String conversation, String month})>>
@@ -250,11 +277,17 @@ class HistoryStore implements MessageSource {
     }
     final month = _month(record.createdAt);
     final name = _chunkName(record.conversation, month);
-    final chunks = await _allChunks();
-    if (!chunks.any((c) => c.name == name)) {
-      chunks.add((name: name, conversation: record.conversation, month: month));
-      await _writeIndex(chunks);
-    }
+    await _indexLocked(() async {
+      final chunks = await _allChunks();
+      if (!chunks.any((c) => c.name == name)) {
+        chunks.add((
+          name: name,
+          conversation: record.conversation,
+          month: month,
+        ));
+        await _writeIndex(chunks);
+      }
+    });
     final chunk = await _chunk(name);
     await chunk.write(record.messageId, jsonEncode(record.toJson()));
     return true;
@@ -401,7 +434,9 @@ class HistoryStore implements MessageSource {
 
   /// Drops months and messages older than [retentionDays] (at start and
   /// daily, section 4).
-  Future<void> prune({DateTime? now}) async {
+  Future<void> prune({DateTime? now}) => _indexLocked(() => _prune(now: now));
+
+  Future<void> _prune({DateTime? now}) async {
     final cutoff = (now ?? DateTime.now()).toUtc().subtract(
       Duration(days: retentionDays),
     );

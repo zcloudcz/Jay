@@ -169,4 +169,10 @@ abstract interface class AgentBackend {
   /// Events: messages, reactions, form answers, thread, space and member
   /// changes.
   Stream<AgentEvent> get events;
+
+  /// Ids of groups whose roster or roles may have changed (the hub's
+  /// `GroupChanged` hint, which carries nothing but the id). Not an event
+  /// for tokens: the daemon only drops cached memberships and re-checks
+  /// every run token (arch-agent-api.md 2.3).
+  Stream<String> get groupChanges;
 }

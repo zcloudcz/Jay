@@ -364,6 +364,7 @@ final Map<String, ObjectSchema> agentTypes = {
       'replyCount': integer,
       'lastActivityAt': opt(time),
       'unreadCount': integer,
+      'notify': opt(const StringSchema(values: ['all', 'mentions', 'off'])),
     },
     req: {'groupId', 'rootId', 'title'},
   ),

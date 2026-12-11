@@ -957,6 +957,13 @@ class CallTypeBot {
   /// the agent daemon's events and its run-token re-checks
   /// (arch-agent-api.md 2.3). Emits only after [onMessage] connected.
   Stream<Map<String, dynamic>> get spaceChanges => _spaceChanges.stream;
+
+  final _groupChanges = StreamController<String>.broadcast();
+
+  /// The group id of every `GroupChanged` hub hint, so the agent daemon
+  /// drops its cached rosters and re-checks run tokens at once instead of
+  /// after its cache lifetime. Emits only after [onMessage] connected.
+  Stream<String> get groupChanges => _groupChanges.stream;
   BotReactionHandler? _reactionHandler;
   bool _receiveFiles = false;
 
@@ -1304,7 +1311,11 @@ class CallTypeBot {
           unawaited(_spaces.onSpaceChanged(event));
           if (event['reason'] == 'members') _reevaluateRuns();
         }),
-        _signalR.onGroupChanged.listen((_) => _reevaluateRuns()),
+        _signalR.onGroupChanged.listen((hint) {
+          final id = hint['groupId'];
+          if (id is String && !_groupChanges.isClosed) _groupChanges.add(id);
+          _reevaluateRuns();
+        }),
       ]);
       // A new delegation list re-evaluates the running runs (3.6).
       delegation.changes.listen((_) => _reevaluateRuns());
@@ -2289,6 +2300,7 @@ class CallTypeBot {
   Future<void> close() async {
     _preKeyTimer?.cancel();
     unawaited(_spaceChanges.close());
+    unawaited(_groupChanges.close());
     await Future.wait(
       _runOps,
     ).timeout(const Duration(seconds: 10), onTimeout: () => const []);
@@ -3594,6 +3606,12 @@ class CallTypeBot {
 
   /// The stored bot thread `{title, startedByBot, createdBy?, rootSender?,
   /// rootPreview?}` (arch-threads.md section 5: kept only for bot threads).
+  /// The stored state of the bot thread [rootId] in [groupId] (see
+  /// [_threadRootRow]), for the agent's `threads.list`; null when the bot
+  /// keeps none for it.
+  Future<Map<String, dynamic>?> threadInfo(String groupId, String rootId) =>
+      _threadRootRow(groupId.toLowerCase(), rootId);
+
   Future<Map<String, dynamic>?> _threadRootRow(
     String conversationId,
     String rootId,
