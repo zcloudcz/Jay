@@ -45,7 +45,9 @@ EOF
 }
 
 name='' api=$DEFAULT_API allow='' history=on remove=0 yes=0 dry=0
-need_value() { [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"; }
+need_value() {
+  if [ $# -lt 2 ] || [ -z "$2" ]; then die "$1 needs a value"; fi
+}
 while [ $# -gt 0 ]; do
   case $1 in
     --name) need_value "$@"; name=$2; shift 2 ;;

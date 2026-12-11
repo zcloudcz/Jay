@@ -289,7 +289,9 @@ if [ "$docker" = 0 ] && [ "$os" = macos ] && [ "$arch" != arm64 ]; then
   die "Intel Macs have no native bundle yet: use --docker"
 fi
 if [ -n "$model_user" ]; then
-  [ "$os" = macos ] && [ "$docker" = 0 ] || die "--model-user is for a native bot on macOS (Linux uses the bubblewrap sandbox, Docker its own model user)"
+  if [ "$os" != macos ] || [ "$docker" != 0 ]; then
+    die "--model-user is for a native bot on macOS (Linux uses the bubblewrap sandbox, Docker its own model user)"
+  fi
   [ "$provider" != hermes ] || die "--model-user is not for --provider hermes"
   # A role account name: no quoting needed in sudoers, dscl or an ACL.
   [[ "$model_user" =~ ^_[a-z][a-z0-9_]{0,30}$ ]] || die "--model-user must be a role account name like _jaymodel (starts with _, then a-z, 0-9, _)"
@@ -1374,13 +1376,13 @@ wait_ready() { # $1 = function printing the log since the start
   local out=''
   for _ in $(seq 1 90); do
     out=$("$1" 2>&1 || true)
-    if printf '%s\n' "$out" | grep -q 'Connected\.'; then
+    if grep -q 'Connected\.' <<<"$out"; then
       printf '%s\n' "$out"
       return 0
     fi
     # Every normal log line starts with a timestamp; anything else is an
     # error the bridge printed before exiting.
-    if printf '%s\n' "$out" | grep -q '^[^0-9]'; then
+    if grep -q '^[^0-9]' <<<"$out"; then
       printf '%s\n' "$out" | tail -n 15 >&2
       return 1
     fi
