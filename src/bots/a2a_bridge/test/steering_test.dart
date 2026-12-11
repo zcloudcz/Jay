@@ -120,6 +120,13 @@ void main() {
     hub.deliver(await owner.messageTo(bot.deviceId, api.botBundle, text));
   }
 
+  // WHY not `sent.length == 1`: the fake agent counts the message before
+  // its HTTP answer reaches the bridge, and a `/stop` in that window is the
+  // in-flight case (`detached`, no CancelTask). The first GetTask proves the
+  // bridge holds the task id, so the stop is a real cancel.
+  Future<void> taskKnown() =>
+      until(() => server.calls.any((c) => c.method == 'GetTask'));
+
   var read = 0;
   final texts = <String>[];
   Future<List<String>> inbox() async {
@@ -170,7 +177,7 @@ void main() {
 
   test('/stop: CancelTask, the run ends stopped, no answer, marked', () async {
     await say('long job');
-    await until(() => sent.length == 1);
+    await taskKnown();
     await say('/stop');
     await until(() => logs.any((l) => l.contains('ended: stopped')));
     expect(
@@ -188,7 +195,7 @@ void main() {
     () async {
       notCancelable = true;
       await say('long job');
-      await until(() => sent.length == 1);
+      await taskKnown();
       await say('/stop');
       await until(() => logs.any((l) => l.contains('cannot be cancelled')));
       await untilAsync(
