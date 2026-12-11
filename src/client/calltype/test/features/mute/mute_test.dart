@@ -43,7 +43,7 @@ class FakeMuteApi extends ApiClient {
   }
 }
 
-/// A chat list with fixed rows: the badge logic only reads `conversations`.
+/// Supplies fixed rows to the Home conversation filter.
 class StaticChats extends ChatListController {
   StaticChats(this.rows, AppDatabase db) : super(database: db);
   final List<Conversation> rows;
@@ -51,15 +51,20 @@ class StaticChats extends ChatListController {
   List<Conversation> get conversations => rows;
 }
 
-Conversation conv(String id, int unread, {String type = 'direct'}) =>
-    Conversation(
-      id: id,
-      type: type,
-      unreadCount: unread,
-      channelArchived: false,
-      channelStateVersion: 0,
-      threadUnreadCount: 0,
-    );
+Conversation conv(
+  String id,
+  int unread, {
+  String type = 'direct',
+  String? spaceId,
+}) => Conversation(
+  id: id,
+  type: type,
+  spaceId: spaceId,
+  unreadCount: unread,
+  channelArchived: false,
+  channelStateVersion: 0,
+  threadUnreadCount: 0,
+);
 
 final now = DateTime.utc(2026, 11, 5, 12);
 
@@ -274,13 +279,16 @@ void main() {
     });
   });
 
-  testWidgets('the Chats badge leaves muted conversations out', (tester) async {
+  testWidgets('the Chats badge excludes muted chats and space channels', (
+    tester,
+  ) async {
     final h = (await tester.runAsync(() async => ChannelHarness()))!;
     // The harness's database: StaticChats never queries it, and a second
     // in-memory AppDatabase would only trigger drift's multi-instance warning.
     final chats = StaticChats([
       conv('muted-group', 9, type: 'group'),
       conv('peer', 2),
+      conv('channel', 20, type: 'group', spaceId: 'space'),
     ], h.db);
     final mutes = MuteController(apiClient: FakeMuteApi());
     mutes.applyGroupMute('muted-group', const MuteSetting(mode: MuteMode.all));
@@ -301,6 +309,7 @@ void main() {
     );
     expect(find.text('2'), findsOneWidget);
     expect(find.text('11'), findsNothing);
+    expect(find.text('22'), findsNothing);
 
     // Unmuting brings the group's messages back into the badge.
     mutes.applyGroupMute('muted-group', MuteSetting.off);

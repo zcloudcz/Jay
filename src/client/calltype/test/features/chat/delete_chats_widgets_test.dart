@@ -227,6 +227,27 @@ void main() {
     await cleanUp(tester);
   });
 
+  testWidgets('Home keeps standalone groups and hides space channels', (
+    tester,
+  ) async {
+    chats.rows.add(
+      const Conversation(
+        id: 'space-channel',
+        type: 'group',
+        title: 'Space channel',
+        spaceId: 'space',
+        unreadCount: 0,
+        channelArchived: false,
+        channelStateVersion: 0,
+        threadUnreadCount: 0,
+      ),
+    );
+    await pumpList(tester, wide: false);
+    expect(find.text('Hiking'), findsOneWidget);
+    expect(find.text('Space channel'), findsNothing);
+    await cleanUp(tester);
+  });
+
   testWidgets('phone: swiping a row asks first; cancel deletes nothing', (
     tester,
   ) async {
