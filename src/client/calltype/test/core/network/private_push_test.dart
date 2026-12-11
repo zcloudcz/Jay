@@ -120,7 +120,6 @@ class _Provider implements PushProvider, PushKeyMirror {
   Stream<Map<String, String>> get foreground => foregroundC.stream;
   @override
   Future<void> release() async {}
-  @override
   bool mirrorFails = false;
   @override
   Future<void> mirrorPushKey(Uint8List key) async {

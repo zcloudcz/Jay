@@ -129,8 +129,9 @@ void main() {
   Future<void> eventually(Future<bool> Function() check) async {
     final deadline = DateTime.now().add(const Duration(seconds: 20));
     while (!await check()) {
-      if (DateTime.now().isAfter(deadline))
+      if (DateTime.now().isAfter(deadline)) {
         fail('never: ${await transcript()}');
+      }
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
   }
