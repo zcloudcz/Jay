@@ -34,6 +34,9 @@ class FanoutSender {
   final void Function(String deviceId)? onMissingDevice;
 
   final DeviceDirectory _directory;
+
+  /// The identity this device belongs to right now (its primary's id).
+  String get selfIdentityId => _directory.selfIdentityId;
   final SessionManager _sessions;
   final ApiClient _api;
 

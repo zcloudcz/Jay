@@ -130,6 +130,13 @@ nothing about trust.
   `device_list_member_conflict`); more than 5 companions is 422
   `device_list_too_large`. Writes are serialized by a Postgres advisory lock,
   because the one-identity-per-device rule is check-then-act.
+- A PUT that REMOVES a companion deletes, in the same transaction, the
+  unacknowledged queued 1:1 messages (`GroupId` null) that devices of the
+  identity had sent to the removed device: a revoked device must not collect
+  space keys or own copies of 1:1 messages that were queued for it while it
+  was away. The same lock is taken shared by the hub's own-device relay
+  `SendReliableOwnDeviceMessageSilent` (spaces arch spec 5.4), so a send to
+  an own device and a revocation never interleave.
 - Consent gate: a device that is NEW in the list is accepted only after it
   sent `LinkConsent` for this primary itself, authenticated (409
   `device_list_consent_missing`). The hub records that call in memory for 10

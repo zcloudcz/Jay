@@ -626,7 +626,9 @@ refresh, A15).
 ### 5.4 Key messages (control, single-device sends, capable devices only)
 
 Sent with `SendReliableMessageSilent` to each capable device of the target identity (verified device list,
-like form responses F7), never by fan-out. Payload `{v:1, id, type, body:"<JSON string>", groupId:null,
+like form responses F7), never by fan-out. Exception: a `space-key` for a device of the sender's OWN
+identity goes through the checked own-device relay `SendReliableOwnDeviceMessageSilent` (rule "Own-device
+relay" below) and through nothing else. Payload `{v:1, id, type, body:"<JSON string>", groupId:null,
 to:<target identity>, createdAt}`.
 
 `type: "space-key"`:
@@ -685,8 +687,35 @@ Rules:
   - Never a staged or pending key. The receiver runs the unchanged checks above, so a wrong or outdated
     key is dropped there. Requests stay the fallback (an old build on the key holder, a lost push).
   - Bots do not push (one device per identity, no own-list refresh).
-  - Not enforced by the server: the silent single-device relay does not check that sender and recipient
-    are one identity. The client rules above are the protection.
+  - A forced pass (the link) first deletes the bookkeeping of every own device, before the list refresh
+    and before any send: a companion that was wiped and linked again under the same device id still has
+    the entries of its earlier link, and a forced push that failed partway would otherwise leave exactly
+    the unsent scopes skipped by the next normal sync.
+  - The two client checks above are local, so a revocation can still commit on the server between them
+    and the send. That gap is closed by the server (next rule); the client checks stay.
+- Own-device relay (server enforced, added 2026-12-12). Hub method
+  `SendReliableOwnDeviceMessageSilent(recipientDeviceId, messageId, encryptedBodyBase64)`: stored and
+  delivered like `SendReliableMessageSilent` (never a push), but only when, at that moment, sender and
+  recipient are two devices of ONE identity in the current device lists. Otherwise `HubException`
+  `not_own_device`, nothing is stored, and the server logs the two device ids (never content).
+  - No race with a revocation: the check, the insert and the live delivery run in one transaction that
+    holds the device-list write lock in shared mode; `PUT /devices/{id}/device-list` holds it
+    exclusively. A list write commits either before the check (the send is refused) or after the
+    delivery.
+  - A message that was accepted while the recipient was an own device but is still queued when it is
+    revoked (the device was offline) is deleted by the revocation: `PUT device-list` deletes, in its
+    transaction, every unacknowledged queued 1:1 message (`GroupId` null) from a device of the identity
+    to a removed companion. That covers the keys and also the identity's own copies of 1:1 messages;
+    group copies and other identities' messages are not touched.
+  - The server cannot see the message type (E2E): the method is a relay with a stricter recipient rule.
+    The app uses it for every `space-key` whose target identity is its own (the push above, the creator
+    and the link joiner to their own devices). `space-key-request` and every `space-key` for ANOTHER
+    member's devices keep `SendReliableMessageSilent` and its unchanged rules.
+  - Client on `not_own_device`: the device gets nothing more in this pass and its bookkeeping is dropped
+    (like a revocation seen locally); create and join do not fail over it.
+  - Old server (the method answers "Failed to invoke"): NO fallback to the unchecked relay. No key is
+    pushed to own devices (remembered per connection, checked before encrypting so no ratchet step is
+    wasted); they ask for their keys with `space-key-request` as before 2026-12-12.
 - `requestMissingKeys`: first to the own capable devices, then to at most 5 capable devices of other
   members, owner and admins first; repeat with the next 5 after 30 s without an answer, then on every
   `SpaceChanged` and app start. Once every candidate was asked the pass starts over at the next call
@@ -764,6 +793,13 @@ state decrypted) -> `stale` (server epoch > newest verified key) -> `ready`; `re
    `GET /spaces` then `GET /spaces/{id}` for changed ones; fetch blobs whose version grew; promote staged
    keys; resume the outbox; reconcile conversations: insert new channels, mark archived ones; push the
    keys to own devices that were not served yet (5.4).
+   Syncs of the app run one at a time (`SpaceController.sync` is single-flight): a sync requested while
+   one runs marks it dirty and runs once more after it finished. A `GET /spaces` list is a snapshot for
+   one identity; `refreshAll` records the identity before the request and throws `SpaceSnapshotStale`
+   instead of marking anything removed when the identity changed meanwhile (the controller then syncs
+   again). Together: a connect sync that started while the device was still standalone (empty list) can
+   never remove the spaces and keys the link brought, because the sync of the link event always starts
+   after it and its own removals are refused.
    Linking does not reconnect the hub, so the app runs the same sync when its device list event says
    "became a companion" (`SpaceController` listens to `DeviceService.ownLinkEvents`): the server resolves
    the device to its new identity per request, the spaces are listed at once (`listed`, placeholder

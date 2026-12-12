@@ -5,6 +5,7 @@
 
 import 'dart:convert';
 
+import 'package:calltype_core/network/signalr_client.dart' show NotOwnDevice;
 import 'package:calltype_core/spaces/capabilities.dart';
 import 'package:calltype_core/spaces/signer_resolver.dart';
 import 'package:calltype_core/spaces/space_control_sender.dart';
@@ -37,9 +38,10 @@ class Net {
 }
 
 class _NetSender implements SpaceControlSender {
-  _NetSender(this.net, this.from);
+  _NetSender(this.net, this.from, this.server);
   final Net net;
   final String from;
+  final FakeSpaceServer server;
 
   @override
   Future<void> send({
@@ -51,6 +53,15 @@ class _NetSender implements SpaceControlSender {
     final message = NetMessage(from, deviceId, type, body);
     if (net.reject?.call(message) ?? false) {
       throw StateError('send refused by the test');
+    }
+    // The hub's checked own-device relay (HubSpaceControlSender picks it
+    // for a `space-key` to the sender's own identity): refused unless the
+    // SERVER has both devices in one identity at this moment.
+    final self = server.identityOf(from);
+    if (type == spaceKeyType &&
+        toIdentity.toLowerCase() == self &&
+        server.identityOf(deviceId) != self) {
+      throw const NotOwnDevice();
     }
     net.queue.add(message);
   }
@@ -69,6 +80,10 @@ class TestClient {
   /// The STORED own device list (what `devicesOf` answers), when it must
   /// differ from the server's: a snapshot that missed a link or a removal.
   List<String>? storedOwnDevices;
+
+  /// What this device believes its identity is, when that must differ
+  /// from [identity] for a while (a link the device has not learned yet).
+  String? identityOverride;
 
   /// Makes the refresh of the own verified device list fail.
   Object? ownListRefreshError;
@@ -118,9 +133,9 @@ class TestClient {
                 .bytes,
       ),
       capabilities: CapabilityDirectory(api: api),
-      sender: _NetSender(net, id),
+      sender: _NetSender(net, id, server),
       selfDeviceId: id,
-      selfIdentityId: () => identity,
+      selfIdentityId: () => identityOverride ?? identity,
       signingKey: device.keys.getSigningKeyPair,
       devicesOf: (identity) async => identity == this.identity
           ? storedOwnDevices ?? server.devicesOf(identity)

@@ -849,4 +849,154 @@ public class FanoutHubTests : IntegrationTestBase
         await strangerHub.InvokeAsync("SendReliableDirectFanout", bot.Id, fromStranger, new[] { bot.Id }, Payloads(bot.Id));
         (await QueuedForAsync(fromStranger)).Should().BeEmpty();
     }
+
+    // ----- own-device relay (spaces 5.4: space keys to own devices) -----
+
+    private const string OwnSend = "SendReliableOwnDeviceMessageSilent";
+
+    /// <summary>The primary uploads a list without the given companions (version 2 after LinkAsync).</summary>
+    private async Task RevokeAllAsync((Guid DeviceId, string Token, string UserHandle) primary)
+    {
+        var http = Factory.CreateClient();
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", primary.Token);
+        var put = await http.PutAsJsonAsync($"/devices/{primary.DeviceId}/device-list", new
+        {
+            payload = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(
+                new { primaryDeviceId = primary.DeviceId, version = 2, devices = Array.Empty<object>() })),
+            signature = Convert.ToBase64String(new byte[64])
+        });
+        put.StatusCode.Should().Be(HttpStatusCode.NoContent);
+    }
+
+    private static List<Guid> Received(HubConnection hub)
+    {
+        var received = new List<Guid>();
+        hub.On<JsonElement>("ReceiveMessage", e =>
+        {
+            lock (received) received.Add(e.GetProperty("messageId").GetGuid());
+        });
+        return received;
+    }
+
+    [Fact]
+    public async Task Own_device_send_reaches_a_current_companion_live_and_queued_in_both_directions()
+    {
+        var phone = await RegisterAndAuthenticateAsync();
+        var web = await RegisterAndAuthenticateAsync();
+        await LinkAsync(phone.DeviceId, web.DeviceId);
+        await using var phoneHub = Hub(phone.Token);
+        await phoneHub.StartAsync();
+
+        // Queued: the web is away.
+        var queued = Guid.NewGuid();
+        await phoneHub.InvokeAsync(OwnSend, web.DeviceId, queued, Body);
+        (await QueuedForAsync(queued)).Should().Equal(web.DeviceId);
+
+        // Live: the web is connected; it first gets the queued one.
+        await using var webHub = Hub(web.Token);
+        var live = new TaskCompletionSource<JsonElement>();
+        var liveId = Guid.NewGuid();
+        webHub.On<JsonElement>("ReceiveMessage", e =>
+        {
+            if (e.GetProperty("messageId").GetGuid() == liveId) live.TrySetResult(e);
+        });
+        await webHub.StartAsync();
+        await phoneHub.InvokeAsync(OwnSend, web.DeviceId, liveId, Body);
+        var ev = await live.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        ev.GetProperty("senderId").GetGuid().Should().Be(phone.DeviceId);
+        ev.GetProperty("senderPrimaryId").GetGuid().Should().Be(phone.DeviceId);
+
+        // A companion serves its primary the same way.
+        var back = Guid.NewGuid();
+        await webHub.InvokeAsync(OwnSend, phone.DeviceId, back, Body);
+        (await QueuedForAsync(back)).Should().Equal(phone.DeviceId);
+    }
+
+    [Fact]
+    public async Task Own_device_send_to_a_revoked_companion_is_refused_and_what_was_queued_for_it_is_gone()
+    {
+        var phone = await RegisterAndAuthenticateAsync();
+        var web = await RegisterAndAuthenticateAsync();
+        var tablet = await RegisterAndAuthenticateAsync();
+        var friend = await RegisterAndAuthenticateAsync();
+        await LinkAsync(phone.DeviceId, web.DeviceId, tablet.DeviceId);
+        await using var tabletHub = Hub(tablet.Token);
+        await tabletHub.StartAsync();
+        await using var friendHub = Hub(friend.Token);
+        await friendHub.StartAsync();
+
+        // Accepted while the web was a companion, never read by it (offline).
+        var beforeRevocation = Guid.NewGuid();
+        await tabletHub.InvokeAsync(OwnSend, web.DeviceId, beforeRevocation, Body);
+        // Another identity's 1:1 message to the same device: not ours to drop.
+        var fromFriend = Guid.NewGuid();
+        await friendHub.InvokeAsync("SendReliableMessageSilent", web.DeviceId, fromFriend, Body);
+        (await QueuedForAsync(beforeRevocation)).Should().Equal(web.DeviceId);
+
+        await RevokeAllAsync(phone);
+
+        // The sender still believes the web is its own device (stale list).
+        var afterRevocation = Guid.NewGuid();
+        await FluentActions.Awaiting(() => tabletHub.InvokeAsync(OwnSend, web.DeviceId, afterRevocation, Body))
+            .Should().ThrowAsync<HubException>().WithMessage("*not_own_device*");
+        (await QueuedForAsync(afterRevocation)).Should().BeEmpty();
+        (await QueuedForAsync(beforeRevocation)).Should().BeEmpty();
+        (await QueuedForAsync(fromFriend)).Should().Equal(web.DeviceId);
+
+        // The revoked web connects: only the friend's message arrives.
+        await using var webHub = Hub(web.Token);
+        var received = Received(webHub);
+        await webHub.StartAsync();
+        await webHub.InvokeAsync("RequestPendingMessages");
+        await webHub.InvokeAsync("RequestPendingMessages");
+        lock (received)
+        {
+            received.Should().Contain(fromFriend);
+            received.Should().NotContain([beforeRevocation, afterRevocation]);
+        }
+
+        // Revoked devices are not each other's own devices either, in any direction.
+        await FluentActions.Awaiting(() => webHub.InvokeAsync(OwnSend, phone.DeviceId, Guid.NewGuid(), Body))
+            .Should().ThrowAsync<HubException>().WithMessage("*not_own_device*");
+        await FluentActions.Awaiting(() => tabletHub.InvokeAsync(OwnSend, phone.DeviceId, Guid.NewGuid(), Body))
+            .Should().ThrowAsync<HubException>().WithMessage("*not_own_device*");
+    }
+
+    [Fact]
+    public async Task Own_device_send_never_crosses_identities_and_member_key_sends_keep_their_rules()
+    {
+        var phone = await RegisterAndAuthenticateAsync();
+        var web = await RegisterAndAuthenticateAsync();
+        var bobPhone = await RegisterAndAuthenticateAsync();
+        var bobWeb = await RegisterAndAuthenticateAsync();
+        var loner = await RegisterAndAuthenticateAsync();
+        await LinkAsync(phone.DeviceId, web.DeviceId);
+        await LinkAsync(bobPhone.DeviceId, bobWeb.DeviceId);
+        await using var hub = Hub(web.Token);
+        await hub.StartAsync();
+
+        foreach (var foreign in new[] { bobPhone.DeviceId, bobWeb.DeviceId, loner.DeviceId, Guid.NewGuid(), web.DeviceId })
+        {
+            var refused = Guid.NewGuid();
+            await FluentActions.Awaiting(() => hub.InvokeAsync(OwnSend, foreign, refused, Body))
+                .Should().ThrowAsync<HubException>().WithMessage("*not_own_device*");
+            (await QueuedForAsync(refused)).Should().BeEmpty();
+        }
+
+        // Key messages to OTHER members (a new member, a request answer, a
+        // rotation) stay on the plain silent relay, for every device of
+        // another identity, linked or not.
+        foreach (var member in new[] { bobPhone.DeviceId, bobWeb.DeviceId, loner.DeviceId })
+        {
+            var toMember = Guid.NewGuid();
+            await hub.InvokeAsync("SendReliableMessageSilent", member, toMember, Body);
+            (await QueuedForAsync(toMember)).Should().Equal(member);
+        }
+        // And Bob's own devices serve each other while ours do.
+        await using var bobHub = Hub(bobWeb.Token);
+        await bobHub.StartAsync();
+        var bobsOwn = Guid.NewGuid();
+        await bobHub.InvokeAsync(OwnSend, bobPhone.DeviceId, bobsOwn, Body);
+        (await QueuedForAsync(bobsOwn)).Should().Equal(bobPhone.DeviceId);
+    }
 }

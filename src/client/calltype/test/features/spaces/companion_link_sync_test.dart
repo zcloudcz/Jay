@@ -15,6 +15,7 @@ import 'dart:convert';
 
 import 'package:calltype/features/spaces/space_control_queue.dart';
 import 'package:calltype_core/crypto/device_list.dart';
+import 'package:calltype_core/spaces/space_api.dart';
 import 'package:calltype_core/spaces/lost_channels.dart';
 import 'package:calltype_core/spaces/space_service.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
@@ -27,6 +28,30 @@ const phoneId = 'a0000000-0000-4000-8000-000000000001';
 const webId = 'a0000000-0000-4000-8000-000000000002';
 const tabletId = 'a0000000-0000-4000-8000-000000000003';
 const bobId = 'b0000000-0000-4000-8000-000000000001';
+
+/// `GET /spaces` whose answer can be held back: computed when the request
+/// arrives (the server's view at that moment), delivered when [gate]
+/// completes. Only the next call is held.
+class _GatedListApi extends FakeSpaceApi {
+  _GatedListApi(super.server, super.device);
+
+  Completer<void>? gate;
+  int held = 0;
+  int lists = 0;
+
+  @override
+  Future<List<SpaceSummary>> listSpaces() async {
+    lists++;
+    final answer = await super.listSpaces();
+    final wait = gate;
+    if (wait != null) {
+      gate = null;
+      held++;
+      await wait.future;
+    }
+    return answer;
+  }
+}
 
 void main() {
   late FakeMultiDeviceServer server;
@@ -143,9 +168,14 @@ void main() {
 
   test('a web app linked after the spaces existed lists them and decrypts '
       'their names at once: the web refetches when it becomes a companion '
-      'and the phone pushes its keys at the link', () async {
+      'and the phone pushes its keys at the link; the phone never reads a '
+      'key request', () async {
     final phone = await node(phoneId);
-    await phone.start();
+    // No inbox: the web's key requests stay queued on the server, unread.
+    // The web can become ready ONLY through the push of the link event
+    // (companionsAdded); with request answers allowed, this test passed
+    // without that push.
+    await phone.start(withInbox: false);
     await phone.spaces.sync();
     final ids = await phoneSpaces(phone);
     final web = await freshWeb();
@@ -154,11 +184,20 @@ void main() {
     await settleAll([phone, web]);
 
     await expectReady(web, ids);
-    // At least one `space-key` per space from the phone (both keys of the
-    // second space in one message); the web's own requests, if they raced
-    // ahead of the push, are answered on top.
+    expect(phone.inbox, isNull);
+    expect(
+      await (phone.db.select(
+        phone.db.backupState,
+      )..where((s) => s.key.like('$spaceControlKeyPrefix%'))).get(),
+      isEmpty,
+      reason: 'no request was read, so none was answered',
+    );
+    // Exactly one `space-key` per space from the phone (both keys of the
+    // second space in one message), all through the relay the server
+    // checks.
     final pushed = sent(phone, webId);
-    expect(pushed, greaterThanOrEqualTo(2));
+    expect(pushed, 2);
+    expect(phone.hub.ownDeviceSends.map((s) => s.$1), [webId, webId]);
     // Served once: a later sync of the phone sends nothing again.
     await phone.spaces.sync();
     expect(sent(phone, webId), pushed);
@@ -166,6 +205,51 @@ void main() {
       phone.db.backupState,
     )..where((s) => s.key.equals('$ownKeysServedKeyPrefix$webId'))).get();
     expect(marker, hasLength(1));
+  });
+
+  test('a sync that started before the link (GET /spaces answered for the '
+      'standalone identity, empty) and finishes after the link and the '
+      'push were applied does not wipe them: syncs run one at a time and '
+      'the link is followed by a fresh one', () async {
+    final phone = await node(phoneId);
+    await phone.start(withInbox: false);
+    await phone.spaces.sync();
+    final ids = await phoneSpaces(phone);
+    final web = await node(webId);
+    final api = _GatedListApi(server.spaceServer, webId);
+    web.apiOverride = () => api;
+    await web.start();
+    await web.spaces.sync();
+    expect(web.spaces.spaces, isEmpty);
+
+    // The connect sync of the standalone web: its list is answered (empty)
+    // and held back on the wire.
+    final gate = Completer<void>();
+    api.gate = gate;
+    final early = web.spaces.sync();
+    await until(() => api.held == 1);
+    final listsBefore = api.lists;
+
+    await link(phone, web);
+    // The phone's push arrives and is applied while the old answer waits.
+    await until(() async {
+      await web.settle();
+      return (await web.db.select(web.db.spaceKeys).get()).length == 3;
+    });
+    // A second sync asked for meanwhile joins the running one.
+    final joined = web.spaces.sync();
+    expect(api.lists, listsBefore, reason: 'no second pass next to it');
+
+    gate.complete();
+    await early;
+    await joined;
+    await settleAll([phone, web]);
+    expect(api.lists, greaterThan(listsBefore), reason: 'a fresh pass ran');
+    expect(await web.db.select(web.db.spaceKeys).get(), hasLength(3));
+    await expectReady(web, ids);
+    expect(web.spaces.removedSpaces, isEmpty);
+    expect(phone.inbox, isNull, reason: 'the phone answered no request');
+    expect(sent(phone, webId), 2, reason: 'pushed once, nothing re-sent');
   });
 
   test('the phone runs a build without the push and is away at the link '

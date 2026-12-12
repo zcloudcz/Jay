@@ -1105,6 +1105,128 @@ void main() {
       expect(net.to(ownerWeb.id), isEmpty);
     });
 
+    test('the server refuses an own device revoked after the local checks '
+        '(checked relay): nothing arrives, its bookkeeping is dropped, the '
+        'pass and a create do not fail, other own devices are still '
+        'served', () async {
+      final owner = await client();
+      await createSpace(owner);
+      final web = await client(primary: owner.id);
+      final tablet = await client(primary: owner.id);
+      net.queue.clear();
+      Future<List<BackupStateData>> markers() => (owner.device.db.select(
+        owner.device.db.backupState,
+      )..where((s) => s.key.like('$ownKeysServedKeyPrefix%'))).get();
+
+      // Another device of the identity revokes the web
+      // exactly when the message leaves: the refresh and the in-queue
+      // check both still saw it, only the server knows.
+      net.reject = (m) {
+        if (m.to == web.id) {
+          server.devices[web.id]!.identity = web.id;
+          owner.storedOwnDevices = [owner.id, web.id, tablet.id];
+        }
+        return false;
+      };
+      await owner.svc.refreshAll();
+      expect(net.to(web.id), isEmpty);
+      expect(tablet.queuedKeys(), hasLength(1));
+      expect((await markers()).map((m) => m.key), [
+        '$ownKeysServedKeyPrefix${tablet.id}',
+      ]);
+
+      // A create while the stored list is still behind: the revoked device
+      // gets nothing and the operation completes.
+      net.queue.clear();
+      final second = await createSpace(owner, name: 'Family');
+      expect(await owner.svc.keyState(second), SpaceKeyState.ready);
+      expect(net.to(web.id), isEmpty);
+      expect(tablet.queuedKeys().map((e) => e.scopeId), contains(second));
+      net.reject = null;
+    });
+
+    test('a forced push forgets what the devices were sent BEFORE it '
+        'sends: after a forced pass that fails (the send, or the list '
+        'refresh) the next normal sync sends the unsent keys', () async {
+      final owner = await client();
+      final first = await createSpace(owner);
+      final second = await createSpace(owner, name: 'Family');
+      final web = await client(primary: owner.id);
+      net.queue.clear();
+      await owner.svc.refreshAll();
+      expect(web.queuedKeys(), hasLength(2));
+      net.queue.clear();
+      await owner.svc.refreshAll();
+      expect(net.queue, isEmpty, reason: 'served');
+
+      // The web was wiped and linked again under the same id; the forced
+      // push gets one message through, then the connection drops.
+      var seen = 0;
+      net.reject = (m) => m.to == web.id && ++seen == 2;
+      await expectLater(
+        owner.svc.shareKeysWithOwnDevices(force: true),
+        throwsStateError,
+      );
+      final got = {for (final e in web.queuedKeys()) e.scopeId};
+      expect(got, hasLength(1));
+      net.reject = null;
+      net.queue.clear();
+      await owner.svc.refreshAll();
+      expect(
+        {for (final e in web.queuedKeys()) e.scopeId},
+        {first, second}.difference(got),
+        reason: 'the old entries of the earlier link must not hide it',
+      );
+
+      // The same when the forced pass fails before any send.
+      net.queue.clear();
+      owner.ownListRefreshError = StateError('offline');
+      await expectLater(
+        owner.svc.shareKeysWithOwnDevices(force: true),
+        throwsStateError,
+      );
+      expect(net.queue, isEmpty);
+      owner.ownListRefreshError = null;
+      await owner.svc.refreshAll();
+      expect({for (final e in web.queuedKeys()) e.scopeId}, {first, second});
+    });
+
+    test('refreshAll drops a GET /spaces snapshot answered for the '
+        'identity this device was before a link: nothing is marked '
+        'removed, no key is deleted, the pass reports it', () async {
+      final owner = await client();
+      final spaceId = await createSpace(owner);
+      final web = await client(primary: owner.id);
+      await owner.svc.refreshAll();
+      await web.svc.refreshAll();
+      await deliverAll([owner, web]);
+      expect(await web.svc.keyState(spaceId), SpaceKeyState.ready);
+
+      // A pass that started while the web was still standalone: the server
+      // answers the list for that identity (empty); the link lands while
+      // the answer is on its way.
+      server.devices[web.id]!.identity = web.id;
+      web.identityOverride = web.id;
+      server.afterCall = (device, method) {
+        if (device == web.id && method == 'listSpaces') {
+          server.devices[web.id]!.identity = owner.id;
+          web.identityOverride = null;
+        }
+      };
+      await expectLater(
+        web.svc.refreshAll(),
+        throwsA(isA<SpaceSnapshotStale>()),
+      );
+      server.afterCall = null;
+      expect((await web.svc.localSpace(spaceId))!.deleted, isFalse);
+      expect(await web.svc.keyState(spaceId), SpaceKeyState.ready);
+      expect((await web.svc.spaceState(spaceId))!.name, 'Jay dev');
+
+      // The sync that follows the link runs as the new identity.
+      await web.svc.refreshAll();
+      expect(await web.svc.keyState(spaceId), SpaceKeyState.ready);
+    });
+
     test('requestMissingKeys starts over after every candidate was asked: '
         'own devices and members are asked again at the next refresh '
         '(they were never asked again before)', () async {

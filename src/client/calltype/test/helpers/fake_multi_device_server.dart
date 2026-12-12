@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/network/signalr_client.dart'
-    show SilentMethodUnsupported;
+    show NotOwnDevice, OwnDeviceRelayUnsupported, SilentMethodUnsupported;
 import 'package:calltype/core/network/signalr_client.dart';
 import 'package:calltype/features/devices/device_service.dart';
 import 'package:calltype_core/crypto/device_list.dart';
@@ -640,6 +640,40 @@ class FakeHubClient extends SignalRClient {
       'encryptedBody': encryptedBodyBase64,
       'groupId': null,
     });
+  }
+
+  /// Message ids that went through the checked own-device relay
+  /// (`SendReliableOwnDeviceMessageSilent`): space keys for own devices.
+  /// They are in [directSends] too.
+  final ownDeviceSends = <(String recipient, String messageId)>[];
+
+  /// A server without the checked own-device relay.
+  bool noOwnDeviceRelay = false;
+
+  @override
+  bool get ownDeviceRelayUnsupported => noOwnDeviceRelay;
+
+  /// Mirrors MessengerHub.SendReliableOwnDeviceMessageSilent: stored only
+  /// while the SERVER has sender and recipient in one identity.
+  @override
+  Future<void> sendOwnDeviceMessage(
+    String recipientDeviceId,
+    String encryptedBodyBase64, {
+    required String messageId,
+  }) async {
+    if (failDirectSends) throw Exception('offline');
+    if (noOwnDeviceRelay) throw const OwnDeviceRelayUnsupported();
+    if (recipientDeviceId == deviceId ||
+        server.primaryOf(recipientDeviceId) != server.primaryOf(deviceId)) {
+      throw const NotOwnDevice();
+    }
+    ownDeviceSends.add((recipientDeviceId, messageId));
+    await sendMessage(
+      recipientDeviceId,
+      encryptedBodyBase64,
+      messageId: messageId,
+      silent: true,
+    );
   }
 
   /// Every group fan-out call this device made, in order: whole sends

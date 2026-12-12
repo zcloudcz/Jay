@@ -28,6 +28,14 @@ public static class DeviceListEndpoints
     /// <summary>Mirrors maxCompanionDevices in calltype_core/lib/crypto/device_list.dart.</summary>
     private const int MaxCompanions = 5;
 
+    /// <summary>
+    /// Postgres advisory lock that serializes device-list writes (exclusive
+    /// in PutDeviceList). MessengerHub.SendReliableOwnDeviceMessageSilent
+    /// takes it shared, so a revocation and an own-device key send can never
+    /// interleave.
+    /// </summary>
+    internal const long ListWriteLockKey = 7261014;
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     /// <summary>
@@ -84,7 +92,7 @@ public static class DeviceListEndpoints
         // list writes; fine because writes are rare and interactive. The API is
         // a single instance, but the lock lives in Postgres anyway.
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(7261014)", ct);
+        await db.Database.ExecuteSqlRawAsync($"SELECT pg_advisory_xact_lock({ListWriteLockKey})", ct);
 
         var existing = await db.DeviceLists.Include(l => l.Members)
             .FirstOrDefaultAsync(l => l.PrimaryDeviceId == primaryId, ct);
@@ -140,6 +148,24 @@ public static class DeviceListEndpoints
         // learn it was removed.
         var notify = (existing?.Members.Select(m => m.DeviceId) ?? [])
             .Concat(companions).Append(primaryId).Distinct().ToList();
+
+        // A revoked companion must not collect what its former identity
+        // queued for it while it was away: space keys pushed to own devices
+        // (arch-spaces-channels.md 5.4) and own copies of 1:1 messages.
+        // Deleted in this transaction, under the list write lock, so an
+        // own-device send either was delivered before the revocation or is
+        // gone with it. Group copies and other identities' messages stay
+        // (those senders drop the device when they read the new list).
+        var removed = (existing?.Members.Select(m => m.DeviceId) ?? [])
+            .Where(id => !companions.Contains(id)).ToList();
+        if (removed.Count > 0)
+        {
+            var formerOwn = existing!.Members.Select(m => m.DeviceId).Append(primaryId).ToList();
+            await db.QueuedMessages
+                .Where(m => removed.Contains(m.RecipientId) && formerOwn.Contains(m.SenderId)
+                    && m.GroupId == null && m.AcknowledgedAt == null)
+                .ExecuteDeleteAsync(ct);
+        }
 
         if (existing is null)
         {

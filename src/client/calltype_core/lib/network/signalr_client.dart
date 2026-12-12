@@ -179,6 +179,7 @@ class SignalRClient {
     // JWT claims on the server (MessengerHub.GetDeviceId).
     // A reconnect may reach an upgraded server: ask again.
     _silentUnsupported = false;
+    _ownDeviceRelayUnsupported = false;
     _hubConnection = _transportFactory(
       '$_baseUrl/hub?deviceId=$_deviceId',
       authService == null
@@ -284,6 +285,52 @@ class SignalRClient {
       encryptedBodyBase64,
     ], silent: silent);
   }
+
+  /// A reliable silent send to a device of our OWN identity, checked by the
+  /// server (hub `SendReliableOwnDeviceMessageSilent`, spaces
+  /// arch-spaces-channels.md 5.4): stored and delivered only while sender
+  /// and recipient are in one device list at that moment.
+  ///
+  /// WHY its own method: the sender's device-list check and the send are
+  /// two steps, and a revocation can commit between them. Only the server
+  /// can order the two, so space keys for own devices go through this
+  /// call and nowhere else.
+  ///
+  /// Throws [NotOwnDevice] when the server refused the recipient and
+  /// [OwnDeviceRelayUnsupported] on a server without the method. There is
+  /// NO fallback to the unchecked relay: nothing is sent, and the caller
+  /// leaves the keys to the request path.
+  Future<void> sendOwnDeviceMessage(
+    String recipientDeviceId,
+    String encryptedBodyBase64, {
+    required String messageId,
+  }) async {
+    const method = 'SendReliableOwnDeviceMessageSilent';
+    final connection = _requireConnection();
+    if (_ownDeviceRelayUnsupported) throw const OwnDeviceRelayUnsupported();
+    try {
+      await connection.invoke(method, <Object>[
+        recipientDeviceId,
+        messageId,
+        encryptedBodyBase64,
+      ]);
+    } catch (e) {
+      if (isUnknownHubMethod(e, method)) {
+        _ownDeviceRelayUnsupported = true;
+        throw const OwnDeviceRelayUnsupported();
+      }
+      if (e.toString().contains('not_own_device')) throw const NotOwnDevice();
+      rethrow;
+    }
+  }
+
+  bool _ownDeviceRelayUnsupported = false;
+
+  /// Whether this connection's server is known to lack the checked
+  /// own-device relay (asked again after a reconnect). Senders read it
+  /// BEFORE they encrypt: every envelope that is encrypted and then not
+  /// delivered costs the recipient a skipped ratchet key.
+  bool get ownDeviceRelayUnsupported => _ownDeviceRelayUnsupported;
 
   /// True after this connection's server answered a `...Silent` hub method
   /// as unknown (a server older than spec 2026-11-11-bot-ack-reactions N1):
@@ -661,4 +708,22 @@ class SilentMethodUnsupported implements Exception {
 
   @override
   String toString() => 'SilentMethodUnsupported';
+}
+
+/// The server refused an own-device send ([SignalRClient.sendOwnDeviceMessage]):
+/// the recipient is not (or no longer) a device of the sender's identity.
+/// Nothing was queued.
+class NotOwnDevice implements Exception {
+  const NotOwnDevice();
+
+  @override
+  String toString() => 'NotOwnDevice';
+}
+
+/// The server predates the checked own-device relay. Nothing was queued.
+class OwnDeviceRelayUnsupported implements Exception {
+  const OwnDeviceRelayUnsupported();
+
+  @override
+  String toString() => 'OwnDeviceRelayUnsupported';
 }

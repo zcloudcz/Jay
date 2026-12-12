@@ -29,6 +29,8 @@ import 'package:calltype_protocol/messaging/space_state.dart';
 import 'package:cryptography/cryptography.dart';
 import 'package:drift/drift.dart';
 
+import '../network/signalr_client.dart'
+    show NotOwnDevice, OwnDeviceRelayUnsupported;
 import '../storage/database.dart';
 import 'capabilities.dart';
 import 'signer_resolver.dart';
@@ -49,6 +51,17 @@ class SpaceServiceException implements Exception {
 
   @override
   String toString() => 'SpaceServiceException($code)';
+}
+
+/// [SpaceService.refreshAll] found that this device changed its identity
+/// (it was linked as a companion, or unlinked) after `GET /spaces` was
+/// answered: the list belongs to the former identity and nothing was
+/// removed on its word. Sync again.
+class SpaceSnapshotStale implements Exception {
+  const SpaceSnapshotStale();
+
+  @override
+  String toString() => 'SpaceSnapshotStale';
 }
 
 /// Member state of a space on this device (section 6).
@@ -559,8 +572,23 @@ class SpaceService {
 
   /// `GET /spaces`, then `GET /spaces/{id}` for every listed space; a
   /// locally known space the server no longer lists is a removal.
+  ///
+  /// The list is a snapshot for ONE identity. A device that becomes a
+  /// companion while the pass runs (linking does not reconnect) holds a
+  /// list that was answered for the standalone identity it was before:
+  /// empty. Reconciling it would mark the spaces the link just brought
+  /// (rows from the follow-up sync, keys from the primary's push) as
+  /// removed and delete their keys. Such a pass throws
+  /// [SpaceSnapshotStale] before it removes anything; the caller syncs
+  /// again (SpaceController.sync does).
   Future<void> refreshAll() async {
+    final identity = selfIdentityId;
+    void checkSnapshot() {
+      if (selfIdentityId != identity) throw const SpaceSnapshotStale();
+    }
+
     final listed = await _api.listSpaces();
+    checkSnapshot();
     final ids = {for (final s in listed) s.spaceId};
     // WHY every listed space and not only those whose summary moved: a
     // channel rename, archive or open-to-private conversion leaves the
@@ -587,6 +615,9 @@ class SpaceService {
       _db.spaces,
     )..where((s) => s.deleted.equals(false))).get();
     for (final row in local) {
+      // Checked right before every removal (no await in between): the
+      // identity can change at any await of this pass.
+      checkSnapshot();
       if (!ids.contains(row.id)) await _markRemoved(row.id);
     }
     await resumeOutbox();
@@ -1600,12 +1631,21 @@ class SpaceService {
     ).encode();
     for (final identity in {for (final i in identities) i.toLowerCase()}) {
       for (final device in await _capableDevices(identity)) {
-        await _sender.send(
-          deviceId: device,
-          toIdentity: identity,
-          type: spaceKeyType,
-          body: body,
-        );
+        try {
+          await _sender.send(
+            deviceId: device,
+            toIdentity: identity,
+            type: spaceKeyType,
+            body: body,
+          );
+        } on NotOwnDevice {
+          // The server no longer counts this device as ours (revoked, our
+          // stored list is behind): it gets no key, and the operation that
+          // sends (create, join) must not fail over it.
+        } on OwnDeviceRelayUnsupported {
+          // An old server: no key leaves through an unchecked relay. The
+          // own devices ask for it (requestMissingKeys).
+        }
       }
     }
   }
@@ -1654,6 +1694,11 @@ class SpaceService {
   /// - The stored list is read once more inside the send queue, right
   ///   before each message is encrypted, so a revocation stored during the
   ///   pass stops the remaining sends.
+  /// - Both checks are local and a revocation can still commit on the
+  ///   server between them and the send. The send therefore uses the hub's
+  ///   own-device relay, which delivers only while sender and recipient
+  ///   are in one device list at that moment ([NotOwnDevice] otherwise;
+  ///   the device is then dropped like a revoked one).
   /// - Only devices that published `spaces1`; the receiver still runs every
   ///   check of section 5.4 (membership from a fresh GET, commitment,
   ///   signature).
@@ -1663,6 +1708,12 @@ class SpaceService {
   /// accepted. One marker per device was wrong: a pass that held no key yet
   /// (still staged) or that failed halfway marked the device served, and
   /// the missing keys were never pushed.
+  ///
+  /// [force] first DELETES the bookkeeping of every own device. A device
+  /// that was wiped and linked again under the same id still has the
+  /// entries of its earlier link; if the forced pass then fails partway,
+  /// the next normal sync would skip exactly the scopes that never
+  /// arrived, because their old entries still match.
   Future<int> shareKeysWithOwnDevices({bool force = false}) {
     // One pass at a time: the link event and a sync may both start one, and
     // two passes would send twice and overwrite each other's bookkeeping.
@@ -1681,6 +1732,15 @@ class SpaceService {
   Future<int> _shareKeysWithOwnDevices(bool force) async {
     final refresh = _verifiedOwnDevices;
     if (refresh == null) return 0;
+    if (force) {
+      // Before anything that can fail (the list refresh, a send): what an
+      // earlier link of a device id was sent says nothing about the device
+      // as it is now. Entries are written again per accepted message, so
+      // whatever this pass does not deliver the next normal sync sends.
+      await (_db.delete(
+        _db.backupState,
+      )..where((r) => r.key.like('$ownKeysServedKeyPrefix%'))).go();
+    }
     // Throws when the list could not be confirmed: send nothing.
     final own = _ownOtherDevices(await refresh());
     final served = <String, Map<String, int>>{};
@@ -1712,9 +1772,8 @@ class SpaceService {
       for (final list in held.values)
         for (final k in list) k.scopeId,
     };
-    // What each device still lacks. [force] sends everything again: the
-    // device may have been removed, wiped and linked again without a pass
-    // in between that dropped its bookkeeping.
+    // What each device still lacks. After [force] that is everything (the
+    // bookkeeping was just deleted).
     final missing = <String, Map<String, List<StoredSpaceKey>>>{};
     for (final device in own) {
       final sentTo = served[device] ??= {};
@@ -1726,7 +1785,7 @@ class SpaceService {
       for (final e in held.entries) {
         final list = [
           for (final k in e.value)
-            if (force || sentTo[k.scopeId] != k.epoch) k,
+            if (sentTo[k.scopeId] != k.epoch) k,
         ];
         if (list.isNotEmpty) (missing[device] ??= {})[e.key] = list;
       }
@@ -1746,6 +1805,7 @@ class SpaceService {
       final sentTo = served[device]!;
       Future<bool> stillOwn() async =>
           _ownOtherDevices(await _devicesOf(selfIdentityId)).contains(device);
+      var refused = false;
       for (final e in missing[device]!.entries) {
         // The payload limit of 5.4 is 64 entries per message.
         for (var i = 0; i < e.value.length; i += 64) {
@@ -1764,25 +1824,31 @@ class SpaceService {
           ).encode();
           final sender = _sender;
           bool accepted;
-          if (sender is GuardedSpaceControlSender) {
-            accepted = await sender.sendIf(
-              deviceId: device,
-              toIdentity: selfIdentityId,
-              type: spaceKeyType,
-              body: body,
-              allowed: stillOwn,
-            );
-          } else {
-            // No queue of its own: the check and the send are adjacent.
-            accepted = await stillOwn();
-            if (accepted) {
-              await sender.send(
+          try {
+            if (sender is GuardedSpaceControlSender) {
+              accepted = await sender.sendIf(
                 deviceId: device,
                 toIdentity: selfIdentityId,
                 type: spaceKeyType,
                 body: body,
+                allowed: stillOwn,
               );
+            } else {
+              // No queue of its own: the check and the send are adjacent.
+              accepted = await stillOwn();
+              if (accepted) {
+                await sender.send(
+                  deviceId: device,
+                  toIdentity: selfIdentityId,
+                  type: spaceKeyType,
+                  body: body,
+                );
+              }
             }
+          } on NotOwnDevice {
+            // The server's list is ahead of ours: revoked after our checks.
+            refused = true;
+            accepted = false;
           }
           if (!accepted) break;
           sent++;
@@ -1793,7 +1859,7 @@ class SpaceService {
           }
           await _writeServed(device, sentTo);
         }
-        if (!await stillOwn()) {
+        if (refused || !await stillOwn()) {
           // Revoked during the pass: nothing more for it, and what it was
           // sent is forgotten with the device.
           await (_db.delete(

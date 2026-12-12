@@ -5,11 +5,16 @@
 // `space-key-request` go to ONE device at a time with the silent reliable
 // hub call (no push, no fan-out completeness check), only to devices that
 // published `spaces1`; SpaceService picks the devices, this file only
-// encrypts and sends.
+// encrypts and sends. A `space-key` for a device of our OWN identity goes
+// through the hub's checked own-device relay instead: the server delivers
+// it only while both devices are in one device list (a companion revoked
+// a moment ago gets nothing).
 // ---------------------------------------------------------------------------
 
 import 'dart:convert';
 import 'dart:math';
+
+import 'package:calltype_protocol/messaging/space_key.dart' show spaceKeyType;
 
 import '../devices/fanout_sender.dart';
 import '../network/signalr_client.dart';
@@ -96,9 +101,23 @@ class HubSpaceControlSender implements SpaceControlSender {
       toIdentity: toIdentity,
       createdAt: _now(),
     );
+    // Keys for our own devices only through the relay that checks, at
+    // delivery, that the recipient still is one (section 5.4). Requests and
+    // keys for other members keep the plain silent relay and its rules.
+    final own =
+        type == spaceKeyType &&
+        toIdentity.toLowerCase() == _fanout.selfIdentityId.toLowerCase();
+    // Known old server: fail before the ratchet moves for nothing.
+    if (own && _hub.ownDeviceRelayUnsupported) {
+      throw const OwnDeviceRelayUnsupported();
+    }
     final envelopes = await _fanout.encryptTo([deviceId], payload);
     for (final e in envelopes.entries) {
-      await _hub.sendMessage(e.key, e.value, messageId: id, silent: true);
+      if (own) {
+        await _hub.sendOwnDeviceMessage(e.key, e.value, messageId: id);
+      } else {
+        await _hub.sendMessage(e.key, e.value, messageId: id, silent: true);
+      }
     }
   }
 }

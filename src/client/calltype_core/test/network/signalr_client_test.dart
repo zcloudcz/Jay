@@ -276,6 +276,45 @@ void _silentTests() {
     ]);
   });
 
+  // Spaces arch-spaces-channels.md 5.4: a space key for an own device goes
+  // through the relay the server checks; there is no unchecked fallback.
+  test('own-device sends use the checked relay and never fall back: a '
+      'refusal is NotOwnDevice, an old server OwnDeviceRelayUnsupported '
+      '(remembered for the connection)', () async {
+    final (client, transport) = await _connected();
+    const method = 'SendReliableOwnDeviceMessageSilent';
+
+    await client.sendOwnDeviceMessage('web', 'c', messageId: 'm1');
+    expect(transport.invocations, [
+      [method, 'web', 'm1', 'c'],
+    ]);
+    expect(client.ownDeviceRelayUnsupported, isFalse);
+
+    transport.errors[method] = 'HubException: not_own_device';
+    await expectLater(
+      client.sendOwnDeviceMessage('web', 'c', messageId: 'm2'),
+      throwsA(isA<NotOwnDevice>()),
+    );
+    transport.errors.clear();
+
+    transport.unknown.add(method);
+    await expectLater(
+      client.sendOwnDeviceMessage('web', 'c', messageId: 'm3'),
+      throwsA(isA<OwnDeviceRelayUnsupported>()),
+    );
+    expect(client.ownDeviceRelayUnsupported, isTrue);
+    await expectLater(
+      client.sendOwnDeviceMessage('web', 'c', messageId: 'm4'),
+      throwsA(isA<OwnDeviceRelayUnsupported>()),
+    );
+    expect(
+      transport.invocations.map((i) => i.first).toSet(),
+      {method},
+      reason: 'the plain relay is never used for it',
+    );
+    expect(transport.invocations, hasLength(3), reason: 'm4 was not sent');
+  });
+
   test('an old server without Silent methods gets the plain method', () async {
     final (client, transport) = await _connected();
     transport.unknown.addAll({
@@ -461,12 +500,17 @@ class _FakeTransport implements HubTransport {
   @override
   Future<void> stop() async => isConnected = false;
 
+  /// Hub methods that fail inside the hub, with the text the client sees.
+  final errors = <String, String>{};
+
   /// Hub methods this fake server does not have (an older server).
   final unknown = <String>{};
 
   @override
   Future<void> invoke(String method, [List<Object> args = const []]) async {
     invocations.add([method, ...args]);
+    final error = errors[method];
+    if (error != null) throw Exception(error);
     if (unknown.contains(method)) {
       // What signalr_netcore surfaces for ASP.NET Core's binding failure.
       throw Exception(

@@ -355,11 +355,14 @@ class SpaceController extends ChangeNotifier {
       switch (event) {
         case OwnLinkEvent.becameCompanion:
           // Now the server answers GET /spaces for the identity we joined;
-          // missing keys are asked for inside the refresh.
+          // missing keys are asked for inside the refresh. A sync already
+          // in flight (started before the link) is followed by a fresh one.
           await sync();
         case OwnLinkEvent.companionsAdded:
-          // Forced: the new device may carry a served marker from an
-          // earlier link of the same device id.
+          // Forced: the new device may be an earlier companion that was
+          // wiped and linked again under the same id. What it was sent
+          // before is forgotten first, so a push that fails partway is
+          // completed by the next sync.
           await _ensureRuntime()?.service.shareKeysWithOwnDevices(force: true);
       }
     } on Object {
@@ -370,7 +373,42 @@ class SpaceController extends ChangeNotifier {
   /// Flow 7 at app start and on every (re)connect: publishes the full
   /// capability list, refetches the spaces, resumes pending operations and
   /// processes queued key messages.
-  Future<void> sync() async {
+  ///
+  /// Single-flight: a call while a sync runs does not start a second one
+  /// next to it. It marks the running one dirty, which then runs ONCE more
+  /// after it finished, and returns the future that covers that rerun.
+  ///
+  /// WHY: two overlapping passes reconcile two `GET /spaces` snapshots in
+  /// whatever order their requests return. A connect sync that started
+  /// while this device was still standalone holds an empty list; when it
+  /// finished after the sync of the link event, it marked every space the
+  /// link had just brought as removed and deleted their keys and cached
+  /// canvases. With one pass at a time the sync a link asks for always
+  /// STARTS after the one in flight, so the newest snapshot is reconciled
+  /// last. (The service additionally refuses to remove anything on a
+  /// snapshot of a former identity, [SpaceSnapshotStale].)
+  Future<void> sync() {
+    final running = _syncRun;
+    if (running != null) {
+      _syncAgain = true;
+      return running;
+    }
+    final run = _syncLoop().whenComplete(() => _syncRun = null);
+    _syncRun = run;
+    return run;
+  }
+
+  Future<void>? _syncRun;
+  bool _syncAgain = false;
+
+  Future<void> _syncLoop() async {
+    do {
+      _syncAgain = false;
+      await _syncOnce();
+    } while (_syncAgain && !_disposed);
+  }
+
+  Future<void> _syncOnce() async {
     final runtime = _ensureRuntime();
     if (runtime == null) return;
     final svc = runtime.service;
@@ -389,6 +427,11 @@ class SpaceController extends ChangeNotifier {
       // space is handled inside): the server predates spaces.
       if (e.status == 404) return _unsupported();
       _lastSyncError = spaceFailureOf(e);
+    } on SpaceSnapshotStale {
+      // The identity changed under the pass (a link): its list was for
+      // the former identity and was dropped. Not an error to show; run
+      // again even if the link event has not asked yet.
+      _syncAgain = true;
     } on Object catch (e) {
       _lastSyncError = spaceFailureOf(e);
     }
