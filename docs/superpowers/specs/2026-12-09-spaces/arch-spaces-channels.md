@@ -658,10 +658,25 @@ Rules:
   answers per requester per hour; never for a scope the responder is not a member of. A bot answers too.
 - Who sends `space-key`: the creator to its own other devices; the adder to a new member (A6, A9, A13,
   group endpoint); a joiner by link to its own other devices; the rotator to every member device (6.4);
-  any member as an answer to a request.
+  any member as an answer to a request; and any own device that holds the keys to an own device that
+  was linked later (next rule).
+- Own devices linked AFTER a space existed (`SpaceService.shareKeysWithOwnDevices`, added 2026-12-12):
+  a device that holds verified keys sends, per space, one `space-key` with its `current` space key and
+  the `current` keys of the private channels it is in to every device of its OWN verified device list
+  that published `spaces1` and that it has not served yet. It runs (a) on the primary when its signed
+  device list gains a device (forced: every own capable device is sent to again), and (b) at the end of
+  every `refreshAll` (connect, app start) on every device, primary or companion, for own devices
+  without a served marker. The marker (`backup_state` key `space-keys-served:<deviceId>`, local, never
+  exported, deleted by wipe and `resetForLinking`) is written only after every send to that device was
+  accepted, and dropped when the device leaves the own list; a device without `spaces1` stays unserved
+  and is tried again. Never a staged or pending key, never a device outside the own verified list. The
+  receiver runs the unchanged checks above, so a wrong or outdated key is dropped there. Requests stay
+  the fallback (an old build on the key holder, a lost push).
 - `requestMissingKeys`: first to the own capable devices, then to at most 5 capable devices of other
   members, owner and admins first; repeat with the next 5 after 30 s without an answer, then on every
-  `SpaceChanged` and app start.
+  `SpaceChanged` and app start. Once every candidate was asked the pass starts over at the next call
+  (own devices first again); before 2026-12-12 the cursor stayed at the end and nobody was asked again
+  until the app restarted.
 - Both types are in the app's `controlTypes`: no row, no unread, no notification, marker `control:<id>`.
   Never exported, never forwarded.
 
@@ -730,9 +745,15 @@ state decrypted) -> `stale` (server epoch > newest verified key) -> `ready`; `re
    refuses atomically otherwise. Epochs never reset. Stated to the user: the name and the canvas a channel
    had while it was open stay known to everybody who was a space member then; conversion protects what is
    written afterwards.
-7. Refresh (`SpaceChanged`, connect, app start): `GET /spaces` then `GET /spaces/{id}` for changed ones;
-   fetch blobs whose version grew; promote staged keys; resume the outbox; reconcile conversations: insert
-   new channels, mark archived ones.
+7. Refresh (`SpaceChanged`, connect, app start, and the moment this device becomes a companion):
+   `GET /spaces` then `GET /spaces/{id}` for changed ones; fetch blobs whose version grew; promote staged
+   keys; resume the outbox; reconcile conversations: insert new channels, mark archived ones; push the
+   keys to own devices that were not served yet (5.4).
+   Linking does not reconnect the hub, so the app runs the same sync when its device list event says
+   "became a companion" (`SpaceController` listens to `DeviceService.ownLinkEvents`): the server resolves
+   the device to its new identity per request, the spaces are listed at once (`listed`, placeholder
+   names) and turn `ready` when the primary's push or an answer to the request arrives. The primary
+   pushes on its own "companions added" event.
 8. Deleted space, removed member or lost channel: the conversations stay with their history and their last
    known titles, sending is disabled (read only); the keys of the scope, cached canvas text and canvas
    drafts are deleted.
@@ -742,6 +763,7 @@ state decrypted) -> `stale` (server epoch > newest verified key) -> `ready`; `re
 | Failure | Behaviour |
 |---|---|
 | Member has no key and nobody answers | Space shows with placeholder names; messages still work (pairwise). Retry on every event. Cannot happen after a link join (the link carries the current key). |
+| Own device linked after the space existed | The new device lists the space at once; the keys are pushed by the primary at the link, else by the first own key holder that syncs next, else answered on request. With every other own device closed it shows placeholder names until one of them is opened. |
 | Server replays an old blob | Version lower than stored: refused, logged. |
 | Server swaps blobs between slots or key kinds | AAD mismatch: AEAD fails. |
 | Member without the role forges state through a colluding server | Needs the server to record a false `authorRole` (documented server trust limit); without the server the signature and role check fail. |

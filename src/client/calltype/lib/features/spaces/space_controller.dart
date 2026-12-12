@@ -35,6 +35,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 
 import '../chat/message_inbox_service.dart' show MessageProcessingQueue;
+import '../devices/device_service.dart' show OwnLinkEvent;
 import 'space_control_queue.dart';
 import 'space_error.dart';
 import 'space_models.dart';
@@ -166,12 +167,14 @@ class SpaceController extends ChangeNotifier {
     required SpaceRuntime? Function() runtime,
     SpaceControlQueue? controls,
     Stream<Map<String, dynamic>>? spaceChanged,
+    Stream<OwnLinkEvent>? linkEvents,
     List<String> capabilities = appCapabilities,
     DateTime Function()? now,
   }) : _db = database,
        _runtimeFactory = runtime,
        _controls = controls,
        _spaceChanged = spaceChanged,
+       _linkEvents = linkEvents,
        _capabilities = capabilities,
        _now = now ?? DateTime.now;
 
@@ -179,6 +182,7 @@ class SpaceController extends ChangeNotifier {
   final SpaceRuntime? Function() _runtimeFactory;
   final SpaceControlQueue? _controls;
   final Stream<Map<String, dynamic>>? _spaceChanged;
+  final Stream<OwnLinkEvent>? _linkEvents;
   final List<String> _capabilities;
   final DateTime Function() _now;
 
@@ -267,6 +271,12 @@ class SpaceController extends ChangeNotifier {
         changed.listen((event) => unawaited(_onSpaceChanged(event))),
       );
     }
+    final links = _linkEvents;
+    if (links != null) {
+      _subscriptions.add(
+        links.listen((event) => unawaited(_onLinkEvent(event))),
+      );
+    }
     _subscriptions.add(
       _db.select(_db.spaces).watch().listen((_) => unawaited(load())),
     );
@@ -294,6 +304,30 @@ class SpaceController extends ChangeNotifier {
       }
     } on Object {
       // The next connect refetches everything (flow 7).
+    }
+  }
+
+  /// The own device list changed (flow 7, "after linking").
+  ///
+  /// WHY: linking does not reconnect the hub, and [sync] used to run only
+  /// on a connect. A device that had just become a companion therefore kept
+  /// the (empty) space list of the standalone identity it was a moment ago,
+  /// until the app was restarted; and the primary never sent the new device
+  /// any key.
+  Future<void> _onLinkEvent(OwnLinkEvent event) async {
+    try {
+      switch (event) {
+        case OwnLinkEvent.becameCompanion:
+          // Now the server answers GET /spaces for the identity we joined;
+          // missing keys are asked for inside the refresh.
+          await sync();
+        case OwnLinkEvent.companionsAdded:
+          // Forced: the new device may carry a served marker from an
+          // earlier link of the same device id.
+          await _ensureRuntime()?.service.shareKeysWithOwnDevices(force: true);
+      }
+    } on Object {
+      // The next connect syncs and serves unserved devices again.
     }
   }
 

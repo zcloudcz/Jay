@@ -10,6 +10,7 @@ import 'package:calltype/features/bots/bot_delegation_service.dart';
 import 'package:calltype/features/chat/bot_runs.dart';
 import 'package:calltype/features/chat/chat_controller.dart';
 import 'package:calltype/features/chat/message_inbox_service.dart';
+import 'package:calltype/features/devices/device_service.dart';
 import 'package:calltype/features/spaces/space_control_queue.dart';
 import 'package:calltype/features/spaces/space_controller.dart';
 import 'package:calltype/features/threads/thread_roster.dart';
@@ -25,7 +26,6 @@ class SpaceNode {
   SpaceNode._(this.server, this.device, this.identity)
     : hub = FakeHubClient(server, device.id) {
     server.hubs[device.id] = hub;
-    directory = server.directoryFor(device);
   }
 
   final FakeMultiDeviceServer server;
@@ -33,6 +33,15 @@ class SpaceNode {
   final String identity;
   final FakeHubClient hub;
   late final DeviceDirectory directory;
+
+  /// The real multi-device state of the app (link, device-list hints),
+  /// when the node was created with `deviceService: true`; [directory] is
+  /// then the service's own.
+  DeviceService? devices;
+
+  /// Wire the own link events into the SpaceController like main.dart.
+  /// False = the app before the companion sync fix (an old build).
+  bool linkHook = true;
   late final SpaceControlQueue controls = SpaceControlQueue(
     database: device.db,
   );
@@ -57,6 +66,7 @@ class SpaceNode {
     String handle = 'CT-TEST-0000',
     bool isBot = false,
     bool recordPlaintext = false,
+    bool deviceService = false,
   }) async {
     final device = await TestDevice.create(
       id,
@@ -69,7 +79,22 @@ class SpaceNode {
       handle: handle,
       isBot: isBot,
     );
-    return SpaceNode._(server, device, primary ?? id);
+    final node = SpaceNode._(server, device, primary ?? id);
+    if (deviceService) {
+      final service = DeviceService(
+        database: device.db,
+        apiClient: FakeDeviceApi(server),
+        keyManager: device.keys,
+        sessionManager: device.sessions,
+        signalRClient: node.hub,
+      );
+      await service.open(id);
+      node.devices = service;
+      node.directory = service.directory;
+    } else {
+      node.directory = server.directoryFor(device);
+    }
+    return node;
   }
 
   /// Comes online: the inbox drains the queued hub messages and the
@@ -86,18 +111,11 @@ class SpaceNode {
     BotDelegationStateQueue? botDelegations,
   }) async {
     if (withInbox) {
-      inbox ??= MessageInboxService(
-        database: db,
-        sessionManager: device.sessions,
-        incomingMessages: server.inboxes[id]!.stream,
-        directory: () => directory,
-        apiClient: FakeDeviceApi(server),
-        acknowledge: hub.acknowledgeMessage,
-        spaceControls: controls,
+      startInbox(
         threadRoster: threadRoster,
         botRuns: botRuns,
         botDelegations: botDelegations,
-      )..start();
+      );
     }
     _spaces = SpaceController(
       database: db,
@@ -112,8 +130,30 @@ class SpaceNode {
       ),
       controls: controls,
       spaceChanged: listenToEvents ? hub.onSpaceChanged : null,
+      linkEvents: linkHook ? devices?.ownLinkEvents : null,
     );
     await spaces.start();
+  }
+
+  /// The inbox starts reading: the hub messages queued for this device
+  /// while it was away (started `withInbox: false`) are processed now.
+  void startInbox({
+    ThreadRoster? threadRoster,
+    BotRunStore? botRuns,
+    BotDelegationStateQueue? botDelegations,
+  }) {
+    inbox ??= MessageInboxService(
+      database: db,
+      sessionManager: device.sessions,
+      incomingMessages: server.inboxes[id]!.stream,
+      directory: () => directory,
+      apiClient: FakeDeviceApi(server),
+      acknowledge: hub.acknowledgeMessage,
+      spaceControls: controls,
+      threadRoster: threadRoster,
+      botRuns: botRuns,
+      botDelegations: botDelegations,
+    )..start();
   }
 
   /// Lets the inbox process what arrived and the key queue run.
@@ -150,6 +190,7 @@ class SpaceNode {
   /// The hub is disposed by [FakeMultiDeviceServer.close].
   Future<void> close() async {
     _spaces?.dispose();
+    devices?.dispose();
     await inbox?.dispose();
   }
 }

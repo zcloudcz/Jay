@@ -19,7 +19,9 @@ class FakeDevice {
     this.handle = '',
   });
   final String id;
-  final String identity;
+
+  /// Mutable: a device linked later moves to its primary's identity.
+  String identity;
   Map<String, dynamic>? bundle;
   final bool isBot;
   final String handle;

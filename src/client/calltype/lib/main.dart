@@ -209,6 +209,9 @@ Future<void> _start() async {
         : null,
     controls: spaceControls,
     spaceChanged: signalRClient.onSpaceChanged,
+    // A link changes which spaces this device may read (a new companion)
+    // or who needs the keys (the primary); neither reconnects the hub.
+    linkEvents: devices.ownLinkEvents,
   );
   await spaces.start();
 

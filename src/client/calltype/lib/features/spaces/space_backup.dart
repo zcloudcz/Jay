@@ -24,6 +24,8 @@
 import 'dart:convert';
 
 import 'package:calltype_core/messaging/space_state.dart';
+import 'package:calltype_core/spaces/lost_channels.dart'
+    show ownKeysServedKeyPrefix;
 import 'package:calltype_core/storage/database.dart';
 import 'package:drift/drift.dart';
 
@@ -45,6 +47,11 @@ Future<void> deleteSpaceRows(AppDatabase db) async {
   await db.delete(db.canvases).go();
   await db.delete(db.canvasVersions).go();
   await db.delete(db.threads).go();
+  // Which own devices already got the keys: with the keys gone the markers
+  // mean nothing, and a device linked later must be served from scratch.
+  await (db.delete(
+    db.backupState,
+  )..where((s) => s.key.like('$ownKeysServedKeyPrefix%'))).go();
 }
 
 /// The three top-level sections, read in the caller's transaction.

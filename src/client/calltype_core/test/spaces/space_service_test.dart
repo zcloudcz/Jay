@@ -6,6 +6,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:calltype_core/spaces/capabilities.dart';
 import 'package:calltype_core/spaces/lost_channels.dart';
 import 'package:calltype_core/spaces/space_service.dart';
 import 'package:calltype_core/spaces/space_key_store.dart';
@@ -924,6 +925,97 @@ void main() {
   });
 
   group('key messages (AC-A20)', () {
+    test('a device linked after the space existed is served at the next '
+        'refreshAll, once; a device without spaces1 stays unserved until it '
+        'publishes; staged keys are never pushed', () async {
+      final owner = await client();
+      final spaceId = await createSpace(owner);
+      final board = await owner.svc.createChannel(
+        spaceId,
+        name: 'board',
+        visibility: 'private',
+      );
+      // A forged key for a future epoch sits staged on the owner.
+      final forged = newSpaceKey();
+      await owner.svc.keys.stage(
+        StoredSpaceKey(
+          scopeId: spaceId,
+          epoch: 2,
+          key: Uint8List.fromList(forged),
+          commitment: Uint8List.fromList(
+            computeSpaceKeyCommitment(
+              scopeKey: forged,
+              spaceId: spaceId,
+              scopeId: spaceId,
+              epoch: 2,
+            ),
+          ),
+          status: SpaceKeyStatus.staged,
+          receivedAt: DateTime.now().toUtc(),
+        ),
+      );
+      net.queue.clear();
+
+      // Linked later; the old web build has not published spaces1 yet.
+      final web = await client(primary: owner.id, capable: false);
+      final other = await client();
+      await owner.svc.refreshAll();
+      expect(net.queue, isEmpty, reason: 'not capable: nothing is sent');
+
+      server.devices[web.id]!.capabilities = const [capabilitySpaces];
+      await owner.svc.refreshAll();
+      expect(net.to(other.id), isEmpty);
+      final entries = web.queuedKeys();
+      expect(
+        {for (final e in entries) (e.scopeId, e.epoch)},
+        {(spaceId, 1), (board, 1)},
+        reason: 'current keys only, the staged epoch 2 stays home',
+      );
+      final outcomes = await web.deliver();
+      expect(outcomes.single.promoted, 2);
+      expect(await web.svc.keyState(spaceId), SpaceKeyState.ready);
+      expect((await web.svc.spaceState(spaceId))!.name, 'Jay dev');
+      expect(
+        (await web.svc.channels(
+          spaceId,
+        )).firstWhere((c) => c.groupId == board).name,
+        'board',
+      );
+
+      // Served: nothing more on later passes, also from a restarted app.
+      net.queue.clear();
+      await owner.svc.refreshAll();
+      owner.build();
+      await owner.svc.refreshAll();
+      expect(net.queue, isEmpty);
+      // The explicit push at a link (device-list change) sends again.
+      expect(await owner.svc.shareKeysWithOwnDevices(force: true), 1);
+    });
+
+    test('requestMissingKeys starts over after every candidate was asked: '
+        'own devices and members are asked again at the next refresh '
+        '(they were never asked again before)', () async {
+      final owner = await client();
+      final bob = await client();
+      final spaceId = await createSpace(owner);
+      await owner.svc.addMember(spaceId, bob.id);
+      // Bob's key message is lost; his phone and the owner are away.
+      net.queue.clear();
+      final bobWeb = await client(primary: bob.id);
+
+      expect(await bobWeb.svc.requestMissingKeys(spaceId), 2);
+      expect(net.to(bob.id), hasLength(1));
+      expect(net.to(owner.id), hasLength(1));
+      // Nobody answered. A later event asks the same devices again.
+      net.queue.clear();
+      expect(await bobWeb.svc.requestMissingKeys(spaceId), 2);
+      expect(net.to(bob.id), hasLength(1));
+      expect(net.to(owner.id), hasLength(1));
+
+      await deliverAll([owner, bobWeb]);
+      expect(await bobWeb.svc.keyState(spaceId), SpaceKeyState.ready);
+    });
+
     test('a forged key for an unlisted epoch stays staged and never becomes '
         'current; the real rotation wins', () async {
       final owner = await client();

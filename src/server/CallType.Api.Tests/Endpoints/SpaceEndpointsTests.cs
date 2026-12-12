@@ -175,6 +175,46 @@ public class SpaceEndpointsTests : SpaceTestBase
     }
 
     [Fact]
+    public async Task A_companion_linked_after_the_space_existed_reads_it_at_once()
+    {
+        // Bug report 2026-12-12 (web linked after the phone had spaces): the
+        // server side of it. The identity is resolved per request, so the
+        // same token that saw nothing before the link sees the identity's
+        // spaces, blobs and channel rosters right after it.
+        var owner = await DeviceAsync();
+        var member = await DeviceAsync();
+        var web = await DeviceAsync();
+        var space = await CreateSpaceAsync(owner.Http);
+        await AddMemberAsync(owner.Http, space.SpaceId, member.Id);
+        var priv = await CreateChannelAsync(owner.Http, space.SpaceId, "private", [member.Id]);
+        var s = $"/spaces/{space.SpaceId}";
+
+        (await web.Http.GetFromJsonAsync<JsonElement>("/spaces")).GetArrayLength().Should().Be(0);
+        await ShouldBeErrorAsync(await web.Http.GetAsync(s), HttpStatusCode.NotFound, "space_not_found");
+        (await web.Http.PutAsJsonAsync($"/devices/{web.Id}/capabilities", new { capabilities = new[] { "spaces1" } }))
+            .StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+        await LinkAsync(owner.Id, web.Id);
+
+        var row = (await web.Http.GetFromJsonAsync<JsonElement>("/spaces")).EnumerateArray().Single();
+        row.GetProperty("spaceId").GetGuid().Should().Be(space.SpaceId);
+        row.GetProperty("role").GetString().Should().Be("owner");
+        var detail = await GetSpaceAsync(web.Http, space.SpaceId);
+        detail.GetProperty("deviceCount").GetInt32().Should().Be(3);
+        detail.GetProperty("key").GetProperty("epoch").GetInt32().Should().Be(1);
+        ChannelOf(detail, priv).GetProperty("isMember").GetBoolean().Should().BeTrue();
+        ChannelOf(detail, priv).GetProperty("key").GetProperty("epoch").GetInt32().Should().Be(1);
+        foreach (var scope in new[] { space.SpaceId, space.DefaultChannelId, priv })
+            (await web.Http.GetAsync($"{s}/blobs/{scope}/state")).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await web.Http.GetAsync($"/groups/{priv}/members")).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // The phone finds the new device capable (A21), so it sends it the keys.
+        var caps = await (await owner.Http.PostAsJsonAsync("/devices/capabilities/query", new { deviceIds = new[] { web.Id } }))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        caps.GetProperty(web.Id.ToString()).EnumerateArray().Select(c => c.GetString()).Should().Equal("spaces1");
+    }
+
+    [Fact]
     public async Task Settings_are_changed_by_owner_and_admin_only()
     {
         var owner = await DeviceAsync();

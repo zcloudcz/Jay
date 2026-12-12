@@ -582,6 +582,12 @@ class SpaceService {
       if (!ids.contains(row.id)) await _markRemoved(row.id);
     }
     await resumeOutbox();
+    try {
+      await shareKeysWithOwnDevices();
+    } on Object {
+      // Best effort: an unserved device is tried again at the next pass,
+      // and it asks for its keys itself (requestMissingKeys).
+    }
     if (firstError != null) {
       Error.throwWithStackTrace(firstError, firstStack!);
     }
@@ -1596,16 +1602,117 @@ class SpaceService {
     }
   }
 
-  Future<void> _sendKeysToOwnDevices(String spaceId) async {
+  /// The verified keys of [spaceId] this device holds: the space key and the
+  /// key of every private channel it is in. Only `current` keys, so a
+  /// staged or pending key is never passed on (section 5.4).
+  Future<List<StoredSpaceKey>> _heldKeys(String spaceId) async {
     final k = await keys.current(spaceId);
-    if (k == null) return;
+    if (k == null) return const [];
     final list = [k];
     for (final c in await channels(spaceId)) {
       if (c.visibility != 'private') continue;
       final ck = await keys.current(c.groupId);
       if (ck != null) list.add(ck);
     }
-    await _sendKeys(spaceId, [selfIdentityId], list);
+    return list;
+  }
+
+  Future<void> _sendKeysToOwnDevices(String spaceId) async =>
+      _sendKeys(spaceId, [selfIdentityId], await _heldKeys(spaceId));
+
+  /// Proactive key delivery to our OWN other devices (section 5.4, "Who
+  /// sends"): every verified key this device holds goes to each own capable
+  /// device that was not served yet. Returns the number of messages sent.
+  ///
+  /// WHY: a device linked AFTER a space existed got its keys only by asking
+  /// (`space-key-request`), which needs another key holder to be running to
+  /// answer. A phone in the background does not, so the new device showed
+  /// placeholder names until the phone was opened and happened to process
+  /// the request. Now whichever own device holds the keys pushes them: at
+  /// the link itself ([force], called on the device-list change) and at
+  /// every later refreshAll for devices without a served marker (a link
+  /// made while this device ran an older build, or a push that failed).
+  ///
+  /// Only devices of the own VERIFIED device list ([_devicesOf]) that
+  /// published `spaces1` are targets; the receiver still runs every check
+  /// of section 5.4 (membership from a fresh GET, commitment, signature).
+  /// A device that is not capable yet stays unserved and is tried again.
+  Future<int> shareKeysWithOwnDevices({bool force = false}) async {
+    final own = {
+      for (final d in await _devicesOf(selfIdentityId))
+        if (d.toLowerCase() != selfDeviceId) d.toLowerCase(),
+    };
+    final markers = await (_db.select(
+      _db.backupState,
+    )..where((r) => r.key.like('$ownKeysServedKeyPrefix%'))).get();
+    final served = <String>{};
+    for (final m in markers) {
+      final device = m.key.substring(ownKeysServedKeyPrefix.length);
+      if (own.contains(device)) {
+        served.add(device);
+      } else {
+        // No longer ours: a device linked again later starts unserved.
+        await (_db.delete(
+          _db.backupState,
+        )..where((r) => r.key.equals(m.key))).go();
+      }
+    }
+    final pending = force ? own : own.difference(served);
+    if (pending.isEmpty) return 0;
+    // The 10 minute capability cache may predate the device's first
+    // publish (it registers, then publishes at its first connect).
+    for (final d in pending) {
+      _caps.invalidate(d);
+    }
+    final targets = await _caps.withCapability(pending, capabilitySpaces);
+    if (targets.isEmpty) return 0;
+    final bodies = <String>[];
+    final spaces = await (_db.select(
+      _db.spaces,
+    )..where((s) => s.deleted.equals(false))).get();
+    for (final space in spaces) {
+      final list = await _heldKeys(space.id);
+      // The payload limit of 5.4 is 64 entries per message.
+      for (var i = 0; i < list.length; i += 64) {
+        bodies.add(
+          SpaceKeyPayload(
+            spaceId: space.id,
+            keys: [
+              for (final k in list.skip(i).take(64))
+                SpaceKeyEntry(
+                  scopeId: k.scopeId,
+                  epoch: k.epoch,
+                  key: k.key,
+                  commitment: k.commitment,
+                ),
+            ],
+          ).encode(),
+        );
+      }
+    }
+    var sent = 0;
+    for (final device in targets) {
+      for (final body in bodies) {
+        await _sender.send(
+          deviceId: device,
+          toIdentity: selfIdentityId,
+          type: spaceKeyType,
+          body: body,
+        );
+        sent++;
+      }
+      // Marked only after every send was accepted: a throw above (offline)
+      // leaves the device unserved for the next pass.
+      await _db
+          .into(_db.backupState)
+          .insertOnConflictUpdate(
+            BackupStateCompanion.insert(
+              key: '$ownKeysServedKeyPrefix$device',
+              value: '1',
+            ),
+          );
+    }
+    return sent;
   }
 
   /// Receiver of `space-key` (section 5.4), for every sender including our
@@ -1819,13 +1926,6 @@ class SpaceService {
       ).encode();
     }
 
-    final targets = <(String, String)>[];
-    final cursor = _requestCursor[spaceId] ?? 0;
-    if (cursor == 0) {
-      for (final d in await _capableDevices(selfIdentityId)) {
-        targets.add((d, selfIdentityId));
-      }
-    }
     const rank = {'owner': 0, 'admin': 1, 'member': 2};
     final others = [
       for (final m in s.members)
@@ -1835,6 +1935,19 @@ class SpaceService {
     for (final m in others) {
       for (final d in await _capableDevices(m.deviceId)) {
         candidates.add((d, m.deviceId));
+      }
+    }
+    // WHY the pass starts over once every candidate was asked: the cursor
+    // used to stay at the end, so after one unanswered round (everybody
+    // offline) no later refresh, `SpaceChanged` or reconnect asked anybody
+    // again, not even our own devices, until the app was restarted. The
+    // key then never arrived although its holders came back online.
+    var cursor = _requestCursor[spaceId] ?? 0;
+    if (cursor >= candidates.length) cursor = 0;
+    final targets = <(String, String)>[];
+    if (cursor == 0) {
+      for (final d in await _capableDevices(selfIdentityId)) {
+        targets.add((d, selfIdentityId));
       }
     }
     final batch = candidates.skip(cursor).take(5).toList();

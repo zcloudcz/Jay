@@ -182,9 +182,16 @@ class FakeMultiDeviceServer {
   void store(Map<String, dynamic> body) {
     final primary = body['primaryDeviceId'] as String;
     lists[primary] = body;
+    // The spaces model resolves a caller to its identity at request time,
+    // like the real server: a device linked (or removed) later changes
+    // identity for the spaces API too.
+    for (final e in members.entries) {
+      if (e.value == primary) spaceServer.devices[e.key]?.identity = e.key;
+    }
     members.removeWhere((_, p) => p == primary);
     for (final d in parseDeviceListPayload(body['payload'] as String).devices) {
       members[d.deviceId] = primary;
+      spaceServer.devices[d.deviceId]?.identity = primary;
     }
   }
 
