@@ -16,7 +16,8 @@ import 'package:calltype_protocol/messaging/space_key.dart';
 import 'package:calltype_protocol/messaging/space_state.dart';
 import 'package:calltype_core/spaces/space_api.dart';
 import 'package:calltype_core/storage/database.dart';
-import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
+import 'package:drift/drift.dart'
+    show StringExpressionOperators, Value, driftRuntimeOptions;
 import 'package:test/test.dart';
 
 import 'support/fake_space_server.dart';
@@ -990,6 +991,118 @@ void main() {
       expect(net.queue, isEmpty);
       // The explicit push at a link (device-list change) sends again.
       expect(await owner.svc.shareKeysWithOwnDevices(force: true), 1);
+    });
+
+    test('own devices get keys only after a successful fresh refresh of '
+        'the verified list: a failed refresh sends nothing and the next '
+        'sync retries; a revoked device still in the stored snapshot gets '
+        'none; a revocation stored during the pass stops the sends', () async {
+      final owner = await client();
+      final first = await createSpace(owner);
+      await createSpace(owner, name: 'Family');
+      final web = await client(primary: owner.id);
+      net.queue.clear();
+
+      // The refresh fails (offline, 5xx, a list that does not verify).
+      owner.ownListRefreshError = StateError('offline');
+      await owner.svc.refreshAll();
+      expect(net.to(web.id), isEmpty);
+      await expectLater(owner.svc.shareKeysWithOwnDevices(), throwsStateError);
+      expect(net.to(web.id), isEmpty);
+      expect(
+        await (owner.device.db.select(
+          owner.device.db.backupState,
+        )..where((s) => s.key.like('$ownKeysServedKeyPrefix%'))).get(),
+        isEmpty,
+      );
+
+      // The primary revoked the web; this device's snapshot still has it.
+      owner.ownListRefreshError = null;
+      owner.storedOwnDevices = [owner.id, web.id];
+      server.devices[web.id]!.identity = web.id;
+      await owner.svc.refreshAll();
+      expect(await owner.svc.shareKeysWithOwnDevices(force: true), 0);
+      expect(net.to(web.id), isEmpty);
+
+      // Linked again; the revocation is stored while the pass runs, after
+      // the first message: the second space's key is never sent.
+      server.devices[web.id]!.identity = owner.id;
+      net.reject = (m) {
+        if (m.to == web.id) owner.storedOwnDevices = [owner.id];
+        return false;
+      };
+      await owner.svc.refreshAll();
+      expect(web.queuedKeys(), hasLength(1));
+      expect(
+        await (owner.device.db.select(
+          owner.device.db.backupState,
+        )..where((s) => s.key.like('$ownKeysServedKeyPrefix%'))).get(),
+        isEmpty,
+        reason: 'what a revoked device was sent is forgotten',
+      );
+      net.reject = null;
+      expect(first, isNotEmpty);
+    });
+
+    test('served keys are tracked per device, scope and epoch: a key that '
+        'is verified only later, a new epoch and the rest of a partial '
+        'send go out at the next sync, nothing twice', () async {
+      final owner = await client();
+      final bob = await client();
+      final carol = await client();
+      final spaceId = await createSpace(owner);
+      await owner.svc.addMember(spaceId, bob.id);
+      await owner.svc.addMember(spaceId, carol.id);
+      // Bob's key message is lost; his web is linked while he has no key.
+      net.queue.clear();
+      final bobWeb = await client(primary: bob.id);
+      await bob.svc.refreshAll();
+      expect(bobWeb.queuedKeys(), isEmpty, reason: 'bob holds no key yet');
+
+      // The key arrives (bob asked the owner) and is verified.
+      await deliverAll([owner, bob]);
+      expect(await bob.svc.keyState(spaceId), SpaceKeyState.ready);
+      net.queue.removeWhere((m) => m.to == bobWeb.id);
+      await bob.svc.refreshAll();
+      expect(
+        {for (final e in bobWeb.queuedKeys()) (e.scopeId, e.epoch)},
+        {(spaceId, 1)},
+        reason: 'the earlier empty pass did not mark the web served',
+      );
+      net.queue.clear();
+      await bob.svc.refreshAll();
+      expect(net.to(bobWeb.id), isEmpty, reason: 'sent once');
+
+      // Rotation: bob gets epoch 2 and passes it on at his next sync.
+      await owner.svc.removeMember(spaceId, carol.id);
+      await deliverAll([owner, bob]);
+      net.queue.clear();
+      await bob.svc.refreshAll();
+      expect(
+        {for (final e in bobWeb.queuedKeys()) (e.scopeId, e.epoch)},
+        {(spaceId, 2)},
+      );
+
+      // Partial send: two spaces, the second message is lost.
+      final ownerWeb = await client(primary: owner.id);
+      final second = await createSpace(owner, name: 'Family');
+      net.queue.clear();
+      var seen = 0;
+      net.reject = (m) => m.to == ownerWeb.id && ++seen == 2;
+      await owner.svc.refreshAll();
+      final got = {for (final e in ownerWeb.queuedKeys()) e.scopeId};
+      expect(got, hasLength(1));
+      net.reject = null;
+      net.queue.clear();
+      await owner.svc.refreshAll();
+      expect(
+        {for (final e in ownerWeb.queuedKeys()) e.scopeId},
+        {spaceId, second}.difference(got),
+        reason: 'only the key that was not accepted is sent again',
+      );
+      net.queue.clear();
+      await owner.svc.refreshAll();
+      expect(net.to(ownerWeb.id), isEmpty);
     });
 
     test('requestMissingKeys starts over after every candidate was asked: '

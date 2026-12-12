@@ -661,17 +661,32 @@ Rules:
   any member as an answer to a request; and any own device that holds the keys to an own device that
   was linked later (next rule).
 - Own devices linked AFTER a space existed (`SpaceService.shareKeysWithOwnDevices`, added 2026-12-12):
-  a device that holds verified keys sends, per space, one `space-key` with its `current` space key and
-  the `current` keys of the private channels it is in to every device of its OWN verified device list
-  that published `spaces1` and that it has not served yet. It runs (a) on the primary when its signed
-  device list gains a device (forced: every own capable device is sent to again), and (b) at the end of
-  every `refreshAll` (connect, app start) on every device, primary or companion, for own devices
-  without a served marker. The marker (`backup_state` key `space-keys-served:<deviceId>`, local, never
-  exported, deleted by wipe and `resetForLinking`) is written only after every send to that device was
-  accepted, and dropped when the device leaves the own list; a device without `spaces1` stays unserved
-  and is tried again. Never a staged or pending key, never a device outside the own verified list. The
-  receiver runs the unchanged checks above, so a wrong or outdated key is dropped there. Requests stay
-  the fallback (an old build on the key holder, a lost push).
+  a device that holds verified keys sends its `current` space key and the `current` keys of the private
+  channels it is in (one `space-key` per space, 64 entries at most) to the devices of its OWN verified
+  device list that published `spaces1` and were not sent that key yet. It runs (a) on the primary when
+  its signed device list gains a device (forced: every own capable device is sent everything again),
+  and (b) at the end of every `refreshAll` (connect, app start) on every device, primary or companion.
+  - Recipients come only from a refresh of the own device list that SUCCEEDED in this pass
+    (`DeviceDirectory.refreshOwnDevices`: the server served the list and it is the stored one or
+    verifies as its successor). The stored snapshot alone is never enough: after a reconnect its refresh
+    may be pending or may have failed, and a revoked companion would still be in it. A failed refresh
+    (offline, 5xx, a list that does not verify, no list on the server although one is stored) sends
+    nothing; the next sync tries again.
+  - The stored list is read once more inside the send queue (the queue device-list refreshes run in),
+    right before each message is encrypted, so a revocation stored during the pass stops the remaining
+    sends. A device that is not in the verified list never gets a key.
+  - Bookkeeping per recipient device, scope and epoch: `backup_state` key
+    `space-keys-served:<deviceId>`, value JSON `{scopeId: epoch}`, local, never exported, deleted by
+    wipe and `resetForLinking`. An entry is written after each message the hub accepted, so a pass that
+    fails halfway keeps what arrived and sends the rest at the next sync; a key that is `current` only
+    later (promoted from staged, a new epoch after a rotation) is sent at the next sync. Entries of a
+    scope the sender no longer holds and of a device that left the own list are dropped; a device
+    without `spaces1` is tried again.
+  - Never a staged or pending key. The receiver runs the unchanged checks above, so a wrong or outdated
+    key is dropped there. Requests stay the fallback (an old build on the key holder, a lost push).
+  - Bots do not push (one device per identity, no own-list refresh).
+  - Not enforced by the server: the silent single-device relay does not check that sender and recipient
+    are one identity. The client rules above are the protection.
 - `requestMissingKeys`: first to the own capable devices, then to at most 5 capable devices of other
   members, owner and admins first; repeat with the next 5 after 30 s without an answer, then on every
   `SpaceChanged` and app start. Once every candidate was asked the pass starts over at the next call

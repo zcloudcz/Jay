@@ -155,6 +155,7 @@ class SpaceService {
     required String Function() selfIdentityId,
     required Future<SimpleKeyPair> Function() signingKey,
     required Future<List<String>> Function(String identityId) devicesOf,
+    Future<List<String>> Function()? verifiedOwnDevices,
     DateTime Function()? now,
     Random? random,
     this.autoRotate = true,
@@ -169,6 +170,7 @@ class SpaceService {
        _selfIdentity = selfIdentityId,
        _signingKey = signingKey,
        _devicesOf = devicesOf,
+       _verifiedOwnDevices = verifiedOwnDevices,
        _now = now ?? DateTime.now,
        _random = random ?? Random.secure() {
     keys = SpaceKeyRing(keyStore, now: _now);
@@ -184,6 +186,12 @@ class SpaceService {
   final String Function() _selfIdentity;
   final Future<SimpleKeyPair> Function() _signingKey;
   final Future<List<String>> Function(String identityId) _devicesOf;
+
+  /// The devices of the own identity after a refresh of the verified device
+  /// list that succeeded NOW (throws when it did not). Null = this client
+  /// has no such refresh (bots: one device per identity), and then no key
+  /// is ever pushed to own devices ([shareKeysWithOwnDevices]).
+  final Future<List<String>> Function()? _verifiedOwnDevices;
   final DateTime Function() _now;
   final Random _random;
 
@@ -1622,7 +1630,8 @@ class SpaceService {
 
   /// Proactive key delivery to our OWN other devices (section 5.4, "Who
   /// sends"): every verified key this device holds goes to each own capable
-  /// device that was not served yet. Returns the number of messages sent.
+  /// device that did not get that key yet. Returns the number of messages
+  /// sent.
   ///
   /// WHY: a device linked AFTER a space existed got its keys only by asking
   /// (`space-key-request`), which needs another key holder to be running to
@@ -1630,26 +1639,58 @@ class SpaceService {
   /// placeholder names until the phone was opened and happened to process
   /// the request. Now whichever own device holds the keys pushes them: at
   /// the link itself ([force], called on the device-list change) and at
-  /// every later refreshAll for devices without a served marker (a link
-  /// made while this device ran an older build, or a push that failed).
+  /// every later refreshAll for keys a device was not sent yet (a link made
+  /// while this device ran an older build, a push that failed, a key that
+  /// was only staged at the last pass, a new epoch).
   ///
-  /// Only devices of the own VERIFIED device list ([_devicesOf]) that
-  /// published `spaces1` are targets; the receiver still runs every check
-  /// of section 5.4 (membership from a fresh GET, commitment, signature).
-  /// A device that is not capable yet stays unserved and is tried again.
-  Future<int> shareKeysWithOwnDevices({bool force = false}) async {
-    final own = {
-      for (final d in await _devicesOf(selfIdentityId))
-        if (d.toLowerCase() != selfDeviceId) d.toLowerCase(),
-    };
+  /// Who gets a key (a space key opens everything in the space, so this is
+  /// strict):
+  /// - Only devices of the own VERIFIED device list as a refresh that
+  ///   succeeded in this pass returned it. A stored snapshot is not enough:
+  ///   after a reconnect the list refresh may still be pending or may have
+  ///   failed, and a companion the primary revoked meanwhile would still be
+  ///   in it. A failed refresh throws: nothing is sent, the next sync tries
+  ///   again.
+  /// - The stored list is read once more inside the send queue, right
+  ///   before each message is encrypted, so a revocation stored during the
+  ///   pass stops the remaining sends.
+  /// - Only devices that published `spaces1`; the receiver still runs every
+  ///   check of section 5.4 (membership from a fresh GET, commitment,
+  ///   signature).
+  ///
+  /// What counts as sent is kept per recipient device, scope and epoch
+  /// ([ownKeysServedKeyPrefix]) and written after each message the hub
+  /// accepted. One marker per device was wrong: a pass that held no key yet
+  /// (still staged) or that failed halfway marked the device served, and
+  /// the missing keys were never pushed.
+  Future<int> shareKeysWithOwnDevices({bool force = false}) {
+    // One pass at a time: the link event and a sync may both start one, and
+    // two passes would send twice and overwrite each other's bookkeeping.
+    final run = _shareTail.then((_) => _shareKeysWithOwnDevices(force));
+    _shareTail = run.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return run;
+  }
+
+  Future<void> _shareTail = Future.value();
+
+  Set<String> _ownOtherDevices(List<String> devices) => {
+    for (final d in devices)
+      if (d.toLowerCase() != selfDeviceId) d.toLowerCase(),
+  };
+
+  Future<int> _shareKeysWithOwnDevices(bool force) async {
+    final refresh = _verifiedOwnDevices;
+    if (refresh == null) return 0;
+    // Throws when the list could not be confirmed: send nothing.
+    final own = _ownOtherDevices(await refresh());
+    final served = <String, Map<String, int>>{};
     final markers = await (_db.select(
       _db.backupState,
     )..where((r) => r.key.like('$ownKeysServedKeyPrefix%'))).get();
-    final served = <String>{};
     for (final m in markers) {
       final device = m.key.substring(ownKeysServedKeyPrefix.length);
       if (own.contains(device)) {
-        served.add(device);
+        served[device] = _decodeServed(m.value);
       } else {
         // No longer ours: a device linked again later starts unserved.
         await (_db.delete(
@@ -1657,28 +1698,62 @@ class SpaceService {
         )..where((r) => r.key.equals(m.key))).go();
       }
     }
-    final pending = force ? own : own.difference(served);
-    if (pending.isEmpty) return 0;
-    // The 10 minute capability cache may predate the device's first
-    // publish (it registers, then publishes at its first connect).
-    for (final d in pending) {
-      _caps.invalidate(d);
-    }
-    final targets = await _caps.withCapability(pending, capabilitySpaces);
-    if (targets.isEmpty) return 0;
-    final bodies = <String>[];
+    if (own.isEmpty) return 0;
+
+    final held = <String, List<StoredSpaceKey>>{};
     final spaces = await (_db.select(
       _db.spaces,
     )..where((s) => s.deleted.equals(false))).get();
     for (final space in spaces) {
       final list = await _heldKeys(space.id);
-      // The payload limit of 5.4 is 64 entries per message.
-      for (var i = 0; i < list.length; i += 64) {
-        bodies.add(
-          SpaceKeyPayload(
-            spaceId: space.id,
+      if (list.isNotEmpty) held[space.id] = list;
+    }
+    final heldScopes = {
+      for (final list in held.values)
+        for (final k in list) k.scopeId,
+    };
+    // What each device still lacks. [force] sends everything again: the
+    // device may have been removed, wiped and linked again without a pass
+    // in between that dropped its bookkeeping.
+    final missing = <String, Map<String, List<StoredSpaceKey>>>{};
+    for (final device in own) {
+      final sentTo = served[device] ??= {};
+      // A scope this device no longer holds (left, removed, lost channel)
+      // starts over if it ever comes back.
+      final before = sentTo.length;
+      sentTo.removeWhere((scope, _) => !heldScopes.contains(scope));
+      if (sentTo.length != before) await _writeServed(device, sentTo);
+      for (final e in held.entries) {
+        final list = [
+          for (final k in e.value)
+            if (force || sentTo[k.scopeId] != k.epoch) k,
+        ];
+        if (list.isNotEmpty) (missing[device] ??= {})[e.key] = list;
+      }
+    }
+    if (missing.isEmpty) return 0;
+    // The 10 minute capability cache may predate the device's first
+    // publish (it registers, then publishes at its first connect).
+    for (final d in missing.keys) {
+      _caps.invalidate(d);
+    }
+    final targets = await _caps.withCapability(
+      missing.keys.toSet(),
+      capabilitySpaces,
+    );
+    var sent = 0;
+    for (final device in targets) {
+      final sentTo = served[device]!;
+      Future<bool> stillOwn() async =>
+          _ownOtherDevices(await _devicesOf(selfIdentityId)).contains(device);
+      for (final e in missing[device]!.entries) {
+        // The payload limit of 5.4 is 64 entries per message.
+        for (var i = 0; i < e.value.length; i += 64) {
+          final chunk = e.value.skip(i).take(64).toList();
+          final body = SpaceKeyPayload(
+            spaceId: e.key,
             keys: [
-              for (final k in list.skip(i).take(64))
+              for (final k in chunk)
                 SpaceKeyEntry(
                   scopeId: k.scopeId,
                   epoch: k.epoch,
@@ -1686,34 +1761,77 @@ class SpaceService {
                   commitment: k.commitment,
                 ),
             ],
-          ).encode(),
-        );
+          ).encode();
+          final sender = _sender;
+          bool accepted;
+          if (sender is GuardedSpaceControlSender) {
+            accepted = await sender.sendIf(
+              deviceId: device,
+              toIdentity: selfIdentityId,
+              type: spaceKeyType,
+              body: body,
+              allowed: stillOwn,
+            );
+          } else {
+            // No queue of its own: the check and the send are adjacent.
+            accepted = await stillOwn();
+            if (accepted) {
+              await sender.send(
+                deviceId: device,
+                toIdentity: selfIdentityId,
+                type: spaceKeyType,
+                body: body,
+              );
+            }
+          }
+          if (!accepted) break;
+          sent++;
+          // Written per accepted message: a throw at a later one (offline)
+          // keeps what arrived and leaves the rest for the next pass.
+          for (final k in chunk) {
+            sentTo[k.scopeId] = k.epoch;
+          }
+          await _writeServed(device, sentTo);
+        }
+        if (!await stillOwn()) {
+          // Revoked during the pass: nothing more for it, and what it was
+          // sent is forgotten with the device.
+          await (_db.delete(
+            _db.backupState,
+          )..where((r) => r.key.equals('$ownKeysServedKeyPrefix$device'))).go();
+          break;
+        }
       }
-    }
-    var sent = 0;
-    for (final device in targets) {
-      for (final body in bodies) {
-        await _sender.send(
-          deviceId: device,
-          toIdentity: selfIdentityId,
-          type: spaceKeyType,
-          body: body,
-        );
-        sent++;
-      }
-      // Marked only after every send was accepted: a throw above (offline)
-      // leaves the device unserved for the next pass.
-      await _db
-          .into(_db.backupState)
-          .insertOnConflictUpdate(
-            BackupStateCompanion.insert(
-              key: '$ownKeysServedKeyPrefix$device',
-              value: '1',
-            ),
-          );
     }
     return sent;
   }
+
+  /// `{scopeId: epoch}`; anything else (also the `1` of the first version
+  /// of this bookkeeping) reads as "nothing sent", which only sends again.
+  Map<String, int> _decodeServed(String value) {
+    try {
+      final decoded = jsonDecode(value);
+      if (decoded is Map) {
+        return {
+          for (final e in decoded.entries)
+            if (e.key is String && e.value is int)
+              e.key as String: e.value as int,
+        };
+      }
+    } on FormatException {
+      // Falls through.
+    }
+    return {};
+  }
+
+  Future<void> _writeServed(String device, Map<String, int> sentTo) => _db
+      .into(_db.backupState)
+      .insertOnConflictUpdate(
+        BackupStateCompanion.insert(
+          key: '$ownKeysServedKeyPrefix$device',
+          value: jsonEncode(sentTo),
+        ),
+      );
 
   /// Receiver of `space-key` (section 5.4), for every sender including our
   /// own other devices. [senderIdentityId] is the AUTHENTICATED sender

@@ -75,7 +75,7 @@ class SpaceRuntime {
 /// with the same ratchet. Both write the session row; running them
 /// concurrently could store a stale chain. Every ratchet use of the app goes
 /// through [MessageProcessingQueue] (MessageSender does too).
-class QueuedSpaceControlSender implements SpaceControlSender {
+class QueuedSpaceControlSender implements GuardedSpaceControlSender {
   QueuedSpaceControlSender(this._db, this._inner);
 
   final AppDatabase _db;
@@ -95,6 +95,26 @@ class QueuedSpaceControlSender implements SpaceControlSender {
       body: body,
     ),
   );
+
+  /// Device-list refreshes run in the same queue, so between [allowed] and
+  /// the encryption no revocation can be stored.
+  @override
+  Future<bool> sendIf({
+    required String deviceId,
+    required String toIdentity,
+    required String type,
+    required String body,
+    required Future<bool> Function() allowed,
+  }) => MessageProcessingQueue.forDatabase(_db).run(() async {
+    if (!await allowed()) return false;
+    await _inner.send(
+      deviceId: deviceId,
+      toIdentity: toIdentity,
+      type: type,
+      body: body,
+    );
+    return true;
+  });
 }
 
 /// The app's wiring of [SpaceService]; the same function builds it in tests
@@ -137,6 +157,22 @@ SpaceRuntime buildSpaceRuntime({
     selfIdentityId: () => directory.selfIdentityId,
     signingKey: keyManager.getSigningKeyPair,
     devicesOf: directory.devicesOf,
+    // Keys go to own devices only after the own list was re-read and
+    // verified in this very pass (a revoked companion must never get one).
+    // In the inbox queue like every list refresh: it may pin the primary,
+    // which creates a session.
+    verifiedOwnDevices: () => MessageProcessingQueue.forDatabase(database).run(
+      () => directory.refreshOwnDevices(
+        ensurePinned: (deviceId) async {
+          if (!await sessionManager.hasSession(deviceId)) {
+            await sessionManager.initiateSession(
+              deviceId,
+              await apiClient.getKeyBundle(deviceId),
+            );
+          }
+        },
+      ),
+    ),
   );
   // The editor reads through the SAME shared reader the bots use, so a
   // canvas the app accepts is exactly one a bot would accept.

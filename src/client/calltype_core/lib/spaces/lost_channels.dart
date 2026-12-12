@@ -10,8 +10,9 @@ const lostChannelKeyPrefix = 'space-channel-lost:';
 /// by the local canvas edit check; never authoritative.
 const channelManagerKeyPrefix = 'space-channel-manager:';
 
-/// `backup_state` key prefix marking an OWN other device (id follows) that
-/// this device already sent every space key it holds
-/// (`SpaceService.shareKeysWithOwnDevices`). Local bookkeeping only: never
-/// exported, deleted with the space rows on wipe and linking reset.
+/// `backup_state` key prefix of the keys this device already sent to an OWN
+/// other device (id follows): the value is a JSON object `{scopeId: epoch}`
+/// of the sends the hub accepted (`SpaceService.shareKeysWithOwnDevices`).
+/// Local bookkeeping only: never exported, deleted with the space rows on
+/// wipe and linking reset.
 const ownKeysServedKeyPrefix = 'space-keys-served:';

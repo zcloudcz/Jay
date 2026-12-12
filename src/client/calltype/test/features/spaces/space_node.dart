@@ -80,20 +80,38 @@ class SpaceNode {
       isBot: isBot,
     );
     final node = SpaceNode._(server, device, primary ?? id);
+    await node._open(deviceService: deviceService);
+    return node;
+  }
+
+  Future<void> _open({required bool deviceService}) async {
     if (deviceService) {
       final service = DeviceService(
         database: device.db,
         apiClient: FakeDeviceApi(server),
         keyManager: device.keys,
         sessionManager: device.sessions,
-        signalRClient: node.hub,
+        signalRClient: hub,
       );
       await service.open(id);
-      node.devices = service;
-      node.directory = service.directory;
+      devices = service;
+      directory = service.directory;
     } else {
-      node.directory = server.directoryFor(device);
+      directory = server.directoryFor(device);
     }
+  }
+
+  /// The app was killed and is started again: the SAME database and keys,
+  /// but a new DeviceService (it loads whatever device list the database
+  /// holds), hub client and SpaceController; nothing in memory survives.
+  /// Returns the new node, not started yet. Only for a node whose inbox
+  /// never ran (the server's inbox stream has a single listener).
+  Future<SpaceNode> reopen() async {
+    assert(inbox == null, 'reopen() needs a node started withInbox: false');
+    await close();
+    hub.dispose();
+    final node = SpaceNode._(server, device, identity);
+    await node._open(deviceService: devices != null);
     return node;
   }
 

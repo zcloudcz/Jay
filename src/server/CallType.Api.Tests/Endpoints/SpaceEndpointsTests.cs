@@ -11,6 +11,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
 using CallType.Api.Models;
 using CallType.Api.Tests.TestFixtures;
@@ -194,7 +195,38 @@ public class SpaceEndpointsTests : SpaceTestBase
         (await web.Http.PutAsJsonAsync($"/devices/{web.Id}/capabilities", new { capabilities = new[] { "spaces1" } }))
             .StatusCode.Should().Be(HttpStatusCode.NoContent);
 
-        await LinkAsync(owner.Id, web.Id);
+        // The link as the apps do it, not as rows written into the DB: the
+        // test must fail when the real link endpoints stop establishing the
+        // membership the spaces API resolves. The web consents over its own
+        // hub connection, then the phone PUTs its device list.
+        var listUrl = $"/devices/{owner.Id}/device-list";
+        var list = new
+        {
+            payload = Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+            {
+                primaryDeviceId = owner.Id,
+                version = 1,
+                devices = new[] { new { deviceId = web.Id, identityKey = "a", signingKey = "b", consentSig = "c2ln" } }
+            }))),
+            signature = Convert.ToBase64String(new byte[64])
+        };
+        // Without the web's consent the list is refused and nothing changes.
+        var refused = await owner.Http.PutAsJsonAsync(listUrl, list);
+        refused.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString()
+            .Should().Be("device_list_consent_missing");
+        (await web.Http.GetFromJsonAsync<JsonElement>("/spaces")).GetArrayLength().Should().Be(0);
+
+        var (phoneHub, _) = await ListenAsync(owner.Token);
+        var (webHub, _) = await ListenAsync(web.Token);
+        await using (phoneHub)
+        await using (webHub)
+        {
+            await webHub.InvokeAsync("LinkConsent", owner.Id, "c2ln");
+            (await owner.Http.PutAsJsonAsync(listUrl, list)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        }
+        (await web.Http.GetFromJsonAsync<JsonElement>($"/devices/{web.Id}/device-list"))
+            .GetProperty("primaryDeviceId").GetGuid().Should().Be(owner.Id);
 
         var row = (await web.Http.GetFromJsonAsync<JsonElement>("/spaces")).EnumerateArray().Single();
         row.GetProperty("spaceId").GetGuid().Should().Be(space.SpaceId);

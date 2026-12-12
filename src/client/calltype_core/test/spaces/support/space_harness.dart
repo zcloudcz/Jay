@@ -27,6 +27,9 @@ class NetMessage {
 class Net {
   final queue = <NetMessage>[];
 
+  /// True = the send of this message fails like a lost connection.
+  bool Function(NetMessage message)? reject;
+
   List<NetMessage> to(String device) => [
     for (final m in queue)
       if (m.to == device) m,
@@ -44,7 +47,13 @@ class _NetSender implements SpaceControlSender {
     required String toIdentity,
     required String type,
     required String body,
-  }) async => net.queue.add(NetMessage(from, deviceId, type, body));
+  }) async {
+    final message = NetMessage(from, deviceId, type, body);
+    if (net.reject?.call(message) ?? false) {
+      throw StateError('send refused by the test');
+    }
+    net.queue.add(message);
+  }
 }
 
 class TestClient {
@@ -56,6 +65,13 @@ class TestClient {
   final String identity;
   late SpaceService svc;
   late final keyStore = DriftSpaceKeyStore(device.db);
+
+  /// The STORED own device list (what `devicesOf` answers), when it must
+  /// differ from the server's: a snapshot that missed a link or a removal.
+  List<String>? storedOwnDevices;
+
+  /// Makes the refresh of the own verified device list fail.
+  Object? ownListRefreshError;
 
   String get id => device.id;
 
@@ -106,7 +122,16 @@ class TestClient {
       selfDeviceId: id,
       selfIdentityId: () => identity,
       signingKey: device.keys.getSigningKeyPair,
-      devicesOf: (identity) async => server.devicesOf(identity),
+      devicesOf: (identity) async => identity == this.identity
+          ? storedOwnDevices ?? server.devicesOf(identity)
+          : server.devicesOf(identity),
+      // A successful refresh stores what the server has.
+      verifiedOwnDevices: () async {
+        final error = ownListRefreshError;
+        if (error != null) throw error;
+        storedOwnDevices = null;
+        return server.devicesOf(identity);
+      },
       now: now,
       autoRotate: autoRotate,
       onStep: onStep,

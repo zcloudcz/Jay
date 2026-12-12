@@ -25,6 +25,26 @@ abstract interface class SpaceControlSender {
   });
 }
 
+/// A sender with its own send queue that can check a condition INSIDE that
+/// queue, right before it encrypts.
+///
+/// WHY: the app runs device-list refreshes and every ratchet use in one
+/// queue. A check made before the message entered the queue can be stale by
+/// the time it is encrypted (a revocation was stored in between); a check
+/// inside the queue cannot.
+abstract interface class GuardedSpaceControlSender
+    implements SpaceControlSender {
+  /// Like [send], but only when [allowed] answers true inside the queue.
+  /// Returns whether the message was sent.
+  Future<bool> sendIf({
+    required String deviceId,
+    required String toIdentity,
+    required String type,
+    required String body,
+    required Future<bool> Function() allowed,
+  });
+}
+
 /// The payload of a direct control message (same shape as form responses):
 /// `{v:1, id, type, body, groupId:null, to, createdAt}`.
 String spaceControlPayload({

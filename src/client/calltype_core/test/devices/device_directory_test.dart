@@ -369,6 +369,53 @@ void main() {
     expect(directory.isCompanion, isFalse);
   });
 
+  test('refreshOwnDevices answers only after a refresh that succeeded: the '
+      'new list, a removal, and no answer when the list cannot be '
+      'confirmed', () async {
+    // A single device: nothing stored, nothing served.
+    expect(await directory.refreshOwnDevices(ensurePinned: pinBob), [me]);
+
+    // Our own list with a companion the stored snapshot does not have yet.
+    api.served[me] = await listBy(self, me, 1, [(bobWeb, bobCompanion)]);
+    expect(await directory.refreshOwnDevices(ensurePinned: pinBob), [
+      me,
+      bobWeb,
+    ]);
+    // Unchanged on the server: confirmed.
+    expect(await directory.refreshOwnDevices(ensurePinned: pinBob), [
+      me,
+      bobWeb,
+    ]);
+
+    // The server shows no list any more: the stored one is unconfirmed.
+    api.served.remove(me);
+    await expectLater(
+      directory.refreshOwnDevices(ensurePinned: pinBob),
+      refusedWith('list_missing'),
+    );
+    // A list that does not verify (signed by somebody else).
+    api.served[me] = await listBy(bobPhone, me, 2, []);
+    await expectLater(
+      directory.refreshOwnDevices(ensurePinned: pinBob),
+      throwsA(isA<DeviceListException>()),
+    );
+    expect(await directory.devicesOf(me), [me, bobWeb]);
+
+    // The companion was revoked: it is gone from the answer.
+    api.served[me] = await listBy(self, me, 2, []);
+    expect(await directory.refreshOwnDevices(ensurePinned: pinBob), [me]);
+  });
+
+  test('refreshOwnDevices on a companion follows its primary, and a '
+      'removed companion is alone again', () async {
+    api.served[me] = await listBy(bobPhone, bob, 1, [(me, self)]);
+    expect(await directory.refreshOwnDevices(ensurePinned: pinBob), [bob, me]);
+    api.served[bob] = await bobList(2, []);
+    api.served.remove(me);
+    expect(await directory.refreshOwnDevices(ensurePinned: pinBob), [me]);
+    expect(directory.isCompanion, isFalse);
+  });
+
   test('an upper-case selfDeviceId still works', () async {
     final upper = DeviceDirectory(
       database: self.db,

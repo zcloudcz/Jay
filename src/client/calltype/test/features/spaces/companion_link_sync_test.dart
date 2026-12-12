@@ -10,6 +10,10 @@
 // arch-spaces-channels.md 5.4 ("Who sends", own devices) and section 6
 // flow 7 ("after linking").
 
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:calltype/features/spaces/space_control_queue.dart';
 import 'package:calltype_core/crypto/device_list.dart';
 import 'package:calltype_core/spaces/lost_channels.dart';
 import 'package:calltype_core/spaces/space_service.dart';
@@ -21,6 +25,7 @@ import 'space_node.dart';
 
 const phoneId = 'a0000000-0000-4000-8000-000000000001';
 const webId = 'a0000000-0000-4000-8000-000000000002';
+const tabletId = 'a0000000-0000-4000-8000-000000000003';
 const bobId = 'b0000000-0000-4000-8000-000000000001';
 
 void main() {
@@ -193,23 +198,130 @@ void main() {
     await expectReady(web, ids);
   });
 
-  test('the phone missed the link event (killed right after the scan): its '
-      'next sync pushes the keys without any request being answered', () async {
-    final phone = await node(phoneId)
+  test('the phone was killed right after the scan, before it stored the '
+      'new device list: reopened from the database with the pre-link list, '
+      'its reconnect (list refresh and space sync started together, like '
+      'main.dart) pushes the keys; no request is ever read', () async {
+    final old = await node(phoneId)
+      // The process died before the link event was handled.
       ..linkHook = false;
+    await old.start(withInbox: false);
+    await old.spaces.sync();
+    final ids = await phoneSpaces(old);
+    // An earlier companion, so a device list exists before the link. It is
+    // never started: no `spaces1`, no inbox.
+    final tablet = await node(tabletId);
+    await link(old, tablet);
+    final db = old.db;
+    final lists = await db.select(db.knownDeviceLists).get();
+    final members = await db.select(db.knownDeviceListMembers).get();
+
+    final web = await freshWeb();
+    await link(old, web);
+    await settleAll([web]);
+    expect(sent(old, webId), 0);
+
+    // What the killed app left behind: the server has the list with the
+    // web, the phone's database still the one before it.
+    await db.delete(db.knownDeviceLists).go();
+    await db.delete(db.knownDeviceListMembers).go();
+    await db.batch((b) {
+      b.insertAll(db.knownDeviceLists, lists);
+      b.insertAll(db.knownDeviceListMembers, members);
+    });
+    final phone = await old.reopen();
+    nodes
+      ..remove(old)
+      ..add(phone);
+    expect(await phone.directory.devicesOf(phoneId), [phoneId, tabletId]);
+
+    // The connect transition of main.dart: both start, neither is awaited.
     await phone.start(withInbox: false);
+    unawaited(phone.devices!.checkOwnList());
+    unawaited(phone.spaces.sync());
+
+    await settleAll([web]);
+    await expectReady(web, ids);
+    expect(sent(phone, webId), greaterThanOrEqualTo(2));
+    expect(sent(phone, tabletId), 0, reason: 'never published spaces1');
+    // The web's requests are still queued on the server, unread.
+    expect(phone.inbox, isNull);
+    expect(sent(web, phoneId), greaterThanOrEqualTo(2));
+    expect(
+      await (phone.db.select(
+        phone.db.backupState,
+      )..where((s) => s.key.like('$spaceControlKeyPrefix%'))).get(),
+      isEmpty,
+    );
+    // Served per scope and epoch; a later sync sends nothing again.
+    final (first, second, board) = ids;
+    final marker = await (phone.db.select(
+      phone.db.backupState,
+    )..where((s) => s.key.equals('$ownKeysServedKeyPrefix$webId'))).getSingle();
+    expect(jsonDecode(marker.value), {first: 1, second: 1, board: 1});
+    final pushed = sent(phone, webId);
+    await phone.spaces.sync();
+    expect(sent(phone, webId), pushed);
+  });
+
+  test('a key holder whose stored device list missed a revocation sends '
+      'the revoked device nothing, and nothing at all while the list '
+      'cannot be refreshed', () async {
+    final phone = await node(phoneId);
+    await phone.start();
     await phone.spaces.sync();
     final ids = await phoneSpaces(phone);
     final web = await freshWeb();
     await link(phone, web);
-    await settleAll([web]);
-    expect(sent(phone, webId), 0);
-
-    // Still no inbox on the phone: the web's requests stay unread.
-    await phone.spaces.sync();
-    await settleAll([web]);
+    await settleAll([phone, web]);
     await expectReady(web, ids);
-    expect(sent(phone, webId), 2);
+    final tablet = await node(tabletId);
+    await tablet.start();
+    await tablet.spaces.sync();
+    await link(phone, tablet);
+    await settleAll([phone, web, tablet]);
+    await until(
+      () async =>
+          (await web.directory.devicesOf(phoneId)).contains(tabletId) &&
+          tablet.spaces.spaces.length == 2,
+    );
+    final db = web.db;
+    final lists = await db.select(db.knownDeviceLists).get();
+    final members = await db.select(db.knownDeviceListMembers).get();
+
+    // The phone revokes the tablet; the web was offline and missed it.
+    await phone.devices!.removeCompanions({tabletId});
+    await until(() => !tablet.devices!.isCompanion);
+    await settleAll([phone, web, tablet]);
+    await db.delete(db.knownDeviceLists).go();
+    await db.delete(db.knownDeviceListMembers).go();
+    await db.batch((b) {
+      b.insertAll(db.knownDeviceLists, lists);
+      b.insertAll(db.knownDeviceListMembers, members);
+    });
+    expect(await web.directory.devicesOf(phoneId), contains(tabletId));
+    final service = web.spaces.service!;
+    final before = sent(web, tabletId);
+
+    // The refresh fails: not even the still listed phone gets anything.
+    final toPhone = sent(web, phoneId);
+    FakeDeviceApi.duringDeviceList = () async => throw StateError('offline');
+    addTearDown(() => FakeDeviceApi.duringDeviceList = null);
+    await expectLater(
+      service.shareKeysWithOwnDevices(force: true),
+      throwsStateError,
+    );
+    await web.spaces.sync();
+    expect(sent(web, tabletId), before);
+    expect(sent(web, phoneId), toPhone);
+
+    // The refresh works: the revocation is learned first, the tablet is
+    // skipped, the phone (still ours) is served.
+    FakeDeviceApi.duringDeviceList = null;
+    await service.shareKeysWithOwnDevices(force: true);
+    expect(sent(web, tabletId), before);
+    expect(sent(web, phoneId), greaterThan(toPhone));
+    expect(await web.directory.devicesOf(phoneId), isNot(contains(tabletId)));
   });
 
   test('a companion that is removed and linked again is served again, and a '

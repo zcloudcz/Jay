@@ -162,10 +162,37 @@ class DeviceDirectory {
     return run;
   }
 
+  /// The devices of OUR identity (primary first) after a refresh of the own
+  /// list that SUCCEEDED just now: the server served the list and it is the
+  /// stored one or verified as its successor. Throws when the fetch fails,
+  /// the list does not verify, or the server has no list although a
+  /// verified one is stored here (it cannot be confirmed, and a missing
+  /// list never shrinks a stored one).
+  ///
+  /// WHY next to [devicesOf]: the stored list is a snapshot. A caller that
+  /// hands out secrets to "our own devices" (space keys) must not trust a
+  /// snapshot whose refresh is still pending or failed: a companion the
+  /// primary revoked meanwhile would still be in it.
+  ///
+  /// Same [ensurePinned] contract and serialization as [refresh].
+  Future<List<String>> refreshOwnDevices({
+    required Future<void> Function(String primaryDeviceId) ensurePinned,
+  }) {
+    final run = _tail.then((_) async {
+      await _refresh(selfDeviceId, ensurePinned, requireList: true);
+      // Read after the refresh: it may have moved us to another identity
+      // (linked) or back to our own (removed).
+      return devicesOf(_selfIdentityId);
+    });
+    _tail = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
   Future<DeviceListChange?> _refresh(
     String deviceId,
-    Future<void> Function(String primaryDeviceId) ensurePinned,
-  ) async {
+    Future<void> Function(String primaryDeviceId) ensurePinned, {
+    bool requireList = false,
+  }) async {
     deviceId = deviceId.toLowerCase();
     // A removed companion is in no list any more, so the server answers 404 for
     // its own id and a missing list never deletes a stored one: the device
@@ -173,7 +200,14 @@ class DeviceDirectory {
     // owner's list instead returns the newer list without it.
     final fetchId = await identityOf(deviceId);
     final raw = await _api.getDeviceList(fetchId);
-    if (raw == null) return null;
+    if (raw == null) {
+      // Nothing stored and nothing served is a plain single-device
+      // identity. A stored list the server no longer shows is unconfirmed.
+      if (requireList && (await devicesOf(fetchId)).length > 1) {
+        throw const DeviceListException('list_missing');
+      }
+      return null;
+    }
     final primary = (raw['primaryDeviceId'] as String).toLowerCase();
     final signed = SignedDeviceList(
       raw['payload'] as String,
