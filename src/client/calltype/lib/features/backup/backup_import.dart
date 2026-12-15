@@ -11,6 +11,7 @@ import '../contacts/contact_sync.dart';
 import '../chat/participant_colors.dart';
 import '../chat/polls.dart';
 import '../forms/form_summary.dart';
+import '../chat/mention_store.dart';
 import '../chat/reactions.dart';
 import '../groups/group_topic_store.dart';
 import '../spaces/space_backup.dart';
@@ -337,6 +338,11 @@ Future<void> importBackup(
     await importThreadBackup(
       db,
       input[threadsBackupKey],
+      conversationIds: conversationIds,
+    );
+    await importMentionsBackup(
+      db,
+      input[mentionsBackupKey],
       conversationIds: conversationIds,
     );
     // Not insertOrIgnore: a history transfer may bring a NEWER version than

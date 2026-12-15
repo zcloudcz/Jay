@@ -277,7 +277,7 @@ Future<void> runJayGlue(
         message.senderHandle ?? message.senderDisplayName ?? message.senderId;
     final attachment = message.attachment;
     final text = attachment == null
-        ? message.text
+        ? message.agentText
         : [
             '[file: ${attachment.name}]',
             if (attachment.caption != null) attachment.caption!,
@@ -440,7 +440,9 @@ Future<void> runJayGlue(
         // message for this key is steered, queued or refused by the
         // runtime, and `/stop` reaches this turn.
         final control = beginTurn(message, bridge.provider);
-        final earlier = [for (final m in message.mergedMessages) m.text];
+        final earlier = [
+          for (final m in message.mergedMessages) m.agentText,
+        ];
         // Files are looked at only now, after the access rules: nothing is
         // downloaded for a sender the bot would not answer (spec M4).
         final attachment = message.attachment;
@@ -452,7 +454,8 @@ Future<void> runJayGlue(
               control,
               () => bridge.handle(
                 conversationId: message.conversationKey,
-                text: ask?.question ?? message.text,
+                // agentText: mentions as `@Name (handle)` (mentions spec 4).
+                text: ask?.question ?? message.agentText,
                 sink: _MessageSink(message, formLanguage, control),
                 choice: runChoiceOf(message),
                 control: control,

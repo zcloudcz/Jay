@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:calltype_core/messaging/mentions.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:calltype/features/chat/mentions.dart';
@@ -68,7 +69,8 @@ void main() {
   });
 
   group('buildMentionCandidates', () {
-    test('token is the server name, never the local rename', () {
+    test('token is the user\'s own name for the member; the profile name '
+        'and the handle stay searchable', () {
       final c = buildMentionCandidates(
         members: const [
           GroupMemberInfo(
@@ -81,10 +83,28 @@ void main() {
         contacts: [contact('b', 'CT-1', name: 'My buddy')],
         myIdentityId: 'me',
       );
-      expect(c.single.token, 'Hermes');
+      expect(c.single.token, 'My buddy');
       expect(c.single.label, 'My buddy');
+      expect(c.single.profileName, 'Hermes');
       expect(c.single.detail, 'CT-1');
       expect(c.single.isBot, isTrue);
+      expect(c.single.id, 'b');
+      for (final query in ['budd', 'herm', 'ct-1']) {
+        expect(filterMentions(c, query), c, reason: query);
+      }
+      expect(filterMentions(c, 'nobody'), isEmpty);
+    });
+
+    test('without a local name the profile name is the token', () {
+      final c = buildMentionCandidates(
+        members: const [
+          GroupMemberInfo(deviceId: 'b', userHandle: 'CT-1', displayName: 'Bo'),
+        ],
+        contacts: [contact('b', 'CT-1', name: '  ')],
+        myIdentityId: 'me',
+      );
+      expect(c.single.token, 'Bo');
+      expect(c.single.profileName, isNull);
     });
 
     test('token falls back to handle; bot flag from contact', () {
@@ -129,6 +149,104 @@ void main() {
       expect(l('c'), 'CT-C');
       expect(l('zzz'), 'zzz');
       expect(senderLabel('a', members: members, contacts: []), 'Anna');
+    });
+  });
+
+  group('mentions by name', () {
+    const members = [
+      GroupMemberInfo(deviceId: 'a', userHandle: 'CT-A', displayName: 'Anna'),
+      GroupMemberInfo(
+        deviceId: 'h',
+        userHandle: 'CT-H',
+        displayName: 'Hermes',
+        isBot: true,
+      ),
+      GroupMemberInfo(deviceId: 'me', userHandle: 'CT-ME', displayName: 'Me'),
+    ];
+
+    test('outgoingMentionTokens: own name, profile name or handle, only for '
+        'mentioned ids', () {
+      final contacts = [contact('a', 'CT-A', name: 'Sis')];
+      expect(
+        outgoingMentionTokens(
+          '@Sis, @anna and @CT-H; not @Hermes',
+          ['a'],
+          members: members,
+          contacts: contacts,
+        ),
+        [
+          const MentionToken(id: 'a', token: 'Sis'),
+          const MentionToken(id: 'a', token: 'anna'),
+        ],
+      );
+      // A name that is not in the text: mentioned by id, no token.
+      expect(
+        outgoingMentionTokens(
+          'hello',
+          ['a'],
+          members: members,
+          contacts: contacts,
+        ),
+        isEmpty,
+      );
+    });
+
+    test('mentionViews: the sender token is drawn with the viewer\'s name', () {
+      final views = mentionViews(
+        'hi @Kamoska and @Robot!',
+        ids: const ['a', 'h'],
+        tokens: const [
+          MentionToken(id: 'a', token: 'Kamoska'),
+          MentionToken(id: 'h', token: 'Robot'),
+        ],
+        members: members,
+        contacts: [contact('a', 'CT-A', name: 'Sis')],
+        myIdentityId: 'me',
+      );
+      expect(views.map((v) => (v.start, v.end, v.id, v.label, v.isBot)), [
+        (3, 11, 'a', 'Sis', false),
+        (16, 22, 'h', 'Hermes', true),
+      ]);
+    });
+
+    test('mentionViews: ids without tokens are found by public names; the '
+        'viewer is marked; an unknown member keeps the text', () {
+      final views = mentionViews(
+        '@CT-ME and @Hermes and @Ghost',
+        ids: const ['me', 'h', 'gone'],
+        tokens: const [MentionToken(id: 'gone', token: 'Ghost')],
+        members: members,
+        contacts: const [],
+        myIdentityId: 'ME',
+      );
+      expect(views.map((v) => (v.id, v.label, v.isSelf)), [
+        ('me', 'Me', true),
+        ('h', 'Hermes', false),
+        ('gone', 'Ghost', false),
+      ]);
+    });
+
+    test('mentionViews: no ids, or no name in the text = no chip', () {
+      expect(
+        mentionViews(
+          '@Anna',
+          ids: const [],
+          members: members,
+          contacts: const [],
+          myIdentityId: 'me',
+        ),
+        isEmpty,
+      );
+      expect(
+        mentionViews(
+          'the viewer\'s own contact name @Sis was never sent',
+          ids: const ['a'],
+          members: members,
+          contacts: [contact('a', 'CT-A', name: 'Sis')],
+          myIdentityId: 'me',
+        ),
+        isEmpty,
+      );
     });
   });
 }

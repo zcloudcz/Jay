@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:ui' show Locale;
 
 import 'package:calltype_core/messaging/group_topic.dart' show groupTopicType;
+import 'package:calltype_core/messaging/mentions.dart' show mentionIdsOf;
 import 'package:calltype_core/messaging/ask.dart' show askKey;
 import 'package:calltype_core/messaging/run_options.dart'
     show RunRequest, runKey;
@@ -29,6 +30,8 @@ import '../../core/network/signalr_client.dart';
 import 'package:calltype_core/messaging/thread.dart'
     show threadEventMessageType;
 import 'package:calltype_core/storage/database.dart';
+import 'mention_store.dart';
+import 'mentions.dart';
 import 'message_inbox_service.dart';
 import '../threads/thread_service.dart';
 import '../threads/thread_store.dart' show threadDraftPrefix, threadRow;
@@ -228,6 +231,14 @@ class ChatController extends ChangeNotifier {
       _groupTopic = t;
       if (!_disposed) notifyListeners();
     });
+    // Mentions spec section 3. WHY compared before notifying: the watch
+    // fires on every `backup_state` write (outbox rows, read marks), and
+    // nearly none of them changes a mention.
+    _mentionSubscription = watchMentions(_db, conversationId).listen((rows) {
+      if (mapEquals(rows, _mentions)) return;
+      _mentions = rows;
+      if (!_disposed) notifyListeners();
+    });
     _incoming = inbox.persistedMessages.listen((message) {
       if (autoMarkRead &&
           message.conversationId == conversationId &&
@@ -246,6 +257,59 @@ class ChatController extends ChangeNotifier {
   /// badge and this screen's banner appear WITHOUT a network call on every
   /// render — see `Conversations` table doc in `calltype_core` (E05).
   Future<void> _syncBusinessInfo() => _sender.syncBusinessInfo(conversationId);
+
+  late final StreamSubscription<Map<String, MessageMentions>>
+  _mentionSubscription;
+  Map<String, MessageMentions> _mentions = const {};
+
+  /// The structured mentions of [messageId] (whom it mentions and what the
+  /// sender wrote for each), or null when it mentions nobody.
+  MessageMentions? mentionsOf(String messageId) => _mentions[messageId];
+
+  /// The mention chips of [message] with THIS user's names (mentions spec
+  /// section 3): the bubble replaces `body.substring(start, end)` of every
+  /// entry by a chip `@label`; a tap opens the member [MentionView.id].
+  /// Empty for a message without structured mentions, for a deleted one
+  /// and for every non-text type: the text then shows as sent.
+  ///
+  /// [contacts] comes from the caller (the screen already watches them).
+  List<MentionView> mentionViewsOf(
+    Message message, {
+    required List<Contact> contacts,
+  }) {
+    final stored = _mentions[message.id];
+    final body = message.body;
+    if (stored == null ||
+        body == null ||
+        message.deleted ||
+        message.type != 'text') {
+      return const [];
+    }
+    return mentionViews(
+      body,
+      ids: stored.ids,
+      tokens: stored.tokens,
+      members: _groupMembers,
+      contacts: contacts,
+      myIdentityId: myIdentityId,
+    );
+  }
+
+  /// The mentions [text] would carry for the picked or typed [ids]: the ids
+  /// plus, for each one found in the text, what stands for it there.
+  Future<MessageMentions?> _mentionsFor(String text, List<String> ids) async {
+    final mentions = parseMentions(ids);
+    if (mentions.isEmpty) return null;
+    return MessageMentions(
+      ids: mentions,
+      tokens: outgoingMentionTokens(
+        text,
+        mentions,
+        members: _groupMembers,
+        contacts: await _db.select(_db.contacts).get(),
+      ),
+    );
+  }
 
   List<GroupMemberInfo> _groupMembers = [];
 
@@ -817,11 +881,17 @@ class ChatController extends ChangeNotifier {
   /// addressed (1:1 with it, a mention of or a reply to it in a group) and
   /// something was chosen. A steer, interrupt or `/stop` carries the id of
   /// the bot's known run. The caller resets its choice after the send.
+  ///
+  /// The text may name a member by ANY name this user knows it by (the own
+  /// contact name the suggestions insert, the profile name, the handle):
+  /// `mentionTokens` tells the receivers which text stands for which id
+  /// (mentions spec section 2). Clients without it show the text as typed.
   Future<void> sendMessage(
     String text, {
     List<String> mentions = const [],
     RunRequest? run,
-  }) {
+  }) async {
+    final mentioned = await _mentionsFor(text.trim(), mentions);
     final runJson = run == null
         ? null
         : runKeyFor(
@@ -838,10 +908,8 @@ class ChatController extends ChangeNotifier {
     return _send(
       text,
       'text',
-      extra: {
-        if (mentions.isNotEmpty) 'mentions': parseMentions(mentions),
-        runKey: ?runJson,
-      },
+      extra: {...?mentioned?.toPayload(), runKey: ?runJson},
+      mentions: mentioned,
     );
   }
 
@@ -909,6 +977,17 @@ class ChatController extends ChangeNotifier {
     // messages are archived for audit and the archiver does not accept an
     // `edit` (it would stay queued for it until the TTL).
     if (!await _outsideBusiness()) return false;
+    // An edit of a message with mentions sends them again for the NEW text
+    // (an edit replaces them, mentions spec section 2): whoever is still
+    // named in it stays mentioned, the others are dropped (an empty list
+    // removes the chips everywhere). A message without mentions sends no
+    // key, so nothing changes for it on any client.
+    final before = await readMentions(_db, conversationId, messageId);
+    MessageMentions? mentioned;
+    if (before != null) {
+      final tokens = (await _mentionsFor(text, before.ids))?.tokens ?? const [];
+      mentioned = MessageMentions(ids: mentionIdsOf(tokens), tokens: tokens);
+    }
     final controlId = _uuid.v4();
     return _holding(controlId, () async {
       final now = DateTime.now();
@@ -926,7 +1005,10 @@ class ChatController extends ChangeNotifier {
                 createdAt: now,
               ),
             );
-        await _storeExtra(controlId, {'editOf': messageId});
+        await _storeExtra(controlId, {
+          'editOf': messageId,
+          ...?mentioned?.toPayload(),
+        });
       });
       await retryMessage(controlId);
       final control = await (_db.select(
@@ -945,6 +1027,9 @@ class ChatController extends ChangeNotifier {
               editedAt: Value(control!.createdAt),
             ),
           );
+          if (mentioned != null) {
+            await writeMentions(_db, conversationId, messageId, mentioned);
+          }
         }
         await _dropControl(controlId);
       });
@@ -1462,6 +1547,7 @@ class ChatController extends ChangeNotifier {
               'extra:$messageId',
               'mediaup:$messageId',
               '$sendFailPrefix$messageId',
+              mentionKey(conversationId, messageId),
             ]),
           ))
           .go();
@@ -1537,6 +1623,7 @@ class ChatController extends ChangeNotifier {
     Message? reply,
     Map<String, Object?> extra = const {},
     List<AskItem>? askSources,
+    MessageMentions? mentions,
   }) async {
     if (text.trim().isEmpty) return;
     final id = _uuid.v4();
@@ -1545,6 +1632,10 @@ class ChatController extends ChangeNotifier {
     reply ??= draftReply;
     await _db.transaction(() async {
       await _storeExtra(id, extra);
+      // Kept for the bubble: the outbox payload is gone once delivered.
+      if (mentions != null) {
+        await writeMentions(_db, conversationId, id, mentions);
+      }
       if (askSources != null) {
         // Kept with the row so a delivery retry can recheck the excerpt's
         // sources before it ever leaves the device again.
@@ -1665,6 +1756,7 @@ class ChatController extends ChangeNotifier {
     _pinSubscription.cancel();
     _voteSubscription.cancel();
     _topicSubscription.cancel();
+    _mentionSubscription.cancel();
     _incoming.cancel();
     _sendFailSubscription?.cancel();
     super.dispose();

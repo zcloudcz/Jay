@@ -223,6 +223,7 @@ class SearchDirectory {
     this.spaceNames = const {},
     this.threadTitles = const {},
     this.mentionTokens = const [],
+    this.mentionedMessageIds = const {},
     this.selfName,
   }) : conversations = {for (final c in conversations) c.id: c},
        people = {for (final p in people) p.id: p};
@@ -239,6 +240,12 @@ class SearchDirectory {
 
   /// `@` tokens that mean this identity (handle, own display name).
   final List<String> mentionTokens;
+
+  /// Ids of the stored messages whose structured `mentions` name this
+  /// identity (rows under [structuredMentionKeyPrefix]). WHY next to the
+  /// tokens: since 1.4.0 the text says `@<the sender's own name for me>`,
+  /// which no token of mine matches.
+  final Set<String> mentionedMessageIds;
 
   String? threadTitle(String conversationId, String rootId) =>
       threadTitles['$conversationId/$rootId'];
@@ -322,6 +329,29 @@ class SearchDirectory {
     ];
     final threads = await db.select(db.threads).get();
     final self = people[selfIdentityId];
+    final me = selfIdentityId.toLowerCase();
+    final mentioned = <String>{};
+    if (me.isNotEmpty) {
+      for (final r
+          in await (db.select(db.backupState)..where(
+                (r) =>
+                    r.key.isBiggerOrEqualValue(structuredMentionKeyPrefix) &
+                    // `;` follows `:`: exactly the keys with the prefix.
+                    r.key.isSmallerThanValue('mention;'),
+              ))
+              .get()) {
+        try {
+          final ids = (jsonDecode(r.value) as Map)['m'];
+          final split = r.key.indexOf(':', structuredMentionKeyPrefix.length);
+          if (split < 0 || ids is! List) continue;
+          if (ids.any((id) => id is String && id.toLowerCase() == me)) {
+            mentioned.add(r.key.substring(split + 1));
+          }
+        } on Object {
+          // A corrupt row only misses one hit of `has:mention`.
+        }
+      }
+    }
     return SearchDirectory(
       selfIdentityId: selfIdentityId,
       conversations: conversations,
@@ -331,6 +361,7 @@ class SearchDirectory {
         for (final t in threads) '${t.conversationId}/${t.rootId}': t.title,
       },
       selfName: selfNames.where((n) => n.trim().isNotEmpty).firstOrNull,
+      mentionedMessageIds: mentioned,
       mentionTokens: {
         ...selfNames.where((n) => n.trim().isNotEmpty),
         if (self?.handle != null) self!.handle!,
@@ -393,6 +424,12 @@ class SearchResult {
 /// searched by text (decision F4 of the bot forms spec): a form row is a
 /// hit only for `has:form` without words, never when sensitive.
 const searchableTypes = ['text', pollMessageType, 'media'];
+
+/// `backup_state` keys `mention:<conversationId>:<messageId>` hold the
+/// structured mentions of a stored message as `{"m": [identity ids], "t":
+/// [{id, token}]}` (spec 2026-12-15-mentions-and-channel-members section
+/// 3). The app's `mention_store.dart` writes them; the search reads `m`.
+const structuredMentionKeyPrefix = 'mention:';
 
 /// The text of a row that search looks at; null when nothing. Never form
 /// JSON, form summaries, control rows or thread events.
@@ -735,7 +772,8 @@ class MessageSearch {
       case HasFilter.thread:
         return directory.isThreadRoot(row.conversationId, row.id);
       case HasFilter.mention:
-        return text.isNotEmpty && _mentionsMe(text);
+        return directory.mentionedMessageIds.contains(row.id) ||
+            (text.isNotEmpty && _mentionsMe(text));
       case HasFilter.button:
         return row.hasActions;
     }

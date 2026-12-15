@@ -17,6 +17,7 @@ import 'package:calltype_core/messaging/ask.dart' show askKey;
 import 'package:calltype_core/messaging/bot_delegation.dart';
 import 'package:calltype_core/messaging/form.dart';
 import 'package:calltype_core/messaging/group_topic.dart';
+import 'package:calltype_core/messaging/mentions.dart';
 import 'package:calltype_core/messaging/poll.dart';
 import 'package:calltype_core/messaging/reaction.dart';
 import 'package:calltype_core/messaging/space_key.dart';
@@ -67,6 +68,15 @@ export 'package:calltype_core/media/media_info.dart'
     show MediaKind, formatMediaDuration, formatMediaSize;
 export 'package:calltype_core/messaging/agent_payload.dart'
     show ActionRef, MessageButton, maxActionId, maxActionLabel, maxActions;
+export 'package:calltype_core/messaging/mentions.dart'
+    show
+        MentionSpan,
+        MentionTarget,
+        MentionToken,
+        locateMentions,
+        mentionTokensKey,
+        replaceMentions,
+        resolveTextMentions;
 export 'package:calltype_core/messaging/reaction.dart'
     show
         ReactionPayload,
@@ -302,6 +312,7 @@ class BotMessage {
     this.groupId,
     String? groupName,
     this.mentions = const [],
+    this.mentionTokens = const [],
     this.replyTo,
     this.action,
     this.poll,
@@ -337,6 +348,18 @@ class BotMessage {
 
   /// Structured mentions (identity ids, lower-case) the sender attached.
   final List<String> mentions;
+
+  /// What the sender wrote after `@` for each of [mentions] (its own name
+  /// for that identity); empty from a sender that does not send it. Spec
+  /// 2026-12-15-mentions-and-channel-members section 2.
+  final List<MentionToken> mentionTokens;
+
+  /// [text] for an agent: every structured mention found in it is written
+  /// as `@<profile name> (<handle>)`, the names everybody knows that member
+  /// by, instead of the sender's private name for it. Equal to [text] in
+  /// 1:1, without mentions, or when the group could not be read.
+  String get agentText => _agentText ?? text;
+  String? _agentText;
 
   /// The message this one replies to, if any.
   final BotReplyRef? replyTo;
@@ -2844,6 +2867,10 @@ class CallTypeBot {
       groupId: groupId,
       groupName: groupName,
       mentions: parseMentions(payload['mentions']),
+      mentionTokens: parseMentionTokens(
+        payload[mentionTokensKey],
+        mentions: parseMentions(payload['mentions']),
+      ),
       replyTo: replyRef,
       // WHY an `ask:` never carries an action: it must reach the read-only
       // turn handler and nothing else. With a button reference it would be
@@ -3064,6 +3091,10 @@ class CallTypeBot {
       groupId: groupId,
       groupName: payload['groupName'] as String?,
       mentions: parseMentions(payload['mentions']),
+      mentionTokens: parseMentionTokens(
+        payload[mentionTokensKey],
+        mentions: parseMentions(payload['mentions']),
+      ),
       replyTo: replyRef,
       action: parseActionRef(payload['action']),
       poll: payload['media'] == null
@@ -3213,6 +3244,68 @@ class CallTypeBot {
     }
   }
 
+  /// [BotMessage.agentText]: null when [message] has no mention that can be
+  /// found in its text.
+  String? _agentTextOf(BotMessage message, GroupInfo info) {
+    if (message.mentions.isEmpty) return null;
+    final spans = locateMentions(
+      message.text,
+      mentions: message.mentions,
+      tokens: message.mentionTokens,
+      namesOf: (id) {
+        final m = info.member(id);
+        return [?m?.displayName, ?m?.handle];
+      },
+    );
+    if (spans.isEmpty) return null;
+    return replaceMentions(message.text, spans, (id) {
+      final m = info.member(id);
+      final name = m?.displayName?.trim() ?? '';
+      final handle = m?.handle;
+      // A member the list does not know keeps the text as written.
+      if (handle == null) return name.isEmpty ? null : '@$name';
+      return name.isEmpty || name == handle ? '@$handle' : '@$name ($handle)';
+    });
+  }
+
+  /// The `mentions` and `mentionTokens` keys for [text] a bot sends to
+  /// [groupId]: every `@<profile name>` or `@<handle>` of ONE other member
+  /// (exact, case-insensitive; a name two members share names nobody).
+  ///
+  /// WHY here and not in each bridge: agents write names, and a receiver
+  /// (the app's chip, another bot's addressing) needs the identity. Never
+  /// fails a send: without the member list the text goes out as written,
+  /// and receivers fall back to matching the text.
+  Future<Map<String, Object?>> _mentionKeys(
+    String groupId,
+    String text, {
+    bool always = false,
+  }) async {
+    var tokens = const <MentionToken>[];
+    if (text.contains('@')) {
+      try {
+        final info = await group(groupId);
+        final self = deviceId.toLowerCase();
+        tokens = resolveTextMentions(text, [
+          for (final m in info.members)
+            if (m.deviceId != self && m.role != 'auditor')
+              MentionTarget(
+                id: m.deviceId,
+                names: [?m.displayName, ?m.handle],
+              ),
+        ]);
+      } catch (e) {
+        _log('Mentions of a message to $groupId not resolved: $e');
+        return const {};
+      }
+    }
+    if (tokens.isEmpty && !always) return const {};
+    return {
+      'mentions': mentionIdsOf(tokens),
+      mentionTokensKey: encodeMentionTokens(tokens),
+    };
+  }
+
   /// Fills the group fields of [message] (sender profile, stored topic).
   Future<void> _decorate(BotMessage message, GroupInfo? info) async {
     final groupId = message.groupId;
@@ -3221,6 +3314,7 @@ class CallTypeBot {
     message._senderIsBot = member?.isBot;
     message._senderHandle = member?.handle;
     message._senderDisplayName = member?.displayName;
+    message._agentText = info == null ? null : _agentTextOf(message, info);
     final topic = await groupTopic(groupId);
     message._groupTopic = topic == null || topic.topic.isEmpty
         ? null
@@ -4156,6 +4250,7 @@ class CallTypeBot {
       {
         'body': text,
         'type': 'text',
+        if (groupId != null) ...await _mentionKeys(groupId, text),
         if (replyTo != null) 'replyTo': replyTo.toJson(),
         if (actions.isNotEmpty)
           'actions': [for (final a in actions) a.toJson()],
@@ -4374,6 +4469,10 @@ class CallTypeBot {
         'body': text,
         'type': 'edit',
         'editOf': target.id,
+        // Always present in a group: an edit REPLACES the mentions of the
+        // message (a streamed answer names somebody only in its last edit).
+        if (target.groupId case final groupId?)
+          ...await _mentionKeys(groupId, text, always: true),
         // Key present = replace the buttons (empty = remove), absent = keep.
         if (actions != null) 'actions': [for (final a in actions) a.toJson()],
       },

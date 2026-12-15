@@ -160,7 +160,8 @@ Future<void> runJayGlue(
       conversationId: message.conversationKey,
       // An `ask:` body goes as it is (question, separator, excerpt): the
       // agent keeps its context (arch-canvas-search-ask.md 3.3).
-      text: message.text,
+      // Mentions reach the agent as `@Name (handle)` (mentions spec 4).
+      text: message.agentText,
       sink: _MessageSink(message, [
         MessageButton(id: '$runStopButtonPrefix${run.id}', label: 'Stop'),
       ]),

@@ -32,6 +32,7 @@ import '../threads/thread_store.dart';
 import 'attachment.dart';
 import 'bot_runs.dart';
 import 'chat_deletion.dart';
+import 'mention_store.dart';
 import 'pins.dart';
 import 'polls.dart';
 import 'read_sync.dart';
@@ -82,6 +83,10 @@ Future<void> tombstoneMessage(AppDatabase db, String messageId) async {
   await deletePinsOf(db, messageId);
   await deleteVotesOf(db, messageId);
   await deleteFormSummaryOf(db, messageId);
+  // Nothing is left to draw a mention in.
+  if (before != null) {
+    await writeMentions(db, before.conversationId, messageId, null);
+  }
   await (db.update(db.messages)..where((m) => m.id.equals(messageId))).write(
     const MessagesCompanion(
       body: Value(null),
@@ -740,6 +745,18 @@ class MessageInboxService {
                 threadRootId: Value(threadRoot),
               ),
             );
+        // Mentions spec section 3: the ids and the sender's tokens are kept
+        // next to the row (same transaction), so the chat can draw chips
+        // with this viewer's names. Plain text only: other types show a
+        // fallback or structured body, never the sender's text.
+        if (type == 'text') {
+          await writeMentions(
+            _db,
+            conversationId,
+            messageId,
+            MessageMentions.fromPayload(payload),
+          );
+        }
         await (_db.update(
           _db.conversations,
         )..where((c) => c.id.equals(conversationId))).write(
@@ -1045,6 +1062,16 @@ class MessageInboxService {
             : const Value.absent(),
       ),
     );
+    // Key present = replace the mentions (an empty list removes them), key
+    // absent = keep them, like the buttons (mentions spec section 2).
+    if (payload.containsKey('mentions')) {
+      await writeMentions(
+        _db,
+        conversationId,
+        targetId,
+        MessageMentions.fromPayload(payload),
+      );
+    }
   }
 
   Future<void> dispose() async {

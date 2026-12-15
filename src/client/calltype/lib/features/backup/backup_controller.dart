@@ -20,6 +20,7 @@ import '../chat/message_sender.dart' show askSourcesPrefix;
 import '../chat/participant_colors.dart' show participantColorKeyPrefix;
 import '../groups/group_topic_store.dart';
 import '../spaces/space_backup.dart';
+import '../chat/mention_store.dart';
 import '../threads/thread_backup.dart';
 import 'package:calltype_core/messaging/thread.dart'
     show threadEventMessageType;
@@ -447,6 +448,18 @@ Future<Map<String, Object?>> buildBackupData(
   final threadSection = await db.transaction(
     () => threadBackupSection(db, kept),
   );
+  // Mentions spec section 3 (read after the snapshot like the threads; a
+  // message that arrives in between only misses its chips in this file).
+  final keptMessageIds = {for (final m in messages) m.id};
+  final mentionSection = [
+    for (final row in await allMentions(db))
+      if (keptMessageIds.contains(row.messageId))
+        {
+          'conversationId': row.conversationId,
+          'messageId': row.messageId,
+          ...row.mentions.toJson(),
+        },
+  ];
   final logs = <String, ThreadLog>{};
   final threadKeys = {
     for (final m in messages)
@@ -500,6 +513,10 @@ Future<Map<String, Object?>> buildBackupData(
     ],
     // Additive (arch-threads.md section 3); older apps ignore it.
     threadsBackupKey: threadSection,
+    // Additive (spec 2026-12-15-mentions-and-channel-members section 3):
+    // whom a message mentions and the sender's text for each; older apps
+    // ignore it and show the text as sent.
+    mentionsBackupKey: mentionSection,
     // Additive (spec 2026-11-07-message-reactions): older backups have no
     // such key and restore without reactions.
     'reactions': [

@@ -917,6 +917,8 @@ class HermesBridge {
         label = _outgoing == null
             ? '$reactDirectiveHint\n$label'
             : '$reactDirectiveHint\n$filesDirectiveHint\n$label';
+        // Once per session, like the other hints; groups only.
+        if (groupId != null) label = '$groupMentionHint\n$label';
         // Secrets only in the owner's own 1:1 chat (spec F5).
         if (forms != null) {
           final sensitive =
@@ -976,8 +978,9 @@ class HermesBridge {
     // A restart (HERMES_STEER=interrupt): the stopped turn's messages and
     // this follow-up go as ONE turn, so one answer covers both (3.2).
     var text = [
-      for (final m in message.mergedMessages) m.text,
-      message.text,
+      // agentText: mentions as `@Name (handle)` (mentions spec section 4).
+      for (final m in message.mergedMessages) m.agentText,
+      message.agentText,
     ].join('\n');
     var images = const <HermesImage>[];
     final attachment = message.attachment;

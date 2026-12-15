@@ -252,6 +252,25 @@ void main() {
       expect(seen.single.senderIsBot, isFalse);
     });
 
+    test('a space channel is a group: the setting works there too', () async {
+      // R1 of spec 2026-12-15-mentions-and-channel-members: GET /groups/{id}
+      // of a channel only adds `space`; the bot reads the same `botTalk`.
+      serverState(withoutMention: true);
+      api.groupDetails[groupId]!['space'] = {
+        'spaceId': '00000000-0000-4000-8000-0000000000e0',
+        'visibility': 'open',
+        'archived': false,
+      };
+      final seen = <BotMessage>[];
+      await bot.onMessage((m) async => seen.add(m));
+      hub.deliver(await textFrom(alice, 'no mention in a channel'));
+      await until(() => seen.length == 1);
+      expect(seen.single.addressedByGroupSetting, isTrue);
+      final answer = await seen.single.reply('answered');
+      expect(answer.groupId, groupId);
+      expect(hub.calls('SendReliableGroupFanout'), hasLength(1));
+    });
+
     test('off (default): unaddressed messages stay ignored', () async {
       serverState();
       final seen = <BotMessage>[];

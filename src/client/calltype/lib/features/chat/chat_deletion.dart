@@ -11,6 +11,7 @@ import '../devices/own_device_sender.dart';
 import '../media/media_cleanup.dart';
 import '../media/media_service.dart';
 import '../threads/thread_store.dart';
+import 'mention_store.dart' show mentionKey;
 import 'message_inbox_service.dart' show MessageProcessingQueue;
 import 'message_sender.dart'
     show askSourcesPrefix, reopenPrefix, sendFailPrefix;
@@ -97,6 +98,7 @@ Future<ChatDeletion> deleteConversationRows(
               '$sendFailPrefix$id',
               '$askSourcesPrefix$id',
               '$reopenPrefix$id',
+              mentionKey(conversationId, id),
             ],
           ]),
         ))

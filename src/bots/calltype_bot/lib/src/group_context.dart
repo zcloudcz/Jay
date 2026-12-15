@@ -6,6 +6,16 @@ import '../calltype_bot.dart';
 /// A2A agents), spec 2026-11-13-group-topics T2/T3. Shared here like
 /// [BotTalkPolicy] so both bridges follow one implementation.
 
+/// Tells an agent how mentions reach it and how to write one (spec
+/// 2026-12-15-mentions-and-channel-members section 4). WHY names and not
+/// `@CT-...` codes: people read the answer, and the runtime turns an exact
+/// `@<name>` or `@<handle>` of a group member into a structured mention.
+const groupMentionHint =
+    '[Mentions: "@Name (CT-XXXX-XXXX)" in a message names a member of this '
+    'group (name and handle). To address a member yourself, write @ and '
+    'their name exactly as shown, for example @Name; the handle works too. '
+    'Do not add the handle in brackets yourself.]';
+
 /// Who wrote a group [message], for a prompt line: handle, display name or
 /// identity id, with ` (bot)` for bots.
 String groupSenderLabel(BotMessage message) {
@@ -18,7 +28,7 @@ String groupSenderLabel(BotMessage message) {
 /// downloaded for context), with its caption.
 String contextTextOf(BotMessage message) {
   final attachment = message.attachment;
-  if (attachment == null) return message.text;
+  if (attachment == null) return message.agentText;
   return [
     '[file: ${attachment.name}]',
     if (attachment.caption != null) attachment.caption!,

@@ -17,6 +17,7 @@ import 'package:calltype_bot/calltype_bot.dart'
         RunTexts,
         ackDirectiveHint,
         extractFormDirectives,
+        groupMentionHint,
         hideReplyDirective,
         parseReplyDirective;
 
@@ -411,11 +412,14 @@ class LlmBridge {
     String? summary,
     bool formsAllowed = false,
     bool sensitiveFormsAllowed = false,
+    bool group = false,
   }) {
     final runner = actions;
     return [
       systemPrompt,
       ackDirectiveHint,
+      // Groups only, so a 1:1 prompt is unchanged (mentions spec section 4).
+      if (group) groupMentionHint,
       if (imagesAllowed && imageGenerator != null) ImageTexts.generationHint,
       // Only on turns that may run actions (A7): in groups the model does
       // not learn about them, so it cannot promise one there.
@@ -680,6 +684,7 @@ class LlmBridge {
       summary: summaryKeep == null ? null : summary,
       formsAllowed: formsAllowed,
       sensitiveFormsAllowed: sensitiveFormsAllowed,
+      group: senderLabel != null,
     );
     // History writes of this turn: with summaries the overflow stays until
     // [_compact] folds it, after the answer went out (still in this

@@ -1,3 +1,4 @@
+import 'package:calltype_core/messaging/mentions.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/storage/database.dart';
 
@@ -12,6 +13,7 @@ class MentionCandidate {
     this.detail,
     this.isBot = false,
     this.id,
+    this.profileName,
   });
 
   /// The member's identity id, sent in the structured `mentions` list when
@@ -23,6 +25,10 @@ class MentionCandidate {
 
   /// Secondary line, the member's handle.
   final String? detail;
+
+  /// The member's own profile name, when it differs from [label] (the user
+  /// renamed the contact): searchable, and worth showing next to the handle.
+  final String? profileName;
 
   /// What is inserted after the `@`.
   final String token;
@@ -97,7 +103,8 @@ List<String> mentionedIds(String text, Iterable<PickedMention> picked) {
   return result;
 }
 
-/// Case-insensitive "contains" on label, token and detail; empty = all.
+/// Case-insensitive "contains" on label (the user's own name for the
+/// member), profile name, token and detail (handle); empty = all.
 List<MentionCandidate> filterMentions(
   List<MentionCandidate> all,
   String query,
@@ -109,6 +116,7 @@ List<MentionCandidate> filterMentions(
         (c) =>
             c.label.toLowerCase().contains(needle) ||
             c.token.toLowerCase().contains(needle) ||
+            (c.profileName?.toLowerCase().contains(needle) ?? false) ||
             (c.detail?.toLowerCase().contains(needle) ?? false),
       )
       .toList();
@@ -135,24 +143,168 @@ List<MentionCandidate> buildMentionCandidates({
     final handle = member.userHandle ?? contact?.userHandle;
     // Old server and not a contact: nothing a bot (or a person) could match.
     if (handle == null) continue;
-    final serverName = member.displayName;
+    final serverName = _nonEmpty(member.displayName);
+    final label = _nonEmpty(contact?.displayName) ?? serverName ?? handle;
     result.add(
       MentionCandidate(
-        // WHY the token is never the local contact name: bots match
-        // `@<handle>` or `@<their OWN server display name>` (see mentionsBot
-        // in calltype_bot). A name the user typed in "Rename" exists only on
-        // this device, so inserting it would silently address nobody.
-        token: serverName != null && serverName.isNotEmpty
-            ? serverName
-            : handle,
-        label: contact?.displayName ?? serverName ?? handle,
+        // The token is what the user calls the member (mentions spec
+        // section 1): the text reads the way the user thinks. WHY that is
+        // safe now: the message names the member by ID (`mentions`) and
+        // says which text stands for it (`mentionTokens`), so bots and
+        // every viewer resolve it without knowing this local name.
+        token: label,
+        label: label,
         detail: handle,
+        profileName: serverName != null && serverName != label
+            ? serverName
+            : null,
         isBot: member.isBot || (contact?.isBot ?? false),
         id: member.deviceId,
       ),
     );
   }
   return result;
+}
+
+String? _nonEmpty(String? value) {
+  final trimmed = value?.trim() ?? '';
+  return trimmed.isEmpty ? null : trimmed;
+}
+
+/// The names [id] may appear under after an `@` in a text THIS user wrote
+/// or reads: the user's own name for the contact, the profile name, the
+/// handle.
+List<String> mentionNamesOf(
+  String id, {
+  required List<GroupMemberInfo> members,
+  required List<Contact> contacts,
+}) {
+  final key = id.toLowerCase();
+  final names = <String>[];
+  for (final c in contacts) {
+    if (c.deviceId.toLowerCase() != key) continue;
+    names.addAll([?_nonEmpty(c.displayName), c.userHandle]);
+  }
+  for (final m in members) {
+    if (m.deviceId.toLowerCase() != key) continue;
+    names.addAll([?_nonEmpty(m.displayName), ?m.userHandle]);
+  }
+  return names;
+}
+
+/// `mentionTokens` for a message this user sends: for every id of
+/// [mentions], the text written after `@` for it in [text]. An id whose
+/// name is not in the text (or is ambiguous) gets no token; it is still
+/// mentioned by id.
+List<MentionToken> outgoingMentionTokens(
+  String text,
+  List<String> mentions, {
+  required List<GroupMemberInfo> members,
+  required List<Contact> contacts,
+}) {
+  final spans = locateMentions(
+    text,
+    mentions: mentions,
+    namesOf: (id) => mentionNamesOf(id, members: members, contacts: contacts),
+  );
+  final tokens = <MentionToken>[];
+  final seen = <String>{};
+  for (final s in spans) {
+    final token = text.substring(s.start + 1, s.end);
+    if (!isValidMentionToken(token)) continue;
+    if (seen.add('${s.id}\n${token.toLowerCase()}')) {
+      tokens.add(MentionToken(id: s.id, token: token));
+    }
+  }
+  return tokens;
+}
+
+/// One mention to draw inside a message bubble: `text.substring(start,
+/// end)` (the `@token` the sender wrote) is shown as a chip saying
+/// `@[label]`.
+class MentionView {
+  const MentionView({
+    required this.start,
+    required this.end,
+    required this.id,
+    required this.label,
+    this.isSelf = false,
+    this.isBot = false,
+  });
+
+  final int start;
+  final int end;
+
+  /// The mentioned identity (lower-case): a tap opens that member.
+  final String id;
+
+  /// THIS viewer's name for the identity, without the `@`: the own contact
+  /// name, else the profile name, else the handle, else the text as sent.
+  final String label;
+
+  /// The viewer itself is mentioned (draw it stronger).
+  final bool isSelf;
+  final bool isBot;
+}
+
+/// The chips of a message (mentions spec section 3), in text order.
+///
+/// [ids] and [tokens] are the stored structured mentions of the message
+/// (see `mention_store.dart`); no ids = no chips, the text stays as sent.
+/// An id without a token (a sender before 1.4.0, a bot) is found by the
+/// member's profile name or handle, which is what those senders write.
+List<MentionView> mentionViews(
+  String text, {
+  required List<String> ids,
+  List<MentionToken> tokens = const [],
+  required List<GroupMemberInfo> members,
+  required List<Contact> contacts,
+  required String myIdentityId,
+}) {
+  if (ids.isEmpty) return const [];
+  final me = myIdentityId.toLowerCase();
+  GroupMemberInfo? memberOf(String id) {
+    for (final m in members) {
+      if (m.deviceId.toLowerCase() == id) return m;
+    }
+    return null;
+  }
+
+  Contact? contactOf(String id) {
+    for (final c in contacts) {
+      if (c.deviceId.toLowerCase() == id) return c;
+    }
+    return null;
+  }
+
+  final spans = locateMentions(
+    text,
+    mentions: ids,
+    tokens: tokens,
+    // Public names only: the SENDER never knew this viewer's contact names.
+    namesOf: (id) {
+      final m = memberOf(id);
+      return [?_nonEmpty(m?.displayName), ?m?.userHandle];
+    },
+  );
+  return [
+    for (final s in spans)
+      MentionView(
+        start: s.start,
+        end: s.end,
+        id: s.id,
+        label:
+            _nonEmpty(contactOf(s.id)?.displayName) ??
+            _nonEmpty(memberOf(s.id)?.displayName) ??
+            memberOf(s.id)?.userHandle ??
+            contactOf(s.id)?.userHandle ??
+            text.substring(s.start + 1, s.end),
+        isSelf: s.id == me,
+        isBot:
+            (memberOf(s.id)?.isBot ?? false) ||
+            (contactOf(s.id)?.isBot ?? false),
+      ),
+  ];
 }
 
 /// Whether [senderId] is a bot, by the group's member profiles or the local

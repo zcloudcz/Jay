@@ -13,6 +13,7 @@ import 'package:calltype_core/crypto/session_manager.dart';
 import 'package:calltype_core/network/api_client.dart';
 import '../../core/network/signalr_client.dart';
 import 'package:calltype_core/storage/database.dart';
+import '../chat/mention_store.dart' show mentionKeyPrefix;
 import '../chat/message_inbox_service.dart' show MessageProcessingQueue;
 import '../bots/bot_delegation_service.dart'
     show botDelegationKeyPrefix, botDelegationQueuePrefix;
@@ -330,6 +331,7 @@ class DeviceService extends ChangeNotifier {
                 s.key.like('$botDelegationKeyPrefix%') |
                 s.key.like('$botDelegationQueuePrefix%') |
                 s.key.like('sendfail:%') |
+                s.key.like('$mentionKeyPrefix%') |
                 s.key.like('read-upto:%') |
                 s.key.like('chat-deleted:%') |
                 s.key.like('$groupTopicKeyPrefix%') |
@@ -377,6 +379,7 @@ class DeviceService extends ChangeNotifier {
                   s.key.like('$botDelegationKeyPrefix%') |
                   s.key.like('$botDelegationQueuePrefix%') |
                   s.key.like('sendfail:%') |
+                  s.key.like('$mentionKeyPrefix%') |
                   s.key.like('read-upto:%') |
                   s.key.like('chat-deleted:%') |
                   s.key.like('$groupTopicKeyPrefix%') |
