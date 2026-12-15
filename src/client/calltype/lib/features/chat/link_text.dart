@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -6,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../l10n/l10n.dart';
 import 'links.dart';
+import 'mentions.dart';
 
 /// Opens a link; true when the platform accepted it.
 typedef LinkLauncher = Future<bool> Function(Uri uri);
@@ -31,12 +33,14 @@ LinkLauncher? debugLinkLauncherOverride;
 ///
 /// Tap opens the link. Long press (touch) or right click (mouse) on a link
 /// opens a small sheet with "Open link" / "Copy link"; long press elsewhere
-/// calls [onLongPressOutsideLink] (the message menu). A text without links
+/// calls [onLongPressOutsideLink] (the message menu). Text without links or mentions
 /// renders as a plain [Text], exactly as before.
 class LinkifiedText extends StatefulWidget {
   const LinkifiedText(
     this.text, {
     super.key,
+    this.mentions = const [],
+    this.onMention,
     this.style,
     required this.linkColor,
     this.onLongPressOutsideLink,
@@ -44,6 +48,8 @@ class LinkifiedText extends StatefulWidget {
     this.selectable = false,
   });
 
+  final List<MentionView> mentions;
+  final ValueChanged<String>? onMention;
   final String text;
   final TextStyle? style;
 
@@ -66,22 +72,26 @@ class LinkifiedText extends StatefulWidget {
 
 class _LinkifiedTextState extends State<LinkifiedText> {
   final _textKey = GlobalKey();
+  List<TextLink> _detected = const [];
   List<TextLink> _links = const [];
   List<TapGestureRecognizer> _recognizers = const [];
+  final _mentionTaps = <MentionView, TapGestureRecognizer>{};
+  final _linkSelections = <TextSelection>[];
 
   @override
   void initState() {
     super.initState();
-    _detect();
+    _detect(textChanged: true);
   }
 
   @override
   void didUpdateWidget(LinkifiedText oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.text != widget.text ||
+        !listEquals(oldWidget.mentions, widget.mentions) ||
         oldWidget.selectable != widget.selectable) {
       _disposeRecognizers();
-      _detect();
+      _detect(textChanged: oldWidget.text != widget.text);
     }
   }
 
@@ -95,12 +105,31 @@ class _LinkifiedTextState extends State<LinkifiedText> {
     for (final r in _recognizers) {
       r.dispose();
     }
+    for (final tap in _mentionTaps.values) {
+      tap.dispose();
+    }
+    _mentionTaps.clear();
     _recognizers = const [];
   }
 
   /// Runs the detector once per text, not per frame (D6).
-  void _detect() {
-    _links = detectLinks(widget.text);
+  void _detect({required bool textChanged}) {
+    if (textChanged) _detected = detectLinks(widget.text);
+    _links = widget.mentions.isEmpty
+        ? _detected
+        : _detected
+              .where(
+                (link) => !widget.mentions.any(
+                  (m) => m.start < link.end && link.start < m.end,
+                ),
+              )
+              .toList();
+    for (final m in widget.mentions) {
+      if (!m.isSelf) {
+        _mentionTaps[m] = TapGestureRecognizer()
+          ..onTap = () => widget.onMention?.call(m.id);
+      }
+    }
     _recognizers = [for (final link in _links) _recognizerFor(link)];
   }
 
@@ -185,12 +214,10 @@ class _LinkifiedTextState extends State<LinkifiedText> {
     );
     if (paragraph == null) return null;
     final local = paragraph.globalToLocal(global);
-    for (final link in _links) {
-      final boxes = paragraph.getBoxesForSelection(
-        TextSelection(baseOffset: link.start, extentOffset: link.end),
-      );
+    for (var i = 0; i < _links.length; i++) {
+      final boxes = paragraph.getBoxesForSelection(_linkSelections[i]);
       for (final box in boxes) {
-        if (box.toRect().inflate(2).contains(local)) return link;
+        if (box.toRect().inflate(2).contains(local)) return _links[i];
       }
     }
     return null;
@@ -212,9 +239,47 @@ class _LinkifiedTextState extends State<LinkifiedText> {
       decorationColor: widget.linkColor,
     );
     final children = <InlineSpan>[];
+    final colors = Theme.of(context).colorScheme;
     var pos = 0;
-    for (var i = 0; i < _links.length; i++) {
+    var delta = 0;
+    _linkSelections.clear();
+    final mentions = widget.mentions.iterator;
+    var more = mentions.moveNext();
+    for (var i = 0; i <= _links.length; i++) {
+      final next = i < _links.length ? _links[i].start : text.length;
+      while (more && mentions.current.start < next) {
+        final m = mentions.current;
+        if (pos < m.start) {
+          children.add(TextSpan(text: text.substring(pos, m.start)));
+        }
+        final label = '@${m.label}';
+        children.add(
+          TextSpan(
+            text: label,
+            semanticsLabel: context.l10n.mentionChipSemantics(m.label),
+            style: TextStyle(
+              color: m.isSelf ? colors.onPrimary : colors.onPrimaryContainer,
+              backgroundColor: m.isSelf
+                  ? colors.primary
+                  : colors.primaryContainer,
+              fontWeight: m.isSelf ? FontWeight.bold : FontWeight.w600,
+            ),
+            recognizer: _mentionTaps[m],
+          ),
+        );
+        // Link hit testing uses displayed offsets, which change with each nickname.
+        delta += label.length - (m.end - m.start);
+        pos = m.end;
+        more = mentions.moveNext();
+      }
+      if (i == _links.length) break;
       final link = _links[i];
+      _linkSelections.add(
+        TextSelection(
+          baseOffset: link.start + delta,
+          extentOffset: link.end + delta,
+        ),
+      );
       if (link.start > pos) {
         children.add(TextSpan(text: text.substring(pos, link.start)));
       }
@@ -234,12 +299,14 @@ class _LinkifiedTextState extends State<LinkifiedText> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.selectable) {
-      return _links.isEmpty
+    if (_links.isEmpty && widget.mentions.isEmpty) {
+      return widget.selectable
           ? SelectableText(widget.text, style: widget.style)
-          : SelectableText.rich(_span(), style: widget.style);
+          : Text(widget.text, style: widget.style);
     }
-    if (_links.isEmpty) return Text(widget.text, style: widget.style);
+    if (widget.selectable) {
+      return SelectableText.rich(_span(), style: widget.style);
+    }
     return GestureDetector(
       // Wins the long press over the bubble's own detector, so it has to
       // forward a long press outside a link to the message menu itself.

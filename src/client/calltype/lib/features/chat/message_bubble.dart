@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
+import 'mentions.dart';
 import 'link_text.dart';
 import 'reaction_widgets.dart';
 import 'reactions.dart';
@@ -58,6 +59,8 @@ class MessageBubble extends StatelessWidget {
     this.outlineColor,
     this.quoteAccent,
     this.launchLink,
+    this.mentions = const [],
+    this.onMention,
   });
 
   /// Opens a tapped link; null = the system browser / mail app (a test
@@ -105,6 +108,9 @@ class MessageBubble extends StatelessWidget {
 
   /// Tap on one of [buttons]; null draws them disabled.
   final void Function(MessageButton button)? onButton;
+
+  final List<MentionView> mentions;
+  final ValueChanged<String>? onMention;
 
   /// Message body text (ignored when [content] or [deleted] is set).
   final String text;
@@ -388,6 +394,8 @@ class MessageBubble extends StatelessWidget {
                             content ??
                                 LinkifiedText(
                                   text,
+                                  mentions: mentions,
+                                  onMention: onMention,
                                   style: theme.textTheme.bodyMedium?.copyWith(
                                     color: textColor,
                                   ),

@@ -1,11 +1,5 @@
 # Mentions by name, channel members, bot conversation in channels
 
-Status: protocol, core, app state, bots and tests are built on `feat/mentions`
-(app 1.4.0). The Flutter widgets (suggestion row, mention chip, channel member
-screen, the channel menu entry) are NOT built here: they are listed for the UI
-developer in section 7. No server code changed; the server already had every
-endpoint, only tests were added.
-
 Owner report of 2026-12-15 against Jay 1.3.0:
 
 - R1: "Reply without mention" must work in a space channel.
@@ -159,7 +153,7 @@ private channels.
 | Remove a bot from any channel, a person from a private one | same | `DELETE /groups/{id}/members/{deviceId}` | private: `RekeyPending`, the app rotates the channel key as after any removal |
 | Any of it from a companion | - | - | 403 `companion_cannot_manage_groups`; the app shows the roster read only |
 
-App API (no widget code):
+App API:
 
 - `SpaceService.addChannelMember(spaceId, groupId, identityId)` /
   `removeChannelMember(...)` (core), same names on `SpaceController`.
@@ -186,8 +180,7 @@ hint that makes a running bot drop its cached setting. Who may change it: a
 member whose row in the channel is `admin`, which for a channel means its
 managers; everybody else sees it read only.
 
-- New route `/spaces/:spaceId/channels/:groupId/bot-talk` (built; Back returns
-  to the channel chat). The entry that opens it is UI work (section 7).
+- New route `/spaces/:spaceId/channels/:groupId/bot-talk`. Open it from the channel menu or channel details. Back returns to the previous screen.
 - With `replyWithoutMention` on, a bot IN the channel answers a person's
   message that names nobody (`BotMessage.addressedByGroupSetting`). Messages
   from other bots still need a mention or a reply. Owner-only bots
@@ -195,16 +188,21 @@ managers; everybody else sees it read only.
 - The bot must be a member of the channel (section 5). That was the missing
   half in 1.3.0.
 
-## 7. UI work (not built on this branch)
+## 7. Flutter UI
 
-Exact list with keys and strings: `ui-todo.md` of the pipeline
-(`/home/zahy/src/jay-mentions-pipeline/ui-todo.md`). In short:
-
-1. Suggestion row: label, profile name when different, handle.
-2. Message bubble: chips from `mentionViewsOf`, tap opens the member.
-3. Channel details: members of the channel, add people / bots, remove.
-4. Channel chat and channel details: entry "Bot conversation".
-5. Wording of the bot conversation screen for a channel.
+1. The suggestion row shows the local label and, underneath, the profile name
+   when different and the handle. Picking inserts the label.
+2. Message bubbles render the spans from `mentionViewsOf` inline. Mentions
+   take precedence over overlapping links. Tapping another member opens the
+   direct chat by identity. Self mentions have stronger highlighting and no
+   action. Quotes, chat list previews and notifications stay plain.
+3. Channel details list people and bots separately. A manager can add space
+   members from a picker that stays open, and confirm removals. The picker
+   reports when a bot gains access to all messages. Private channel removals
+   warn about key rotation. Companions see the roster read only.
+4. The channel menu and details page open Bot conversation with channel
+   wording. A manager can save Reply without mention. Other members can
+   inspect the setting.
 
 ## 8. Old clients
 
@@ -226,6 +224,7 @@ and ignores them.
 | protocol | `calltype_protocol/test/messaging/mentions_test.dart` | token validation, parsing, locate rules, resolve rules, replace |
 | app | `test/features/chat/mentions_test.dart`, `mention_flow_test.dart` | candidates with nicknames, outgoing tokens, chips per viewer, edit, delete, backup |
 | app | `test/features/spaces/space_flow_test.dart`, `integrated_story_test.dart` | bot gets channel messages only after the add; private channel add with key; companion read only |
+| widgets | `message_input_mentions_test.dart`, `bot_talk_test.dart`, `space_screens_test.dart`, `space_join_ui_flow_test.dart` | suggestions, scaled mentions and links, channel menu and settings, membership actions and companion restrictions |
 | core | `calltype_core/test/spaces/space_service_test.dart` | add / remove channel member, key grant, refusals |
 | bots | `calltype_bot/test/mentions_test.dart`, `group_topics_test.dart` | nickname through id, agentText, outgoing resolution, ambiguity, 1:1 |
 | server | `SpaceChannelsTests` | bot of the space gets channel messages and bot-talk only after it is added; private channel manager adds people and bots |
@@ -233,9 +232,6 @@ and ignores them.
 
 ## Limits
 
-- The chips, the member screen and the menu entry do not exist until the UI
-  work of section 7 is merged; until then 1.4.0 code sends and stores
-  structured mentions but shows the text as typed.
 - A mention typed by hand (not picked) is structured only when the app
   already resolves it to an id (the existing `mentionedIds` rules); a free
   `@word` stays text.

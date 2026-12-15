@@ -45,6 +45,8 @@ String spaceErrorText(AppLocalizations l, Object error) {
           ? l.spaceRateLimit
           : l.spaceRetryDelay(failure.retryAfter!.inSeconds),
     SpaceError.offline => l.chatListCannotConnect,
+    SpaceError.openChannel => l.spaceChannelOpenPeopleNote,
+    SpaceError.alreadyMember => l.spaceAlreadyMember,
     SpaceError.invalidInput => l.spaceInvalidInput,
     _ => l.backupErrorUnknown,
   };

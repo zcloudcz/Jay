@@ -35,6 +35,33 @@ class SpaceManagement extends StatefulWidget {
 class _SpaceManagementState extends State<SpaceManagement> {
   final _action = SpaceAction();
   bool _loading = false;
+  final _roster = ValueNotifier<SpaceChannelRoster?>(null);
+  int _request = 0;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final controller = Provider.of<SpaceController>(context);
+    if (widget.page == SpaceManagementPage.channel &&
+        controller.detail(_id) != null) {
+      _refreshRoster();
+    }
+  }
+
+  Future<void> _refreshRoster() async {
+    final request = ++_request;
+    final roster = await _controller.channelRoster(_id, widget.groupId!);
+    // A membership action can finish while an earlier read is in flight.
+    if (mounted && request == _request) {
+      setState(() => _roster.value = roster);
+    }
+  }
+
+  @override
+  void dispose() {
+    _roster.dispose();
+    super.dispose();
+  }
 
   SpaceController get _controller => context.read<SpaceController>();
   String get _id => widget.spaceId;
@@ -265,12 +292,24 @@ class _SpaceManagementState extends State<SpaceManagement> {
         menu['owner'] = l.spaceTransfer;
       }
     }
+    return _memberTile(l, row, trailing: _memberMenu(l, row, menu));
+  }
+
+  Widget _memberTile(
+    AppLocalizations l,
+    SpaceMemberRow row, {
+    Key? key,
+    Widget? trailing,
+    VoidCallback? onTap,
+  }) {
     final role = switch (row.role) {
       'owner' => l.channelRoleOwner,
       'admin' => l.groupRoleAdmin,
       _ => l.spaceMemberRole,
     };
     return ListTile(
+      key: key,
+      onTap: onTap,
       leading: Icon(
         row.isBot ? Icons.smart_toy_outlined : Icons.person_outline,
       ),
@@ -282,35 +321,41 @@ class _SpaceManagementState extends State<SpaceManagement> {
           if (row.isSelf) l.groupMemberYou,
         ].join(' · '),
       ),
-      trailing: menu.isEmpty
-          ? null
-          : PopupMenuButton<String>(
-              enabled: !_action.busy,
-              tooltip: l.groupMemberActions,
-              onSelected: (action) {
-                if (action == 'remove') {
-                  _confirm(
-                    l.spaceRemoveMember,
-                    l.spaceRemoveWarning,
-                    () => _controller.removeMember(_id, row.identityId),
-                  );
-                } else if (action == 'owner') {
-                  _confirm(
-                    l.spaceTransfer,
-                    l.spaceTransferWarning,
-                    () => _controller.transferOwnership(_id, row.identityId),
-                  );
-                } else {
-                  _run(() => _controller.setRole(_id, row.identityId, action));
-                }
-              },
-              itemBuilder: (_) => [
-                for (final entry in menu.entries)
-                  PopupMenuItem(value: entry.key, child: Text(entry.value)),
-              ],
-            ),
+      trailing: trailing,
     );
   }
+
+  Widget? _memberMenu(
+    AppLocalizations l,
+    SpaceMemberRow row,
+    Map<String, String> menu,
+  ) => menu.isEmpty
+      ? null
+      : PopupMenuButton<String>(
+          enabled: !_action.busy,
+          tooltip: l.groupMemberActions,
+          onSelected: (action) {
+            if (action == 'remove') {
+              _confirm(
+                l.spaceRemoveMember,
+                l.spaceRemoveWarning,
+                () => _controller.removeMember(_id, row.identityId),
+              );
+            } else if (action == 'owner') {
+              _confirm(
+                l.spaceTransfer,
+                l.spaceTransferWarning,
+                () => _controller.transferOwnership(_id, row.identityId),
+              );
+            } else {
+              _run(() => _controller.setRole(_id, row.identityId, action));
+            }
+          },
+          itemBuilder: (_) => [
+            for (final entry in menu.entries)
+              PopupMenuItem(value: entry.key, child: Text(entry.value)),
+          ],
+        );
 
   Future<void> _addMember(SpaceDetail detail) async {
     final contacts = context.read<ContactsController?>()?.contacts ?? [];
@@ -401,11 +446,13 @@ class _SpaceManagementState extends State<SpaceManagement> {
         SpaceNotice(
           '${l.spaceHistoryBoundary}\n${MaterialLocalizations.of(context).formatShortDate(date.toLocal())}',
         ),
-      for (final bot in detail.bots.where(
-        (bot) => row.botDeviceIds.contains(bot.identityId),
-      ))
+      if (row.isMember)
         ListTile(
-          title: NameWithBotBadge(name: memberTitle(l, bot), isBot: true),
+          key: const ValueKey('channel-bot-talk'),
+          leading: const Icon(Icons.smart_toy_outlined),
+          title: Text(l.botTalkTitle),
+          onTap: () =>
+              context.push('${spaceChannelPath(_id, row.groupId)}/bot-talk'),
         ),
       if (manage) ...[
         _tile(
@@ -478,7 +525,131 @@ class _SpaceManagementState extends State<SpaceManagement> {
           ),
         ],
       ],
+      if (_roster.value case final roster?) ...[
+        if (!roster.membersKnown)
+          SpaceNotice(
+            row.isMember
+                ? l.chatListCannotConnect
+                : l.spaceChannelMembersUnknown,
+          ),
+        for (final bots in [false, true]) ...[
+          const Divider(),
+          ListTile(title: Text(bots ? l.botsTitle : l.spacePeople)),
+          if (!bots && !row.isPrivate)
+            SpaceNotice(l.spaceChannelOpenPeopleNote),
+          if (bots && detail.bots.isEmpty)
+            SpaceNotice(l.spaceChannelNoBotsInSpace),
+          if (roster.canManage &&
+              (bots ? roster.addableBots : roster.addablePeople).isNotEmpty)
+            ListTile(
+              key: ValueKey(bots ? 'channel-add-bot' : 'channel-add-people'),
+              leading: Icon(
+                bots ? Icons.smart_toy_outlined : Icons.person_add_outlined,
+              ),
+              title: Text(
+                bots ? l.spaceChannelAddBot : l.spaceChannelAddPeople,
+              ),
+              onTap: _action.busy ? null : () => _pickChannelMembers(bots),
+            ),
+          for (final member in roster.members.where((m) => m.isBot == bots))
+            _memberTile(
+              l,
+              member,
+              trailing: roster.canRemove(member)
+                  ? IconButton(
+                      key: ValueKey('channel-remove-${member.identityId}'),
+                      tooltip: l.spaceRemoveMember,
+                      icon: const Icon(Icons.person_remove_outlined),
+                      onPressed: _action.busy
+                          ? null
+                          : () => _confirm(
+                              l.spaceRemoveMember,
+                              [
+                                l.spaceChannelRemoveConfirm(
+                                  memberTitle(l, member),
+                                  channelTitle(l, row),
+                                ),
+                                if (row.isPrivate) l.spaceChannelKeyChange,
+                              ].join('\n'),
+                              () async {
+                                await _controller.removeChannelMember(
+                                  _id,
+                                  row.groupId,
+                                  member.identityId,
+                                );
+                                if (mounted) await _refreshRoster();
+                              },
+                            ),
+                    )
+                  : null,
+            ),
+        ],
+      ],
     ];
+  }
+
+  Future<void> _pickChannelMembers(bool bots) async {
+    final action = SpaceAction();
+    final controller = _controller;
+    final id = _id;
+    final group = widget.groupId!;
+    Widget picker(BuildContext sheet, StateSetter rebuild) {
+      final l = sheet.l10n;
+      void add(SpaceMemberRow member) {
+        action.run(
+          this,
+          () async {
+            await controller.addChannelMember(id, group, member.identityId);
+            if (mounted) await _refreshRoster();
+            if (bots && sheet.mounted) {
+              ScaffoldMessenger.of(sheet).showSnackBar(
+                SnackBar(
+                  content: Text(l.spaceChannelBotAdded(memberTitle(l, member))),
+                ),
+              );
+            }
+          },
+          () {
+            if (sheet.mounted) rebuild(() {});
+          },
+        );
+      }
+
+      return ValueListenableBuilder(
+        valueListenable: _roster,
+        builder: (context, roster, _) => ListView(
+          children: [
+            ListTile(
+              title: Text(
+                bots ? l.spaceChannelAddBot : l.spaceChannelAddPeople,
+              ),
+              trailing: const CloseButton(),
+            ),
+            ?action.status(context),
+            if (roster != null && roster.canManage)
+              for (final member
+                  in bots ? roster.addableBots : roster.addablePeople)
+                _memberTile(
+                  l,
+                  member,
+                  key: ValueKey('channel-add-${member.identityId}'),
+                  onTap: action.busy ? null : () => add(member),
+                ),
+          ],
+        ),
+      );
+    }
+
+    // Keep the access notice above the modal barrier while the picker stays open.
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      builder: (context) => ScaffoldMessenger(
+        child: Scaffold(
+          body: SafeArea(child: StatefulBuilder(builder: picker)),
+        ),
+      ),
+    );
   }
 
   Widget _tile(String title, IconData icon, VoidCallback? tap) => ListTile(

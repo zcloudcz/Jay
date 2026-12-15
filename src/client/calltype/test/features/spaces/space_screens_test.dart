@@ -212,6 +212,20 @@ class ScreenSpaces extends ChangeNotifier implements SpaceController {
   }
 
   @override
+  Future<SpaceChannelRoster?> channelRoster(
+    String spaceId,
+    String groupId,
+  ) async {
+    final space = detail(spaceId)!;
+    final channel = space.channels.singleWhere((c) => c.groupId == groupId);
+    return SpaceChannelRoster.of(
+      space,
+      channel,
+      channel.isMember ? {'owner', _bot} : null,
+    );
+  }
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
@@ -390,6 +404,30 @@ void main() {
     },
   );
 
+  testWidgets('companion sees channel roster without membership actions', (
+    tester,
+  ) async {
+    final controller = ScreenSpaces(isCompanion: true);
+    addTearDown(controller.dispose);
+    await _pump(
+      tester,
+      const SpaceManagement(
+        spaceId: _space,
+        page: SpaceManagementPage.channel,
+        groupId: _general,
+      ),
+      controller,
+      locale: const Locale('en'),
+      width: 390,
+    );
+    expect(find.text(l10nEn.spaceCompanion), findsOneWidget);
+    expect(find.text(l10nEn.spaceChannelOpenPeopleNote), findsOneWidget);
+    expect(find.byKey(const ValueKey('channel-add-people')), findsNothing);
+    expect(find.byKey(const ValueKey('channel-remove-reviewer')), findsNothing);
+    expect(find.byKey(const ValueKey('channel-add-bot')), findsNothing);
+    expect(find.byKey(const ValueKey('channel-bot-talk')), findsOneWidget);
+  });
+
   testWidgets('a manager can archive a private channel without opening it', (
     tester,
   ) async {
@@ -406,6 +444,7 @@ void main() {
       locale: const Locale('en'),
       width: 390,
     );
+    expect(find.text(l10nEn.spaceChannelMembersUnknown), findsOneWidget);
     await tester.tap(find.text(l10nEn.spaceArchive));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, l10nEn.spaceArchive));

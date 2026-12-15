@@ -230,6 +230,7 @@ void main() {
     Future<FakeBotTalkApi> pumpScreen(
       WidgetTester tester, {
       String myRole = 'admin',
+      bool channel = false,
       BotTalkSettings botTalk = BotTalkSettings.off,
     }) async {
       tester.view.physicalSize = const Size(800, 2400);
@@ -243,12 +244,43 @@ void main() {
             groupId: _group,
             selfDeviceId: _me,
           ),
-          child: localizedApp(home: const BotTalkScreen()),
+          child: localizedApp(home: BotTalkScreen(channel: channel)),
         ),
       );
       await tester.pumpAndSettle();
       return api;
     }
+
+    testWidgets('channel managers save replies without mentions', (
+      tester,
+    ) async {
+      final api = await pumpScreen(tester, channel: true);
+      expect(find.text(l10nEn.botTalkBotsHeaderChannel), findsOneWidget);
+      expect(find.text(l10nEn.botTalkIntroChannel), findsOneWidget);
+      expect(find.textContaining('group'), findsNothing);
+      await tester.tap(
+        find.byKey(const ValueKey('bot-talk-reply-without-mention')),
+      );
+      await tester.pump();
+      await tester.tap(find.text(l10nEn.commonSave));
+      await tester.pumpAndSettle();
+      expect(api.saves.single['replyWithoutMention'], isTrue);
+    });
+
+    testWidgets('channel members see read-only channel settings', (
+      tester,
+    ) async {
+      await pumpScreen(tester, channel: true, myRole: 'member');
+      expect(find.text(l10nEn.botTalkReadOnlyChannel), findsOneWidget);
+      expect(
+        tester
+            .widget<SwitchListTile>(
+              find.byKey(const ValueKey('bot-talk-reply-without-mention')),
+            )
+            .onChanged,
+        isNull,
+      );
+    });
 
     testWidgets('admin sees the bot checklist with BOT badges and can save', (
       tester,

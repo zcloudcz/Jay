@@ -14,7 +14,9 @@ import 'bot_talk_controller.dart';
 /// disabled. Showing the setting read-only matters, because it explains why
 /// the bots in the group do (or do not) answer each other.
 class BotTalkScreen extends StatefulWidget {
-  const BotTalkScreen({super.key});
+  const BotTalkScreen({super.key, this.channel = false});
+
+  final bool channel;
 
   @override
   State<BotTalkScreen> createState() => _BotTalkScreenState();
@@ -42,8 +44,12 @@ class _BotTalkScreenState extends State<BotTalkScreen> {
   String _errorText(BotTalkError error) {
     final l10n = context.l10n;
     return switch (error) {
-      BotTalkError.forbidden => l10n.botTalkReadOnly,
-      BotTalkError.notABotMember => l10n.botTalkErrorNotABot,
+      BotTalkError.forbidden =>
+        widget.channel ? l10n.botTalkReadOnlyChannel : l10n.botTalkReadOnly,
+      BotTalkError.notABotMember =>
+        widget.channel
+            ? l10n.botTalkErrorNotABotChannel
+            : l10n.botTalkErrorNotABot,
       BotTalkError.invalid => l10n.botTalkErrorInvalid,
       BotTalkError.failed => l10n.botTalkErrorFailed,
     };
@@ -93,12 +99,18 @@ class _BotTalkScreenState extends State<BotTalkScreen> {
         children: [
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Text(l10n.botTalkIntro),
+            child: Text(
+              widget.channel ? l10n.botTalkIntroChannel : l10n.botTalkIntro,
+            ),
           ),
           if (!controller.canEdit)
             ListTile(
               leading: const Icon(Icons.lock_outline_rounded),
-              title: Text(l10n.botTalkReadOnly),
+              title: Text(
+                widget.channel
+                    ? l10n.botTalkReadOnlyChannel
+                    : l10n.botTalkReadOnly,
+              ),
             ),
           RadioGroup<BotTalkMode>(
             groupValue: controller.mode,
@@ -117,7 +129,11 @@ class _BotTalkScreenState extends State<BotTalkScreen> {
                   value: BotTalkMode.all,
                   enabled: editable,
                   title: Text(l10n.botTalkModeAll),
-                  subtitle: Text(l10n.botTalkModeAllHint),
+                  subtitle: Text(
+                    widget.channel
+                        ? l10n.botTalkModeAllHintChannel
+                        : l10n.botTalkModeAllHint,
+                  ),
                 ),
                 RadioListTile<BotTalkMode>(
                   value: BotTalkMode.selected,
@@ -132,12 +148,18 @@ class _BotTalkScreenState extends State<BotTalkScreen> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
             child: Text(
-              l10n.botTalkBotsHeader,
+              widget.channel
+                  ? l10n.botTalkBotsHeaderChannel
+                  : l10n.botTalkBotsHeader,
               style: Theme.of(context).textTheme.titleSmall,
             ),
           ),
           if (controller.bots.isEmpty)
-            ListTile(title: Text(l10n.botTalkNoBots))
+            ListTile(
+              title: Text(
+                widget.channel ? l10n.botTalkNoBotsChannel : l10n.botTalkNoBots,
+              ),
+            )
           else
             for (final bot in controller.bots)
               CheckboxListTile(
@@ -165,7 +187,11 @@ class _BotTalkScreenState extends State<BotTalkScreen> {
             value: controller.botsReadAll,
             onChanged: editable ? controller.setBotsReadAll : null,
             title: Text(l10n.botTalkReadAllTitle),
-            subtitle: Text(l10n.botTalkReadAllHint),
+            subtitle: Text(
+              widget.channel
+                  ? l10n.botTalkReadAllHintChannel
+                  : l10n.botTalkReadAllHint,
+            ),
           ),
           SwitchListTile(
             key: const ValueKey('bot-talk-reply-without-mention'),

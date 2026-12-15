@@ -3757,5 +3757,95 @@
         "type": "int"
       }
     }
+  },
+  "mentionChipSemantics": "Mention: {name}",
+  "@mentionChipSemantics": {
+    "description": "Screen reader label for a highlighted mention",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "spaceChannelDetails": "Channel details",
+  "@spaceChannelDetails": {
+    "description": "Channel chat menu item opening details"
+  },
+  "spaceChannelAddPeople": "Add people",
+  "@spaceChannelAddPeople": {
+    "description": "Open the private channel people picker"
+  },
+  "spaceChannelAddBot": "Add bot",
+  "@spaceChannelAddBot": {
+    "description": "Open the channel bot picker"
+  },
+  "spaceChannelOpenPeopleNote": "Everyone in the space is in this channel.",
+  "@spaceChannelOpenPeopleNote": {
+    "description": "Why people cannot be added individually"
+  },
+  "spaceChannelNoBotsInSpace": "Add a bot to the space first, then add it to this channel.",
+  "@spaceChannelNoBotsInSpace": {
+    "description": "How to make a bot available for a channel"
+  },
+  "spaceChannelMembersUnknown": "You are not a member of this channel, so its member list is not shown. You can still add members.",
+  "@spaceChannelMembersUnknown": {
+    "description": "Partial roster for a manager outside a private channel"
+  },
+  "spaceChannelRemoveConfirm": "Remove {name} from #{channel}?",
+  "@spaceChannelRemoveConfirm": {
+    "description": "Confirmation before removing a channel member",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "channel": {
+        "type": "String"
+      }
+    }
+  },
+  "spaceChannelKeyChange": "The channel key will change.",
+  "@spaceChannelKeyChange": {
+    "description": "Private channel removal warning"
+  },
+  "spaceChannelBotAdded": "{name} now reads every message in this channel.",
+  "@spaceChannelBotAdded": {
+    "description": "Access granted to a newly added bot",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "spaceAlreadyMember": "Already a member.",
+  "@spaceAlreadyMember": {
+    "description": "Membership conflict when adding someone"
+  },
+  "botTalkNoBotsChannel": "There are no bots in this channel. Add one in the channel details.",
+  "@botTalkNoBotsChannel": {
+    "description": "Empty channel bot settings"
+  },
+  "botTalkReadOnlyChannel": "Only managers of this channel can change this setting.",
+  "@botTalkReadOnlyChannel": {
+    "description": "Read-only channel bot settings"
+  },
+  "botTalkIntroChannel": "Decide whether the bots in this channel may talk to each other without a person in between. Each bot also keeps the limits set by its operator.",
+  "@botTalkIntroChannel": {
+    "description": "Channel version of botTalkIntro in bot conversation settings"
+  },
+  "botTalkModeAllHintChannel": "Every bot in the channel, including bots added later.",
+  "@botTalkModeAllHintChannel": {
+    "description": "Channel version of botTalkModeAllHint in bot conversation settings"
+  },
+  "botTalkReadAllHintChannel": "Bots see every message in the channel as context, not only the ones addressed to them.",
+  "@botTalkReadAllHintChannel": {
+    "description": "Channel version of botTalkReadAllHint in bot conversation settings"
+  },
+  "botTalkErrorNotABotChannel": "One of the selected bots is no longer in the channel. Check the list and save again.",
+  "@botTalkErrorNotABotChannel": {
+    "description": "Channel version of botTalkErrorNotABot in bot conversation settings"
+  },
+  "botTalkBotsHeaderChannel": "Bots in this channel",
+  "@botTalkBotsHeaderChannel": {
+    "description": "Channel version of botTalkBotsHeader in bot conversation settings"
   }
 }

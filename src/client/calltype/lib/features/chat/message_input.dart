@@ -762,7 +762,9 @@ class _MessageInputState extends State<MessageInput>
                     return ListTile(
                       dense: true,
                       title: NameWithBotBadge(name: c.label, isBot: c.isBot),
-                      subtitle: c.detail == null ? null : Text(c.detail!),
+                      subtitle: c.profileName == null && c.detail == null
+                          ? null
+                          : Text([?c.profileName, ?c.detail].join(' · ')),
                       onTap: () => _pick(c),
                     );
                   },

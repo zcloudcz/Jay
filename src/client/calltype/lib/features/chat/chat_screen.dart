@@ -192,6 +192,7 @@ class ChatScreen extends StatelessWidget {
     this.spaceChannelTitle,
     this.spaceReadOnlyMessage,
     this.spaceDetailsRoute,
+    this.spaceBotTalkRoute,
     this.showCanvas,
     this.threadSummaries = const {},
     this.thread,
@@ -204,6 +205,7 @@ class ChatScreen extends StatelessWidget {
   final String? spaceChannelTitle;
   final String? spaceReadOnlyMessage;
   final String? spaceDetailsRoute;
+  final String? spaceBotTalkRoute;
   final void Function(BuildContext)? showCanvas;
   final String contactId;
   final Map<String, ThreadSummary> threadSummaries;
@@ -1275,6 +1277,8 @@ class ChatScreen extends StatelessWidget {
                   ),
           ),
         MessageBubble(
+          mentions: controller.mentionViewsOf(message, contacts: allContacts),
+          onMention: (id) => context.push('/chats/${Uri.encodeComponent(id)}'),
           outlineColor: senderColor,
           quoteAccent: quoteAccent,
           text: message.body ?? '',
@@ -1786,11 +1790,23 @@ class ChatScreen extends StatelessWidget {
           // Group ids and 1:1 ids (the peer's identity) are both the
           // conversation id, so one button serves both kinds of chat.
           MuteButton(conversationId: contactId, group: group),
-          if (spaceDetailsRoute case final details?)
-            IconButton(
-              tooltip: l10n.groupInfoTitle,
-              onPressed: () => context.push(details),
-              icon: const Icon(Icons.info_outline),
+          if (spaceChannelTitle != null &&
+              (spaceDetailsRoute != null || spaceBotTalkRoute != null))
+            PopupMenuButton<void>(
+              key: const ValueKey('chat-channel-menu'),
+              itemBuilder: (_) => [
+                if (spaceDetailsRoute case final details?)
+                  PopupMenuItem(
+                    onTap: () => context.push(details),
+                    child: Text(l10n.spaceChannelDetails),
+                  ),
+                if (spaceBotTalkRoute case final botTalk?)
+                  PopupMenuItem(
+                    key: const ValueKey('chat-channel-bot-talk'),
+                    onTap: () => context.push(botTalk),
+                    child: Text(l10n.botTalkTitle),
+                  ),
+              ],
             ),
           if (group && spaceChannelTitle == null)
             PopupMenuButton<void>(

@@ -3,6 +3,7 @@ import 'package:calltype/features/chat/message_bubble.dart';
 import 'package:calltype/features/chat/message_input.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/localized_app.dart';
@@ -24,6 +25,122 @@ Widget _input(List<MentionCandidate> candidates) => localizedApp(
 );
 
 void main() {
+  testWidgets('a bot nickname, profile and handle find the same row', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _input(const [
+        MentionCandidate(
+          label: 'Robot',
+          token: 'Robot',
+          profileName: 'Echo',
+          detail: 'CT-AAAA-BBBB',
+          isBot: true,
+          id: 'bot',
+        ),
+      ]),
+    );
+    for (final query in ['@rob', '@ech', '@ct-aa']) {
+      await tester.enterText(find.byType(TextField), query);
+      await tester.pump();
+      expect(find.text('Robot'), findsOneWidget);
+      expect(find.text('Echo · CT-AAAA-BBBB'), findsOneWidget);
+    }
+    await tester.tap(find.text('Robot'));
+    await tester.pump();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '@Robot ',
+    );
+  });
+
+  for (final mine in [true, false]) {
+    testWidgets('scaled mention, self and link in bubble (mine: $mine)', (
+      tester,
+    ) async {
+      final taps = <String>[];
+      const raw = 'hey @Robot ping @Me https://jaychat.app';
+      Future<void> show(String body, List<MentionView> views) =>
+          tester.pumpWidget(
+            localizedApp(
+              theme: mine ? ThemeData.dark() : ThemeData.light(),
+              home: Scaffold(
+                body: MediaQuery(
+                  data: const MediaQueryData(
+                    size: Size(320, 600),
+                    textScaler: TextScaler.linear(2),
+                  ),
+                  child: SizedBox(
+                    width: 320,
+                    child: MessageBubble(
+                      text: body,
+                      time: '10:00',
+                      isMine: mine,
+                      mentions: views,
+                      onMention: taps.add,
+                      launchLink: (uri) async {
+                        taps.add(uri.host);
+                        return true;
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+      await show(raw, const []);
+      expect(find.text(raw), findsOneWidget);
+      await show(raw, const [
+        MentionView(start: 4, end: 10, id: 'bot', label: 'Karel Novák'),
+        MentionView(start: 16, end: 19, id: 'self', label: 'Me', isSelf: true),
+      ]);
+      const visible = 'hey @Karel Novák ping @Me https://jaychat.app';
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.descendant(
+          of: find.byType(MessageBubble),
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is RichText &&
+                w.text.toPlainText(includeSemanticsLabels: false) == visible,
+          ),
+        ),
+      );
+      expect(paragraph.text.toPlainText(), contains('Mention: Karel Novák'));
+      Offset point(String word) {
+        final start = visible.indexOf(word);
+        return paragraph.localToGlobal(
+          paragraph
+              .getBoxesForSelection(
+                TextSelection(
+                  baseOffset: start,
+                  extentOffset: start + word.length,
+                ),
+              )
+              .first
+              .toRect()
+              .center,
+        );
+      }
+
+      await tester.tapAt(point('Karel'));
+      await tester.tapAt(point('@Me'));
+      await tester.tapAt(point('https'));
+      expect(taps, ['bot', 'jaychat.app']);
+      await tester.longPressAt(point('app'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('link-sheet-url')), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await show('https://jaychat.app/@Robot', const [
+        MentionView(start: 20, end: 26, id: 'bot', label: 'Echo'),
+      ]);
+      expect(find.text('https://jaychat.app/Mention: Echo'), findsOneWidget);
+      await show('hey ping', const []);
+      expect(find.text('hey ping'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('typing @ shows suggestions; tapping inserts the token', (
     tester,
   ) async {
