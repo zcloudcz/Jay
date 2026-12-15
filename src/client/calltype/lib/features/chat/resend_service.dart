@@ -40,17 +40,27 @@ class ResendService {
        _clock = clock ?? DateTime.now,
        _media = media;
 
-  /// Waits after the 1st, 2nd, ... failure; the last one repeats (R2).
+  /// Waits after the 1st, 2nd, ... failure; the last one repeats (spec
+  /// 2026-12-15-send-reliability D2). These steps only matter while the
+  /// hub is CONNECTED and a send still fails (a slow server, a 5xx, a
+  /// device list that stays stale): offline nothing is tried and the
+  /// reconnect sends everything at once.
   static const backoff = [
+    Duration(seconds: 2),
     Duration(seconds: 5),
     Duration(seconds: 15),
+    Duration(seconds: 30),
     Duration(minutes: 1),
+    Duration(minutes: 2),
     Duration(minutes: 5),
-    Duration(minutes: 15),
   ];
 
-  /// After this long since `createdAt` only the manual button is left (R3).
-  static const giveUpAfter = Duration(hours: 24);
+  /// After this long since `createdAt` only the manual button is left
+  /// (D3). WHY 30 days and not "never": the server itself drops an
+  /// undelivered message after 30 days, and the window is the safety net
+  /// for a failure this app wrongly takes for transient; without it such a
+  /// message would be retried for ever.
+  static const giveUpAfter = Duration(days: 30);
 
   /// A `sending` row this service has not seen fail is only taken over
   /// when it is this old: it is then a leftover of a killed app, not a
@@ -172,6 +182,11 @@ class ResendService {
       if (row.status == 'sending' &&
           !_failures.containsKey(row.id) &&
           age < orphanAge) {
+        // WHY a due time for it: if this is a leftover of a killed app
+        // (restarted within [orphanAge]), no failure ever arms the timer
+        // for it, and it would wait for the next reconnect. A first send
+        // that is still running is `sent` or failed by then.
+        _dueAt[row.id] ??= row.createdAt.add(orphanAge);
         continue;
       }
       final due = _dueAt[row.id];
@@ -328,6 +343,12 @@ class ResendService {
     _timer?.cancel();
     _timer = null;
     if (_disposed || _dueAt.isEmpty || _running != null) return;
+    // Offline a pass does nothing, so a timer for an overdue message
+    // would fire, do nothing and be armed again at once: a busy loop for
+    // as long as the device is offline. The reconnect trigger runs every
+    // message anyway.
+    final connected = _connected;
+    if (connected != null && !connected()) return;
     final next = _dueAt.values.reduce((a, b) => a.isBefore(b) ? a : b);
     var wait = next.difference(_clock());
     if (wait.isNegative) wait = Duration.zero;

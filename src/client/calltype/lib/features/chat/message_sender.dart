@@ -52,7 +52,7 @@ const reopenPrefix = 'reopen:';
 /// into the thread sends it first (see `_reopenThreadFor`).
 const reopenThreadPrefix = 'reopenthread:';
 
-/// Reason stored under [sendFailPrefix] when the 24 h window of automatic
+/// Reason stored under [sendFailPrefix] when the 30 day window of automatic
 /// resends ended (R3).
 const sendFailExpired = 'expired';
 
@@ -112,7 +112,19 @@ const _permanentHubErrors = {
   'Group message exceeds maximum member count': 'too_many_members',
   'Invalid encrypted payload': 'invalid_payload',
   'Conversation must be a device or group UUID': 'invalid_conversation',
+  // Spec 2026-12-15-send-reliability D4: a read-only channel stays read
+  // only until somebody unarchives it, and a peer that became another
+  // identity's companion is no conversation partner any more. Neither
+  // passes with time, so the bubble says so instead of "sending".
+  'channel_archived': 'channel_archived',
+  'recipient_is_not_primary': 'recipient_is_not_primary',
 };
+
+/// The hub's answer to a fan-out that carries no payload (MessengerHub
+/// .FanoutAsync). A server before spec 2026-12-15-send-reliability B1
+/// gives it AFTER its completeness check passed, see
+/// [MessageSender._sendToNobody].
+const _emptyFanoutRefusal = 'Fan-out payloads must target declared recipients';
 
 /// The reason [error] makes a send permanently impossible, or null when a
 /// later attempt may succeed. WHY `auditor_unavailable` is NOT here: the
@@ -140,6 +152,24 @@ String? permanentSendFailure(Object error) {
   }
   return null;
 }
+
+/// What the chat shows under a message that failed for good (spec
+/// 2026-12-15-send-reliability D5), from its stored [reason]; null for a
+/// reason that needs no words (the user cancelled the upload himself) or
+/// has its own notice (the business redirect).
+String? sendFailureText(AppLocalizations l10n, String reason) =>
+    switch (reason) {
+      'media_cancelled' || 'business_conversation_required' => null,
+      'not_a_member' ||
+      'conversation_missing' ||
+      'http_403' ||
+      'http_404' => l10n.chatSendFailNotMember,
+      'channel_archived' => l10n.spaceArchivedSend,
+      'fanout_too_many_devices' => l10n.spaceDeviceLimit,
+      'audit_recipient_missing' => l10n.hubErrorAuditRecipientMissing,
+      sendFailExpired => l10n.chatSendFailExpired,
+      _ => l10n.chatSendFailRejected,
+    };
 
 /// Which own messages have a send running or are owned by a flow that is
 /// still deciding about them, per device database (like
@@ -650,7 +680,17 @@ class MessageSender {
             : (await _api.getGroupMembers(
                 groupId,
               )).where((id) => id != _me).toList();
-        if (recipients.isEmpty) {
+        // Spec 2026-12-15-send-reliability B1: a group whose only member
+        // is this identity is a normal place to write. It is how every
+        // space starts: the owner alone in the default channel (a bot
+        // joins the space, not its channels). The fan-out then goes to
+        // our own other devices, or to nobody (see _sendToNobody). This
+        // used to end as the permanent failure `no_recipients`: "not
+        // sent", and sending again failed the same way.
+        // Only 1:1 and business conversations need somebody else: a
+        // direct chat always has its peer, and a business group always
+        // has the auditor (KB2), so "nobody" there is a broken state.
+        if (recipients.isEmpty && (groupId == null || business)) {
           throw const PermanentSendError('no_recipients');
         }
         // A reply into an archived thread reopens it first (the event must
@@ -866,6 +906,11 @@ class MessageSender {
           // local; a resubmission asks the server about the channels again.
           // A failed check drops the sealed outbox and aborts the send.
           await _recheckAskSources(messageId, remote: submissions++ > 0);
+          // Before the split: its legs skip an empty one, so an empty
+          // set would make no call at all and never ask the hub.
+          if (groupId != null && current.isEmpty) {
+            return _sendToNobody(groupId, messageId);
+          }
           return groupId == null
               ? _signalR.sendDirectFanout(
                   (fanout['identityIds'] as List).single as String,
@@ -935,6 +980,28 @@ class MessageSender {
         return;
       }
       rethrow;
+    }
+  }
+
+  /// A group fan-out without a single envelope: this identity is the only
+  /// member and this device knows no other device of its own (spec
+  /// 2026-12-15-send-reliability B1).
+  ///
+  /// WHY the hub is still called: "no other device" is only what THIS
+  /// device has verified. A companion linked a moment ago is missing from
+  /// the stored list, and only the hub's completeness check can say so
+  /// (`device_list_stale`, repaired by the caller like any other send).
+  /// Marking the row sent without asking would silently skip that device.
+  ///
+  /// A server before the fix runs the same check and then rejects the
+  /// call because it has no payloads. That refusal therefore means the
+  /// same as the new server's ack: the declared (empty) set was complete,
+  /// nobody has to get this message. It is taken as sent.
+  Future<void> _sendToNobody(String groupId, String messageId) async {
+    try {
+      await _signalR.sendGroupFanout(groupId, const {}, messageId: messageId);
+    } catch (e) {
+      if (!e.toString().contains(_emptyFanoutRefusal)) rethrow;
     }
   }
 

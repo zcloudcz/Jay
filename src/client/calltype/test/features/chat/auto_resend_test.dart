@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show Locale;
 
 import 'package:calltype/features/chat/attachment_media.dart';
 import 'package:calltype/features/chat/chat_controller.dart';
@@ -6,7 +7,9 @@ import 'package:calltype/features/chat/message_inbox_service.dart';
 import 'package:calltype/features/chat/message_sender.dart';
 import 'package:calltype/features/chat/resend_service.dart';
 import 'package:calltype/features/media/media_service.dart';
+import 'package:calltype/l10n/app_localizations.dart';
 import 'package:calltype/features/media/media_store_memory.dart';
+import 'package:calltype_core/crypto/device_list.dart';
 import 'package:calltype_core/devices/device_directory.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
@@ -214,7 +217,7 @@ void main() {
     addTearDown(chat.dispose);
     final first = await send('hello?', chat: chat);
     expect(first.status, 'failed');
-    expect(aPhone.resend.dueAt(first.id), now.add(const Duration(seconds: 5)));
+    expect(aPhone.resend.dueAt(first.id), now.add(ResendService.backoff[0]));
     await watchers();
     expect(
       chat.retryPending(first),
@@ -222,16 +225,16 @@ void main() {
       reason: 'shown as sending while a resend is pending (R8)',
     );
 
-    now = now.add(const Duration(seconds: 5));
+    now = now.add(ResendService.backoff[0]);
     await aPhone.resend.runDue();
     expect((await aPhone.message(first.id))!.status, 'failed');
     expect(aPhone.hub.calls, 2);
 
-    now = now.add(const Duration(seconds: 10));
+    now = now.add(ResendService.backoff[1] - const Duration(seconds: 1));
     await aPhone.resend.runDue();
-    expect(aPhone.hub.calls, 2, reason: 'second step is 15 s');
+    expect(aPhone.hub.calls, 2, reason: 'the second step is longer');
 
-    now = now.add(const Duration(seconds: 5));
+    now = now.add(const Duration(seconds: 1));
     await aPhone.resend.runDue();
     await settle();
     expect((await aPhone.message(first.id))!.status, 'sent');
@@ -241,17 +244,20 @@ void main() {
     expect((await aWeb.messages()).single.status, 'sent');
   });
 
-  test('backoff is 5 s, 15 s, 1 min, 5 min, then every 15 min', () async {
+  test('backoff is 2 s, 5 s, 15 s, 30 s, 1 min, 2 min, then every 5 min '
+      '(spec 2026-12-15-send-reliability D2)', () async {
     aPhone.hub.failures = 1000;
     final row = await send('down');
     var calls = aPhone.hub.calls;
     for (final step in const [
+      Duration(seconds: 2),
       Duration(seconds: 5),
       Duration(seconds: 15),
+      Duration(seconds: 30),
       Duration(minutes: 1),
+      Duration(minutes: 2),
       Duration(minutes: 5),
-      Duration(minutes: 15),
-      Duration(minutes: 15),
+      Duration(minutes: 5),
     ]) {
       final due = aPhone.resend.dueAt(row.id)!;
       expect(due.difference(now), step);
@@ -275,12 +281,12 @@ void main() {
     }
     expect(
       aPhone.resend.dueAt(row.id)!.difference(now),
-      const Duration(minutes: 5),
+      ResendService.backoff[3],
     );
     await chat.retryMessage(row.id);
     expect(
       aPhone.resend.dueAt(row.id)!.difference(now),
-      const Duration(seconds: 5),
+      ResendService.backoff[0],
     );
   });
 
@@ -297,6 +303,11 @@ void main() {
       expect(await aPhone.sendFail(row.id), 'business_conversation_required');
       expect(chat.consumeBusinessConversationRequired(), isTrue);
       expect(aPhone.resend.dueAt(row.id), isNull);
+      await watchers();
+      expect(
+        chat.failureReason((await aPhone.message(row.id))!),
+        'business_conversation_required',
+      );
 
       now = now.add(const Duration(hours: 1));
       await aPhone.resend.trigger();
@@ -334,7 +345,24 @@ void main() {
         ),
         'audit_recipient_missing',
       );
+      // Spec 2026-12-15-send-reliability D4.
+      expect(
+        permanentSendFailure(Exception('HubException: channel_archived')),
+        'channel_archived',
+      );
+      expect(
+        permanentSendFailure(
+          Exception('HubException: recipient_is_not_primary'),
+        ),
+        'recipient_is_not_primary',
+      );
       for (final transient in [
+        StateError('Offline. Reconnect and retry.'),
+        TimeoutException('hub call'),
+        Exception(
+          'HubException: Fan-out payloads must target declared recipients',
+        ),
+        const DeviceListException('server_requires_unverified_device'),
         Exception('HubException: auditor_unavailable'),
         Exception('HubException: device_list_stale:a,b'),
         Exception('Connection closed'),
@@ -345,11 +373,21 @@ void main() {
     },
   );
 
-  test('after 24 h only the manual button is left', () async {
+  test('a message is still resent after days; only after 30 days the '
+      'manual button is all that is left', () async {
     aPhone.hub.failures = 1000;
     final chat = aPhone.chat(bobId);
     addTearDown(chat.dispose);
     final row = await send('late', chat: chat);
+    // A week later (the old limit was 24 h): still automatic.
+    now = row.createdAt.add(const Duration(days: 7));
+    final before = aPhone.hub.calls;
+    await aPhone.resend.trigger();
+    expect(aPhone.hub.calls, before + 1);
+    expect(await aPhone.sendFail(row.id), isNull);
+    await watchers();
+    expect(chat.retryPending((await aPhone.message(row.id))!), isTrue);
+
     final calls = aPhone.hub.calls;
     now = row.createdAt.add(ResendService.giveUpAfter);
     await aPhone.resend.trigger();
@@ -405,6 +443,12 @@ void main() {
       addTearDown(restarted.dispose);
       await restarted.trigger();
       expect(aPhone.hub.calls, 1, reason: 'may still be a first send');
+      // ...but it is looked at again by itself when it is old enough, not
+      // only at the next reconnect.
+      expect(
+        restarted.dueAt(row.id),
+        row.createdAt.add(ResendService.orphanAge),
+      );
       // createdAt keeps whole seconds and may round past the test's start.
       now = row.createdAt.add(ResendService.orphanAge);
       await restarted.trigger();
@@ -525,5 +569,116 @@ void main() {
       bob.db.conversations,
     )..where((c) => c.id.equals(aPhoneId))).getSingle();
     expect(conversation.unreadCount, 1);
+  });
+
+  // Spec 2026-12-15-send-reliability D2: what the timer does while offline.
+  test('offline no timer is armed for a failed message (no busy loop); the '
+      'reconnect sends it without the user', () async {
+    var online = true;
+    final timers = <Duration>[];
+    aPhone.resend.dispose();
+    final service = ResendService(
+      database: aPhone.db,
+      sender: () => MessageSender(
+        database: aPhone.db,
+        signalRClient: aPhone.hub,
+        sessionManager: aPhone.device.sessions,
+        apiClient: FakeDeviceApi(server),
+        directory: aPhone.directory,
+      ),
+      selfIdentityId: () => aPhoneId,
+      connected: () => online,
+      clock: () => now,
+      timer: (wait, callback) {
+        timers.add(wait);
+        return _noTimer(wait, callback);
+      },
+    );
+    addTearDown(service.dispose);
+    final chat = ChatController(
+      database: aPhone.db,
+      signalRClient: aPhone.hub,
+      sessionManager: aPhone.device.sessions,
+      inbox: aPhone.inbox,
+      apiClient: FakeDeviceApi(server),
+      conversationId: bobId,
+      directory: aPhone.directory,
+      media: aPhone.media,
+      resend: service,
+    );
+    addTearDown(chat.dispose);
+
+    // The connection drops while the user sends.
+    aPhone.hub.failures = 1;
+    final row = await send('typed in a tunnel', chat: chat);
+    expect(row.status, 'failed');
+    expect(timers, [ResendService.backoff[0]], reason: 'armed while online');
+
+    online = false;
+    timers.clear();
+    now = now.add(const Duration(minutes: 10));
+    // The armed timer fires offline: nothing is sent and nothing is armed
+    // again (before the fix: a zero-delay timer, for ever).
+    await service.runDue();
+    await service.runDue();
+    expect(aPhone.hub.calls, 1);
+    expect(timers, isEmpty);
+    await watchers();
+    expect(
+      chat.retryPending((await aPhone.message(row.id))!),
+      isTrue,
+      reason: 'still shown as sending, not as failed',
+    );
+
+    // main.dart calls trigger() on every transition to connected.
+    online = true;
+    await service.trigger();
+    await settle();
+    expect((await aPhone.message(row.id))!.status, 'sent');
+    expect((await bob.messages()).single.body, 'typed in a tunnel');
+    expect(acksOf(bob, row.id), 1);
+  });
+
+  test('an app started with a failed message in the database sends it on '
+      'its first connect', () async {
+    aPhone.hub.failures = 1;
+    final row = await send('before the restart');
+    expect(row.status, 'failed');
+    // A new process: nothing in memory, the row and its outbox on disk.
+    aPhone.resend.dispose();
+    final restarted = ResendService(
+      database: aPhone.db,
+      sender: () => MessageSender(
+        database: aPhone.db,
+        signalRClient: aPhone.hub,
+        sessionManager: aPhone.device.sessions,
+        apiClient: FakeDeviceApi(server),
+        directory: aPhone.directory,
+      ),
+      selfIdentityId: () => aPhoneId,
+      connected: () => true,
+      clock: () => now,
+      timer: _noTimer,
+    );
+    addTearDown(restarted.dispose);
+
+    await restarted.trigger();
+    await settle();
+
+    expect((await aPhone.message(row.id))!.status, 'sent');
+    expect(acksOf(bob, row.id), 1);
+  });
+
+  test('a message that failed for good says why (D5); a cancelled upload '
+      'and the business redirect have no line of their own', () {
+    final en = lookupAppLocalizations(const Locale('en'));
+    expect(sendFailureText(en, 'not_a_member'), en.chatSendFailNotMember);
+    expect(sendFailureText(en, 'http_404'), en.chatSendFailNotMember);
+    expect(sendFailureText(en, 'channel_archived'), en.spaceArchivedSend);
+    expect(sendFailureText(en, sendFailExpired), en.chatSendFailExpired);
+    expect(sendFailureText(en, 'invalid_payload'), en.chatSendFailRejected);
+    expect(sendFailureText(en, 'something_new'), en.chatSendFailRejected);
+    expect(sendFailureText(en, 'media_cancelled'), isNull);
+    expect(sendFailureText(en, 'business_conversation_required'), isNull);
   });
 }

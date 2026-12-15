@@ -294,6 +294,14 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
         // frame, so a client may split the payloads over several calls.
         if (!required.SetEquals(allRecipients))
             throw new HubException("device_list_stale:" + string.Join(',', required));
+        // Spec 2026-12-15-send-reliability B1: the sender is the only member
+        // of the channel (a fresh space) and has no other device, so nobody
+        // has to get the message. WHY an accepted call and not an error: the
+        // client cannot know this by itself (a companion it has not verified
+        // yet would be skipped), so it always asks, and the completeness
+        // check above is the answer. Nothing is stored or pushed.
+        if (required.Count == 0 && encryptedPayloads.Count == 0)
+            return;
         if (encryptedPayloads.Count == 0 || encryptedPayloads.Keys.Any(id => !required.Contains(id)))
             throw new HubException("Fan-out payloads must target declared recipients");
         var decoded = encryptedPayloads.ToDictionary(p => p.Key, p => DecodePayload(p.Value));

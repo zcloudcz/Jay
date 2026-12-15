@@ -102,7 +102,7 @@
   "@chatListMyIdentity": {
     "description": "Opens the screen with the user's own QR code and invite."
   },
-  "chatListOffline": "Offline — your history is available on this device.",
+  "chatListOffline": "Offline. Reconnecting automatically. Your history is available on this device.",
   "chatListReconnect": "Reconnect",
   "chatListCannotConnect": "Cannot connect. Check the network and retry.",
   "chatListLoadFailed": "Unable to load conversations. Tap to retry.",
@@ -114,7 +114,7 @@
   "chatVoiceCall": "Voice call",
   "chatVideoCall": "Video call",
   "chatCallFailed": "Unable to start the call. Check connection and permissions.",
-  "chatOffline": "Offline. Failed messages can be retried.",
+  "chatOffline": "Offline. Reconnecting automatically. Your messages will be sent as soon as the connection is back.",
   "chatEmpty": "No messages yet. Say hello!",
   "chatBotNoticeDismiss": "Got it",
   "chatAttachmentTooLarge": "Beta attachments support up to {maxKib} KiB.",
@@ -193,6 +193,18 @@
     "description": "Tappable status under an outgoing message that failed to send."
   },
   "chatStatusSendingRetry": "Sending — retry",
+  "chatSendFailNotMember": "Not sent: you are no longer a member of this conversation.",
+  "@chatSendFailNotMember": {
+    "description": "Line under an own message that failed for good because the user left or was removed from the conversation (spec 2026-12-15-send-reliability D5)"
+  },
+  "chatSendFailRejected": "Not sent: the server did not accept this message.",
+  "@chatSendFailRejected": {
+    "description": "Line under an own message that failed for good because the server refused it (spec 2026-12-15-send-reliability D5)"
+  },
+  "chatSendFailExpired": "Not sent: it could not be delivered for 30 days.",
+  "@chatSendFailExpired": {
+    "description": "Line under an own message that was not delivered within the 30 day automatic resend window (spec 2026-12-15-send-reliability D3)"
+  },
   "chatStatusSent": "Sent",
   "chatMessageCopy": "Copy",
   "@chatMessageCopy": {

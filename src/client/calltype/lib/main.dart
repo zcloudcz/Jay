@@ -18,6 +18,7 @@ import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/spaces/space_api.dart' show SpaceApiClient;
 import 'package:calltype_core/storage/drift_protocol_store.dart';
 import 'core/network/signalr_client.dart';
+import 'core/network/reconnect_triggers.dart';
 import 'core/network/webrtc_manager.dart';
 import 'core/storage/database.dart';
 import 'core/storage/secure_storage.dart';
@@ -534,12 +535,20 @@ Future<void> _start() async {
   AppLifecycleListener(
     onResume: () {
       unawaited(notifications.refreshPermission());
+      // Spec 2026-12-15-send-reliability C3: a phone back from sleep often
+      // holds a dead socket that still looks connected. Look now instead
+      // of waiting for the transport's timeout or for the user.
+      unawaited(signalRClient.reconnectNow());
       // Back in the foreground: failed messages get a try now (R2), and
       // the chat on screen counts as read now (S2).
       unawaited(resend.trigger());
       unawaited(readSync.onResume().catchError((Object _) {}));
     },
   );
+  // The network changed, the browser came back online or the tab became
+  // visible (C3): same immediate look at the connection. Lives as long as
+  // the app, so the stop function is not kept.
+  startReconnectTriggers(() => unawaited(signalRClient.reconnectNow()));
   // The server keeps no offline queue for channels, so every transition to
   // "connected" (app start, reconnect, first connect after onboarding) pulls
   // what was missed and re-joins the hub groups. One sync per transition —

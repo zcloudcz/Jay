@@ -17,7 +17,16 @@ class SignalRClient extends core.SignalRClient with ChangeNotifier {
     required super.baseUrl,
     required super.deviceId,
     super.authService,
-  }) : super(transportFactory: _NetcoreHubTransport.new);
+    super.timer,
+    super.clock,
+    super.probeTimeout,
+    HubTransportFactory? transportFactory,
+  }) : super(
+         transportFactory: transportFactory ?? _NetcoreHubTransport.new,
+         // Spec 2026-12-15-send-reliability C2: the app keeps the
+         // connection up by itself, for ever.
+         autoReconnect: true,
+       );
 
   @override
   void dispose() {
@@ -40,7 +49,12 @@ class _NetcoreHubTransport implements HubTransport {
                 ? HttpConnectionOptions()
                 : HttpConnectionOptions(accessTokenFactory: accessTokenFactory),
           )
-          .withAutomaticReconnect(retryDelays: core.SignalRClient.retryDelaysMs)
+          // WHY no withAutomaticReconnect: the library's own reconnect
+          // gives up after its last delay and then stays closed, which
+          // left the app "offline" until the user tapped Reconnect. The
+          // core client's loop (reconnectDelays) is the only one: a lost
+          // connection closes here and is rebuilt there, with a fresh
+          // negotiation and token.
           .build();
 
   final HubConnection _hub;

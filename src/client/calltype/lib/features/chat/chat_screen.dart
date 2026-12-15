@@ -26,6 +26,7 @@ import '../forms/form_widgets.dart';
 import 'polls.dart';
 import 'reaction_widgets.dart';
 import 'message_input.dart';
+import 'message_sender.dart' show sendFailureText;
 import 'mentions.dart';
 import 'participant_colors.dart';
 import '../contacts/rename_contact_dialog.dart';
@@ -1407,17 +1408,36 @@ class ChatScreen extends StatelessWidget {
             child:
                 message.status == 'failed' ||
                     message.status == 'sending'
-                ? TextButton(
-                    onPressed: () =>
-                        controller.retryMessage(message.id),
-                    // A failed message that is still resent automatically
-                    // shows as sending (spec auto-resend R8).
-                    child: Text(
-                      message.status == 'failed' &&
-                              !controller.retryPending(message)
-                          ? l10n.chatStatusFailedRetry
-                          : l10n.chatStatusSendingRetry,
-                    ),
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // Spec 2026-12-15-send-reliability D5: a message that
+                      // failed for good says why; the button stays.
+                      if (controller.failureReason(message) case final reason?)
+                        if (sendFailureText(l10n, reason) case final why?)
+                          Text(
+                            why,
+                            key: ValueKey('send-fail-${message.id}'),
+                            textAlign: TextAlign.end,
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(
+                                  color: Theme.of(context).colorScheme.error,
+                                ),
+                          ),
+                      TextButton(
+                        onPressed: () =>
+                            controller.retryMessage(message.id),
+                        // A failed message that is still resent
+                        // automatically shows as sending (auto-resend R8).
+                        child: Text(
+                          message.status == 'failed' &&
+                                  !controller.retryPending(message)
+                              ? l10n.chatStatusFailedRetry
+                              : l10n.chatStatusSendingRetry,
+                        ),
+                      ),
+                    ],
                   )
                 : Text(
                     l10n.chatStatusSent,

@@ -31,8 +31,10 @@ abstract class HubTransport {
 /// (re)connect so an expired JWT is replaced after long offline periods;
 /// null means an unauthenticated connection (tests only).
 ///
-/// Implementations should reconnect automatically using
-/// [SignalRClient.retryDelaysMs].
+/// A transport either reconnects by itself using
+/// [SignalRClient.retryDelaysMs] (the bots' WebSocket transport), or it
+/// reports every loss through [HubTransport.onClose] and leaves the
+/// reconnecting to a client built with `autoReconnect: true` (the app).
 typedef HubTransportFactory =
     HubTransport Function(
       String url,

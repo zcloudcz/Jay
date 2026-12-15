@@ -216,9 +216,11 @@ class ChatController extends ChangeNotifier {
           )..where((s) => s.key.like('$sendFailPrefix%'))).watch().listen((
             rows,
           ) {
-            _manualOnly = {
-              for (final row in rows) row.key.substring(sendFailPrefix.length),
+            _failReasons = {
+              for (final row in rows)
+                row.key.substring(sendFailPrefix.length): row.value,
             };
+            _manualOnly = _failReasons.keys.toSet();
             if (!_disposed) notifyListeners();
           });
     }
@@ -453,10 +455,18 @@ class ChatController extends ChangeNotifier {
   final ResendService? _resend;
   StreamSubscription<List<BackupStateData>>? _sendFailSubscription;
   Set<String> _manualOnly = const {};
+  Map<String, String> _failReasons = const {};
+
+  /// Why the own [message] failed for good (the stored `sendfail:` reason,
+  /// e.g. `not_a_member`, `expired`), or null while it is still resent
+  /// automatically. The screen turns it into a line under the bubble
+  /// (spec 2026-12-15-send-reliability D5).
+  String? failureReason(Message message) =>
+      message.status == 'failed' ? _failReasons[message.id] : null;
 
   /// Whether the failed own [message] is still retried automatically: the
   /// chat then shows it as sending, not failed (R8). False after a
-  /// permanent failure or the 24 h window (the manual button is left).
+  /// permanent failure or the 30 day window (the manual button is left).
   bool retryPending(Message message) {
     final resend = _resend;
     return resend != null &&

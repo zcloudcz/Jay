@@ -195,6 +195,10 @@ class FakeMultiDeviceServer {
     }
   }
 
+  /// A server before spec 2026-12-15-send-reliability B1: a fan-out whose
+  /// required device set is empty is rejected instead of accepted.
+  bool rejectEmptyFanout = false;
+
   /// MessengerHub.FanoutAsync: the declared devices must be exactly every
   /// device of the target identities and of the sender's own identity, minus
   /// the sending device; otherwise `device_list_stale:<required>`.
@@ -212,6 +216,13 @@ class FakeMultiDeviceServer {
     final declared = payloads.keys.toSet();
     if (declared.length != required.length || !declared.containsAll(required)) {
       throw Exception('HubException: device_list_stale:${required.join(',')}');
+    }
+    // The real hub: a call without payloads was an error until spec
+    // 2026-12-15-send-reliability B1 (nobody has to get the message).
+    if (payloads.isEmpty && rejectEmptyFanout) {
+      throw Exception(
+        'HubException: Fan-out payloads must target declared recipients',
+      );
     }
     for (final entry in payloads.entries) {
       inboxes[entry.key]?.add({

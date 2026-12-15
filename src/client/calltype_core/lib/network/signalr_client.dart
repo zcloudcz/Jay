@@ -33,16 +33,63 @@ class SignalRClient {
     required String deviceId,
     required HubTransportFactory transportFactory,
     AuthService? authService,
+    bool autoReconnect = false,
+    Timer Function(Duration wait, void Function() callback)? timer,
+    DateTime Function()? clock,
+    Duration probeTimeout = const Duration(seconds: 5),
   }) : _baseUrl = baseUrl,
        _deviceId = deviceId,
        _transportFactory = transportFactory,
-       _authService = authService;
+       _authService = authService,
+       _autoReconnect = autoReconnect,
+       _newTimer = timer ?? Timer.new,
+       _clock = clock ?? DateTime.now,
+       _probeTimeout = probeTimeout;
 
-  /// Reconnect delays in ms: 2s, 5s, 10s, 20s, then give up.
-  /// This matches the server's expected reconnection pattern —
-  /// aggressive early retries for transient issues, backing off
-  /// for sustained outages. Transports must honour it.
+  /// Reconnect delays in ms of a transport that reconnects by itself (the
+  /// bots' WebSocket transport): 2s, 5s, 10s, then every 20s.
   static const retryDelaysMs = [2000, 5000, 10000, 20000];
+
+  /// Waits before reconnect attempt 1, 2 and every later one of the
+  /// client's own reconnect loop (spec 2026-12-15-send-reliability C2).
+  /// WHY so short and never giving up: the app used to stop after four
+  /// attempts (37 s) and then showed "offline" until the user tapped
+  /// Reconnect. A messenger that is open must find its way back alone.
+  static const reconnectDelays = [
+    Duration(seconds: 1),
+    Duration(seconds: 2),
+    Duration(seconds: 5),
+  ];
+
+  /// Wait after the server refused the connection itself (401/403: a
+  /// deleted device, a token that cannot be renewed). Still retried, a
+  /// refusal can end (the server restarted with a new key), but one
+  /// request every 5 s from a device that will never get in is waste.
+  static const refusedDelay = Duration(seconds: 30);
+
+  /// A connection that lived at least this long was a real one: the next
+  /// drop starts the delays from the first step again. A connection that
+  /// dies sooner (accepted, then closed at once) keeps backing off, so a
+  /// broken server is not hit once per second for ever.
+  static const stableAfter = Duration(seconds: 10);
+
+  /// Own reconnect loop on (the app) or off (bots: their transport
+  /// reconnects by itself, see [retryDelaysMs]).
+  final bool _autoReconnect;
+  final Timer Function(Duration wait, void Function() callback) _newTimer;
+  final DateTime Function() _clock;
+  final Duration _probeTimeout;
+
+  /// [connect] was asked for and [disconnect] not since: the loop keeps
+  /// the connection up only while this holds.
+  bool _wanted = false;
+  Timer? _retryTimer;
+  int _attempt = 0;
+  bool _refused = false;
+  DateTime? _connectedAt;
+
+  /// When the next automatic attempt is planned (tests, diagnostics).
+  bool get reconnectScheduled => _retryTimer != null;
 
   final HubTransportFactory _transportFactory;
 
@@ -151,21 +198,126 @@ class SignalRClient {
   /// registers all server-to-client method handlers, then starts the
   /// connection. Queued messages are delivered by the server automatically
   /// on connect via the ReceiveMessage callback.
+  ///
+  /// With the reconnect loop on, a failed attempt (it still throws) and
+  /// every later drop are retried until [disconnect]: after
+  /// [reconnectDelays], for ever.
   Future<void> connect() async {
     if (_disposed) throw StateError('Connection disposed.');
-    if (connected) return;
     if (_deviceId.isEmpty) throw StateError('Register this device first.');
+    _wanted = true;
+    if (connected) return;
     if (_connecting != null) return _connecting;
+    _cancelRetry();
     _connecting = _connect();
     try {
       await _connecting;
+      _refused = false;
+    } catch (e) {
+      _refused = _connectionRefused(e);
+      rethrow;
     } finally {
       _connecting = null;
+      if (!connected) _scheduleRetry();
+    }
+  }
+
+  static final _refusal = RegExp(r'\b(401|403)\b|Unauthorized|Forbidden');
+
+  static bool _connectionRefused(Object error) =>
+      _refusal.hasMatch(error.toString());
+
+  /// Plans the next automatic attempt, unless one is planned or running.
+  void _scheduleRetry() {
+    if (!_autoReconnect || !_wanted || _disposed) return;
+    if (_retryTimer != null || _connecting != null || connected) return;
+    final wait = _refused
+        ? refusedDelay
+        : reconnectDelays[_attempt < reconnectDelays.length
+              ? _attempt
+              : reconnectDelays.length - 1];
+    _attempt++;
+    _retryTimer = _newTimer(wait, () {
+      _retryTimer = null;
+      if (!_wanted || _disposed) return;
+      unawaited(connect().catchError((Object _) {}));
+    });
+  }
+
+  void _cancelRetry() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+  }
+
+  /// The transport closed. Only the CURRENT transport counts: a transport
+  /// this client stopped itself (a replaced or probed-dead one) reports
+  /// its close too, and that must not start a second connection.
+  void _closed(HubTransport transport) {
+    if (_disposed) return;
+    if (!identical(transport, _hubConnection)) return;
+    final since = _connectedAt;
+    if (since != null && _clock().difference(since) >= stableAfter) {
+      _attempt = 0;
+    }
+    _connectedAt = null;
+    _notify();
+    _scheduleRetry();
+  }
+
+  /// "Try now": the app came back to the foreground, the network changed,
+  /// the browser tab became visible, or the user tapped Reconnect (spec
+  /// 2026-12-15-send-reliability C3). The delays start again from the
+  /// first step and an attempt runs at once.
+  ///
+  /// WHY the probe when the client believes it is connected: after a
+  /// phone slept or changed network the socket is often dead while the
+  /// transport still says "connected" until its server timeout (30 s).
+  /// One cheap hub call with a short timeout finds that out now; a dead
+  /// transport is dropped and replaced. Never throws.
+  Future<void> reconnectNow() async {
+    if (_disposed || !_wanted) return;
+    _attempt = 0;
+    _refused = false;
+    final probed = _hubConnection;
+    if (probed != null && probed.isConnected) {
+      if (await _alive(probed)) return;
+      if (_disposed || !_wanted) return;
+      // Another caller may have replaced the transport while this probe
+      // waited: the healthy new one must not be dropped for the old one.
+      if (identical(probed, _hubConnection)) {
+        _hubConnection = null;
+        _connectedAt = null;
+        _pendingTimer?.cancel();
+        // Not awaited: closing a dead socket can hang for its own timeout.
+        unawaited(probed.stop().catchError((Object _) {}));
+        _notify();
+      }
+    }
+    try {
+      await connect();
+    } catch (_) {
+      // The loop goes on (connect planned the next attempt).
+    }
+  }
+
+  Future<bool> _alive(HubTransport transport) async {
+    try {
+      await transport.invoke('RequestPendingMessages').timeout(_probeTimeout);
+      return true;
+    } on TimeoutException {
+      return false;
+    } catch (_) {
+      // A hub error is an answer: the connection works. Anything else
+      // shows in the transport's own state.
+      return transport.isConnected;
     }
   }
 
   Future<void> _connect() async {
-    await _hubConnection?.stop();
+    // Detached first, so its close callback is not taken for a drop.
+    final old = _hubConnection;
+    _hubConnection = null;
+    await old?.stop();
     if (_disposed) return;
     // The hub is protected by [Authorize] on the server. WebSockets cannot
     // carry custom HTTP headers, so SignalR passes the JWT as the
@@ -180,12 +332,13 @@ class SignalRClient {
     // A reconnect may reach an upgraded server: ask again.
     _silentUnsupported = false;
     _ownDeviceRelayUnsupported = false;
-    _hubConnection = _transportFactory(
+    final transport = _transportFactory(
       '$_baseUrl/hub?deviceId=$_deviceId',
       authService == null
           ? null
           : () async => await authService.getToken() ?? '',
     );
+    _hubConnection = transport;
 
     // Register handlers for server-to-client methods.
     // Method names must match exactly what the server calls via SendAsync.
@@ -226,18 +379,21 @@ class SignalRClient {
     );
 
     // Notify UI when connection state changes (e.g. for offline banner).
-    _hubConnection!.onClose(_notify);
+    transport.onClose(() => _closed(transport));
     _hubConnection!.onReconnecting(_notify);
     _hubConnection!.onReconnected(() {
       unawaited(requestPendingMessages().catchError((Object _) {}));
       _notify();
     });
 
-    await _hubConnection!.start();
-    if (_disposed) {
-      await _hubConnection!.stop();
+    await transport.start();
+    // Disposed, disconnected or replaced while the start was running.
+    if (_disposed || !_wanted || !identical(transport, _hubConnection)) {
+      if (identical(transport, _hubConnection)) _hubConnection = null;
+      await transport.stop();
       return;
     }
+    _connectedAt = _clock();
     _pendingTimer?.cancel();
     _pendingTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       if (connected) {
@@ -248,7 +404,11 @@ class SignalRClient {
   }
 
   /// Closes the SignalR connection gracefully.
+  ///
+  /// Also ends the reconnect loop until the next [connect].
   Future<void> disconnect() async {
+    _wanted = false;
+    _cancelRetry();
     _pendingTimer?.cancel();
     await _hubConnection?.stop();
     _notify();
@@ -683,6 +843,7 @@ class SignalRClient {
   void close() {
     if (_disposed) return;
     _disposed = true;
+    _cancelRetry();
     _pendingTimer?.cancel();
     _hubConnection?.stop();
     _onMessage.close();

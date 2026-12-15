@@ -168,6 +168,97 @@ public class FanoutHubTests : IntegrationTestBase
         (await QueuedForAsync(messageId)).Should().BeEquivalentTo(targets);
     }
 
+    // -----------------------------------------------------------------------
+    // Spec 2026-12-15-send-reliability B1: the sender is the only member
+    // -----------------------------------------------------------------------
+
+    [Fact]
+    public async Task Only_member_of_a_channel_with_one_device_sends_an_empty_fanout()
+    {
+        var owner = await RegisterAndAuthenticateAsync();
+        var bot = await RegisterBotAsync();
+        using var botHttp = bot.Http;
+        // A fresh space: the owner alone in its channels. A bot added by the
+        // owner joins the space only, never a channel (A6).
+        var space = await SpaceAsync(owner.DeviceId);
+        using (var scope = Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.SpaceMembers.Add(new SpaceMember
+            {
+                SpaceId = space.Space, DeviceId = bot.Id, JoinedAt = DateTimeOffset.UtcNow, Role = SpaceMember.RoleMember,
+            });
+            await db.SaveChangesAsync();
+        }
+        await using var hub = Hub(owner.Token);
+        await hub.StartAsync();
+        var none = Array.Empty<Guid>();
+
+        foreach (var channel in new[] { space.Open, space.Private })
+        foreach (var method in new[] { "SendReliableGroupFanout", "SendReliableGroupFanoutSilent" })
+        {
+            var messageId = Guid.NewGuid();
+            await hub.InvokeAsync(method, channel, messageId, none, Payloads());
+            (await QueuedForAsync(messageId)).Should().BeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task Only_member_with_a_companion_must_still_declare_it()
+    {
+        var phone = await RegisterAndAuthenticateAsync();
+        var web = await RegisterAndAuthenticateAsync();
+        await LinkAsync(phone.DeviceId, web.DeviceId);
+        var space = await SpaceAsync(phone.DeviceId);
+        await using var hub = Hub(phone.Token);
+        await hub.StartAsync();
+
+        // The phone does not know its companion yet: the empty send is the
+        // question, device_list_stale the answer.
+        var messageId = Guid.NewGuid();
+        (await hub.Invoking(h => h.InvokeAsync("SendReliableGroupFanout", space.Open, messageId,
+                Array.Empty<Guid>(), Payloads()))
+            .Should().ThrowAsync<HubException>()).Which.Message.Should().Contain("device_list_stale:" + web.DeviceId);
+        (await QueuedForAsync(messageId)).Should().BeEmpty();
+
+        var targets = new[] { web.DeviceId };
+        await hub.InvokeAsync("SendReliableGroupFanout", space.Open, messageId, targets, Payloads(targets));
+        (await QueuedForAsync(messageId)).Should().Equal(web.DeviceId);
+
+        // The companion writes too: its only target is the phone.
+        await using var webHub = Hub(web.Token);
+        await webHub.StartAsync();
+        var fromWeb = Guid.NewGuid();
+        var toPhone = new[] { phone.DeviceId };
+        await webHub.InvokeAsync("SendReliableGroupFanout", space.Open, fromWeb, toPhone, Payloads(toPhone));
+        (await QueuedForAsync(fromWeb)).Should().Equal(phone.DeviceId);
+    }
+
+    [Fact]
+    public async Task Empty_fanout_is_accepted_only_when_nobody_is_required()
+    {
+        var owner = await RegisterAndAuthenticateAsync();
+        var member = await RegisterAndAuthenticateAsync();
+        var stranger = await RegisterAndAuthenticateAsync();
+        var space = await SpaceAsync(owner.DeviceId, member.DeviceId);
+        await using var hub = Hub(owner.Token);
+        await hub.StartAsync();
+
+        // Complete declaration, but no payload at all: still an error.
+        var messageId = Guid.NewGuid();
+        (await hub.Invoking(h => h.InvokeAsync("SendReliableGroupFanout", space.Open, messageId,
+                new[] { member.DeviceId }, Payloads()))
+            .Should().ThrowAsync<HubException>()).Which.Message.Should().Contain("Fan-out payloads must target declared recipients");
+        (await QueuedForAsync(messageId)).Should().BeEmpty();
+
+        // Somebody who is not in the channel gets the membership error, not an ack.
+        await using var strangerHub = Hub(stranger.Token);
+        await strangerHub.StartAsync();
+        (await strangerHub.Invoking(h => h.InvokeAsync("SendReliableGroupFanout", space.Open, Guid.NewGuid(),
+                Array.Empty<Guid>(), Payloads()))
+            .Should().ThrowAsync<HubException>()).Which.Message.Should().Contain("Sender and recipients must be group members");
+    }
+
     // Organization with RequireBusinessConversations and the given PRIMARY devices
     // enrolled (companions are never enrolled, which is the point of the tests).
     private async Task EnrollAsync(params Guid[] devices)

@@ -8,6 +8,8 @@ Part 2 is the read-state item of multi-device spec 3 (`2026-10-13-multi-device-s
 
 ## Part 1: automatic resend
 
+Updated by `2026-12-15-send-reliability.md`: the backoff steps (R2), the give-up window (R3, now 30 days) and the permanent list (R4) are defined there now; the rest of this part stays.
+
 ### Today
 `ChatController` (one per OPEN chat, created in `router.dart`) sends through `retryMessage` -> `_sendQueued`; any exception sets the row to `failed` and the bubble shows "Send again" (`chat_screen.dart`). Nothing retries by itself, and a message that failed in a chat the user left is never retried.
 
