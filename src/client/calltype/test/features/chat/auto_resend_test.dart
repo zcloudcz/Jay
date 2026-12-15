@@ -13,6 +13,7 @@ import 'package:calltype/features/media/media_store_memory.dart';
 import 'package:calltype_core/crypto/device_list.dart';
 import 'package:calltype_core/devices/device_directory.dart';
 import 'package:calltype_core/storage/database.dart';
+import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -45,6 +46,13 @@ class _FlakyHub extends FakeHubClient {
   int calls = 0;
   bool duplicate = false;
 
+  /// The next send is stored by the server, but its answer is lost.
+  bool loseAck = false;
+
+  /// The next send reaches only these devices (one frame of a fan-out
+  /// that is sent in several), then the connection drops.
+  Set<String>? partial;
+
   @override
   Future<void> sendDirectFanout(
     String recipientIdentityId,
@@ -55,6 +63,28 @@ class _FlakyHub extends FakeHubClient {
     calls++;
     if (failures > 0) {
       failures--;
+      throw Exception(error);
+    }
+    final only = partial;
+    if (only != null) {
+      partial = null;
+      for (final device in only) {
+        server.inboxes[device]!.add({
+          'senderId': deviceId,
+          'messageId': messageId,
+          'encryptedBody': encryptedPayloads[device],
+          'groupId': null,
+        });
+      }
+      throw Exception(error);
+    }
+    if (loseAck) {
+      loseAck = false;
+      await super.sendDirectFanout(
+        recipientIdentityId,
+        encryptedPayloads,
+        messageId: messageId,
+      );
       throw Exception(error);
     }
     await super.sendDirectFanout(
@@ -357,7 +387,26 @@ void main() {
         ),
         'recipient_is_not_primary',
       );
+      // Review 2: a 4xx whose code passes with time is retried.
+      DioException http(int status, String code) => DioException(
+        requestOptions: RequestOptions(path: '/media'),
+        response: Response(
+          requestOptions: RequestOptions(path: '/media'),
+          statusCode: status,
+          data: {'code': code},
+        ),
+      );
+      expect(permanentSendFailure(http(409, 'media_incomplete')), 'http_409');
+      expect(permanentSendFailure(http(413, 'media_too_large')), 'http_413');
       for (final transient in [
+        http(409, 'media_quota_exceeded'),
+        http(409, 'rekey_pending'),
+        http(503, 'media_storage_full'),
+        http(429, 'media_rate_limited'),
+        DioException.receiveTimeout(
+          timeout: const Duration(seconds: 30),
+          requestOptions: RequestOptions(path: '/groups/x/members'),
+        ),
         StateError('Offline. Reconnect and retry.'),
         TimeoutException('hub call'),
         Exception(
@@ -518,6 +567,124 @@ void main() {
         MediaInfo.tryDecode((await aWeb.message(row.id))!.body)!.id,
         renewed.id,
       );
+    });
+
+    // Review 2: a failed hub call does not prove the server got nothing.
+    test(
+      'the first send was STORED and only its answer was lost: the '
+      'renewal is still sent and ends as sent; every device keeps the '
+      'one copy the server stored first (one bubble, no second message)',
+      () async {
+        server.offline.add(aWebId);
+        final (row, old) = await uploadedButNotSent();
+        // The retry reaches the server, the connection drops before the ack.
+        aPhone.hub.loseAck = true;
+        await resend.trigger();
+        await settle();
+        expect((await aPhone.message(row.id))!.status, 'failed');
+        expect((await receivedByBob(row.id)).id, old.id, reason: 'delivered');
+        expect(await aWeb.message(row.id), isNull, reason: 'still queued');
+
+        now = now.add(const Duration(days: 5));
+        remote.blobs.remove(old.id);
+        remote.expiresAt = now.add(const Duration(hours: 72));
+        await resend.trigger();
+        await settle();
+
+        final sent = (await aPhone.message(row.id))!;
+        expect(sent.status, 'sent');
+        final renewed = MediaInfo.tryDecode(sent.body)!;
+        expect(renewed.id, isNot(old.id));
+        // Bob: still exactly one message, unchanged.
+        expect(
+          (await bob.messages()).where((m) => m.id == row.id),
+          hasLength(1),
+        );
+        expect((await receivedByBob(row.id)).id, old.id);
+        // The web device was offline past the retention. The server keeps
+        // the copy it stored FIRST (it never replaces ciphertext), so this
+        // device gets the old reference: exactly what it would have got had
+        // the first answer not been lost (spec Limits). It can still read
+        // the envelopes that follow.
+        server.comeOnline(aWebId);
+        await settle();
+        expect(
+          MediaInfo.tryDecode((await aWeb.message(row.id))!.body)!.id,
+          old.id,
+        );
+        final next = await send('after the renewal', chat: chat);
+        expect((await aWeb.message(next.id))!.body, 'after the renewal');
+        expect((await bob.message(next.id))!.body, 'after the renewal');
+      },
+    );
+
+    test('a fan-out that reached only SOME devices before the connection '
+        'dropped: after the retention the others get the renewed '
+        'reference, nobody gets two bubbles', () async {
+      remote.expiresAt = now.add(const Duration(hours: 72));
+      aPhone.hub.partial = {bobId};
+      await chat.sendMedia(
+        PickedMedia.bytes(
+          'note.txt',
+          Uint8List.fromList(List.filled(300, 7)),
+          mimeType: 'text/plain',
+        ),
+      );
+      await settle();
+      final row = (await aPhone.messages()).single;
+      expect(row.status, 'failed');
+      final old = MediaInfo.tryDecode(row.body)!;
+      expect((await receivedByBob(row.id)).id, old.id);
+      expect(await aWeb.message(row.id), isNull);
+
+      now = now.add(const Duration(days: 5));
+      remote.blobs.remove(old.id);
+      remote.expiresAt = now.add(const Duration(hours: 72));
+      await resend.trigger();
+      await settle();
+
+      final sent = (await aPhone.message(row.id))!;
+      expect(sent.status, 'sent');
+      final renewed = MediaInfo.tryDecode(sent.body)!;
+      expect(renewed.id, isNot(old.id));
+      expect((await bob.messages()).where((m) => m.id == row.id), hasLength(1));
+      expect((await receivedByBob(row.id)).id, old.id);
+      expect(
+        MediaInfo.tryDecode((await aWeb.message(row.id))!.body)!.id,
+        renewed.id,
+      );
+      // Bob's session survived the envelope he never decrypted.
+      final next = await send('after the renewal', chat: chat);
+      expect(next.status, 'sent');
+      expect((await bob.message(next.id))!.body, 'after the renewal');
+    });
+
+    // Review 2: a forward has no upload state and skipped the expiry check.
+    test('a forwarded reference (no upload of this device) that expired '
+        'while it waited fails for good and nothing is sent; inside the '
+        'retention it goes out', () async {
+      final (row, _) = await uploadedButNotSent();
+      // What a forward looks like: the media object, no upload state.
+      await (aPhone.db.delete(
+        aPhone.db.backupState,
+      )..where((s) => s.key.equals('mediaup:${row.id}'))).go();
+
+      now = now.add(const Duration(hours: 71, minutes: 30));
+      final calls = aPhone.hub.calls;
+      aPhone.hub.failures = 1;
+      await resend.trigger();
+      await settle();
+      expect(aPhone.hub.calls, calls + 1, reason: 'still alive: it is sent');
+      expect(await aPhone.sendFail(row.id), isNull);
+
+      now = now.add(const Duration(hours: 1));
+      await resend.trigger();
+      await settle();
+      expect(aPhone.hub.calls, calls + 1, reason: 'nothing left the device');
+      expect((await aPhone.message(row.id))!.status, 'failed');
+      expect(await aPhone.sendFail(row.id), sendFailMediaExpired);
+      expect(await bob.message(row.id), isNull);
+      expect(remote.created, hasLength(1), reason: 'no second upload');
     });
 
     test('when the local copy is gone too, the message fails for good with '
@@ -698,6 +865,84 @@ void main() {
     expect(aPhone.hub.calls, 1);
   });
 
+  // Review 2: on web an unfinished upload loses its file with a reload.
+  test('an unfinished upload whose local file is gone fails for good with '
+      'a reason instead of being retried for ever; a network error with '
+      'the file still there stays transient', () async {
+    final remote = FakeMediaRemote()..failPutAt = 0;
+    final store = MemoryMediaStore();
+    final media = MediaService(remote: remote, store: store, web: false);
+    final resend = ResendService(
+      database: aPhone.db,
+      sender: () => MessageSender(
+        database: aPhone.db,
+        signalRClient: aPhone.hub,
+        sessionManager: aPhone.device.sessions,
+        apiClient: FakeDeviceApi(server),
+        directory: aPhone.directory,
+        media: media,
+      ),
+      selfIdentityId: () => aPhoneId,
+      clock: () => now,
+      timer: _noTimer,
+    );
+    addTearDown(resend.dispose);
+    final chat = ChatController(
+      database: aPhone.db,
+      signalRClient: aPhone.hub,
+      sessionManager: aPhone.device.sessions,
+      inbox: aPhone.inbox,
+      apiClient: FakeDeviceApi(server),
+      conversationId: bobId,
+      directory: aPhone.directory,
+      media: media,
+      resend: resend,
+    );
+    addTearDown(chat.dispose);
+    await chat.sendMedia(
+      PickedMedia.bytes(
+        'note.txt',
+        Uint8List.fromList(List.filled(300, 7)),
+        mimeType: 'text/plain',
+      ),
+    );
+    final row = (await aPhone.messages()).single;
+    expect(row.status, 'failed');
+    expect(await aPhone.sendFail(row.id), isNull, reason: 'file is there');
+
+    // The reload: the session's copy is gone.
+    await store.deleteFolder(MediaInfo.tryDecode(row.body)!.id);
+    remote.failPutAt = null;
+    await resend.trigger();
+    await settle();
+    expect((await aPhone.message(row.id))!.status, 'failed');
+    expect(await aPhone.sendFail(row.id), sendFailMediaSourceMissing);
+    expect(resend.dueAt(row.id), isNull, reason: 'no further attempt');
+    expect(aPhone.hub.calls, 0);
+  });
+
+  // Review 2 (D9): a send that ran into the hub call limit frees the queue.
+  test('a send whose hub call timed out does not hold later messages: the '
+      'next one goes out, and the first follows by itself', () async {
+    aPhone.hub
+      ..failures = 1
+      ..error =
+          'TimeoutException after 0:01:00.000000: Hub call '
+          'SendReliableDirectFanout got no answer';
+    final chat = aPhone.chat(bobId);
+    addTearDown(chat.dispose);
+    final first = await send('stalled', chat: chat);
+    expect(first.status, 'failed');
+    expect(await aPhone.sendFail(first.id), isNull, reason: 'transient');
+    final second = await send('right after', chat: chat);
+    expect(second.status, 'sent');
+    now = aPhone.resend.dueAt(first.id)!;
+    await aPhone.resend.runDue();
+    await settle();
+    expect((await aPhone.message(first.id))!.status, 'sent');
+    expect((await bob.message(first.id))!.body, 'stalled');
+  });
+
   test('the same envelope delivered twice is one bubble', () async {
     aPhone.hub.duplicate = true;
     final row = await send('twice');
@@ -808,8 +1053,8 @@ void main() {
     expect(acksOf(bob, row.id), 1);
   });
 
-  test('a message that failed for good says why (D5); a cancelled upload '
-      'and the business redirect have no line of their own', () {
+  test('a message that failed for good says why (D5); only a cancelled '
+      'upload has no line', () {
     final en = lookupAppLocalizations(const Locale('en'));
     expect(sendFailureText(en, 'not_a_member'), en.chatSendFailNotMember);
     expect(sendFailureText(en, 'http_404'), en.chatSendFailNotMember);
@@ -822,6 +1067,13 @@ void main() {
     expect(sendFailureText(en, 'invalid_payload'), en.chatSendFailRejected);
     expect(sendFailureText(en, 'something_new'), en.chatSendFailRejected);
     expect(sendFailureText(en, 'media_cancelled'), isNull);
-    expect(sendFailureText(en, 'business_conversation_required'), isNull);
+    expect(
+      sendFailureText(en, sendFailMediaSourceMissing),
+      en.chatSendFailMediaExpired,
+    );
+    expect(
+      sendFailureText(en, 'business_conversation_required'),
+      en.hubErrorBusinessConversationRequired,
+    );
   });
 }

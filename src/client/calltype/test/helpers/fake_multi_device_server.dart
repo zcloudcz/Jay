@@ -225,12 +225,32 @@ class FakeMultiDeviceServer {
       );
     }
     for (final entry in payloads.entries) {
-      inboxes[entry.key]?.add({
+      final envelope = {
         'senderId': sender,
         'messageId': messageId,
         'encryptedBody': entry.value,
         'groupId': groupId,
-      });
+      };
+      if (offline.contains(entry.key)) {
+        // MessageQueueService: `ON CONFLICT DO NOTHING`, the FIRST stored
+        // copy of a message id stays whatever a retry carries (pinned by
+        // MessengerHubTests: a same-id resend never replaces ciphertext).
+        queued.putIfAbsent((entry.key, messageId), () => envelope);
+      } else {
+        inboxes[entry.key]?.add(envelope);
+      }
+    }
+  }
+
+  /// Devices that are not connected: their copies wait in [queued] until
+  /// [comeOnline].
+  final offline = <String>{};
+  final queued = <(String, String), Map<String, dynamic>>{};
+
+  void comeOnline(String deviceId) {
+    offline.remove(deviceId);
+    for (final key in queued.keys.where((k) => k.$1 == deviceId).toList()) {
+      inboxes[deviceId]?.add(queued.remove(key)!);
     }
   }
 

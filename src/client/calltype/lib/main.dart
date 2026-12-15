@@ -362,6 +362,7 @@ Future<void> _start() async {
       onMissingOwnDevice: (d) =>
           unawaited(devices.reportVanishedCompanions([d])),
     ),
+    resend: resend,
     directory: () => devices.directory,
     language: () => _appLocale().languageCode,
     roster: threadRoster,

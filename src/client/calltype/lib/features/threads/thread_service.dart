@@ -17,6 +17,7 @@ import 'package:calltype_core/storage/database.dart';
 import 'package:drift/drift.dart';
 
 import '../chat/message_sender.dart';
+import '../chat/resend_service.dart';
 import '../devices/own_device_sender.dart';
 import 'thread_log.dart';
 import 'thread_notifications.dart';
@@ -121,7 +122,9 @@ class ThreadService {
     ThreadRoster? roster,
     OwnDeviceSender? ownDevices,
     CapabilityDirectory? Function()? capabilities,
+    ResendService? resend,
   }) : _db = database,
+       _resend = resend,
        _sender = sender,
        _directory = directory,
        _language = language,
@@ -130,6 +133,10 @@ class ThreadService {
        _capabilities = capabilities;
 
   final AppDatabase _db;
+
+  /// The app-wide automatic resend, told how every event send ended (null
+  /// in tests that do not need it).
+  final ResendService? _resend;
   final MessageSender Function() _sender;
   final DeviceDirectory Function() _directory;
   final String Function() _language;
@@ -283,6 +290,11 @@ class ThreadService {
       ),
     );
     final outcome = await _sender().send(id);
+    // WHY reported: only a reported failure gets a backoff timer. Without
+    // it a transient failure on a connected hub (a slow server, a stale
+    // device list) left the event waiting for the next reconnect or app
+    // resume, and every reply into the thread waits for its event.
+    _resend?.attempted(id, outcome);
     return ThreadActionResult.done(messageId: id, status: outcome.status);
   }
 

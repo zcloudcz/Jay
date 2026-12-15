@@ -38,6 +38,7 @@ class SignalRClient {
     DateTime Function()? clock,
     Duration probeTimeout = const Duration(seconds: 5),
     Duration connectTimeout = const Duration(seconds: 15),
+    Duration invokeTimeout = const Duration(seconds: 60),
   }) : _baseUrl = baseUrl,
        _deviceId = deviceId,
        _transportFactory = transportFactory,
@@ -46,7 +47,8 @@ class SignalRClient {
        _newTimer = timer ?? Timer.new,
        _clock = clock ?? DateTime.now,
        _probeTimeout = probeTimeout,
-       _connectTimeout = connectTimeout;
+       _connectTimeout = connectTimeout,
+       _invokeTimeout = invokeTimeout;
 
   /// Reconnect delays in ms of a transport that reconnects by itself (the
   /// bots' WebSocket transport): 2s, 5s, 10s, then every 20s.
@@ -89,6 +91,32 @@ class SignalRClient {
   /// for ever: no retry is planned, and app resume or a network change
   /// only join it.
   final Duration _connectTimeout;
+
+  /// The longest one hub call may wait for its answer (spec
+  /// 2026-12-15-send-reliability D9). WHY: on a socket that died without
+  /// closing (phone slept, network changed) a call gets neither an answer
+  /// nor an error until the transport notices, and a transport that never
+  /// notices leaves it pending for ever. A send waits for its call inside
+  /// the message queue, so that one call would stop every later send and
+  /// all incoming decryption. Generous on purpose: a full 1 MiB frame on a
+  /// slow uplink is a slow call, not a dead one.
+  final Duration _invokeTimeout;
+
+  /// [HubTransport.invoke] with the [_invokeTimeout] limit. A call that
+  /// runs into it fails with a [TimeoutException] (transient for the
+  /// outbox: the same envelopes go out again, the server's insert is
+  /// idempotent) and the connection is probed and replaced if dead.
+  Future<void> _call(
+    HubTransport connection,
+    String method, [
+    List<Object> args = const [],
+  ]) => connection.invoke(method, args).timeout(
+    _invokeTimeout,
+    onTimeout: () {
+      if (_autoReconnect) unawaited(reconnectNow());
+      throw TimeoutException('Hub call $method got no answer', _invokeTimeout);
+    },
+  );
 
   /// The server refused the last attempt (401/403): the next one asks for
   /// a NEW token instead of the cached one. The cache only knows the
@@ -504,7 +532,7 @@ class SignalRClient {
   }) async {
     final connection = _requireConnection();
     if (messageId == null) {
-      await connection.invoke('SendMessage', <Object>[
+      await _call(connection, 'SendMessage', <Object>[
         recipientDeviceId,
         encryptedBodyBase64,
       ]);
@@ -540,7 +568,7 @@ class SignalRClient {
     final connection = _requireConnection();
     if (_ownDeviceRelayUnsupported) throw const OwnDeviceRelayUnsupported();
     try {
-      await connection.invoke(method, <Object>[
+      await _call(connection, method, <Object>[
         recipientDeviceId,
         messageId,
         encryptedBodyBase64,
@@ -595,17 +623,17 @@ class SignalRClient {
     bool fallback = true,
   }) async {
     if (!silent || (_silentUnsupported && fallback)) {
-      await connection.invoke(method, args);
+      await _call(connection, method, args);
       return;
     }
     if (_silentUnsupported) throw const SilentMethodUnsupported();
     try {
-      await connection.invoke('${method}Silent', args);
+      await _call(connection, '${method}Silent', args);
     } catch (e) {
       if (!isUnknownHubMethod(e, '${method}Silent')) rethrow;
       _silentUnsupported = true;
       if (!fallback) throw const SilentMethodUnsupported();
-      await connection.invoke(method, args);
+      await _call(connection, method, args);
     }
   }
 
@@ -643,7 +671,7 @@ class SignalRClient {
         : [for (final e in encryptedPayloads.entries) {e.key: e.value}];
     for (final payloads in calls) {
       if (messageId == null) {
-        await connection.invoke('SendGroupMessage', <Object>[groupId, payloads]);
+        await _call(connection, 'SendGroupMessage', <Object>[groupId, payloads]);
       } else {
         await _invokeReliable(connection, 'SendReliableGroupMessage', <Object>[
           groupId,
@@ -754,11 +782,11 @@ class SignalRClient {
 
   /// Linking, primary side: ask the scanned device to consent.
   Future<void> sendLinkOffer(String targetDeviceId) =>
-      _requireConnection().invoke('LinkOffer', <Object>[targetDeviceId]);
+      _call(_requireConnection(), 'LinkOffer', <Object>[targetDeviceId]);
 
   /// Linking, new-device side: answer with the signed consent.
   Future<void> sendLinkConsent(String primaryDeviceId, String consentSig) =>
-      _requireConnection().invoke('LinkConsent', <Object>[
+      _call(_requireConnection(), 'LinkConsent', <Object>[
         primaryDeviceId,
         consentSig,
       ]);
@@ -767,14 +795,13 @@ class SignalRClient {
   static const _maxFanOutChars = 900 * 1024;
 
   Future<void> acknowledgeMessage(String senderId, String messageId) async {
-    await _requireConnection().invoke(
-      'AcknowledgeMessage',
+    await _call(_requireConnection(), 'AcknowledgeMessage',
       <Object>[senderId, messageId],
     );
   }
 
   Future<void> requestPendingMessages() async {
-    await _requireConnection().invoke('RequestPendingMessages');
+    await _call(_requireConnection(), 'RequestPendingMessages');
   }
 
   /// Asks the hub to deliver the pending calls kept for this device while it
@@ -784,24 +811,24 @@ class SignalRClient {
   /// as an app woken by a ring push (call ringing spec, section 1.2).
   /// Idempotent: every pending call is delivered once.
   Future<void> requestPendingCalls() =>
-      _requireConnection().invoke('RequestPendingCalls');
+      _call(_requireConnection(), 'RequestPendingCalls');
 
   /// Declines a ringing call before its offer was delivered (lock screen /
   /// full-screen notification). The server drops the pending call and tells
   /// the caller with a `hangup` whose payload is `declined`. A no-op on the
   /// server when nothing is pending for [callId].
   Future<void> declinePendingCall(String callId) =>
-      _requireConnection().invoke('DeclinePendingCall', <Object>[callId]);
+      _call(_requireConnection(), 'DeclinePendingCall', <Object>[callId]);
 
   /// Subscribes this connection to the SignalR groups of every channel the
   /// device follows or administers. Group membership belongs to the
   /// connection, so it must be re-invoked after each (re)connect and after
   /// following a new channel.
-  Future<void> joinChannels() => _requireConnection().invoke('JoinChannels');
+  Future<void> joinChannels() => _call(_requireConnection(), 'JoinChannels');
 
   /// Stops live delivery for one channel after unfollowing it.
   Future<void> leaveChannel(String channelId) =>
-      _requireConnection().invoke('LeaveChannel', <Object>[channelId]);
+      _call(_requireConnection(), 'LeaveChannel', <Object>[channelId]);
 
   HubTransport _requireConnection() {
     if (!connected) throw StateError('Offline. Reconnect and retry.');
@@ -813,8 +840,7 @@ class SignalRClient {
   /// Fire-and-forget — typing indicators are ephemeral and not persisted.
   /// The server broadcasts to all other connected clients.
   Future<void> sendTypingIndicator(String conversationId) async {
-    await _requireConnection().invoke(
-      'TypingIndicator',
+    await _call(_requireConnection(), 'TypingIndicator',
       <Object>[conversationId],
     );
   }
@@ -839,13 +865,11 @@ class SignalRClient {
     String? businessGroupId,
   }) async {
     if (businessGroupId == null) {
-      await _requireConnection().invoke(
-        'CallSignal',
+      await _call(_requireConnection(), 'CallSignal',
         <Object>[targetDeviceId, signalType, payload],
       );
     } else {
-      await _requireConnection().invoke(
-        'BusinessCallSignal',
+      await _call(_requireConnection(), 'BusinessCallSignal',
         <Object>[targetDeviceId, signalType, payload, businessGroupId],
       );
     }

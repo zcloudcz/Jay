@@ -1425,6 +1425,27 @@ class ChatScreen extends StatelessWidget {
                                   color: Theme.of(context).colorScheme.error,
                                 ),
                           ),
+                      // The redirect a background resend could not offer
+                      // (its notice belongs to the chat that sent): open
+                      // the business conversation with this contact. Not
+                      // on a companion, which takes no part in them.
+                      if (controller.failureReason(message) ==
+                              'business_conversation_required' &&
+                          !group &&
+                          !controller.isCompanion)
+                        TextButton(
+                          key: ValueKey('send-fail-business-${message.id}'),
+                          onPressed: () async {
+                            final groupId = await controller
+                                .createBusinessConversationWithPeer();
+                            if (groupId != null && context.mounted) {
+                              context.go('/chats/$groupId');
+                            }
+                          },
+                          child: Text(
+                            l10n.hubErrorBusinessConversationRequiredAction,
+                          ),
+                        ),
                       TextButton(
                         onPressed: () =>
                             controller.retryMessage(message.id),

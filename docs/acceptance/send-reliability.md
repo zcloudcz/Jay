@@ -11,6 +11,8 @@ Zařízení: P = telefon (primární, iOS nebo Android), W = web propojený s P,
 | --- | --- |
 | Server: `FanoutHubTests` (31 testů, 4 nové) | PASS |
 | Core: `signalr_reconnect_test` + `signalr_client_test` (34 testů, 15 nových) | PASS |
+| Core (kolo 2): `auth_service_test`, `api_client_test`, `signalr_reconnect_test`, `signalr_client_test` (53 testů; nové: zaseknutá výměna tokenu, selhání tokenu v interceptoru, lhůta HTTP proti skutečnému socketu, lhůta volání hubu) | PASS |
+| App (kolo 2): `test/features/chat`, `test/features/media`, `test/core/network`, `test/features/threads`, `channel_send_test` (658 testů) | PASS |
 | App: `channel_send_test`, `auto_resend_test`, `send_failure_line_test`, `reconnect_triggers_test`, `signalr_client_reconnect_test`, `signalr_netcore_transport_test` (produkční SignalR knihovna proti místnímu socketu), `ask_controller_test`, `media_messaging_test`, `test/l10n` | PASS |
 | Boti: `calltype_bot` (sdílí core klienta) | PASS |
 | Sestavení iOS, Android, Windows, web | NOT_RUN |
@@ -42,4 +44,8 @@ Zařízení: P = telefon (primární, iOS nebo Android), W = web propojený s P,
 | O7 | P offline déle než 30 dní s neodeslanou zprávou, pak připojit | Odešle se sama (žádný časový limit) | NOT_RUN |
 | O8 | P: poslat fotku, hned po nahrání vypnout síť (zůstane "Odesílání"), připojit až za 4 dny | Fotka se nahraje znovu a odešle sama; A ji otevře | NOT_RUN |
 | O9 | Totéž na W, ale mezitím znovu načíst stránku | "Neodesláno" s řádkem, že příloha už na serveru není a je třeba ji přiložit znovu | NOT_RUN |
+| O10 | P: přeposlat A fotku starší než 3 dny při vypnuté síti, pak připojit | "Neodesláno" s řádkem, že příloha už na serveru není; nic se neodešle | NOT_RUN |
+| O11 | W: začít posílat velký soubor, během nahrávání znovu načíst stránku | "Neodesláno" s řádkem o příloze (ne nekonečné "Odesílání") | NOT_RUN |
+| O12 | P: síť s velkou ztrátou paketů (nebo router bez linky) při odesílání zprávy, pak poslat druhou po obnovení | První zpráva nezablokuje druhou; obě se odešlou samy | NOT_RUN |
+| O13 | Firemní režim: zpráva v 1:1 odmítnutá politikou při automatickém opakování (chat zavřený), pak chat otevřít | Pod bublinou důvod a tlačítko "Otevřít firemní konverzaci" | NOT_RUN |
 | P9 | P: síť "připojená", ale bez internetu (router bez linky) při startu aplikace, po minutě linku obnovit | Připojí se samo do 5 s od obnovení; aplikace nezůstane viset na "připojování" | NOT_RUN |

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 
 import 'package:calltype_protocol/store/secret_store.dart';
@@ -24,11 +26,21 @@ class AuthService {
     required SecretStore secureStorage,
     required String baseUrl,
     Dio? dio,
+    Duration exchangeTimeout = const Duration(seconds: 15),
   })  : _secureStorage = secureStorage,
+        _exchangeTimeout = exchangeTimeout,
         _dio = dio ?? Dio(BaseOptions(baseUrl: baseUrl));
 
   final SecretStore _secureStorage;
   final Dio _dio;
+
+  /// The longest one token exchange may take. WHY a limit: every API call
+  /// and every hub connection waits for [getToken], and concurrent callers
+  /// JOIN the running exchange ([_inflight]). A request that stalls on a
+  /// half-dead network (no answer, no error) would otherwise hold all of
+  /// them for ever, also after the network is back: each new caller only
+  /// joins the hung one (spec 2026-12-15-send-reliability C2b).
+  final Duration _exchangeTimeout;
 
   /// Refresh this long before actual expiry so an outgoing request never
   /// carries a token that dies mid-flight.
@@ -59,13 +71,42 @@ class AuthService {
     final pending = _inflight;
     if (pending != null) return pending;
 
-    final future = _fetchToken();
+    final future = _fetchBounded();
     _inflight = future;
     try {
       return await future;
     } finally {
-      _inflight = null;
+      // Only the exchange this call started: a later one may be running
+      // by the time a joined caller gets here.
+      if (identical(_inflight, future)) _inflight = null;
     }
+  }
+
+  /// [_fetchToken] with the [_exchangeTimeout] limit. On the limit the
+  /// HTTP request is cancelled (not just abandoned: its late answer must
+  /// not write an old token into the cache) and the exchange fails with a
+  /// [TimeoutException], like any other network error. The next caller
+  /// starts a new exchange.
+  Future<String?> _fetchBounded() {
+    final cancel = CancelToken();
+    final done = Completer<String?>();
+    final limit = Timer(_exchangeTimeout, () {
+      if (done.isCompleted) return;
+      cancel.cancel('token exchange timed out');
+      done.completeError(
+        TimeoutException('Token exchange timed out', _exchangeTimeout),
+        StackTrace.current,
+      );
+    });
+    _fetchToken(cancel).then(
+      (token) {
+        if (!done.isCompleted) done.complete(token);
+      },
+      onError: (Object e, StackTrace s) {
+        if (!done.isCompleted) done.completeError(e, s);
+      },
+    );
+    return done.future.whenComplete(limit.cancel);
   }
 
   /// Drops the cached token. Call on logout / device reset.
@@ -74,7 +115,7 @@ class AuthService {
     _expiresAt = null;
   }
 
-  Future<String?> _fetchToken() async {
+  Future<String?> _fetchToken(CancelToken cancel) async {
     final deviceId = await _secureStorage.getDeviceId();
     final deviceSecret = await _secureStorage.getDeviceSecret();
 
@@ -85,6 +126,7 @@ class AuthService {
     final response = await _dio.post<Map<String, dynamic>>(
       '/auth/token',
       data: {'deviceId': deviceId, 'deviceSecret': deviceSecret},
+      cancelToken: cancel,
     );
 
     final token = response.data!['token'] as String;

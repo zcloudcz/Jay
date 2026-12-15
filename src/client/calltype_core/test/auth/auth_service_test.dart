@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -112,9 +113,106 @@ void main() {
 
       expect(adapter.requestCount, 2);
     });
+
+    // Spec 2026-12-15-send-reliability C2b (review 2): one hung exchange
+    // must not hold every later caller.
+    test('a token exchange that never answers is given up after the limit; '
+        'joined callers fail with it and the next call starts a NEW '
+        'exchange that works', () async {
+      var stalled = true;
+      final adapter = _FakeAdapter(
+        (_) => stalled ? Completer<ResponseBody>().future : _tokenResponse(),
+      );
+      final service = AuthService(
+        secureStorage: _registeredStorage(),
+        baseUrl: 'https://api.test',
+        dio: _dioWith(adapter),
+        exchangeTimeout: const Duration(milliseconds: 30),
+      );
+
+      final first = service.getToken();
+      final joined = service.getToken();
+      await expectLater(first, throwsA(isA<TimeoutException>()));
+      await expectLater(joined, throwsA(isA<TimeoutException>()));
+      expect(adapter.requestCount, 1);
+
+      // The network is back: nothing of the hung exchange is left.
+      stalled = false;
+      expect(await service.getToken(), 'jwt-test');
+      expect(adapter.requestCount, 2);
+    });
   });
 
   group('ApiClient auth interceptor', () {
+    // Review 2: Dio does not await an async request interceptor, so a
+    // throwing token exchange used to leave the request pending for ever.
+    test('a failed token exchange (app started offline) FAILS the request '
+        'instead of leaving it pending, and the same client works once the '
+        'network is back', () async {
+      var online = false;
+      final authAdapter = _FakeAdapter((options) {
+        if (!online) {
+          throw DioException.connectionError(
+            requestOptions: options,
+            reason: 'no route to host',
+          );
+        }
+        return _tokenResponse(token: 'jwt-online');
+      });
+      final apiAdapter = _FakeAdapter(
+        (_) => _jsonResponse({'deviceId': 'peer', 'identityKey': 'ik'}),
+      );
+      final client = ApiClient(
+        baseUrl: 'https://api.test',
+        authService: AuthService(
+          secureStorage: _registeredStorage(),
+          baseUrl: 'https://api.test',
+          dio: _dioWith(authAdapter),
+        ),
+        dio: _dioWith(apiAdapter),
+      );
+
+      await expectLater(
+        // Without the fix this never completes: the limit is the failure.
+        client.getKeyBundle('peer').timeout(const Duration(seconds: 5)),
+        throwsA(
+          isA<DioException>().having(
+            (e) => e.type,
+            'type',
+            DioExceptionType.connectionError,
+          ),
+        ),
+      );
+      expect(apiAdapter.requestCount, 0);
+
+      online = true;
+      await client.getKeyBundle('peer');
+      expect(apiAdapter.requestCount, 1);
+    });
+
+    test('a token exchange that never answers fails the request as a '
+        'timeout', () async {
+      final client = ApiClient(
+        baseUrl: 'https://api.test',
+        authService: AuthService(
+          secureStorage: _registeredStorage(),
+          baseUrl: 'https://api.test',
+          dio: _dioWith(_FakeAdapter((_) => Completer<ResponseBody>().future)),
+          exchangeTimeout: const Duration(milliseconds: 30),
+        ),
+        dio: _dioWith(_FakeAdapter((_) => _jsonResponse(const {}))),
+      );
+      await expectLater(
+        client.getKeyBundle('peer').timeout(const Duration(seconds: 5)),
+        throwsA(
+          isA<DioException>().having(
+            (e) => e.type,
+            'type',
+            DioExceptionType.connectionTimeout,
+          ),
+        ),
+      );
+    });
     test('attaches Bearer header to API requests', () async {
       final authService = _authServiceReturning('jwt-xyz');
 
@@ -290,7 +388,7 @@ class _InMemorySecureStorage extends SecretStore {
 class _FakeAdapter implements HttpClientAdapter {
   _FakeAdapter(this.handler);
 
-  final ResponseBody Function(RequestOptions options) handler;
+  final FutureOr<ResponseBody> Function(RequestOptions options) handler;
   int requestCount = 0;
 
   @override

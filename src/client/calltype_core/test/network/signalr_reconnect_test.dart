@@ -5,11 +5,14 @@
 // A scripted transport and hand-fired timers: no real time passes.
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:calltype_core/auth/auth_service.dart';
 import 'package:calltype_core/network/hub_transport.dart';
 import 'package:calltype_core/network/signalr_client.dart';
 import 'package:calltype_protocol/store/secret_store.dart';
+import 'package:dio/dio.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -211,6 +214,85 @@ void main() {
     expect(net.timers, isEmpty);
   });
 
+  // Review 2: the connect limit alone did not help while the token
+  // exchange behind it stayed in flight; every new transport joined it.
+  test('a token exchange that hangs does not keep the client offline: with '
+      'the PRODUCTION AuthService the next attempt starts a new exchange '
+      'and connects', () async {
+    var stalled = true;
+    var exchanges = 0;
+    final http = Dio(BaseOptions(baseUrl: 'http://localhost'))
+      ..httpClientAdapter = _Adapter((_) {
+        exchanges++;
+        if (stalled) return Completer<ResponseBody>().future;
+        return ResponseBody.fromString(
+          jsonEncode({
+            'token': 'jwt',
+            'expiresAt': DateTime.now()
+                .toUtc()
+                .add(const Duration(hours: 24))
+                .toIso8601String(),
+          }),
+          200,
+          headers: {
+            Headers.contentTypeHeader: [Headers.jsonContentType],
+          },
+        );
+      });
+    final auth = AuthService(
+      secureStorage: _Registered(),
+      baseUrl: 'http://localhost',
+      dio: http,
+      exchangeTimeout: const Duration(milliseconds: 30),
+    );
+    final authed = net.client(auth: auth);
+    addTearDown(authed.dispose);
+
+    // Attempt 1 hangs in the token exchange; the exchange gives up first
+    // (30 ms, real), the attempt fails and the next one is planned.
+    await expectLater(authed.connect(), throwsA(isA<TimeoutException>()));
+    expect(authed.connected, isFalse);
+    expect(exchanges, 1);
+
+    // The network is back.
+    stalled = false;
+    net.timers.removeWhere((t) => t.wait != const Duration(seconds: 1));
+    await net.fire();
+    expect(authed.connected, isTrue);
+    expect(exchanges, 2, reason: 'a new exchange, not the hung one');
+  });
+
+  test('a hub call that gets no answer fails after the limit instead of '
+      'staying pending, and the dead connection is replaced', () async {
+    final bounded = _Client(
+      net,
+      autoReconnect: true,
+      invokeTimeout: const Duration(milliseconds: 30),
+      transportFactory: (_, token) {
+        final t = _Transport(net, token);
+        net.transports.add(t);
+        return t;
+      },
+    );
+    addTearDown(bounded.dispose);
+    await bounded.connect();
+    final dead = net.transports.last..hang = true;
+
+    await expectLater(
+      bounded
+          .sendGroupFanout('g', const {'d': 'AA=='}, messageId: 'm')
+          .timeout(const Duration(seconds: 5)),
+      throwsA(isA<TimeoutException>()),
+    );
+    // The timeout probed the socket (no answer either) and replaced it.
+    await net.fireProbeTimeout();
+    await pumpEventQueue();
+    expect(dead.stopped, isTrue);
+    expect(bounded.connected, isTrue);
+    expect(net.transports.last, isNot(same(dead)));
+    await bounded.sendGroupFanout('g', const {'d': 'AA=='}, messageId: 'm');
+  });
+
   test('dispose during a stalled connect leaves no timer and ends the '
       'attempt', () async {
     net.stall = true;
@@ -321,6 +403,7 @@ class _Client extends SignalRClient {
     required super.transportFactory,
     required super.autoReconnect,
     super.authService,
+    super.invokeTimeout,
   }) : super(
          baseUrl: 'http://localhost',
          deviceId: 'device',
@@ -349,6 +432,30 @@ class _Auth extends AuthService {
     forced.add(forceRefresh);
     return 'token';
   }
+}
+
+class _Registered extends SecretStore {
+  @override
+  Future<String?> read(String key) async => 'value';
+  @override
+  Future<void> write(String key, String value) async {}
+  @override
+  Future<void> delete(String key) async {}
+}
+
+class _Adapter implements HttpClientAdapter {
+  _Adapter(this.handler);
+  final FutureOr<ResponseBody> Function(RequestOptions options) handler;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async => handler(options);
+
+  @override
+  void close({bool force = false}) {}
 }
 
 class _NoSecrets extends SecretStore {

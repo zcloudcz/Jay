@@ -63,6 +63,24 @@ const sendFailExpired = 'expired';
 /// MessageSender._renewExpiredMedia).
 const sendFailMediaExpired = 'media_expired';
 
+/// Reason stored when the local file of an upload that still needs it is
+/// gone (web after a reload: the session kept it in memory only). The
+/// upload can never finish; the user attaches the file again.
+const sendFailMediaSourceMissing = 'media_source_missing';
+
+/// Server error codes of a 4xx answer that pass with time although their
+/// status says "your request is wrong" (spec 2026-12-15-send-reliability
+/// D4): a quota frees itself when older uploads expire (a renewed upload
+/// can hit it while the blob it replaces still counts), a key rotation
+/// ends with its commit.
+const _transientHttpCodes = {
+  'media_quota_exceeded',
+  'media_storage_full',
+  'media_rate_limited',
+  'rekey_pending',
+  'rekey_in_progress',
+};
+
 /// How one send attempt ended.
 enum SendStatus {
   /// Delivered to the hub; the row is `sent`.
@@ -142,6 +160,8 @@ String? permanentSendFailure(Object error) {
   if (error is PermanentSendError) return error.reason;
   if (error is DioException) {
     final code = error.response?.statusCode;
+    final body = error.response?.data;
+    if (body is Map && _transientHttpCodes.contains(body['code'])) return null;
     // 401 is refreshed by the client, 408 and 429 pass with time.
     if (code != null &&
         code >= 400 &&
@@ -162,11 +182,16 @@ String? permanentSendFailure(Object error) {
 
 /// What the chat shows under a message that failed for good (spec
 /// 2026-12-15-send-reliability D5), from its stored [reason]; null for a
-/// reason that needs no words (the user cancelled the upload himself) or
-/// has its own notice (the business redirect).
+/// reason that needs no words (the user cancelled the upload himself).
 String? sendFailureText(AppLocalizations l10n, String reason) =>
     switch (reason) {
-      'media_cancelled' || 'business_conversation_required' => null,
+      'media_cancelled' => null,
+      // WHY a line here too: the redirect notice with its action is shown
+      // by the chat that made the attempt. A background resend that the
+      // policy refused has no such chat, and the bubble would be a failed
+      // one without a word (the chat screen adds the action next to it).
+      'business_conversation_required' =>
+        l10n.hubErrorBusinessConversationRequired,
       'not_a_member' ||
       'conversation_missing' ||
       'http_403' ||
@@ -175,7 +200,8 @@ String? sendFailureText(AppLocalizations l10n, String reason) =>
       'fanout_too_many_devices' => l10n.spaceDeviceLimit,
       'audit_recipient_missing' => l10n.hubErrorAuditRecipientMissing,
       sendFailExpired => l10n.chatSendFailExpired,
-      sendFailMediaExpired => l10n.chatSendFailMediaExpired,
+      sendFailMediaExpired ||
+      sendFailMediaSourceMissing => l10n.chatSendFailMediaExpired,
       _ => l10n.chatSendFailRejected,
     };
 
@@ -342,7 +368,7 @@ class MessageSender {
     var state = await _loadUploadState(messageId);
     // No upload state: not an upload of this device that is still waiting
     // (e.g. a forwarded reference to somebody else's media).
-    if (state == null) return null;
+    if (state == null) return _forwardedMediaExpired(message);
     if (state['uploaded'] == true) {
       final renewal = await _renewExpiredMedia(message);
       if (renewal == null) return null;
@@ -383,9 +409,57 @@ class MessageSender {
       });
       return null;
     } catch (e) {
+      // WHY looked at here and not before the upload: an upload whose
+      // chunks are all on the server only needs its `complete` call and
+      // works without the file. Only an attempt that really failed asks
+      // whether the file is still there. A network error says nothing
+      // about it and stays transient.
+      if (e is! MediaCancelled &&
+          e is! DioException &&
+          e is! TimeoutException &&
+          await _uploadSourceMissing(messageId, draft.name)) {
+        return _failed(
+          messageId,
+          const PermanentSendError(sendFailMediaSourceMissing),
+        );
+      }
       // A cancel is permanent (the user stopped it), see permanentSendFailure.
       return _failed(messageId, e);
     }
+  }
+
+  /// Whether the local file of the unfinished upload of [messageId] is
+  /// gone. On web an unfinished upload does not survive a reload (the
+  /// session keeps files in memory): opening it then throws on every
+  /// attempt, and with no give-up by age (D3) the message would be
+  /// "sending" for ever. The folder is read from the stored state: the
+  /// upload moves the file when the server assigns the id.
+  Future<bool> _uploadSourceMissing(String messageId, String name) async {
+    final folder = (await _loadUploadState(messageId))?['folder'];
+    if (folder is! String) return true;
+    try {
+      return !await media.store.exists(folder, name);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// A media row without an upload state carries somebody else's upload
+  /// (a forward). It waits in the outbox like any message (D3), but the
+  /// server keeps that blob only for ITS retention: after it, the
+  /// reference would be "sent" and a file nobody can open. This device
+  /// does not own the upload and must not move the source message's local
+  /// copy, so it cannot renew it: the row fails for good and nothing is
+  /// sent. No margin here (unlike [mediaRenewMargin]): a forward made
+  /// while the file is still there goes out as it always did.
+  Future<SendOutcome?> _forwardedMediaExpired(Message message) async {
+    if (message.senderId != _me ||
+        (message.status != 'failed' && message.status != 'sending')) {
+      return null;
+    }
+    final expiresAt = MediaInfo.tryDecode(message.body)?.expiresAt;
+    if (expiresAt == null || expiresAt.isAfter(_clock())) return null;
+    return _failed(message.id, const PermanentSendError(sendFailMediaExpired));
   }
 
   /// A media message whose upload FINISHED but whose send did not (the hub
@@ -401,10 +475,25 @@ class MessageSender {
   /// failure `media_expired` when the upload cannot be made again:
   ///  - the local copy is gone (web after a reload, storage cleared);
   ///  - the envelopes were sealed for a business group or by an old app
-  ///    (no stored payload to seal again);
-  ///  - one leg of a split thread fan-out was already delivered: those
-  ///    devices have the old reference, and a second message with the same
-  ///    id would be dropped by them as a duplicate.
+  ///    (no stored payload to seal again).
+  ///
+  /// WHY this does not ask whether the server already got the old
+  /// envelopes: the device cannot know. A failed hub call may have been
+  /// stored with only its answer lost, and one frame or leg of a fan-out
+  /// may be stored while another is not. The renewal keeps the message id
+  /// and is right, or no worse than no retry at all, for every recipient
+  /// device (D8):
+  ///  - the server never got its copy: it gets the renewed reference;
+  ///  - the device already fetched the old copy: it has the message, with
+  ///    the reference that was alive when it got it, and drops the repeat
+  ///    of the id (one bubble);
+  ///  - the old copy is stored but not fetched: the server keeps the copy
+  ///    it stored FIRST (a same-id resend never replaces ciphertext, a
+  ///    server invariant), so that device gets the old reference. That is
+  ///    what any media message is for a device offline past the retention
+  ///    (encrypted-media spec), with or without this retry.
+  /// A NEW message id would fix the last case and break the second: a
+  /// device that has the message would show it twice.
   Future<SendOutcome?> _renewExpiredMedia(Message message) async {
     if (message.senderId != _me ||
         (message.status != 'failed' && message.status != 'sending')) {
@@ -421,8 +510,7 @@ class MessageSender {
     if (sealed != null) {
       try {
         final outbox = jsonDecode(sealed.value) as Map<String, dynamic>;
-        final done = (outbox['split'] as Map?)?['done'];
-        resealable = outbox['fanout'] is Map && (done is! List || done.isEmpty);
+        resealable = outbox['fanout'] is Map;
       } catch (_) {
         resealable = false;
       }
@@ -450,10 +538,12 @@ class MessageSender {
   /// the same recipients from the same payload, with only its `media`
   /// object replaced. Runs inside MessageProcessingQueue (ratchets).
   ///
-  /// WHY this is safe although an outbox is otherwise resent byte for
-  /// byte: nothing of the old envelopes was delivered (checked before the
-  /// renewal), so no device has seen this message id yet. The recipients
-  /// only skip the message keys of the envelopes that never arrived.
+  /// WHY this is right although an outbox is otherwise resent byte for
+  /// byte: see [_renewExpiredMedia]. A device whose old envelope never
+  /// arrives only skips that message key; a device that has the old
+  /// envelope drops the new one by its message id. The `done` set of a
+  /// split thread fan-out is kept: those devices were pushed once and ride
+  /// the silent leg of the renewed send.
   Future<BackupStateData> _resealRenewedMedia(
     Message message,
     BackupStateData stored,

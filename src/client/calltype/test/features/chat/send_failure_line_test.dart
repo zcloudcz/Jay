@@ -143,6 +143,37 @@ void main() {
     expect(find.text(l10nEn.chatStatusSendingRetry), findsNothing);
   });
 
+  // Review 2: a background resend has no chat to show the redirect
+  // notice, so the bubble itself must say it and offer the action.
+  testWidgets('a message the business policy refused says so under the '
+      'bubble and offers to open the business chat', (tester) async {
+    await failedSend(
+      tester,
+      Exception('HubException: business_conversation_required'),
+    );
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w is Text &&
+            w.key is ValueKey<String> &&
+            (w.key! as ValueKey<String>).value.startsWith('send-fail-') &&
+            w.data == l10nEn.hubErrorBusinessConversationRequired,
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w.key is ValueKey<String> &&
+            (w.key! as ValueKey<String>).value.startsWith(
+              'send-fail-business-',
+            ),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text(l10nEn.chatStatusFailedRetry), findsOneWidget);
+  });
+
   testWidgets('a message that failed because the connection dropped is '
       'shown as sending, without a reason and without "failed"', (
     tester,

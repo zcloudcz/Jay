@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -12,6 +14,58 @@ import 'package:calltype_core/network/api_client.dart';
 /// can be instantiated and that its public API surface is as expected —
 /// catching compilation errors and constructor regressions early.
 void main() {
+  // Spec 2026-12-15-send-reliability D9 (review 2), against a real socket:
+  // the limits are enforced by Dio's network adapter, not by a fake.
+  test('a request the server never answers fails as a timeout after the '
+      'limit instead of staying pending; a bulk download is not limited',
+      () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final pending = <HttpRequest>[];
+    server.listen(pending.add); // accepted, never answered
+    addTearDown(() async {
+      for (final request in pending) {
+        unawaited(request.response.close().catchError((Object _) {}));
+      }
+      await server.close(force: true);
+    });
+    final client = ApiClient(
+      baseUrl: 'http://127.0.0.1:${server.port}',
+      requestTimeout: const Duration(milliseconds: 150),
+    );
+
+    await expectLater(
+      client.getGroupMembers('g').timeout(const Duration(seconds: 10)),
+      throwsA(
+        isA<DioException>().having(
+          (e) => e.type,
+          'type',
+          DioExceptionType.receiveTimeout,
+        ),
+      ),
+    );
+
+    // A byte download (media, backups) keeps running past the limit.
+    var failed = false;
+    final cancel = CancelToken();
+    final download = client.transport
+        .get<List<int>>(
+          '/media/x',
+          options: Options(responseType: ResponseType.bytes),
+          cancelToken: cancel,
+        )
+        .then<void>((_) {}, onError: (Object _) => failed = true);
+    while (pending.length < 2) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    final waited = Stopwatch()..start();
+    while (waited.elapsedMilliseconds < 400) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(failed, isFalse, reason: 'still waiting after the limit');
+    cancel.cancel();
+    await download;
+  });
+
   group('ApiClient', () {
     test('creates with base URL', () {
       // Verify the constructor accepts a base URL without throwing.

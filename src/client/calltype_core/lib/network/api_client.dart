@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:calltype_protocol/crypto/push_seal.dart' show base64UrlNoPad;
 import 'package:dio/dio.dart';
 
@@ -29,8 +31,12 @@ class ApiClient {
     AuthService? authService,
     Dio? dio,
     DateTime Function() now = DateTime.now,
+    Duration connectTimeout = const Duration(seconds: 15),
+    Duration requestTimeout = const Duration(seconds: 30),
   }) : _dio = dio ?? Dio(BaseOptions(baseUrl: baseUrl)),
        _now = now {
+    // First, so every later interceptor and the adapter see the limits.
+    _dio.interceptors.add(_DeadlineInterceptor(connectTimeout, requestTimeout));
     // Dio runs request interceptors in the order they were added, and the
     // LAST one to write the Authorization header wins. The step-up interceptor
     // therefore goes AFTER the auth one: added first, its header was silently
@@ -929,6 +935,47 @@ class _StepUpInterceptor extends Interceptor {
   }
 }
 
+/// Gives every ordinary API call a deadline (spec
+/// 2026-12-15-send-reliability D9).
+///
+/// WHY: Dio has no timeout unless one is set. A request on a half-dead
+/// network (the phone changed network, a proxy swallowed the answer) then
+/// neither completes nor fails. A send that waits for such a member-list
+/// or key-bundle request holds the message queue: no later message goes
+/// out and nothing incoming is decrypted, also after the connection is
+/// back. With a limit it fails as a timeout, which the outbox treats as
+/// transient and retries.
+///
+/// Bulk transfers are left alone (streamed or multipart bodies, byte and
+/// stream responses: media chunks, backups, exports): they legitimately
+/// take minutes, have their own cancel and resume, and on web the limit
+/// would be a cap on the WHOLE transfer (the browser adapter turns
+/// connect + receive timeout into one `xhr.timeout`). A limit a caller or
+/// the injected Dio already set is kept.
+class _DeadlineInterceptor extends Interceptor {
+  _DeadlineInterceptor(this._connect, this._request);
+
+  final Duration _connect;
+  final Duration _request;
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    final bulk =
+        options.data is Stream ||
+        options.data is FormData ||
+        options.responseType == ResponseType.bytes ||
+        options.responseType == ResponseType.stream;
+    if (!bulk) {
+      options.connectTimeout ??= _connect;
+      options.receiveTimeout ??= _request;
+      // Only with a body: the browser adapter warns about a send timeout
+      // on a request that sends nothing.
+      if (options.data != null) options.sendTimeout ??= _request;
+    }
+    handler.next(options);
+  }
+}
+
 /// Dio interceptor that attaches the device JWT and retries once on 401.
 ///
 /// Request flow:
@@ -956,7 +1003,30 @@ class _AuthInterceptor extends Interceptor {
     // The auth endpoints themselves must never carry a Bearer header —
     // they ARE the mechanism that issues tokens.
     if (!options.path.startsWith('/auth/')) {
-      final token = await _authService.getToken();
+      final String? token;
+      try {
+        token = await _authService.getToken();
+      } catch (e, s) {
+        // WHY reject and not let it throw: Dio does not await this
+        // callback, it waits for the HANDLER. An exception thrown here
+        // (token exchange failed: app started offline) is lost and the
+        // request never completes. A send waiting for it then holds the
+        // message queue for ever, also after the network is back.
+        handler.reject(
+          e is DioException
+              ? e.copyWith(requestOptions: options)
+              : DioException(
+                  requestOptions: options,
+                  type: e is TimeoutException
+                      ? DioExceptionType.connectionTimeout
+                      : DioExceptionType.connectionError,
+                  error: e,
+                  stackTrace: s,
+                  message: 'Token exchange failed: $e',
+                ),
+        );
+        return;
+      }
       if (token != null) {
         options.headers['Authorization'] = 'Bearer $token';
       }
@@ -983,7 +1053,17 @@ class _AuthInterceptor extends Interceptor {
     // it fresh (clock skew, server restart with new signing key, …).
     // Refresh once and replay.
     try {
-      final token = await _authService.getToken(forceRefresh: true);
+      final String? token;
+      try {
+        token = await _authService.getToken(forceRefresh: true);
+      } on DioException {
+        rethrow;
+      } catch (_) {
+        // Same reason as in onRequest: an exception that is not passed to
+        // the handler leaves the request pending for ever.
+        handler.next(err);
+        return;
+      }
       if (token == null) {
         handler.next(err);
         return;

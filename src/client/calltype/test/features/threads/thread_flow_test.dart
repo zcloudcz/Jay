@@ -3,6 +3,8 @@
 // and ThreadService on every device; only the hub is the fake server.
 // Alice has a phone and a linked web device; Bob, Carol and Dave are
 // single-device members of one group.
+import 'dart:async';
+
 import 'package:calltype/core/network/signalr_client.dart';
 import 'package:calltype/features/chat/chat_screen.dart';
 import 'package:calltype/features/chat/message_input.dart';
@@ -16,6 +18,7 @@ import 'package:provider/provider.dart';
 import 'package:calltype/features/chat/chat_controller.dart';
 import 'package:calltype/features/chat/message_inbox_service.dart';
 import 'package:calltype/features/chat/message_sender.dart';
+import 'package:calltype/features/chat/resend_service.dart';
 import 'package:calltype/features/devices/own_device_sender.dart';
 import 'package:calltype/features/threads/thread_notifications.dart';
 import 'package:calltype/features/threads/thread_roster.dart';
@@ -444,6 +447,54 @@ void main() {
       expect(t.archived, isFalse, reason: n.device.id);
       expect(t.archiveEventId, unarchive);
     }
+  });
+
+  // Review 2: an event send that fails on a connected hub must get its
+  // backoff timer, like a message sent from the chat.
+  test('a thread event whose send failed is reported to the automatic '
+      'resend, which delivers it after the backoff', () async {
+    final root = await rootWithThread();
+    var now = DateTime.now();
+    final resend = ResendService(
+      database: bob.db,
+      sender: () => MessageSender(
+        database: bob.db,
+        signalRClient: bob.hub,
+        sessionManager: bob.device.sessions,
+        apiClient: FakeDeviceApi(server),
+        directory: bob.directory,
+      ),
+      selfIdentityId: () => bob.directory.selfIdentityId,
+      clock: () => now,
+      timer: (_, _) => Timer(const Duration(days: 365), () {}),
+    );
+    addTearDown(resend.dispose);
+    final threads = ThreadService(
+      database: bob.db,
+      sender: () => MessageSender(
+        database: bob.db,
+        signalRClient: bob.hub,
+        sessionManager: bob.device.sessions,
+        apiClient: FakeDeviceApi(server),
+        directory: bob.directory,
+      ),
+      directory: () => bob.directory,
+      language: () => 'en',
+      roster: bob.roster,
+      ownDevices: bob.own,
+      resend: resend,
+    );
+    bob.hub.failFanout = (_) => true;
+    final result = await threads.setArchived(groupId, root, true);
+    expect(result.status, SendStatus.transient);
+    final due = resend.dueAt(result.messageId!);
+    expect(due, isNotNull, reason: 'a timer, not the next reconnect');
+
+    bob.hub.failFanout = null;
+    now = due!;
+    await resend.runDue();
+    await settle();
+    expect((await dave.thread(root))!.archived, isTrue);
   });
 
   test('a failed unarchive stays a dependency of the reply: the retry sends '
