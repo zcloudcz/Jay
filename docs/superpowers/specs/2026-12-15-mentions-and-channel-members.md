@@ -34,7 +34,10 @@ Sending: `ChatController.sendMessage(text, mentions: ids)` takes the picked ids
 as before and computes the tokens itself (`outgoingMentionTokens`): for every
 id it looks in the final text for `@<contact name | profile name | handle>` of
 that identity. An id whose name is no longer in the text stays mentioned by id
-and gets no token.
+and gets no token. A name two mentioned identities go by (the user calls a
+person "Echo" and also addresses the bot "Echo" by its handle) belongs to the
+identity that has no other place in the text; when both have none it stays
+ambiguous and gets no token.
 
 ## 2. Wire format
 
@@ -71,11 +74,19 @@ A text message payload (inside the E2E envelope, never seen by the server):
   `@token` means. A bot whose public name equals a picked token for somebody
   else is NOT mentioned by that span; a bot name typed outside picked spans
   still is.
+- Picks that are still in the text (`survivingPicks`, also for a restored
+  draft): the composer knows what was picked, not where. At every `@` the
+  LONGEST picked token wins (`@Echo Smith` is never also `@Echo`, so a
+  deleted pick "Echo" addresses nobody), and a token picked for several
+  identities counts for the latest ones only, as many as it has places in
+  the text.
 - Draft: the picks (`token`, `id`) of an unsent text are stored next to the
   draft (`ChatController.saveDraftMentions` / `loadDraftMentions`,
-  `backup_state` key `draft:<conversationId>:@mentions[:<threadRoot>]`, local
-  only, removed with the draft and with the chat), because the draft text
-  holds only the user's private name.
+  `backup_state` key `draftpicks:<conversationId>[:<threadRoot>]`, local
+  only, removed with the draft, with the chat and with a device wipe),
+  because the draft text holds only the user's private name. WHY its own
+  prefix and not a key under `draft:<conversationId>:`: what follows that
+  prefix is a thread root id, which is any id a sender names.
 
 Finding a mention in a text (`locateMentions`, `calltype_protocol`):
 
@@ -98,7 +109,9 @@ drift schema bump, so a rollback to 1.3.0 still opens the database). The sender
 stores the same for its own message. The rows travel in backups and history
 transfer (top-level key `messageMentions`, bad entries skipped), are removed
 with the message (delete for me, delete for everyone, chat wipe, device
-unlink) and feed the `has:mention` search filter.
+unlink) and feed the `has:mention` search filter. The filter's text match
+(own handle or name after an `@`) skips the spans a message's tokens assign to
+ANOTHER identity, like the bots' fallback in section 4.
 
 `ChatController.mentionViewsOf(message, contacts:)` returns the chips of one
 bubble as `MentionView {start, end, id, label, isSelf, isBot}`:
@@ -134,6 +147,13 @@ Incoming:
 - The text fallback skips every span that `mentionTokens` assigns to ANOTHER
   identity: a person somebody calls "Hermes" does not address the bot Hermes.
   Text without tokens (old clients, typed by hand) falls back as before.
+- The NAME fallback respects the roster: when another member of the group
+  goes by the bot's display name (profile name or handle, case-insensitive),
+  `@<display name>` without a structured id addresses nobody, from any
+  sender. It is the receiving side of the outgoing rule below (a sender
+  that resolves names sends no id for a shared name). `@<handle>` and the
+  structured id always address the bot. When the roster cannot be read the
+  name counts as before.
 - `BotMessage.mentionTokens` carries the tokens. `BotMessage.agentText` is the
   text for the agent: every located mention is rewritten to
   `@<profile name> (<handle>)` (only `@<handle>` when the member has no name;
@@ -187,6 +207,13 @@ App API:
   new member's devices as a `space-key` message (the same grant a creator
   sends), so the member reads the channel name and canvas at once. A bot gets
   it too when it published `spaces1`.
+  The key is sent only after the space and the channel's member list were
+  read AGAIN from the server: the identity is still a member, no rotation is
+  pending, and the key is the one of the listed epoch. Otherwise nothing is
+  sent (a member removed again while the add's answer was late must not get
+  the replacement key); a rotation serves the members it sees and a member
+  without the key asks for it (key request). Both methods return the fresh
+  `SpaceDto`, which the controller keeps as its listing.
 - `SpaceController.channelRoster(spaceId, groupId)` ->
   `SpaceChannelRoster {channel, members, addablePeople, addableBots,
   canManage, membersKnown, readOnlyReason, canRemove(member)}`.
@@ -194,7 +221,9 @@ App API:
   a private channel without being in it cannot read its member list:
   `membersKnown` is false, `members` holds only the bots the space listing
   names, every other space member is offered and the server answers
-  `already_member` for the ones already inside.
+  `already_member` for the ones already inside. With a member list
+  (`membersKnown` true) the list alone decides; the listing's bots are not
+  merged in, so a bot removed since is offered again.
 - Errors arrive as `SpaceError` (`openChannel`, `alreadyMember`,
   `notASpaceMember`, the companion refusal, ...), like the other space actions.
 
@@ -251,8 +280,9 @@ and ignores them.
 | app | `test/features/chat/mentions_test.dart`, `mention_flow_test.dart` | candidates with nicknames, outgoing tokens, chips per viewer, edit, delete, backup |
 | app | `test/features/spaces/space_flow_test.dart`, `integrated_story_test.dart` | bot gets channel messages only after the add; private channel add with key; companion read only |
 | widgets | `message_input_mentions_test.dart`, `bot_talk_test.dart`, `space_screens_test.dart`, `space_join_ui_flow_test.dart` | suggestions, scaled mentions and links, channel menu and settings, membership actions and companion restrictions |
-| core | `calltype_core/test/spaces/space_service_test.dart` | add / remove channel member, key grant, refusals |
-| bots | `calltype_bot/test/mentions_test.dart`, `group_topics_test.dart` | nickname through id, agentText, outgoing resolution, ambiguity, 1:1 |
+| core | `calltype_core/test/spaces/space_service_test.dart` | add / remove channel member, key grant, no key for a member removed before the add returned, refusals |
+| core | `calltype_core/test/search/message_search_test.dart` | `has:mention` skips spans of other identities |
+| bots | `calltype_bot/test/mentions_test.dart`, `group_topics_test.dart` | nickname through id, agentText, outgoing resolution, ambiguity on the sending and the receiving bot (two running bots), 1:1 |
 | server | `SpaceChannelsTests` | bot of the space gets channel messages and bot-talk only after it is added; private channel manager adds people and bots |
 | live | `jay_agent/test/e2e/channel_bot_e2e_test.dart` (`JAY_E2E_API` = a LOCAL API) | core composition + real server + real `calltype_bot`: R1, R2 and R3 in one story |
 
@@ -261,10 +291,12 @@ and ignores them.
 - A mention typed by hand (not picked) is structured only when the app
   already resolves it to an id (the existing `mentionedIds` rules); a free
   `@word` stays text.
-- The composer does not store or restore the picks of a draft yet (the
-  storage in section 2 is built and tested; the two calls in the composer
-  widget are open UI work). Until then a draft restored after leaving the
-  chat mentions only bots it names by public name or handle.
+- The composer keeps no positions of picks. Two picks with the SAME label
+  for different identities and one place in the text resolve to the later
+  pick (section 1); a user who deleted that one and kept the earlier cannot
+  be told apart.
+- A human on an app before 1.4.0 who types `@Name` of a bot whose name a
+  person in the group shares addresses nobody (section 4); the handle works.
 - A mention of somebody who is neither a member of the chat nor a contact of
   the viewer (a member who left) shows as plain text.
 - A bot resolves only names that are exact and unique among the channel's

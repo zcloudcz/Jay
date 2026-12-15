@@ -279,6 +279,26 @@ String textWithoutOthersMentions(
   );
 }
 
+/// True when another member of [info] than [selfId] goes by [name] (profile
+/// name or handle, case-insensitive): `@name` in a text then names nobody,
+/// the same rule a sender applies in `resolveTextMentions`.
+bool nameSharedInGroup(
+  GroupInfo info, {
+  required String selfId,
+  required String name,
+}) {
+  final wanted = name.trim().toLowerCase();
+  if (wanted.isEmpty) return false;
+  final self = selfId.toLowerCase();
+  for (final m in info.members) {
+    if (m.deviceId.toLowerCase() == self) continue;
+    for (final other in [?m.displayName, ?m.handle]) {
+      if (other.trim().toLowerCase() == wanted) return true;
+    }
+  }
+  return false;
+}
+
 /// The text of [subject] as an agent should read it: structured mentions
 /// written as `@Name (handle)` when it is a group message that has them
 /// (mentions spec section 4). A bridge injects THIS into a running turn;
@@ -2902,6 +2922,8 @@ class CallTypeBot {
         ? null
         : await _threadOf(route.conversationId, threadRef.root, replyRef);
     final ask = groupId == null ? BotAsk.parse(payload[askKey], body) : null;
+    final named = _textNamesBot(body, payload, groupId);
+    final namesBot = named is bool ? named : await named;
     final message = BotMessage._(
       this,
       id: messageId,
@@ -2909,7 +2931,7 @@ class CallTypeBot {
       senderId: route.senderIdentityId,
       conversationId: route.conversationId,
       isGroup: groupId != null,
-      textMentionsBot: _textNamesBot(body, payload),
+      textMentionsBot: namesBot,
       ackSenderId: senderId,
       groupId: groupId,
       groupName: groupName,
@@ -3129,6 +3151,8 @@ class CallTypeBot {
     final thread = threadRef == null
         ? null
         : await _threadOf(conversationId, threadRef.root, replyRef);
+    final named = _textNamesBot(body, payload, groupId);
+    final namesBot = named is bool ? named : await named;
     final message = BotMessage._(
       this,
       id: payload['id'] as String,
@@ -3136,7 +3160,7 @@ class CallTypeBot {
       senderId: stored['s'] as String,
       conversationId: conversationId,
       isGroup: groupId != null,
-      textMentionsBot: _textNamesBot(body, payload),
+      textMentionsBot: namesBot,
       ackSenderId: stored['a'] as String,
       groupId: groupId,
       groupName: payload['groupName'] as String?,
@@ -3300,21 +3324,50 @@ class CallTypeBot {
 
   /// The text fallback of [BotMessage.mentionsBot]: `@handle` or `@display
   /// name` in [body], outside the spans [payload] assigns to somebody else.
-  bool _textNamesBot(String body, Map<String, dynamic> payload) {
+  ///
+  /// WHY the roster of [groupId] is asked when only the NAME matches: a
+  /// sender that resolves names (an agent bridge, the app) sends no id for
+  /// a name two members share, because it cannot know who is meant
+  /// (mentions spec section 2). If the text then addressed this bot
+  /// anyway, a person called "Ops" next to a bot "Ops" would start that
+  /// bot's turn with every `@Ops`. The handle is unique and always counts.
+  /// The lookup runs only for a name match and is cached; when the roster
+  /// cannot be read the name counts, as it did before.
+  ///
+  /// WHY a `FutureOr`: only the name-in-a-group case needs the roster.
+  /// Every other message is decided at once, with no extra turn of the
+  /// event loop in the receive path.
+  FutureOr<bool> _textNamesBot(
+    String body,
+    Map<String, dynamic> payload,
+    String? groupId,
+  ) {
     final mentions = parseMentions(payload['mentions']);
-    return mentionsBot(
-      textWithoutOthersMentions(
-        body,
-        selfId: deviceId,
-        mentions: mentions,
-        tokens: parseMentionTokens(
-          payload[mentionTokensKey],
-          mentions: mentions,
-        ),
-      ),
-      handle: handle,
-      displayName: displayName,
+    final text = textWithoutOthersMentions(
+      body,
+      selfId: deviceId,
+      mentions: mentions,
+      tokens: parseMentionTokens(payload[mentionTokensKey], mentions: mentions),
     );
+    if (mentionsBot(text, handle: handle)) return true;
+    if (!mentionsBot(text, handle: handle, displayName: displayName)) {
+      return false;
+    }
+    if (groupId == null) return true;
+    return _nameIsOnlyMine(groupId);
+  }
+
+  Future<bool> _nameIsOnlyMine(String groupId) async {
+    try {
+      return !nameSharedInGroup(
+        await group(groupId),
+        selfId: deviceId,
+        name: displayName,
+      );
+    } catch (e) {
+      _log('Roster of $groupId not read for a name mention: ${e.runtimeType}');
+      return true;
+    }
   }
 
   /// [BotMessage.agentText]: null when [message] has no mention that can be

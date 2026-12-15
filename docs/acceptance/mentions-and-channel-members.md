@@ -53,7 +53,11 @@ Počty jsou z cíleného běhu na této větvi (jen soubory, které větev přid
 | Z13 | M odešle "@Robot ahoj", přejmenuje kontakt na "Robik" a zprávu upraví na "@Robot ahoj, díky" | Zmínka zůstane, M vidí štítek `@Robik` | NOT_RUN |
 | Z14 | M má otevřený kanál, v detailu kanálu přidá bota a vrátí se | Bot je hned v nabídce po `@` a v příkazech | NOT_RUN |
 | Z15 | Agent běží (Hermes, nativní řízení), M pošle doplnění "@Robot zeptej se @Bobika" | Agent dostane `@Echo (CT-...)` a `@Robert (CT-...)` | NOT_RUN |
-| Z16 | UI: M vybere `@Robot`, odejde z kanálu s rozepsanou zprávou, vrátí se a odešle | Echo odpoví. Zatím NEPOSTAVENO ve widgetu (úložiště je hotové, viz spec, Limits) | NOT_RUN |
+| Z16 | UI: M vybere `@Robot`, odejde z kanálu s rozepsanou zprávou, vrátí se a odešle | Echo odpoví (výběry se ukládají s rozepsanou zprávou; pokryto testy `mention_flow_test.dart` a `message_input_mentions_test.dart`, ručně nezkoušeno) | NOT_RUN |
+| Z17 | UI: M vybere bota Echo, zmínku smaže, vybere člověka "Echo Smith" a odešle | Zmíněn je jen Echo Smith, bot Echo neodpoví | NOT_RUN |
+| Z18 | V kanálu je člověk s profilovým jménem "Ops" a bot Ops. Agent jiného bota napíše "@Ops nasaď to" | Bot Ops nezačne odpovídat (jméno je dvojznačné); na `@CT-...` bota Ops odpoví | NOT_RUN |
+| Z19 | Správce přidá člena do soukromého kanálu, jiný správce ho mezitím zase odebere | Odebraný člen nedostane klíč kanálu a kanál nečte | NOT_RUN |
+| Z20 | UI: správce odebere bota z kanálu a hned otevře přidávání | Bot je znovu v nabídce a jde přidat | NOT_RUN |
 
 ## Co je třeba po vydání
 

@@ -35,7 +35,8 @@ import 'mention_store.dart';
 import 'mentions.dart';
 import 'message_inbox_service.dart';
 import '../threads/thread_service.dart';
-import '../threads/thread_store.dart' show threadDraftPrefix, threadRow;
+import '../threads/thread_store.dart'
+    show draftMentionsKey, threadDraftPrefix, threadRow;
 import 'message_sender.dart';
 import 'read_sync.dart';
 import 'resend_service.dart';
@@ -823,13 +824,9 @@ class ChatController extends ChangeNotifier {
     return text == null || text.trim().isEmpty ? null : text;
   }
 
-  /// WHY inside the thread-draft namespace (`draft:<conversation>:`) also
-  /// for the main composer: deleting a chat already removes that whole
-  /// prefix, so no second cleanup can be forgotten. `@` cannot start a
-  /// message id, so it never collides with a thread's draft.
+  /// Own prefix, outside the draft texts: see [draftMentionsKey].
   String get _draftMentionsKey =>
-      '${threadDraftPrefix(conversationId)}@mentions'
-      '${threadRootId == null ? '' : ':$threadRootId'}';
+      draftMentionsKey(conversationId, threadRootId);
 
   /// The suggestions the user picked in the stored draft (token and id),
   /// so a restored draft still addresses whom the user picked: the text

@@ -84,9 +84,22 @@ void main() {
     () async {
       final service = await linkedWeb();
       await addChat(web, bobId);
+      // An unsent text with a picked mention: both name a chat and a
+      // person of the identity this device leaves.
+      for (final key in ['draft:$bobId', 'draftpicks:$bobId']) {
+        await web.db
+            .into(web.db.backupState)
+            .insert(BackupStateCompanion.insert(key: key, value: 'x'));
+      }
       await server.link(phone, [], version: 2);
       await service.checkOwnList();
       await until(() => service.status == CompanionStatus.removed);
+      expect(
+        await (web.db.select(
+          web.db.backupState,
+        )..where((s) => s.key.like('draft%'))).get(),
+        isEmpty,
+      );
       expect(await web.db.select(web.db.messages).get(), isEmpty);
       expect(await web.db.select(web.db.conversations).get(), isEmpty);
       expect(service.isCompanion, isFalse);

@@ -2,6 +2,8 @@
 // 2.2): each filter alone and combined, scopes including space and thread,
 // local date edges, every `has:`, diacritics, excluded rows. AC-F6, AC-F7.
 
+import 'dart:convert';
+
 import 'package:calltype_core/search/message_search.dart';
 import 'package:calltype_core/search/search_query.dart';
 import 'package:calltype_core/storage/database.dart';
@@ -291,6 +293,26 @@ void main() {
     await add('mention', 'hey @Martin look');
     await add('mention2', 'mail martin@x.cz @Martina');
     await add('button', 'pick one', actions: '[{"id":"a","label":"A"}]');
+    // Review 2: the sender calls ANOTHER person "Martin" and picked that
+    // person; the id decides, the text is no mention of this identity.
+    // The own handle or name elsewhere in such a text still is one.
+    await add('other', 'ask @Martin about it');
+    await add('otherAndMe', '@Kolega said so, @Martin confirm');
+    for (final (id, token) in [('other', 'Martin'), ('otherAndMe', 'Kolega')]) {
+      await db
+          .into(db.backupState)
+          .insert(
+            BackupStateCompanion.insert(
+              key: '$structuredMentionKeyPrefix$team:$id',
+              value: jsonEncode({
+                'm': [petr],
+                't': [
+                  {'id': petr, 'token': token},
+                ],
+              }),
+            ),
+          );
+    }
 
     expect(await ids('has:link'), ['www', 'link']);
     expect(await ids('has:image'), ['img']);
@@ -310,7 +332,7 @@ void main() {
     expect(await ids('has:form'), ['form'], reason: 'sensitive never');
     expect(await ids('has:form survey'), isEmpty, reason: 'no form text');
     expect(await ids('has:thread'), ['root']);
-    expect(await ids('has:mention'), ['mention']);
+    expect(await ids('has:mention'), ['otherAndMe', 'mention']);
     expect(await ids('has:button'), ['button']);
     expect(await ids('has:poll has:image'), isEmpty);
     expect(await ids('has:link see'), ['link']);

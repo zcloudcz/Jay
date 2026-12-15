@@ -318,6 +318,75 @@ void main() {
       );
     });
 
+    test('survivingPicks: a deleted pick does not address its identity '
+        'through a longer or a later pick (review 2)', () {
+      const bot = (token: 'Echo', id: 'bot');
+      const smith = (token: 'Echo Smith', id: 'smith');
+      // Picked the bot, deleted it, picked "Echo Smith": one mention left.
+      expect(mentionedIds('ok @Echo Smith come', [bot, smith]), ['smith']);
+      expect(survivingPicks('ok @Echo Smith come', [bot, smith]), [smith]);
+      // Both really in the text: both, in pick order.
+      expect(mentionedIds('@Echo and @Echo Smith', [bot, smith]), [
+        'bot',
+        'smith',
+      ]);
+      // The same label picked for two identities: one place = the latest.
+      const person = (token: 'Echo', id: 'person');
+      expect(mentionedIds('hi @Echo', [bot, person]), ['person']);
+      expect(mentionedIds('hi @Echo', [person, bot, person]), ['person']);
+      expect(survivingPicks('hi @Echo', [person, bot, person]), [person]);
+      // Two places keep both.
+      expect(mentionedIds('@Echo @Echo', [bot, person]), ['bot', 'person']);
+      // Nothing left in the text.
+      expect(survivingPicks('hi Echo', [bot, person]), isEmpty);
+      // A restored draft goes the same way: the stale bot pick never
+      // reaches the wire next to a typed bot handle either.
+      expect(
+        composerMentionIds(
+          '@Echo Smith look',
+          picked: [bot, smith],
+          bots: const [(id: 'bot', name: 'Echo', handle: 'CT-ECHO')],
+        ),
+        ['smith'],
+      );
+    });
+
+    test('outgoingMentionTokens: a nickname shared with a bot that is '
+        'addressed by its handle still names the person (review 2)', () {
+      const roster = [
+        GroupMemberInfo(deviceId: 'a', userHandle: 'CT-A', displayName: 'Anna'),
+        GroupMemberInfo(
+          deviceId: 'e',
+          userHandle: 'CT-ECHO',
+          displayName: 'Echo',
+          isBot: true,
+        ),
+      ];
+      final contacts = [contact('a', 'CT-A', name: 'Echo')];
+      expect(
+        outgoingMentionTokens(
+          '@Echo ask @CT-ECHO',
+          ['a', 'e'],
+          members: roster,
+          contacts: contacts,
+        ),
+        [
+          const MentionToken(id: 'a', token: 'Echo'),
+          const MentionToken(id: 'e', token: 'CT-ECHO'),
+        ],
+      );
+      // Only the shared name in the text: nobody can tell, no token.
+      expect(
+        outgoingMentionTokens(
+          '@Echo and @Echo',
+          ['a', 'e'],
+          members: roster,
+          contacts: contacts,
+        ),
+        isEmpty,
+      );
+    });
+
     test('mentionViews: no ids, or no name in the text = no chip', () {
       expect(
         mentionViews(

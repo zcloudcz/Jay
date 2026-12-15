@@ -919,7 +919,8 @@ class SpaceService {
 
   /// Adds a space member to a channel (`PUT /groups/{id}/members`): a bot
   /// to any channel, a person to a private one. The caller is a channel
-  /// manager, the owner or an admin, on its primary device.
+  /// manager, the owner or an admin, on its primary device. Returns the
+  /// space as the server lists it after the change (null: gone).
   ///
   /// A private channel has its own key, so the new member is sent the
   /// current one right away, like a member picked at channel create. An
@@ -927,32 +928,56 @@ class SpaceService {
   /// space member holds. An owner or admin who manages a private channel
   /// without being in it holds no key to send; the new member then asks
   /// the channel's members for it (key request, section 5.4).
-  Future<void> addChannelMember(
+  ///
+  /// WHY the key is sent only after the server was read AGAIN: the answer
+  /// to the add can be late. If another manager removed the member and
+  /// rotated the key in between, "the latest key this device holds" is the
+  /// REPLACEMENT key, and sending it would hand the removed identity the
+  /// very key the rotation keeps from it. So the grant is bound to what
+  /// the server says now: the identity is still a member, no rotation is
+  /// pending, and the key sent is the one of the listed epoch. In every
+  /// other case nothing is sent here: a rotation delivers its key to the
+  /// members it sees, and a member without the key asks for it. The check
+  /// cannot be atomic with the send (the server never sees keys); a
+  /// removal after it is covered by the rotation that removal starts.
+  Future<SpaceDto?> addChannelMember(
     String spaceId,
     String groupId,
     String identityId,
   ) async {
     identityId = identityId.toLowerCase();
     await _api.addChannelMember(groupId, identityId);
-    final private = (await channels(
-      spaceId,
-    )).any((c) => c.groupId == groupId && c.visibility == 'private');
-    final key = private ? await keys.current(groupId) : null;
-    if (key != null) await _sendKeys(spaceId, [identityId], [key]);
-    await refresh(spaceId);
+    final space = await refresh(spaceId);
+    final channel = space?.channel(groupId);
+    if (channel == null || !channel.isPrivate || channel.rekeyPending) {
+      return space;
+    }
+    final key = await keys.verified(groupId, channel.keyEpoch);
+    if (key == null) return space;
+    final List<String> members;
+    try {
+      members = await _api.channelMembers(groupId);
+    } on SpaceApiException {
+      // Not readable (this manager is not in the channel): no key either.
+      return space;
+    }
+    if (!members.contains(identityId)) return space;
+    await _sendKeys(spaceId, [identityId], [key]);
+    return space;
   }
 
   /// Removes a member from a channel (`DELETE /groups/{id}/members/{id}`):
   /// a bot from any channel, a person from a private one. For a private
   /// channel the server marks the key for rotation; the refresh that
-  /// follows starts it when this device may rotate.
-  Future<void> removeChannelMember(
+  /// follows starts it when this device may rotate. Returns the space as
+  /// the server lists it after the change.
+  Future<SpaceDto?> removeChannelMember(
     String spaceId,
     String groupId,
     String identityId,
   ) async {
     await _api.removeChannelMember(groupId, identityId.toLowerCase());
-    await refresh(spaceId);
+    return refresh(spaceId);
   }
 
   /// A7 for the own identity.

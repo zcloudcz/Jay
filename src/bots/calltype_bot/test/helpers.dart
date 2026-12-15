@@ -199,11 +199,16 @@ class FakeHub implements HubTransport {
 
 /// The REST endpoints the bot touches, on a loopback HttpServer.
 class FakeApi {
-  FakeApi._(this._server);
+  FakeApi._(this._server, this.registeredId, this.registeredHandle);
 
   final HttpServer _server;
   static const botId = '00000000-0000-4000-8000-0000000000b0';
   static const botHandle = 'CT-BOT1-0001';
+
+  /// What `POST /devices` answers. Differs from [botId] only in a test
+  /// that runs a second bot on its own FakeApi.
+  final String registeredId;
+  final String registeredHandle;
 
   final registrations = <Map<String, dynamic>>[];
   final keyBundles = <String, Map<String, dynamic>>{};
@@ -307,8 +312,15 @@ class FakeApi {
     };
   }
 
-  static Future<FakeApi> start() async {
-    final api = FakeApi._(await HttpServer.bind('127.0.0.1', 0));
+  static Future<FakeApi> start({
+    String deviceId = botId,
+    String handle = botHandle,
+  }) async {
+    final api = FakeApi._(
+      await HttpServer.bind('127.0.0.1', 0),
+      deviceId,
+      handle,
+    );
     api._server.listen(api._serve);
     return api;
   }
@@ -342,7 +354,11 @@ class FakeApi {
       registrations.add(
         jsonDecode(await utf8.decodeStream(request)) as Map<String, dynamic>,
       );
-      body = {'deviceId': botId, 'userHandle': botHandle, 'deviceSecret': 's'};
+      body = {
+        'deviceId': registeredId,
+        'userHandle': registeredHandle,
+        'deviceSecret': 's',
+      };
     } else if (path == '/auth/token') {
       body = {
         'token': 'jwt',

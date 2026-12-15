@@ -211,6 +211,121 @@ void main() {
     );
   });
 
+  // Review 2: the SENDER's rule "a shared name names nobody" must also hold
+  // on the receiving bot, or its text fallback starts the turn anyway.
+  group('a name the bot shares with another member', () {
+    test('typed without an id it is not for the bot; the handle and the '
+        'structured id still are', () async {
+      api.memberFields[bob.id] = {
+        'userHandle': 'CT-BBBB-0001',
+        'displayName': 'hermes',
+      };
+      final seen = <BotMessage>[];
+      await bot.onMessage((m) async => seen.add(m));
+      hub.deliver(await textFrom(peer, '@Hermes deploy it'));
+      hub.deliver(await textFrom(alice, '@Hermes deploy it'));
+      await until(() => acks() == 2);
+      expect(seen, isEmpty);
+
+      hub.deliver(await textFrom(alice, '${'@'}${bot.handle} deploy it'));
+      hub.deliver(
+        await textFrom(
+          alice,
+          '@Hermes deploy it',
+          extra: {
+            'mentions': [bot.deviceId],
+          },
+        ),
+      );
+      await until(() => seen.length == 2);
+      expect(seen.every((m) => m.mentionsBot), isTrue);
+    });
+
+    test('two running bots: the agent\'s ambiguous @Name starts no turn of '
+        'the other bot, its handle and its unique name do', () async {
+      const opsId = '00000000-0000-4000-8000-0000000000b9';
+      final opsDir = await Directory.systemTemp.createTemp('calltype_bot_ops');
+      final opsApi = await FakeApi.start(
+        deviceId: opsId,
+        handle: 'CT-OPS0-0001',
+      );
+      final opsHub = FakeHub();
+      final ops = await CallTypeBot.start(
+        apiBaseUrl: opsApi.url,
+        storePath: '${opsDir.path}/bot.store',
+        storeKeyBase64: testStoreKey,
+        displayName: 'Ops',
+        transportFactory: (_, _) => opsHub,
+        log: (_) {},
+        sendRetryDelay: Duration.zero,
+      );
+      addTearDown(() async {
+        await ops.close();
+        await opsApi.close();
+        await opsDir.delete(recursive: true);
+      });
+      // One group as both servers list it: Hermes, the Ops bot and Bob, a
+      // PERSON whose profile name is also "Ops".
+      final members = [bob.id, bot.deviceId, ops.deviceId];
+      final fields = <String, Map<String, dynamic>>{
+        bob.id: {'userHandle': 'CT-BBBB-0001', 'displayName': 'ops'},
+        bot.deviceId: {
+          'isBot': true,
+          'userHandle': bot.handle,
+          'displayName': 'Hermes',
+        },
+        ops.deviceId: {
+          'isBot': true,
+          'userHandle': ops.handle,
+          'displayName': 'Ops',
+        },
+      };
+      for (final a in [api, opsApi]) {
+        a.groups[groupId] = members;
+        a.memberFields
+          ..clear()
+          ..addAll(fields);
+      }
+      api.keyBundles[ops.deviceId] = opsApi.botBundle;
+
+      final seen = <BotMessage>[];
+      await ops.onMessage((m) async => seen.add(m));
+      await bot.onMessage((_) async {});
+      var sends = 0;
+      // Hermes' agent writes [text]; the Ops bot receives its own copy of
+      // what Hermes handed to the hub.
+      Future<void> say(String text) async {
+        await bot.send(to: groupId, text: text);
+        final call = hub.calls('SendReliableGroupFanout')[sends++];
+        opsHub.deliver({
+          'senderId': bot.deviceId,
+          'messageId': call[1],
+          'groupId': groupId,
+          'encryptedBody': (call[3] as Map<String, String>)[ops.deviceId]!,
+        });
+      }
+
+      int opsAcks() => opsHub.calls('AcknowledgeMessage').length;
+      await say('@Ops please deploy');
+      await until(() => opsAcks() == 1);
+      expect(seen, isEmpty, reason: 'two members are called Ops');
+
+      await say('${'@'}${ops.handle} please deploy');
+      await until(() => seen.length == 1);
+      expect(seen.single.mentions, [ops.deviceId]);
+
+      // Bob renames himself: the name is unique again and resolves.
+      for (final a in [api, opsApi]) {
+        a.memberFields[bob.id] = {'userHandle': 'CT-BBBB-0001'};
+      }
+      bot.invalidateGroups(groupId);
+      ops.invalidateGroups(groupId);
+      await say('@Ops once more');
+      await until(() => seen.length == 2);
+      expect(seen.last.mentions, [ops.deviceId]);
+    });
+  });
+
   group('outgoing', () {
     // Sending needs the hub connection, which onMessage opens.
     setUp(() => bot.onMessage((_) async {}));

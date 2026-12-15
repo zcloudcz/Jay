@@ -489,6 +489,20 @@ Future<Map<String, int>> pendingThreadReads(
 /// Thread composers share the chat's local draft namespace.
 String threadDraftPrefix(String conversationId) => 'draft:$conversationId:';
 
+/// Key prefix of the picked mentions of a stored draft
+/// (`ChatController.saveDraftMentions`): `draftpicks:<conversation>` for
+/// the main composer, `draftpicks:<conversation>:<root>` for a thread's.
+///
+/// WHY not inside `draft:<conversation>:`: what follows that prefix is a
+/// thread root id, and a root is any id a sender names. A root called
+/// `@mentions` would read the main composer's picks as its draft text and
+/// overwrite them with its own.
+const draftMentionsKeyPrefix = 'draftpicks:';
+
+String draftMentionsKey(String conversationId, [String? threadRootId]) =>
+    '$draftMentionsKeyPrefix$conversationId'
+    '${threadRootId == null ? '' : ':$threadRootId'}';
+
 /// Everything thread-related of [conversationId] goes (deleting a chat
 /// locally deletes its threads, section 2). The messages are deleted by the
 /// caller.
@@ -500,6 +514,7 @@ Future<void> deleteThreadsOf(AppDatabase db, String conversationId) async {
         (s) =>
             s.key.like('$threadStatePrefix$conversationId:%') |
             s.key.like('${threadDraftPrefix(conversationId)}%') |
+            s.key.like('${draftMentionsKey(conversationId)}:%') |
             s.key.equals('$pendingThreadReadPrefix$conversationId'),
       ))
       .go();

@@ -14,6 +14,7 @@ import 'package:calltype_core/network/api_client.dart';
 import '../../core/network/signalr_client.dart';
 import 'package:calltype_core/storage/database.dart';
 import '../chat/mention_store.dart' show mentionKeyPrefix;
+import '../threads/thread_store.dart' show draftMentionsKeyPrefix;
 import '../chat/message_inbox_service.dart' show MessageProcessingQueue;
 import '../bots/bot_delegation_service.dart'
     show botDelegationKeyPrefix, botDelegationQueuePrefix;
@@ -332,6 +333,10 @@ class DeviceService extends ChangeNotifier {
                 s.key.like('$botDelegationQueuePrefix%') |
                 s.key.like('sendfail:%') |
                 s.key.like('$mentionKeyPrefix%') |
+                // Unsent composer texts and their picked mentions name chats
+                // and people that are gone with this wipe.
+                s.key.like('draft:%') |
+                s.key.like('$draftMentionsKeyPrefix%') |
                 s.key.like('read-upto:%') |
                 s.key.like('chat-deleted:%') |
                 s.key.like('$groupTopicKeyPrefix%') |
@@ -380,6 +385,10 @@ class DeviceService extends ChangeNotifier {
                   s.key.like('$botDelegationQueuePrefix%') |
                   s.key.like('sendfail:%') |
                   s.key.like('$mentionKeyPrefix%') |
+                  // Unsent composer texts and their picked mentions name chats
+                  // and people that are gone with this wipe.
+                  s.key.like('draft:%') |
+                  s.key.like('$draftMentionsKeyPrefix%') |
                   s.key.like('read-upto:%') |
                   s.key.like('chat-deleted:%') |
                   s.key.like('$groupTopicKeyPrefix%') |

@@ -458,9 +458,7 @@ class _MessageInputState extends State<MessageInput>
     final save = widget.saveDraft;
     final text = _controller.text;
     if (save == null) return;
-    final picks = _picked.toSet().where(
-      (pick) => mentionedIds(text, [pick]).isNotEmpty,
-    ).toList();
+    final picks = survivingPicks(text, _picked);
     if (text == _savedDraft && listEquals(picks, _savedPicks)) return;
     _savedPicks = picks;
     _savedDraft = text;

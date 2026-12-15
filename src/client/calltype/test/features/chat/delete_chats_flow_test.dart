@@ -314,7 +314,12 @@ void main() {
     for (final node in [aPhone, aWeb]) {
       await _seed(node.db, bobId, 'seeded-bob');
       await _seed(node.db, otherId, 'seeded-other');
-      for (final key in ['draft:$bobId', 'read-upto:$bobId']) {
+      for (final key in [
+        'draft:$bobId',
+        'draftpicks:$bobId',
+        'draftpicks:$bobId:root-1',
+        'read-upto:$bobId',
+      ]) {
         await node.db
             .into(node.db.backupState)
             .insert(BackupStateCompanion.insert(key: key, value: '1'));
@@ -330,6 +335,8 @@ void main() {
       expect(await node.messagesOf(bobId), isEmpty);
       for (final key in [
         'draft:$bobId',
+        'draftpicks:$bobId',
+        'draftpicks:$bobId:root-1',
         'read-upto:$bobId',
         'outbox:seeded-bob',
         'extra:seeded-bob',

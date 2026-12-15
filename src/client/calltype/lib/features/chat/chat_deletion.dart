@@ -126,6 +126,7 @@ Future<ChatDeletion> deleteConversationRows(
     await (db.delete(db.backupState)..where(
           (s) => s.key.isIn([
             'draft:$conversationId',
+            draftMentionsKey(conversationId),
             '$readUpToPrefix$conversationId',
           ]),
         ))

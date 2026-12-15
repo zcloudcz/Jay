@@ -148,11 +148,11 @@ class SpaceChannelRoster {
     final all = [...detail.people, ...detail.bots];
     final self = all.where((m) => m.isSelf).firstOrNull;
     final known = memberIds != null;
-    final inChannel = {
-      ...?memberIds,
-      // Named by the space listing even when the member list is not ours.
-      ...channel.botDeviceIds,
-    };
+    // WHY the listing's bots count only without a member list: the list
+    // is read live, the listing may be older. A bot removed since would
+    // otherwise stay shown and could not be added again. Without the list
+    // (a manager outside a private channel) the listing is all we have.
+    final inChannel = memberIds ?? channel.botDeviceIds.toSet();
     final manager =
         detail.isAdmin || channel.managers.contains(self?.identityId);
     final active = !channel.archived;

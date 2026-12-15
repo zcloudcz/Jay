@@ -523,6 +523,27 @@ void main() {
 
     await owner.spaces.removeChannelMember(spaceId, boardId, botId);
     expect(server.groupMembers(boardId), isNot(contains(botId)));
+    // Review 2: the roster follows the removal without a manual refresh
+    // (the listing loaded before it still named the bot), and the bot can
+    // be added again.
+    final after = (await owner.spaces.channelRoster(spaceId, boardId))!;
+    expect(after.channel.botDeviceIds, isNot(contains(botId)));
+    expect(after.members.map((m) => m.identityId), isNot(contains(botId)));
+    expect(after.addableBots.single.identityId, botId);
+    await owner.spaces.addChannelMember(spaceId, boardId, botId);
+    expect(server.groupMembers(boardId), contains(botId));
+    // A listing that is behind never overrides the member list read live.
+    final stale = SpaceChannelRoster.of(
+      owner.spaces.detail(spaceId)!,
+      owner.spaces
+          .detail(spaceId)!
+          .channels
+          .firstWhere((c) => c.groupId == boardId),
+      {ownerId, bobId},
+    );
+    expect(stale.channel.botDeviceIds, contains(botId));
+    expect(stale.members.map((m) => m.identityId).toSet(), {ownerId, bobId});
+    expect(stale.addableBots.single.identityId, botId);
   });
 
   test('SpaceChanged from the hub refreshes an online member; a new app on '

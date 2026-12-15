@@ -972,6 +972,43 @@ void main() {
       expect(await carol.svc.keys.current(groupId), isNotNull);
     });
 
+    // Review 2: the answer to the add is late, and in between another
+    // manager removed the member again. The key must not follow it.
+    for (final rotationPending in [true, false]) {
+      test(
+        'a member removed again before the add returned gets no key '
+        '(${rotationPending ? 'rotation pending' : 'rotated elsewhere'})',
+        () async {
+          final (owner, bob, carol, spaceId) = await threeMembers();
+          final groupId = await bob.svc.createChannel(
+            spaceId,
+            name: 'board',
+            visibility: 'private',
+          );
+          await deliverAll([owner, bob, carol]);
+          net.queue.clear();
+          var added = false;
+          server.beforeCall = (device, method) {
+            if (device != bob.id) return;
+            if (method == 'addChannelMember') {
+              added = true;
+            } else if (added) {
+              // The first request after the add: by now carol is out again.
+              added = false;
+              final channel = server.spaces[spaceId]!.channels[groupId]!;
+              channel.members.remove(carol.id);
+              channel.rekeyPending = rotationPending;
+            }
+          };
+          await bob.svc.addChannelMember(spaceId, groupId, carol.id);
+          server.beforeCall = null;
+          expect(net.to(carol.id), isEmpty);
+          await deliverAll([carol]);
+          expect(await carol.svc.keys.current(groupId), isNull);
+        },
+      );
+    }
+
     test('a bot is added to an open channel and removed again without a '
         'key message or a rotation', () async {
       final owner = await client();

@@ -24,6 +24,7 @@ import 'package:calltype_protocol/messaging/form.dart';
 import 'package:calltype_protocol/messaging/poll.dart';
 import 'package:drift/drift.dart';
 
+import '../messaging/mentions.dart';
 import '../spaces/lost_channels.dart';
 import '../storage/database.dart';
 import 'search_query.dart';
@@ -224,6 +225,7 @@ class SearchDirectory {
     this.threadTitles = const {},
     this.mentionTokens = const [],
     this.mentionedMessageIds = const {},
+    this.othersMentionTokens = const {},
     this.selfName,
   }) : conversations = {for (final c in conversations) c.id: c},
        people = {for (final p in people) p.id: p};
@@ -246,6 +248,12 @@ class SearchDirectory {
   /// tokens: since 1.4.0 the text says `@<the sender's own name for me>`,
   /// which no token of mine matches.
   final Set<String> mentionedMessageIds;
+
+  /// Message id -> the `@tokens` its sender assigned to OTHER identities.
+  /// WHY the text match needs them: a sender's private name for somebody
+  /// else may be this identity's public name ("@Martin" meaning the
+  /// sender's contact Martin), and the structured id decides who is meant.
+  final Map<String, List<MentionToken>> othersMentionTokens;
 
   String? threadTitle(String conversationId, String rootId) =>
       threadTitles['$conversationId/$rootId'];
@@ -331,6 +339,7 @@ class SearchDirectory {
     final self = people[selfIdentityId];
     final me = selfIdentityId.toLowerCase();
     final mentioned = <String>{};
+    final othersTokens = <String, List<MentionToken>>{};
     if (me.isNotEmpty) {
       for (final r
           in await (db.select(db.backupState)..where(
@@ -341,12 +350,23 @@ class SearchDirectory {
               ))
               .get()) {
         try {
-          final ids = (jsonDecode(r.value) as Map)['m'];
+          final stored = jsonDecode(r.value) as Map;
+          final ids = stored['m'];
           final split = r.key.indexOf(':', structuredMentionKeyPrefix.length);
           if (split < 0 || ids is! List) continue;
+          final messageId = r.key.substring(split + 1);
           if (ids.any((id) => id is String && id.toLowerCase() == me)) {
-            mentioned.add(r.key.substring(split + 1));
+            mentioned.add(messageId);
+            continue;
           }
+          final others = parseMentionTokens(
+            stored['t'],
+            mentions: [
+              for (final id in ids)
+                if (id is String) id.toLowerCase(),
+            ],
+          );
+          if (others.isNotEmpty) othersTokens[messageId] = others;
         } on Object {
           // A corrupt row only misses one hit of `has:mention`.
         }
@@ -362,6 +382,7 @@ class SearchDirectory {
       },
       selfName: selfNames.where((n) => n.trim().isNotEmpty).firstOrNull,
       mentionedMessageIds: mentioned,
+      othersMentionTokens: othersTokens,
       mentionTokens: {
         ...selfNames.where((n) => n.trim().isNotEmpty),
         if (self?.handle != null) self!.handle!,
@@ -772,8 +793,23 @@ class MessageSearch {
       case HasFilter.thread:
         return directory.isThreadRoot(row.conversationId, row.id);
       case HasFilter.mention:
-        return directory.mentionedMessageIds.contains(row.id) ||
-            (text.isNotEmpty && _mentionsMe(text));
+        if (directory.mentionedMessageIds.contains(row.id)) return true;
+        if (text.isEmpty) return false;
+        // Spans the sender gave to somebody else are no text mention of
+        // this identity, whatever name stands there.
+        final others = directory.othersMentionTokens[row.id];
+        if (others == null) return _mentionsMe(text);
+        return _mentionsMe(
+          replaceMentions(
+            text,
+            locateMentions(
+              text,
+              mentions: mentionIdsOf(others),
+              tokens: others,
+            ),
+            (_) => ' ',
+          ),
+        );
       case HasFilter.button:
         return row.hasActions;
     }

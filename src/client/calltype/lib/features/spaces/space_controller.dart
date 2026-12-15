@@ -723,8 +723,13 @@ class SpaceController extends ChangeNotifier {
     }
   }
 
-  Future<void> _refreshed(SpaceRuntime r, String spaceId) async {
-    final dto = await r.service.refresh(spaceId);
+  Future<void> _refreshed(SpaceRuntime r, String spaceId) async =>
+      _listed(spaceId, await r.service.refresh(spaceId));
+
+  /// Keeps the server's listing [dto] of [spaceId] (null: the space is
+  /// gone). WHY after a channel member change too: the detail is rebuilt
+  /// from this listing, and a stale one would keep showing a removed bot.
+  void _listed(String spaceId, SpaceDto? dto) {
     if (dto == null) {
       _listings.remove(spaceId);
     } else {
@@ -914,7 +919,10 @@ class SpaceController extends ChangeNotifier {
     String groupId,
     String identityId,
   ) => _act(
-    (r) => r.service.addChannelMember(spaceId, groupId, identityId),
+    (r) async => _listed(
+      spaceId,
+      await r.service.addChannelMember(spaceId, groupId, identityId),
+    ),
     reload: spaceId,
   );
 
@@ -924,7 +932,10 @@ class SpaceController extends ChangeNotifier {
     String groupId,
     String identityId,
   ) => _act(
-    (r) => r.service.removeChannelMember(spaceId, groupId, identityId),
+    (r) async => _listed(
+      spaceId,
+      await r.service.removeChannelMember(spaceId, groupId, identityId),
+    ),
     reload: spaceId,
   );
 

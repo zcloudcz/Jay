@@ -404,10 +404,26 @@ void main() {
       );
       addTearDown(thread.dispose);
       expect(await thread.loadDraftMentions(), isEmpty);
+      // Review 2: a thread root is any id a sender names. One called like
+      // the old picks key reads no picks as its draft and overwrites none.
+      final odd = ChatController(
+        database: aPhone.db,
+        signalRClient: aPhone.hub,
+        sessionManager: aPhone.device.sessions,
+        inbox: aPhone.inbox,
+        apiClient: _Api(server),
+        conversationId: 'g',
+        directory: aPhone.directory,
+        threadRootId: '@mentions',
+      );
+      addTearDown(odd.dispose);
+      expect(await odd.loadDraft(), isNull);
+      expect(await odd.loadDraftMentions(), isEmpty);
+      expect(await again.loadDraftMentions(), [(token: 'Bobik', id: bobId)]);
 
       // A malformed row is no picks, never an error.
       await (aPhone.db.update(aPhone.db.backupState)
-            ..where((s) => s.key.equals('draft:g:@mentions')))
+            ..where((s) => s.key.equals('draftpicks:g')))
           .write(const BackupStateCompanion(value: Value('{not json')));
       expect(await again.loadDraftMentions(), isEmpty);
 
@@ -417,7 +433,7 @@ void main() {
       expect(
         await (aPhone.db.select(
           aPhone.db.backupState,
-        )..where((s) => s.key.like('draft:%'))).get(),
+        )..where((s) => s.key.like('draft%'))).get(),
         isEmpty,
       );
     },

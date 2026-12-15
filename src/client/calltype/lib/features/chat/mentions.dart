@@ -84,21 +84,100 @@ MentionQuery? activeMentionQuery(String text, int cursor) {
 /// A suggestion the user picked: the inserted token and whom it means.
 typedef PickedMention = ({String token, String id});
 
-/// Identity ids of [picked] mentions whose `@token` is still in [text]
-/// (the user may have deleted or retyped it after picking), deduplicated.
+final _tokenTail = RegExp(r'[\p{L}\p{N}_-]', unicode: true);
+
+/// Where the [tokens] stand in [text] as `@token`, in text order. At every
+/// `@` the LONGEST token wins, so `@Echo Smith` is never also `@Echo`.
 ///
 /// WHY a boundary on both sides: the same rule as [activeMentionQuery] (an
 /// `@` opens the text or follows whitespace), and `@Hermes` must not count
 /// inside `@HermesBackup`, which may be another member.
+List<({int start, int end, String token})> _tokenSpans(
+  String text,
+  Iterable<String> tokens,
+) {
+  final ordered = {
+    for (final t in tokens)
+      if (t.isNotEmpty) t,
+  }.toList()..sort((a, b) => b.length.compareTo(a.length));
+  final spans = <({int start, int end, String token})>[];
+  if (ordered.isEmpty) return spans;
+  var i = 0;
+  while (i < text.length) {
+    if (text[i] != '@' || (i > 0 && !_isSpace(text[i - 1]))) {
+      i++;
+      continue;
+    }
+    String? found;
+    for (final token in ordered) {
+      final end = i + 1 + token.length;
+      if (!text.startsWith(token, i + 1)) continue;
+      if (end < text.length && _tokenTail.hasMatch(_charAt(text, end))) {
+        continue;
+      }
+      found = token;
+      break;
+    }
+    if (found == null) {
+      i++;
+      continue;
+    }
+    spans.add((start: i, end: i + 1 + found.length, token: found));
+    i += 1 + found.length;
+  }
+  return spans;
+}
+
+/// One code point of [text] at [index] (a surrogate pair stays whole).
+String _charAt(String text, int index) {
+  final unit = text.codeUnitAt(index);
+  if (unit >= 0xD800 && unit <= 0xDBFF && index + 1 < text.length) {
+    return text.substring(index, index + 2);
+  }
+  return text[index];
+}
+
+/// The picks of [picked] (in pick order, oldest first) that [text] still
+/// holds; the user may have deleted or retyped a mention after picking it.
+///
+/// WHY not one independent search per pick: the composer keeps what was
+/// picked, not where. Pick the bot "Echo", delete it, then pick the person
+/// "Echo Smith": a per-pick search finds `@Echo` inside `@Echo Smith` and
+/// would address the bot nobody sees in the text. So every `@` belongs to
+/// the longest picked token there, and a token that was picked for several
+/// identities counts only for the LATEST ones, as many as it has places in
+/// the text (pick the bot "Echo", delete it, pick a person also shown as
+/// "Echo": one `@Echo` is left and it is the person).
+List<PickedMention> survivingPicks(
+  String text,
+  Iterable<PickedMention> picked,
+) {
+  final picks = picked.toList();
+  final places = <String, int>{};
+  for (final s in _tokenSpans(text, [for (final p in picks) p.token])) {
+    places[s.token] = (places[s.token] ?? 0) + 1;
+  }
+  final keep = <PickedMention>{};
+  final taken = <String, Set<String>>{};
+  for (final p in picks.reversed) {
+    final ids = taken.putIfAbsent(p.token, () => {});
+    if (ids.contains(p.id) || ids.length >= (places[p.token] ?? 0)) continue;
+    ids.add(p.id);
+    keep.add(p);
+  }
+  final seen = <PickedMention>{};
+  return [
+    for (final p in picks.reversed)
+      if (keep.contains(p) && seen.add(p)) p,
+  ].reversed.toList();
+}
+
+/// Identity ids of the [picked] mentions still in [text] (see
+/// [survivingPicks]), deduplicated, in pick order.
 List<String> mentionedIds(String text, Iterable<PickedMention> picked) {
   final result = <String>[];
-  for (final p in picked) {
-    if (result.contains(p.id)) continue;
-    final pattern = RegExp(
-      '(?:^|\\s)@${RegExp.escape(p.token)}(?![\\p{L}\\p{N}_-])',
-      unicode: true,
-    );
-    if (pattern.hasMatch(text)) result.add(p.id);
+  for (final p in survivingPicks(text, picked)) {
+    if (!result.contains(p.id)) result.add(p.id);
   }
   return result;
 }
@@ -118,28 +197,32 @@ List<String> composerMentionIds(
   required Iterable<PickedMention> picked,
   Iterable<({String id, String? name, String? handle})> bots = const [],
 }) {
-  final ids = mentionedIds(text, picked);
-  var rest = text;
-  // Longest first, so `@Echo Bot` is taken whole before `@Echo`.
-  final tokens = {for (final p in picked) p.token}.toList()
-    ..sort((a, b) => b.length.compareTo(a.length));
-  for (final token in tokens) {
-    rest = rest.replaceAllMapped(
-      RegExp(
-        '(^|\\s)@${RegExp.escape(token)}(?![\\p{L}\\p{N}_-])',
-        unicode: true,
-      ),
-      (m) => '${m[1]} ',
-    );
+  final picks = picked.toList();
+  final ids = mentionedIds(text, picks);
+  // The same spans [survivingPicks] counted, blanked so the words around
+  // them do not join up.
+  final rest = StringBuffer();
+  var from = 0;
+  for (final s in _tokenSpans(text, [for (final p in picks) p.token])) {
+    rest
+      ..write(text.substring(from, s.start))
+      ..write(' ');
+    from = s.end;
   }
-  final typed = mentionedIds(rest.toLowerCase(), [
-    for (final bot in bots) ...[
-      if (bot.name case final name? when name.isNotEmpty)
-        (token: name.toLowerCase(), id: bot.id),
-      if (bot.handle case final handle? when handle.isNotEmpty)
-        (token: handle.toLowerCase(), id: bot.id),
-    ],
-  ]);
+  rest.write(text.substring(from));
+  // Typed names are not picks: every bot that goes by the typed name is
+  // addressed, there is no "latest" among them.
+  final byToken = <String, List<String>>{};
+  for (final bot in bots) {
+    for (final name in [bot.name, bot.handle]) {
+      if (name == null || name.isEmpty) continue;
+      byToken.putIfAbsent(name.toLowerCase(), () => []).add(bot.id);
+    }
+  }
+  final typed = <String>[
+    for (final s in _tokenSpans(rest.toString().toLowerCase(), byToken.keys))
+      ...byToken[s.token]!,
+  ];
   return [
     ...ids,
     for (final id in typed)
@@ -253,23 +336,41 @@ List<MentionToken> outgoingMentionTokens(
   List<MentionToken> known = const [],
 }) {
   final ids = [for (final id in mentions) id.toLowerCase()];
-  final spans = locateMentions(
-    text,
-    mentions: ids,
-    // Every name as a token: with [tokens] an id is looked for by its
-    // tokens only, and here both sources must count for each id.
-    tokens: [
-      for (final t in known)
-        if (ids.contains(t.id)) t,
-      for (final id in ids)
-        for (final name in mentionNamesOf(
-          id,
-          members: members,
-          contacts: contacts,
-        ))
-          MentionToken(id: id, token: name),
-    ],
-  );
+  // Every name as a token: with [tokens] an id is looked for by its
+  // tokens only, and here both sources must count for each id.
+  List<MentionToken> namesFor(Iterable<String> wanted) => [
+    for (final t in known)
+      if (wanted.contains(t.id)) t,
+    for (final id in wanted)
+      for (final name in mentionNamesOf(
+        id,
+        members: members,
+        contacts: contacts,
+      ))
+        MentionToken(id: id, token: name),
+  ];
+  var spans = locateMentions(text, mentions: ids, tokens: namesFor(ids));
+  // WHY a second pass for the ids the first one did not find: a name two
+  // mentioned identities go by marks nobody (the user calls a person
+  // "Echo" and also addresses the bot "Echo" by its handle). Every id of
+  // [mentions] is there because the composer found it in this text, so an
+  // id that is already placed by another name (the bot's handle) does not
+  // contest the shared one: it belongs to the id that has no place yet.
+  // Two ids that both have no other place stay ambiguous (no token; both
+  // are still mentioned by id).
+  final placed = {for (final s in spans) s.id};
+  final missing = [
+    for (final id in ids)
+      if (!placed.contains(id)) id,
+  ];
+  if (missing.isNotEmpty && placed.isNotEmpty) {
+    final extra = locateMentions(
+      text,
+      mentions: missing,
+      tokens: namesFor(missing),
+    ).where((e) => !spans.any((s) => e.start < s.end && s.start < e.end));
+    spans = [...spans, ...extra]..sort((a, b) => a.start.compareTo(b.start));
+  }
   final tokens = <MentionToken>[];
   final seen = <String>{};
   for (final s in spans) {
