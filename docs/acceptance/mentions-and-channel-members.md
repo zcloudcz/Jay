@@ -13,11 +13,12 @@ Počty jsou z cíleného běhu na této větvi (jen soubory, které větev přid
 
 | Co | Stav |
 | --- | --- |
-| Protokol: `calltype_protocol/test/messaging/mentions_test.dart` | PASS |
-| Core: `calltype_core/test/spaces/space_service_test.dart` | PASS |
-| App: `mention_flow_test`, `mentions_test`, `space_flow_test`, `integrated_story_test`, `test/l10n` | PASS |
-| Boti: `calltype_bot/test/mentions_test.dart`, `group_topics_test.dart` | PASS |
-| Server: `SpaceChannelsTests` (2 nové testy: bot dostává zprávy kanálu a nastavení až po přidání do kanálu; správce soukromého kanálu přidá lidi i boty) | PASS |
+| Protokol: `calltype_protocol/test/messaging/mentions_test.dart` (15 testů) | PASS |
+| Core: `calltype_core/test/spaces/space_service_test.dart` (47 testů) | PASS |
+| App: `mention_flow_test`, `mentions_test`, `space_flow_test`, `integrated_story_test`, `test/l10n` (101 testů), `flutter analyze` bez nálezu | PASS |
+| Boti: `calltype_bot/test/mentions_test.dart`, `group_topics_test.dart` (23 testů) | PASS |
+| Mosty: `a2a_bridge` (75 testů), `llm_bridge` (337 testů), `hermes_bridge` `hermes_bridge_test` + `agent_messaging_test` (49 testů; v plném běhu jednou spadl časový test "slow turn", samostatně prošel) | PASS |
+| Server: `SpaceChannelsTests` (17 testů, 2 nové testy: bot dostává zprávy kanálu a nastavení až po přidání do kanálu; správce soukromého kanálu přidá lidi i boty) | PASS |
 | Živě proti místnímu API: `jay_agent/test/e2e/channel_bot_e2e_test.dart` (core klient + skutečný server + skutečný `calltype_bot`: R1, R2, R3 v jednom příběhu) | PASS |
 | Widgety (našeptávač, štítek zmínky, členové kanálu, položka menu) | NOT_BUILT |
 | Sestavení iOS, Android, Windows, web | NOT_RUN |
