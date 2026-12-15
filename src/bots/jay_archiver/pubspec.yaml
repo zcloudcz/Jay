@@ -12,7 +12,7 @@ dependencies:
   calltype_bot:
     path: ../calltype_bot
   dio: ^5.9.2
-  crypto: ^3.0.7
+  crypto: ^3.0.8
   drift: ^2.33.0
 
 dev_dependencies:
