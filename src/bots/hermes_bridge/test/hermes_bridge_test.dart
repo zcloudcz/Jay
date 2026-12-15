@@ -500,8 +500,11 @@ void main() {
       test('human message gets the plain handle label', () async {
         await start();
         await say(alice, 'hi');
+        // A group session starts with the mention hint (mentions spec
+        // section 4), then the hints every session gets.
         expect(backendCalls, [
-          '$groupId: $reactDirectiveHint\n[from CT-AAAA-0001]: @${bot.handle} hi',
+          '$groupId: $groupMentionHint\n$reactDirectiveHint\n'
+              '[from CT-AAAA-0001]: @${bot.handle} hi',
         ]);
       });
 

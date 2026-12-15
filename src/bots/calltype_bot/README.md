@@ -91,6 +91,15 @@ bot.deepLink(start: 'invite_42'); // calltype://bot/CT-XXXX-XXXX?start=invite_42
 - `BotMessage.replyTo` (`id`, `senderId`, `preview`), `mentions` (structured
   identity ids), `action` (a button press), `mentionsBot` (structured mention or
   `@handle` text), `repliesToBot`, `addressed` (= either).
+- Mentions by name (spec `2026-12-15-mentions-and-channel-members`): people may
+  write `@<their own name for a member>`; `mentionTokens` says which text stands
+  for which id. Give an agent `BotMessage.agentText`, where every mention reads
+  `@<profile name> (<handle>)`. In a group, an exact `@<profile name>` or
+  `@<handle>` of one other member in a text the bot sends becomes a structured
+  mention (case-insensitive; a name two members share names nobody). Put
+  `groupMentionHint` into the agent's prompt so it writes names, not `@CT-` codes.
+- In a space a bot reads a channel only after it was added to THAT channel
+  (channel details in the app); being in the space is not enough.
 - In a group a `reply` quotes the message it answers (`replyTo`, first 100
   characters); 1:1 replies do not quote. `send` and `reply` return a
   `BotSentMessage` that can be `edit`ed (wire `type: edit`, `editOf`).

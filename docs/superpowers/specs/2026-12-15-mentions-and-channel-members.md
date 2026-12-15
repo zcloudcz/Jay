@@ -1,0 +1,249 @@
+# Mentions by name, channel members, bot conversation in channels
+
+Status: protocol, core, app state, bots and tests are built on `feat/mentions`
+(app 1.4.0). The Flutter widgets (suggestion row, mention chip, channel member
+screen, the channel menu entry) are NOT built here: they are listed for the UI
+developer in section 7. No server code changed; the server already had every
+endpoint, only tests were added.
+
+Owner report of 2026-12-15 against Jay 1.3.0:
+
+- R1: "Reply without mention" must work in a space channel.
+- R2: "It looks like members cannot be added to a channel."
+- R3: mention people by the name the user gave them.
+
+## Findings in 1.3.0
+
+| # | Finding | Cause |
+| --- | --- | --- |
+| F1 | A bot added to a space never reads or answers a channel | Decision D11 (`2026-12-09-spaces/README.md`): a bot is a space member and enters a channel only when it is added there. The server does that (`PUT /groups/{id}/members` on a channel), but the app had no call and no screen for it. A bot invited by a link with `allowBots` is the exception: it lands in the default channel. |
+| F2 | Nobody can be added to a private channel after it was created | Same gap: `SpaceService` had `createChannel(members: ...)` only. The server accepts the add from a channel manager, the owner or an admin. |
+| F3 | "Bot conversation" cannot be opened from a channel | The chat's group menu is hidden for a channel (`group && spaceChannelTitle == null`) and the channel details page has no entry. The setting itself works on a channel: `PUT /groups/{id}/bot-talk` stores it for the channel group and bots read it with `GET /groups/{id}`. |
+| F4 | So "reply without mention" could not work for the owner | F1 + F3: the bot was not in the channel and the switch was not reachable. With both fixed it works (section 6, live test). |
+| F5 | The mention suggestions inserted the profile name or handle, never the user's own contact name | `buildMentionCandidates` used the server name as the token, because nothing told the receivers which identity a private name stood for. |
+
+## 1. Composing a mention (R3.1)
+
+Typing `@` in a group or channel suggests the members. A candidate
+(`MentionCandidate`) has:
+
+- `label`: the user's own name for the member (contact name), else the profile
+  name, else the handle;
+- `profileName`: the profile name when it differs from `label`;
+- `detail`: the handle;
+- `token`: equal to `label`. Picking inserts `@<label>`.
+
+`filterMentions` matches the typed text case-insensitively against label,
+profile name, token and handle.
+
+Sending: `ChatController.sendMessage(text, mentions: ids)` takes the picked ids
+as before and computes the tokens itself (`outgoingMentionTokens`): for every
+id it looks in the final text for `@<contact name | profile name | handle>` of
+that identity. An id whose name is no longer in the text stays mentioned by id
+and gets no token.
+
+## 2. Wire format
+
+A text message payload (inside the E2E envelope, never seen by the server):
+
+```json
+{
+  "type": "text",
+  "body": "hey @Robot ping",
+  "mentions": ["<identity id>"],
+  "mentionTokens": [{"id": "<identity id>", "token": "Robot"}]
+}
+```
+
+- `mentions`: unchanged (identity ids, at most `maxMentions`). Old clients and
+  bots act on it.
+- `mentionTokens`: NEW, additive, optional. `id` must be one of `mentions`
+  (else the entry is dropped: a token can never mark somebody the message does
+  not mention). `token` is the text after `@` in `body`: not blank, one line,
+  no leading or trailing blank, at most 64 runes. Duplicates are dropped.
+  A malformed list or entry is ignored; the message still shows its text.
+- Why tokens and not character offsets: the body is trimmed, edited and
+  re-sent by code that knows nothing about mentions. A token is found again in
+  whatever the text is now; one that is gone marks nothing.
+- Edit (`editOf` control message): key `mentions` present = the mentions of
+  the target are REPLACED (an empty list removes them); key absent = kept.
+  The app sends the keys on an edit only when the message had mentions; a bot
+  always sends them on a group edit (a streamed answer names somebody only in
+  its last edit).
+- 1:1 messages carry neither key.
+
+Finding a mention in a text (`locateMentions`, `calltype_protocol`):
+
+- A mention starts at an `@` that does not follow a letter, a digit or another
+  `@` (`a@b.cz` is not a mention; `(@Ops)` is).
+- It ends before anything but a letter, digit, `_` or `-` (`@Hermes` does not
+  fire inside `@HermesBackup` or `@Hermes-2`).
+- At one `@` the longest matching name wins (`@Hermes Ops` before `@Hermes`).
+  A name that belongs to two identities marks nothing there.
+- Comparison is case-insensitive.
+- An id WITH tokens is looked for by its tokens only. An id WITHOUT tokens (an
+  app before 1.4.0, a bot that sent ids only) is looked for by the names
+  everybody knows it by: profile name and handle.
+
+## 3. Rendering (R3.2)
+
+The receiver stores `mentions` + `mentionTokens` of a text message next to the
+message, in `backup_state` under `mention:<conversationId>:<messageId>` (no
+drift schema bump, so a rollback to 1.3.0 still opens the database). The sender
+stores the same for its own message. The rows travel in backups and history
+transfer (top-level key `messageMentions`, bad entries skipped), are removed
+with the message (delete for me, delete for everyone, chat wipe, device
+unlink) and feed the `has:mention` search filter.
+
+`ChatController.mentionViewsOf(message, contacts:)` returns the chips of one
+bubble as `MentionView {start, end, id, label, isSelf, isBot}`:
+
+- `body.substring(start, end)` is the `@token` as sent;
+- `label` is THIS viewer's name for the identity: own contact name, else the
+  profile name from the member list, else the handle, else the token as sent;
+- `isSelf`: the viewer itself is mentioned;
+- empty for a message without structured mentions, a deleted message and every
+  non-text type: the text then shows as sent.
+
+The UI draws each span as a highlighted `@label`; a tap opens that member
+(section 7).
+
+## 4. Bots (R3.3, R3.4)
+
+All of it lives in the shared runtime `calltype_bot`, so `hermes_bridge`,
+`llm_bridge` and `a2a_bridge` behave the same.
+
+Incoming:
+
+- Addressing is unchanged: the structured id first, then the text fallback
+  (`@<handle>` / `@<display name>`), then a reply to the bot. A private
+  nickname addresses the bot through the id.
+- `BotMessage.mentionTokens` carries the tokens. `BotMessage.agentText` is the
+  text for the agent: every located mention is rewritten to
+  `@<profile name> (<handle>)` (only `@<handle>` when the member has no name;
+  a member the list does not know keeps the text as written). Equal to `text`
+  in 1:1, without mentions, or when the group could not be read.
+- The three bridges give `agentText` (also for merged earlier messages) to the
+  agent.
+
+Outgoing (`send`, `reply`, edits, in groups only):
+
+- Every `@<profile name>` or `@<handle>` in the bot's text that names exactly
+  ONE other member (exact name, case-insensitive, longest first, the rules of
+  section 2) becomes a structured mention with its token. A name two members
+  share, the bot's own name and auditors resolve to nobody.
+- Never fails a send: without the member list the text goes out as written
+  and receivers fall back to matching the text.
+
+Prompt hint (`groupMentionHint`, groups only; once per session in
+`hermes_bridge`, in the system prompt in `llm_bridge`): mentions arrive as
+`@Name (CT-XXXX-XXXX)`; to address a member write `@Name` exactly as shown (the
+handle works too); do not add the handle in brackets. It replaces the advice
+to write `@CT-...` codes. `a2a_bridge` has no prompt of its own: it passes
+`agentText` and resolves outgoing names.
+
+## 5. Channel members (R2)
+
+Decision (confirms D11, and fills what `ui.md` left open): a bot is NEVER put
+into a channel by being in the space. It is added per channel, to open and
+private channels alike, because a bot in a channel receives every message of
+it. People: every person of the space is in every open channel by derivation
+and is never added or removed there; people are added to and removed from
+private channels.
+
+| Action | Who | Server | Result |
+| --- | --- | --- | --- |
+| Add a bot to an open or private channel | channel manager, space owner, admin; primary device | `PUT /groups/{id}/members {deviceId}` | 200; 409 `already_member`, `not_a_space_member`, `space_device_limit` |
+| Add a person to a private channel | same | same | same; the app then sends the channel key (below) |
+| Add a person to an open channel | - | same | 409 `open_channel` (the app does not offer it) |
+| Remove a bot from any channel, a person from a private one | same | `DELETE /groups/{id}/members/{deviceId}` | private: `RekeyPending`, the app rotates the channel key as after any removal |
+| Any of it from a companion | - | - | 403 `companion_cannot_manage_groups`; the app shows the roster read only |
+
+App API (no widget code):
+
+- `SpaceService.addChannelMember(spaceId, groupId, identityId)` /
+  `removeChannelMember(...)` (core), same names on `SpaceController`.
+  After adding to a PRIVATE channel the service sends the channel key to the
+  new member's devices as a `space-key` message (the same grant a creator
+  sends), so the member reads the channel name and canvas at once. A bot gets
+  it too when it published `spaces1`.
+- `SpaceController.channelRoster(spaceId, groupId)` ->
+  `SpaceChannelRoster {channel, members, addablePeople, addableBots,
+  canManage, membersKnown, readOnlyReason, canRemove(member)}`.
+  `addablePeople` is empty for an open channel. An owner or admin who manages
+  a private channel without being in it cannot read its member list:
+  `membersKnown` is false, `members` holds only the bots the space listing
+  names, every other space member is offered and the server answers
+  `already_member` for the ones already inside.
+- Errors arrive as `SpaceError` (`openChannel`, `alreadyMember`,
+  `notASpaceMember`, the companion refusal, ...), like the other space actions.
+
+## 6. Bot conversation in a channel (R1)
+
+A channel is a group, so the settings are the group's: the same screen
+(`BotTalkScreen`), the same `PUT /groups/{id}/bot-talk`, the same `GroupChanged`
+hint that makes a running bot drop its cached setting. Who may change it: a
+member whose row in the channel is `admin`, which for a channel means its
+managers; everybody else sees it read only.
+
+- New route `/spaces/:spaceId/channels/:groupId/bot-talk` (built; Back returns
+  to the channel chat). The entry that opens it is UI work (section 7).
+- With `replyWithoutMention` on, a bot IN the channel answers a person's
+  message that names nobody (`BotMessage.addressedByGroupSetting`). Messages
+  from other bots still need a mention or a reply. Owner-only bots
+  (subscription CLI, `--group-replies owners`) still answer only their owners.
+- The bot must be a member of the channel (section 5). That was the missing
+  half in 1.3.0.
+
+## 7. UI work (not built on this branch)
+
+Exact list with keys and strings: `ui-todo.md` of the pipeline
+(`/home/zahy/src/jay-mentions-pipeline/ui-todo.md`). In short:
+
+1. Suggestion row: label, profile name when different, handle.
+2. Message bubble: chips from `mentionViewsOf`, tap opens the member.
+3. Channel details: members of the channel, add people / bots, remove.
+4. Channel chat and channel details: entry "Bot conversation".
+5. Wording of the bot conversation screen for a channel.
+
+## 8. Old clients
+
+| Sender | Receiver | What the receiver shows |
+| --- | --- | --- |
+| 1.4.0 | 1.3.0 and older | The text as typed (`@Robot`), no chip. Notification and bot addressing work by `mentions` as before; the unknown `mentionTokens` key is ignored. |
+| 1.3.0 and older (profile name or handle in the text, ids only) | 1.4.0 | A chip with the viewer's name, found by profile name or handle. |
+| bot with the new runtime | 1.3.0 | Text as written, `mentions` ids honoured. |
+| bot with an old runtime (text only) | 1.4.0 | Plain text, no chip (no ids). |
+| 1.4.0 with a private name | bot with an old runtime | Addressed through the id (old runtimes already match ids first). The agent reads the private name as text. |
+
+A 1.3.0 database opened after a rollback keeps the `mention:` rows untouched
+and ignores them.
+
+## Tests
+
+| Layer | File | What |
+| --- | --- | --- |
+| protocol | `calltype_protocol/test/messaging/mentions_test.dart` | token validation, parsing, locate rules, resolve rules, replace |
+| app | `test/features/chat/mentions_test.dart`, `mention_flow_test.dart` | candidates with nicknames, outgoing tokens, chips per viewer, edit, delete, backup |
+| app | `test/features/spaces/space_flow_test.dart`, `integrated_story_test.dart` | bot gets channel messages only after the add; private channel add with key; companion read only |
+| core | `calltype_core/test/spaces/space_service_test.dart` | add / remove channel member, key grant, refusals |
+| bots | `calltype_bot/test/mentions_test.dart`, `group_topics_test.dart` | nickname through id, agentText, outgoing resolution, ambiguity, 1:1 |
+| server | `SpaceChannelsTests` | bot of the space gets channel messages and bot-talk only after it is added; private channel manager adds people and bots |
+| live | `jay_agent/test/e2e/channel_bot_e2e_test.dart` (`JAY_E2E_API` = a LOCAL API) | core composition + real server + real `calltype_bot`: R1, R2 and R3 in one story |
+
+## Limits
+
+- The chips, the member screen and the menu entry do not exist until the UI
+  work of section 7 is merged; until then 1.4.0 code sends and stores
+  structured mentions but shows the text as typed.
+- A mention typed by hand (not picked) is structured only when the app
+  already resolves it to an id (the existing `mentionedIds` rules); a free
+  `@word` stays text.
+- A bot resolves only names that are exact and unique among the channel's
+  members. An agent that writes a shortened or misspelt name mentions nobody;
+  the text still goes out.
+- An owner or admin outside a private channel sees no member list of it
+  (`membersKnown` false).
+- Bot rate limits and the bot-to-bot turn limit are unchanged.
+- Not tested by hand on iOS, Android or the web; see
+  `docs/acceptance/mentions-and-channel-members.md`.
