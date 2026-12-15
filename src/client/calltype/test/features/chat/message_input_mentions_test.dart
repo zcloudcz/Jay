@@ -76,6 +76,8 @@ void main() {
 
       await tester.pumpWidget(composer('thread'));
       await tester.pump();
+      await tester.enterText(find.byType(TextField), 'hello @Robot ');
+      await tester.pump();
       await tester.tap(find.byTooltip(l10nEn.chatInputSend));
       await tester.pump();
       expect(sent, ['echo']);
@@ -83,6 +85,97 @@ void main() {
       expect(picks, isEmpty);
     },
   );
+
+  testWidgets('a deleted pick does not return when its label is retyped', (
+    tester,
+  ) async {
+    List<String>? sent;
+    await tester.pumpWidget(
+      localizedApp(
+        home: Scaffold(
+          body: MessageInput(
+            onSend: (_) async {},
+            group: true,
+            mentionCandidates: const [robot],
+            onSendRun: (_, ids, _) async => sent = ids,
+          ),
+        ),
+      ),
+    );
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'hello @rob');
+    await tester.pump();
+    await tester.tap(find.text('Robot'));
+    await tester.pump();
+    await tester.enterText(field, 'hello ');
+    await tester.enterText(field, 'hello @Robot');
+    await tester.pump();
+    await tester.tap(find.byTooltip(l10nEn.chatInputSend));
+    await tester.pump();
+    expect(sent, isEmpty);
+  });
+
+  testWidgets('extending a pick cannot move it to a typed copy', (
+    tester,
+  ) async {
+    List<String>? sent;
+    await tester.pumpWidget(
+      localizedApp(
+        home: Scaffold(
+          body: MessageInput(
+            onSend: (_) async {},
+            group: true,
+            loadDraft: () async => 'hello @Robot ',
+            loadDraftMentions: () async => [(token: 'Robot', id: 'echo')],
+            onSendRun: (_, ids, _) async => sent = ids,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'hello @Robot and @Robot');
+    await tester.enterText(field, 'hello @Robotics and @Robot');
+    await tester.pump();
+    await tester.tap(find.byTooltip(l10nEn.chatInputSend));
+    await tester.pump();
+    expect(sent, isEmpty);
+  });
+
+  for (final removeFirst in [true, false]) {
+    testWidgets(
+      'retain the correct restored pick (remove first: $removeFirst)',
+      (tester) async {
+        List<String>? sent;
+        await tester.pumpWidget(
+          localizedApp(
+            home: Scaffold(
+              body: MessageInput(
+                onSend: (_) async {},
+                group: true,
+                loadDraft: () async => '@Echo @Echo ',
+                loadDraftMentions: () async => [
+                  (token: 'Echo', id: 'person'),
+                  (token: 'Echo', id: 'bot'),
+                ],
+                onSendRun: (_, ids, _) async => sent = ids,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final field = tester.widget<TextField>(find.byType(TextField));
+        field.controller!.value = TextEditingValue(
+          text: '@Echo ',
+          selection: TextSelection.collapsed(offset: removeFirst ? 0 : 6),
+        );
+        await tester.pump();
+        await tester.tap(find.byTooltip(l10nEn.chatInputSend));
+        await tester.pump();
+        expect(sent, [removeFirst ? 'bot' : 'person']);
+      },
+    );
+  }
 
   testWidgets(
     'open mention and command queries follow channel membership changes',

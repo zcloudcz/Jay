@@ -322,9 +322,88 @@ class _MessageInputState extends State<MessageInput>
   MentionQuery? _mention;
   List<MentionCandidate> _suggestions = const [];
 
-  /// Mentions picked from the list since the field was last cleared; on
-  /// send only those whose `@token` survived editing are reported.
-  final _picked = <PickedMention>[];
+  // Keep the location of each pick while editing. Matching only by label
+  // can transfer a deleted pick to another person with the same label.
+  String _previousText = '';
+  final _positions = <int, PickedMention>{};
+  List<PickedMention> get _picked {
+    final offsets = _positions.keys.toList()..sort();
+    return [for (final at in offsets) _positions[at]!];
+  }
+
+  void _trackEdit(String text, int caret) {
+    final old = _previousText;
+    _previousText = text;
+    if (old == text || _positions.isEmpty) return;
+
+    // The caret disambiguates edits such as deleting the first of two
+    // adjacent identical mentions. Only trust it if the suffix agrees.
+    final delta = text.length - old.length;
+    final suffixMatches =
+        caret >= 0 && caret >= delta && old.endsWith(text.substring(caret));
+    final limit = suffixMatches ? caret : text.length;
+    var start = 0;
+    while (start < limit && start < old.length && old[start] == text[start]) {
+      start++;
+    }
+    var end = old.length;
+    while (end > start &&
+        end + delta > start &&
+        old[end - 1] == text[end + delta - 1]) {
+      end--;
+    }
+    final before = Map.of(_positions);
+    _positions.clear();
+    for (final entry in before.entries) {
+      final at = entry.key;
+      final pick = entry.value;
+      if (at + 1 + pick.token.length <= start) {
+        _positions[at] = pick;
+      } else if (at >= end) {
+        _positions[at + delta] = pick;
+      }
+    }
+    // Adding a letter at the edge changes the token even though all its
+    // old characters survived. Never transfer that pick to a typed copy.
+    _positions.removeWhere((at, pick) => !_matches(text, at, pick.token));
+  }
+
+  static final _tokenTail = RegExp(r'[\p{L}\p{N}_-]', unicode: true);
+
+  bool _matches(String text, int at, String token) {
+    final end = at + 1 + token.length;
+    return (at == 0 || text[at - 1].trim().isEmpty) &&
+        text.startsWith(token, at + 1) &&
+        _tokenTail.matchAsPrefix(text, end) == null;
+  }
+
+  void _restorePicks(String draft, List<PickedMention> picks) {
+    _previousText = draft;
+    if (picks.isEmpty) return;
+    // Draft rows have labels and ids only. Bind them in text order, with
+    // the longest label first so @Echo Smith cannot consume an Echo pick.
+    final labels = picks.map((p) => p.token).toSet().toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    final places = <String, List<int>>{};
+    for (
+      var at = draft.indexOf('@');
+      at >= 0;
+      at = draft.indexOf('@', at + 1)
+    ) {
+      for (final label in labels) {
+        if (!_matches(draft, at, label)) continue;
+        (places[label] ??= []).add(at);
+        at += label.length;
+        break;
+      }
+    }
+    // Older drafts may have more picks than occurrences. Keep the latest.
+    for (final pick in picks.reversed) {
+      final offsets = places[pick.token];
+      if (offsets == null || offsets.isEmpty) continue;
+      _positions[offsets.removeLast()] = pick;
+    }
+  }
 
   /// The "/" menu: [_commands] is the loaded list for the current `/` word
   /// (null = not loaded), [_commandQuery] what is typed after the slash.
@@ -438,7 +517,7 @@ class _MessageInputState extends State<MessageInput>
     if (!mounted || draft == null || _controller.text.isNotEmpty) return;
     // Setting the text immediately resolves the addressed bot.
     _savedPicks = picks;
-    _picked.addAll(picks);
+    _restorePicks(draft, picks);
     _savedDraft = draft;
     _controller.value = TextEditingValue(
       text: draft,
@@ -458,7 +537,7 @@ class _MessageInputState extends State<MessageInput>
     final save = widget.saveDraft;
     final text = _controller.text;
     if (save == null) return;
-    final picks = survivingPicks(text, _picked);
+    final picks = _picked;
     if (text == _savedDraft && listEquals(picks, _savedPicks)) return;
     _savedPicks = picks;
     _savedDraft = text;
@@ -541,12 +620,12 @@ class _MessageInputState extends State<MessageInput>
   }
 
   void _onTextChanged() {
+    _trackEdit(_controller.text, _controller.selection.extentOffset);
     if (_controller.text != _savedDraft || !listEquals(_picked, _savedPicks)) {
       _scheduleDraft();
     }
     final hasText = _controller.text.trim().isNotEmpty;
     final cursor = _controller.selection.baseOffset;
-    if (_controller.text.isEmpty) _picked.clear();
     final previousBot = _runBot?.deviceId;
     _syncRunBot();
     _updateCommands(_controller.text, cursor);
@@ -580,7 +659,10 @@ class _MessageInputState extends State<MessageInput>
       candidate.token,
     );
     final id = candidate.id;
-    if (id != null) _picked.add((token: candidate.token, id: id));
+    _trackEdit(result.text, result.cursor);
+    if (id != null) {
+      _positions[mention.start] = (token: candidate.token, id: id);
+    }
     _controller.value = TextEditingValue(
       text: result.text,
       selection: TextSelection.collapsed(offset: result.cursor),
