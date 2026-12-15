@@ -338,6 +338,123 @@ public class SpaceChannelsTests : SpaceTestBase
         row.RekeyPending.Should().BeFalse("a bot leaving an open channel stays a space member with the space key");
     }
 
+    /// <summary>
+    /// Owner report 2026-12-15 (spec 2026-12-15-mentions-and-channel-members
+    /// R1 and R2): a bot added to the SPACE is in no channel (decision D11),
+    /// so channel messages never reach it and it cannot read the channel's
+    /// bot-talk setting. After PUT /groups/{id}/members it is a recipient of
+    /// the channel fan-out and reads "reply without mention" like in a group.
+    /// </summary>
+    [Fact]
+    public async Task A_bot_of_the_space_gets_channel_messages_and_bot_talk_only_after_it_is_added_to_the_channel()
+    {
+        var owner = await DeviceAsync();
+        var member = await DeviceAsync();
+        var bot = await DeviceAsync(isBot: true);
+        var space = await CreateSpaceAsync(owner.Http);
+        await AddMemberAsync(owner.Http, space.SpaceId, member.Id);
+        await AddMemberAsync(owner.Http, space.SpaceId, bot.Id);
+        var channel = space.DefaultChannelId;
+        Task<List<Guid>> QueuedFor(Guid messageId) => QueryDbAsync(db =>
+            db.QueuedMessages.Where(m => m.MessageId == messageId).Select(m => m.RecipientId).ToListAsync());
+
+        (await bot.Http.GetAsync($"/groups/{channel}")).StatusCode.Should().Be(HttpStatusCode.Forbidden,
+            "the space row alone makes a bot a member of no channel");
+        await using var hub = Hub(owner.Token);
+        await hub.StartAsync();
+        var before = Guid.NewGuid();
+        await hub.InvokeAsync("SendReliableGroupFanout", channel, before, new[] { member.Id },
+            new Dictionary<Guid, string> { [member.Id] = Payload });
+        (await QueuedFor(before)).Should().Equal(member.Id);
+
+        await using var botHub = Hub(bot.Token);
+        var hints = new List<Guid>();
+        botHub.On<JsonElement>("GroupChanged", e => { lock (hints) hints.Add(e.GetProperty("groupId").GetGuid()); });
+        await botHub.StartAsync();
+        await botHub.InvokeAsync("RequestPendingMessages");
+
+        (await owner.Http.PutAsJsonAsync($"/groups/{channel}/members", new { deviceId = bot.Id }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Bot talk on a channel: the channel's managers (here the owner), nobody else.
+        (await member.Http.PutAsJsonAsync($"/groups/{channel}/bot-talk", new { mode = "off", replyWithoutMention = true }))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        var set = await owner.Http.PutAsJsonAsync($"/groups/{channel}/bot-talk", new { mode = "off", replyWithoutMention = true });
+        set.StatusCode.Should().Be(HttpStatusCode.OK, await set.Content.ReadAsStringAsync());
+
+        var seen = await bot.Http.GetFromJsonAsync<JsonElement>($"/groups/{channel}");
+        seen.GetProperty("botTalk").GetProperty("replyWithoutMention").GetBoolean().Should().BeTrue();
+        seen.GetProperty("space").GetProperty("spaceId").GetGuid().Should().Be(space.SpaceId);
+        seen.GetProperty("space").GetProperty("visibility").GetString().Should().Be("open");
+        // The bot tells people from bots by this list ("a human member needs no mention").
+        var roster = await bot.Http.GetFromJsonAsync<JsonElement>($"/groups/{channel}/members");
+        roster.EnumerateArray().Single(m => m.GetProperty("deviceId").GetGuid() == owner.Id)
+            .GetProperty("isBot").GetBoolean().Should().BeFalse();
+        // The hint that makes a running bot drop its cached setting.
+        for (var i = 0; i < 50 && hints.Count < 2; i++) await Task.Delay(100);
+        lock (hints) hints.Should().Contain(channel);
+
+        var after = Guid.NewGuid();
+        var targets = new[] { member.Id, bot.Id };
+        await hub.InvokeAsync("SendReliableGroupFanout", channel, after, targets,
+            targets.ToDictionary(id => id, _ => Payload));
+        (await QueuedFor(after)).Should().BeEquivalentTo(targets);
+    }
+
+    /// <summary>
+    /// Spec 2026-12-15-mentions-and-channel-members R2: the creator of a
+    /// private channel (a plain space member, its manager) adds people and
+    /// bots of the space; so do the owner and admins without being in it.
+    /// </summary>
+    [Fact]
+    public async Task Private_channel_manager_adds_people_and_bots_of_the_space()
+    {
+        var owner = await DeviceAsync();
+        var creator = await DeviceAsync();
+        var human = await DeviceAsync();
+        var other = await DeviceAsync();
+        var bot = await DeviceAsync(isBot: true);
+        var outsider = await DeviceAsync();
+        var companion = await DeviceAsync();
+        await LinkAsync(creator.Id, companion.Id);
+        var space = await CreateSpaceAsync(owner.Http);
+        foreach (var d in new[] { creator, human, other, bot }) await AddMemberAsync(owner.Http, space.SpaceId, d.Id);
+        var priv = await CreateChannelAsync(creator.Http, space.SpaceId, "private");
+        var version = (await SpaceRowAsync(space.SpaceId)).MemberVersion;
+
+        (await creator.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = human.Id }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await creator.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = bot.Id }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await ChannelMembersAsync(priv)).Select(m => m.DeviceId)
+            .Should().BeEquivalentTo(new[] { creator.Id, human.Id, bot.Id });
+        (await SpaceRowAsync(space.SpaceId)).MemberVersion.Should().Be(version + 2);
+
+        // The new member lists the channel with its key record.
+        var seen = ChannelOf(await GetSpaceAsync(human.Http, space.SpaceId), priv);
+        seen.GetProperty("isMember").GetBoolean().Should().BeTrue();
+        seen.GetProperty("key").ValueKind.Should().Be(JsonValueKind.Object);
+        ChannelOf(await GetSpaceAsync(bot.Http, space.SpaceId), priv).GetProperty("isMember").GetBoolean().Should().BeTrue();
+
+        (await human.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = other.Id }))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden, "a member of the channel is not its manager");
+        await ShouldBeErrorAsync(await companion.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = other.Id }),
+            HttpStatusCode.Forbidden, "companion_cannot_manage_groups");
+        await ShouldBeErrorAsync(await creator.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = outsider.Id }),
+            HttpStatusCode.Conflict, "not_a_space_member");
+        await ShouldBeErrorAsync(await creator.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = human.Id }),
+            HttpStatusCode.Conflict, "already_member");
+        // The owner is not in the channel and still manages its members.
+        (await owner.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = other.Id }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Removing a bot from a private channel: it held the channel key.
+        (await creator.Http.DeleteAsync($"/groups/{priv}/members/{bot.Id}")).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await GroupRowAsync(priv))!.RekeyPending.Should().BeTrue();
+        (await ChannelMembersAsync(priv)).Select(m => m.DeviceId)
+            .Should().BeEquivalentTo(new[] { creator.Id, human.Id, other.Id });
+    }
+
     [Fact]
     public async Task Group_remove_on_a_private_channel_sets_pending_and_promotes()
     {

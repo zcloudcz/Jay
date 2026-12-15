@@ -710,6 +710,17 @@ abstract interface class SpaceApi {
   /// `GET /groups/{id}/members`: identity ids of a channel's members.
   Future<List<String>> channelMembers(String groupId);
 
+  /// `PUT /groups/{id}/members` on a channel (arch 3.2, "Existing group
+  /// endpoints on a channel"): a channel manager, the owner or an admin
+  /// adds a SPACE member; a person only to a private channel (409
+  /// `open_channel`), a bot to any channel. 409 `not_a_space_member`,
+  /// `already_member`, `space_full`, `space_device_limit`.
+  Future<void> addChannelMember(String groupId, String deviceId);
+
+  /// `DELETE /groups/{id}/members/{deviceId}` on a channel: a bot from any
+  /// channel, a person from a private one (409 `open_channel` otherwise).
+  Future<void> removeChannelMember(String groupId, String deviceId);
+
   /// `GET /devices/{id}/key-bundle`; null when the device is gone.
   Future<Map<String, dynamic>?> keyBundle(String deviceId);
 
@@ -1051,6 +1062,14 @@ class DioSpaceApi implements SpaceApi {
   Future<List<String>> channelMembers(String groupId) => _call(
     () => _client.getGroupMembers(groupId),
   ).then((ids) => [for (final id in ids) id.toLowerCase()]);
+
+  @override
+  Future<void> addChannelMember(String groupId, String deviceId) =>
+      _send('PUT', '/groups/$groupId/members', {'deviceId': deviceId});
+
+  @override
+  Future<void> removeChannelMember(String groupId, String deviceId) =>
+      _send('DELETE', '/groups/$groupId/members/$deviceId');
 
   @override
   Future<Map<String, dynamic>?> keyBundle(String deviceId) async {

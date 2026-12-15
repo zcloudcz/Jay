@@ -905,6 +905,56 @@ class SpaceController extends ChangeNotifier {
     reload: spaceId,
   );
 
+  /// Adds a space member to a channel: a bot to any channel, a person to a
+  /// private one (an open channel has every person of the space already:
+  /// [SpaceError.openChannel]). For a channel manager, the owner or an
+  /// admin on the primary device.
+  Future<void> addChannelMember(
+    String spaceId,
+    String groupId,
+    String identityId,
+  ) => _act(
+    (r) => r.service.addChannelMember(spaceId, groupId, identityId),
+    reload: spaceId,
+  );
+
+  /// Removes a bot from a channel, or a person from a private channel.
+  Future<void> removeChannelMember(
+    String spaceId,
+    String groupId,
+    String identityId,
+  ) => _act(
+    (r) => r.service.removeChannelMember(spaceId, groupId, identityId),
+    reload: spaceId,
+  );
+
+  /// Who is in the channel [groupId] and who can still be added (spec
+  /// 2026-12-15-mentions-and-channel-members section 5). Built from the
+  /// loaded [SpaceDetail] (call [loadDetail] first; null without it or for
+  /// an unknown channel) plus the channel's member list from the server.
+  ///
+  /// The member list of a private channel is readable only by its members.
+  /// An owner or admin who manages one without being in it gets
+  /// [SpaceChannelRoster.membersKnown] false: [SpaceChannelRoster.members]
+  /// then holds only the bots the space listing names, and every other
+  /// space member is offered (the server answers `already_member`).
+  Future<SpaceChannelRoster?> channelRoster(
+    String spaceId,
+    String groupId,
+  ) async {
+    final detail = _details[spaceId];
+    final row = detail?.channels.where((c) => c.groupId == groupId).firstOrNull;
+    final runtime = _ensureRuntime();
+    if (detail == null || row == null || runtime == null) return null;
+    Set<String>? ids;
+    try {
+      ids = (await runtime.api.channelMembers(groupId)).toSet();
+    } on Object {
+      // Not a member of it, or offline: see the doc above.
+    }
+    return SpaceChannelRoster.of(detail, row, ids);
+  }
+
   /// Adds a person or a bot (identity id) to the space (A6).
   Future<void> addMember(String spaceId, String identityId) =>
       _act((r) => r.service.addMember(spaceId, identityId), reload: spaceId);

@@ -236,14 +236,21 @@ class FakeSpaceServer {
     return 'member';
   }
 
-  /// Adds a human to every open channel (derived membership).
-  void addHuman(FakeSpace s, String identity, String role) {
+  /// Adds a human to every open channel (derived membership). A bot gets
+  /// only the space row (decision D11: bots are added per channel), unless
+  /// it joins by an invite ([botEntersDefaultChannel], A16).
+  void addHuman(
+    FakeSpace s,
+    String identity,
+    String role, {
+    bool botEntersDefaultChannel = false,
+  }) {
     s.members[identity] = role;
     if (!isBot(identity)) {
       for (final c in s.channels.values) {
         if (c.visibility == 'open') c.members.add(identity);
       }
-    } else {
+    } else if (botEntersDefaultChannel) {
       s.channels[s.defaultChannelId]!.members.add(identity);
     }
     bump(s);
@@ -696,7 +703,7 @@ class FakeSpaceApi implements SpaceApi {
           throw _err(403, 'bots_not_allowed');
         }
         if (!s.members.containsKey(me)) {
-          server.addHuman(s, me, 'member');
+          server.addHuman(s, me, 'member', botEntersDefaultChannel: true);
           i.uses++;
         }
         return JoinSpaceDto.fromJson({
@@ -966,6 +973,64 @@ class FakeSpaceApi implements SpaceApi {
             if (server.devices[id] != null)
               id: server.devices[id]!.capabilities,
         };
+      });
+
+  ({FakeSpace space, FakeChannel channel}) _managed(String groupId) {
+    _noCompanion();
+    for (final s in server.spaces.values) {
+      final c = s.channels[groupId];
+      if (c == null) continue;
+      if (!s.members.containsKey(me)) throw _err(403, 'http_403');
+      // CanManageChannelAsync: the owner, an admin, or a manager (the
+      // creator while a member of the channel).
+      if (!server.isAdmin(s, me) && !server.managers(s, c).contains(me)) {
+        throw _err(403, 'http_403');
+      }
+      return (space: s, channel: c);
+    }
+    throw _err(404, 'http_404');
+  }
+
+  @override
+  Future<void> addChannelMember(String groupId, String deviceId) =>
+      _run('addChannelMember', () {
+        final (:space, :channel) = _managed(groupId);
+        if (server.isBot(me)) throw _err(403, 'not_allowed');
+        final target = server.identityOf(deviceId);
+        if (!space.members.containsKey(target)) {
+          throw _err(409, 'not_a_space_member');
+        }
+        if (channel.visibility == 'open' && !server.isBot(target)) {
+          throw _err(409, 'open_channel');
+        }
+        if (!channel.members.add(target)) throw _err(409, 'already_member');
+        server.bump(space);
+      });
+
+  @override
+  Future<void> removeChannelMember(String groupId, String deviceId) =>
+      _run('removeChannelMember', () {
+        _noCompanion();
+        final target = server.identityOf(deviceId);
+        if (target != me) _managed(groupId);
+        for (final s in server.spaces.values) {
+          final c = s.channels[groupId];
+          if (c == null) continue;
+          if (!c.members.contains(target)) throw _err(404, 'http_404');
+          if (c.visibility == 'open' && !server.isBot(target)) {
+            throw _err(409, 'open_channel');
+          }
+          c.members.remove(target);
+          if (c.visibility == 'private') {
+            c.rekeyPending = true;
+            for (final r in s.rekeys.values) {
+              if (r.scopeId == groupId) r.memberRemoved = true;
+            }
+          }
+          server.bump(s);
+          return;
+        }
+        throw _err(404, 'http_404');
       });
 
   @override

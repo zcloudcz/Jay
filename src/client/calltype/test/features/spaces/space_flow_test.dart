@@ -8,6 +8,7 @@
 
 import 'package:calltype/features/spaces/space_controller.dart';
 import 'package:calltype/features/spaces/space_error.dart';
+import 'package:calltype/features/spaces/space_models.dart';
 import 'package:calltype_core/spaces/space_api.dart';
 import 'package:calltype_core/spaces/space_service.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
@@ -374,6 +375,154 @@ void main() {
     await bob.spaces.load();
     expect(bob.spaces.spaces.single.unread, 1);
     chat.dispose();
+  });
+
+  // Spec 2026-12-15-mentions-and-channel-members section 5 (owner report:
+  // "members cannot be added to a channel", "bots do not answer in a
+  // channel"): the app's actions over the real send pipeline.
+  test('channel members: a bot of the space gets channel messages only after '
+      'it is added to the channel; a manager adds a person and a bot to a '
+      'private channel and the person reads it at once; a companion is '
+      'read only', () async {
+    final owner = await node(ownerId);
+    final web = await node(ownerWebId, primary: ownerId);
+    final bob = await node(bobId);
+    final bot = await node(botId, handle: 'CT-B0T0-0001');
+    await link(owner, [web]);
+    await server.registerSpaceDevice(
+      bot.device,
+      isBot: true,
+      handle: 'CT-B0T0-0001',
+    );
+    for (final n in [owner, web, bob, bot]) {
+      await n.start();
+    }
+    await bot.spaces.sync();
+    final spaceId = await owner.spaces.createSpace(
+      name: 'Team',
+      defaultChannelName: 'general',
+    );
+    await bob.spaces.joinByLink(await owner.spaces.createInvite(spaceId));
+    // Every start publishes the capabilities; key messages go only to
+    // devices that did.
+    await bob.spaces.sync();
+    await owner.spaces.addMember(spaceId, botId);
+    await settleAll(nodes);
+    final detail = (await owner.spaces.loadDetail(spaceId))!;
+    final generalId = detail.channels.single.groupId;
+
+    // The bot is in the space and in no channel: the message never leaves
+    // for it, whatever the channel's "reply without mention" says.
+    final general = owner.chat(generalId);
+    addTearDown(general.dispose);
+    await general.sendMessage('anybody there');
+    await settleAll(nodes);
+    expect(await bot.db.select(bot.db.messages).get(), isEmpty);
+    expect(
+      (await bob.db.select(bob.db.messages).get()).single.body,
+      'anybody there',
+    );
+
+    final before = (await owner.spaces.channelRoster(spaceId, generalId))!;
+    expect(before.membersKnown, isTrue);
+    expect(before.members.map((m) => m.identityId).toSet(), {ownerId, bobId});
+    expect(before.addableBots.single.identityId, botId);
+    expect(before.addablePeople, isEmpty);
+    expect(
+      before.canRemove(before.members.firstWhere((m) => !m.isSelf)),
+      isFalse,
+    );
+    await owner.spaces.addChannelMember(spaceId, generalId, botId);
+    await bot.spaces.sync();
+
+    await general.sendMessage('hello bot, no mention');
+    await settleAll(nodes);
+    final atBot = await bot.db.select(bot.db.messages).get();
+    expect(atBot.single.body, 'hello bot, no mention');
+    expect(atBot.single.conversationId, generalId);
+
+    // A person cannot be added to an open channel: it is in it already.
+    await expectLater(
+      owner.spaces.addChannelMember(spaceId, generalId, bobId),
+      throwsA(
+        isA<SpaceFailure>().having(
+          (f) => f.error,
+          'error',
+          SpaceError.openChannel,
+        ),
+      ),
+    );
+
+    // A private channel: people and bots are picked later, one by one.
+    final boardId = await owner.spaces.createChannel(
+      spaceId,
+      name: 'board',
+      visibility: 'private',
+    );
+    await owner.spaces.loadDetail(spaceId);
+    final board = (await owner.spaces.channelRoster(spaceId, boardId))!;
+    expect(board.addablePeople.single.identityId, bobId);
+    expect(board.addableBots.single.identityId, botId);
+    await owner.spaces.addChannelMember(spaceId, boardId, bobId);
+    await owner.spaces.addChannelMember(spaceId, boardId, botId);
+    await settleAll(nodes);
+    await bob.spaces.sync();
+    final atBob = (await bob.spaces.loadDetail(spaceId))!;
+    expect(
+      atBob.channels.firstWhere((c) => c.groupId == boardId).name,
+      'board',
+      reason: 'the channel key arrived with the add',
+    );
+    final chat = owner.chat(boardId);
+    addTearDown(chat.dispose);
+    await chat.sendMessage('private hello');
+    await settleAll(nodes);
+    expect(
+      (await bob.db.select(bob.db.messages).get()).map((m) => m.body),
+      contains('private hello'),
+    );
+    expect(
+      (await bot.db.select(bot.db.messages).get()).map((m) => m.body),
+      contains('private hello'),
+    );
+
+    final full = (await owner.spaces.channelRoster(spaceId, boardId))!;
+    expect(full.members.map((m) => m.identityId).toSet(), {
+      ownerId,
+      bobId,
+      botId,
+    });
+    expect(full.addablePeople, isEmpty);
+    expect(
+      full.members.where(full.canRemove).map((m) => m.identityId).toSet(),
+      {bobId, botId},
+    );
+    // Bob is a member, not a manager.
+    await bob.spaces.loadDetail(spaceId);
+    expect(
+      (await bob.spaces.channelRoster(spaceId, boardId))!.canManage,
+      isFalse,
+    );
+
+    // The companion sees the roster and may not change it.
+    await web.spaces.sync();
+    await web.spaces.loadDetail(spaceId);
+    final onWeb = (await web.spaces.channelRoster(spaceId, boardId))!;
+    expect(onWeb.canManage, isFalse);
+    expect(onWeb.readOnlyReason, SpaceReadOnlyReason.companion);
+    await expectLater(
+      web.spaces.removeChannelMember(spaceId, boardId, botId),
+      throwsA(
+        isA<SpaceFailure>().having(
+          (f) => f.error,
+          'error',
+          SpaceError.companion,
+        ),
+      ),
+    );
+
+    await owner.spaces.removeChannelMember(spaceId, boardId, botId);
+    expect(server.groupMembers(boardId), isNot(contains(botId)));
   });
 
   test('SpaceChanged from the hub refreshes an online member; a new app on '

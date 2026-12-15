@@ -925,6 +925,156 @@ void main() {
     });
   });
 
+  // Spec 2026-12-15-mentions-and-channel-members section 5 (owner report
+  // "members cannot be added to a channel"): PUT/DELETE /groups/{id}/members
+  // on a channel, from the app's SpaceService.
+  group('channel members', () {
+    Future<(TestClient, TestClient, TestClient, String)> threeMembers() async {
+      final owner = await client();
+      final bob = await client();
+      final carol = await client();
+      final spaceId = await createSpace(owner);
+      await owner.svc.addMember(spaceId, bob.id);
+      await owner.svc.addMember(spaceId, carol.id);
+      await deliverAll([bob, carol]);
+      return (owner, bob, carol, spaceId);
+    }
+
+    test('a manager adds a space member to a private channel: the member '
+        'gets the channel key and reads the channel at once', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      final groupId = await bob.svc.createChannel(
+        spaceId,
+        name: 'board',
+        visibility: 'private',
+      );
+      await deliverAll([owner, bob, carol]);
+      await carol.svc.refresh(spaceId);
+      expect(
+        (await carol.svc.channels(spaceId)).map((c) => c.groupId),
+        isNot(contains(groupId)),
+      );
+
+      // Bob created it: a plain member, but the channel's manager.
+      await bob.svc.addChannelMember(spaceId, groupId, carol.id.toUpperCase());
+      expect(server.spaces[spaceId]!.channels[groupId]!.members, {
+        bob.id,
+        carol.id,
+      });
+      await deliverAll([carol]);
+      await carol.svc.refresh(spaceId);
+      expect(
+        (await carol.svc.channels(
+          spaceId,
+        )).firstWhere((c) => c.groupId == groupId).name,
+        'board',
+      );
+      expect(await carol.svc.keys.current(groupId), isNotNull);
+    });
+
+    test('a bot is added to an open channel and removed again without a '
+        'key message or a rotation', () async {
+      final owner = await client();
+      final bot = await client(bot: true);
+      final spaceId = await createSpace(owner);
+      await owner.svc.addMember(spaceId, bot.id);
+      await deliverAll([bot]);
+      final groupId = await owner.svc.createChannel(spaceId, name: 'ops');
+      final channel = server.spaces[spaceId]!.channels[groupId]!;
+      expect(channel.members, {owner.id}, reason: 'bots are added per channel');
+
+      net.queue.clear();
+      await owner.svc.addChannelMember(spaceId, groupId, bot.id);
+      expect(channel.members, {owner.id, bot.id});
+      expect(
+        net.queue,
+        isEmpty,
+        reason: 'the open key derives from the space key',
+      );
+      await bot.svc.refresh(spaceId);
+      expect(
+        (await bot.svc.channels(
+          spaceId,
+        )).firstWhere((c) => c.groupId == groupId).name,
+        'ops',
+      );
+
+      await owner.svc.removeChannelMember(spaceId, groupId, bot.id);
+      expect(channel.members, {owner.id});
+      expect(channel.rekeyPending, isFalse);
+      expect(server.spaces[spaceId]!.rekeyPending, isFalse);
+    });
+
+    test('the server rules reach the caller as codes', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      final stranger = await client();
+      final open = await owner.svc.createChannel(spaceId, name: 'ops');
+      final priv = await owner.svc.createChannel(
+        spaceId,
+        name: 'board',
+        visibility: 'private',
+      );
+      Future<void> refused(Future<void> action, String code, int status) =>
+          expectLater(
+            action,
+            throwsA(
+              isA<SpaceApiException>()
+                  .having((e) => e.code, 'code', code)
+                  .having((e) => e.status, 'status', status),
+            ),
+          );
+      // People of an open channel are members by derivation.
+      await refused(
+        owner.svc.addChannelMember(spaceId, open, bob.id),
+        'open_channel',
+        409,
+      );
+      await refused(
+        owner.svc.addChannelMember(spaceId, priv, stranger.id),
+        'not_a_space_member',
+        409,
+      );
+      await owner.svc.addChannelMember(spaceId, priv, bob.id);
+      await refused(
+        owner.svc.addChannelMember(spaceId, priv, bob.id),
+        'already_member',
+        409,
+      );
+      // Bob is in the channel but neither its creator nor an admin.
+      await refused(
+        bob.svc.addChannelMember(spaceId, priv, carol.id),
+        'http_403',
+        403,
+      );
+      final laptop = await client(primary: owner.id);
+      await refused(
+        laptop.svc.addChannelMember(spaceId, priv, carol.id),
+        'companion_cannot_manage_groups',
+        403,
+      );
+    });
+
+    test('removing a person from a private channel rotates its key', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      final groupId = await owner.svc.createChannel(
+        spaceId,
+        name: 'board',
+        visibility: 'private',
+        memberIds: [bob.id, carol.id],
+      );
+      await deliverAll([bob, carol]);
+      await owner.svc.removeChannelMember(spaceId, groupId, carol.id);
+      final channel = server.spaces[spaceId]!.channels[groupId]!;
+      expect(channel.members, {owner.id, bob.id});
+      expect(channel.keyEpoch, 2, reason: 'the refresh ran the rotation');
+      expect(channel.rekeyPending, isFalse);
+      expect(server.spaces[spaceId]!.members.keys, contains(carol.id));
+      await deliverAll([bob]);
+      await bob.svc.refresh(spaceId);
+      expect((await bob.svc.keys.current(groupId))!.epoch, 2);
+    });
+  });
+
   group('key messages (AC-A20)', () {
     test('a device linked after the space existed is served at the next '
         'refreshAll, once; a device without spaces1 stays unserved until it '

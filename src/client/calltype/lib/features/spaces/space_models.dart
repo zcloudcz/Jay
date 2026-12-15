@@ -125,6 +125,90 @@ class SpaceMemberRow {
   final bool isSelf;
 }
 
+/// Members of one channel and who can still be added to it (spec
+/// 2026-12-15-mentions-and-channel-members section 5).
+class SpaceChannelRoster {
+  const SpaceChannelRoster({
+    required this.channel,
+    required this.members,
+    required this.addablePeople,
+    required this.addableBots,
+    required this.canManage,
+    required this.membersKnown,
+    this.readOnlyReason,
+  });
+
+  /// [memberIds]: identity ids from `GET /groups/{id}/members`, or null
+  /// when this identity may not read them (see [membersKnown]).
+  factory SpaceChannelRoster.of(
+    SpaceDetail detail,
+    SpaceChannelRow channel,
+    Set<String>? memberIds,
+  ) {
+    final all = [...detail.people, ...detail.bots];
+    final self = all.where((m) => m.isSelf).firstOrNull;
+    final known = memberIds != null;
+    final inChannel = {
+      ...?memberIds,
+      // Named by the space listing even when the member list is not ours.
+      ...channel.botDeviceIds,
+    };
+    final manager =
+        detail.isAdmin || channel.managers.contains(self?.identityId);
+    final active = !channel.archived;
+    return SpaceChannelRoster(
+      channel: channel,
+      members: [
+        for (final m in all)
+          if (inChannel.contains(m.identityId)) m,
+      ],
+      // A person is never ADDED to an open channel: every person of the
+      // space is in it by derivation (server: 409 `open_channel`).
+      addablePeople: [
+        if (active && channel.isPrivate)
+          for (final m in detail.people)
+            if (!inChannel.contains(m.identityId) && !m.isSelf) m,
+      ],
+      addableBots: [
+        if (active)
+          for (final m in detail.bots)
+            if (!inChannel.contains(m.identityId) && !m.isSelf) m,
+      ],
+      canManage: manager && !detail.isCompanion,
+      membersKnown: known,
+      readOnlyReason: manager ? detail.readOnlyReason : null,
+    );
+  }
+
+  final SpaceChannelRow channel;
+
+  /// People and bots in the channel, in the space roster's order.
+  final List<SpaceMemberRow> members;
+
+  /// Space people who can be added: empty for an open channel.
+  final List<SpaceMemberRow> addablePeople;
+
+  /// Space bots that are not in the channel yet (any visibility).
+  final List<SpaceMemberRow> addableBots;
+
+  /// This device may add and remove: a channel manager, the owner or an
+  /// admin, on its primary device.
+  final bool canManage;
+
+  /// False when the member list could not be read (an owner or admin who
+  /// is not in this private channel, or offline).
+  final bool membersKnown;
+
+  /// Set when the role would allow managing but this device may not.
+  final SpaceReadOnlyReason? readOnlyReason;
+
+  /// Whether [member] may be removed here: a bot from any channel, a
+  /// person only from a private one; never the viewer itself (leaving is
+  /// its own action).
+  bool canRemove(SpaceMemberRow member) =>
+      canManage && !member.isSelf && (member.isBot || channel.isPrivate);
+}
+
 /// Capacity for the hints at create, join, add, channel create and invite.
 class SpaceCapacity {
   const SpaceCapacity({

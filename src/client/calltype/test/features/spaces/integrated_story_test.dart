@@ -232,7 +232,22 @@ void main() {
         reason: n.id,
       );
     }
+    // The space row alone puts a bot into no channel (D11, like the real
+    // server: SpaceMembersTests); the owner adds it to #general (spec
+    // 2026-12-15-mentions-and-channel-members section 5).
+    expect(server.groupMembers(generalId), isNot(contains(botId)));
+    final before = (await owner.spaces.channelRoster(spaceId, generalId))!;
+    expect(before.canManage, isTrue);
+    expect([for (final b in before.addableBots) b.identityId], [botId]);
+    expect(before.addablePeople, isEmpty, reason: 'an open channel');
+    await owner.spaces.addChannelMember(spaceId, generalId, botId);
     expect(server.groupMembers(generalId), contains(botId));
+    final withBot = (await owner.spaces.channelRoster(spaceId, generalId))!;
+    expect(withBot.addableBots, isEmpty);
+    expect(withBot.members.where((m) => m.isBot).map((m) => m.identityId), [
+      botId,
+    ]);
+    await bot.spaces.sync();
 
     // 4. A plain member creates a channel; everybody lists it, the bot is
     // not in it (bots are added per channel, D11).
