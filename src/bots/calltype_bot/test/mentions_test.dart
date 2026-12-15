@@ -129,6 +129,38 @@ void main() {
       },
     );
 
+    test('the sender\'s private name for a person equals the bot\'s name: the '
+        'id decides, the text fallback stays off for that span', () async {
+      final seen = <BotMessage>[];
+      await bot.onMessage((m) async => seen.add(m));
+      // Bob calls Alice "Hermes" in his contacts and picked her.
+      final aliceAsHermes = {
+        'mentions': [alice.id],
+        mentionTokensKey: [
+          {'id': alice.id, 'token': 'Hermes'},
+        ],
+      };
+      hub.deliver(
+        await textFrom(bob, 'ask @Hermes about it', extra: aliceAsHermes),
+      );
+      await until(() => acks() == 1);
+      expect(seen, isEmpty);
+      // The bot's handle elsewhere in the same text is still a text mention.
+      hub.deliver(
+        await textFrom(
+          bob,
+          '@Hermes said so, ${'@'}${bot.handle} confirm',
+          extra: aliceAsHermes,
+        ),
+      );
+      await until(() => seen.length == 1);
+      expect(seen.single.mentionsBot, isTrue);
+      expect(
+        seen.single.agentText,
+        '@Alice Novak (CT-AAAA-0001) said so, ${'@'}${bot.handle} confirm',
+      );
+    });
+
     test('ids without tokens (an older app, a bot): found by public names, '
         'the text fallback still addresses the bot', () async {
       final seen = <BotMessage>[];
@@ -209,6 +241,20 @@ void main() {
       final payload = await sent(0);
       expect(payload.containsKey('mentions'), isFalse);
       expect(payload.containsKey(mentionTokensKey), isFalse);
+    });
+
+    test('a name the bot shares with another member names nobody (not the '
+        'other member)', () async {
+      api.memberFields[bob.id] = {
+        'userHandle': 'CT-BBBB-0001',
+        'displayName': 'hermes',
+      };
+      await bot.send(to: groupId, text: '@Hermes knows, ask @CT-BBBB-0001.');
+      final payload = await sent(0);
+      expect(payload['mentions'], [bob.id]);
+      expect(payload[mentionTokensKey], [
+        {'id': bob.id, 'token': 'CT-BBBB-0001'},
+      ]);
     });
 
     test(

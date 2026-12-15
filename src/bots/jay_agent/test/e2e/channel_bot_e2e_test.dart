@@ -111,16 +111,27 @@ void main() {
       final members = await owner.api.getGroupMembers(general);
       expect(members.map((m) => m.toLowerCase()), contains(botId));
 
-      // 3. R1: "reply without mention" on the CHANNEL.
+      // 3. R1: "reply without mention" on the CHANNEL, saved the way the
+      // app's Bot conversation screen saves it (BotTalkController calls
+      // this same ApiClient method; its own tests cover the screen state).
+      //
+      // WHY the cache is primed with the OLD setting and never invalidated
+      // by hand: the running bot must pick the switch up from the server's
+      // GroupChanged hint alone. Its cache lives 5 minutes, so a missing
+      // hint or a dead invalidation fails here instead of passing.
+      expect(
+        (await bot.group(general)).botTalk.replyWithoutMention,
+        isFalse,
+        reason: 'off by default',
+      );
       await owner.api.setGroupBotTalk(
         general,
         const BotTalkSettings(replyWithoutMention: true),
       );
       await eventually(() async {
-        bot.invalidateGroups(general);
         final g = await bot.groupOrNull(general);
         return g != null && g.botTalk.replyWithoutMention ? true : null;
-      }, what: 'the bot reading the channel setting');
+      }, what: 'the bot hearing the channel setting');
       await owner.sendToChannel(general, members, 'what time is it');
       final first = await answerTo(owner, 'what time is it');
       expect(first['groupId'], general);
@@ -138,11 +149,11 @@ void main() {
       // 4. R3 incoming: the setting off again; a private name with the
       // structured id addresses the bot, the same text without it does not.
       await owner.api.setGroupBotTalk(general, const BotTalkSettings());
+      // Again without invalidating: the cache now holds the setting ON.
       await eventually(() async {
-        bot.invalidateGroups(general);
         final g = await bot.groupOrNull(general);
         return g != null && !g.botTalk.replyWithoutMention ? true : null;
-      }, what: 'the bot reading the setting switched off');
+      }, what: 'the bot hearing the setting switched off');
       final before = turns.length;
       await owner.sendToChannel(general, members, 'hey @Robot ignored');
       await owner.sendToChannel(

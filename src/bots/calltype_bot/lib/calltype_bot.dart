@@ -141,7 +141,12 @@ export 'package:calltype_core/messaging/bot_delegation.dart'
         botDelegationRequestType,
         botDelegationStateType;
 export 'package:calltype_core/crypto/bot_delegation.dart'
-    show BotScope, GranteeKind, BotGrant, BotDelegationList, ownerKeyFingerprint;
+    show
+        BotScope,
+        GranteeKind,
+        BotGrant,
+        BotDelegationList,
+        ownerKeyFingerprint;
 export 'src/delegation.dart';
 export 'src/model_launcher.dart';
 export 'src/windows_isolation.dart';
@@ -205,8 +210,7 @@ class BotGroupTopic {
   final String setBy;
 
   @override
-  String toString() =>
-      'BotGroupTopic(v$version, ${topic.length} characters)';
+  String toString() => 'BotGroupTopic(v$version, ${topic.length} characters)';
 }
 
 /// [CallTypeBot.send] could not address [to] (unknown handle, not a member),
@@ -250,6 +254,39 @@ bool mentionsBot(String text, {required String handle, String? displayName}) {
   }
   return false;
 }
+
+/// [text] for the text fallback of [mentionsBot]: every `@token` the sender
+/// assigned to ANOTHER identity (`mentionTokens`) is blanked out.
+///
+/// WHY: the sender's private name for a person may equal this bot's public
+/// name (Alice is called "Hermes" in somebody's contacts). The structured
+/// id says who is meant, so that span must not address the bot by its
+/// text. Text without tokens (old clients, typed by hand) is unchanged.
+String textWithoutOthersMentions(
+  String text, {
+  required String selfId,
+  required List<String> mentions,
+  required List<MentionToken> tokens,
+}) {
+  if (tokens.isEmpty) return text;
+  final self = selfId.toLowerCase();
+  final spans = locateMentions(text, mentions: mentions, tokens: tokens);
+  return replaceMentions(
+    text,
+    spans,
+    // A blank, so the words around the span do not join up.
+    (id) => id == self ? null : ' ',
+  );
+}
+
+/// The text of [subject] as an agent should read it: structured mentions
+/// written as `@Name (handle)` when it is a group message that has them
+/// (mentions spec section 4). A bridge injects THIS into a running turn;
+/// [RunSubject.text] stays the text as sent.
+String steerTextOf(RunSubject subject) => switch (subject.ref) {
+  final BotMessage m => m.agentText,
+  _ => subject.text,
+};
 
 /// The message an incoming message replies to (payload `replyTo`).
 class BotReplyRef {
@@ -389,9 +426,8 @@ class BotMessage {
   /// The conversation id, or `<conversationId>#<rootId>` in a thread. The
   /// handler queue, and the history or session a bridge keeps, are per key:
   /// threads of one channel are separate conversations for the bot.
-  String get conversationKey => thread == null
-      ? conversationId
-      : '$conversationId#${thread!.rootId}';
+  String get conversationKey =>
+      thread == null ? conversationId : '$conversationId#${thread!.rootId}';
 
   /// This message created the state key [conversationKey] in this runtime
   /// (its first addressed message, or the first after the key was dropped
@@ -977,7 +1013,10 @@ class CallTypeBot {
   /// Capabilities published at every connect (A20, complete list). A bridge
   /// that supports more (run state, delegation) adds to it BEFORE
   /// [onMessage].
-  final capabilities = <String>{...botRuntimeCapabilities, capabilityDelegation};
+  final capabilities = <String>{
+    ...botRuntimeCapabilities,
+    capabilityDelegation,
+  };
 
   final _keyDroppedHandlers = <void Function(String conversationKey)>[];
 
@@ -1271,10 +1310,15 @@ class CallTypeBot {
       // Written last: its presence marks registration as complete.
       await store.setDeviceId(deviceId);
       log('Registered new bot "$displayName": handle $handle');
-      log('Add it in Jay by handle, or paste this invite: ct://$deviceId/$handle');
+      log(
+        'Add it in Jay by handle, or paste this invite: ct://$deviceId/$handle',
+      );
     }
 
-    final sessions = SessionManager(store: DriftProtocolStore(db), keyManager: keys);
+    final sessions = SessionManager(
+      store: DriftProtocolStore(db),
+      keyManager: keys,
+    );
     final directory = DeviceDirectory(
       database: db,
       apiClient: api,
@@ -1308,7 +1352,8 @@ class CallTypeBot {
         apiClient: api,
         // A listed companion of the user vanished from the server: the bot
         // has no one to ask, so the log is the only place to surface it.
-        onMissingDevice: (id) => log!('Skipped listed device $id: its key bundle is gone'),
+        onMissingDevice: (id) =>
+            log!('Skipped listed device $id: its key bundle is gone'),
       ),
       deviceId,
       handle,
@@ -1631,9 +1676,9 @@ class CallTypeBot {
       );
     } catch (_) {
       _forms.remove(messageId);
-      await _db.delete(_db.backupState).delete(
-            BackupStateCompanion(key: Value('form:$messageId')),
-          );
+      await _db
+          .delete(_db.backupState)
+          .delete(BackupStateCompanion(key: Value('form:$messageId')));
       rethrow;
     }
     entry.timer = Timer(
@@ -1767,7 +1812,11 @@ class CallTypeBot {
   /// and cannot smuggle a second command into the composer.
   String deepLink({String? start}) {
     if (start != null && !_startPattern.hasMatch(start)) {
-      throw ArgumentError.value(start, 'start', 'must be 1..64 of [A-Za-z0-9_-]');
+      throw ArgumentError.value(
+        start,
+        'start',
+        'must be 1..64 of [A-Za-z0-9_-]',
+      );
     }
     return 'calltype://bot/$handle${start == null ? '' : '?start=$start'}';
   }
@@ -1845,9 +1894,8 @@ class CallTypeBot {
   final _profiles = <String, BotPeerProfile>{};
 
   /// Forgets the cached [group] data of [groupId], or of every group.
-  void invalidateGroups([String? groupId]) => groupId == null
-      ? _groups.clear()
-      : _groups.remove(groupId.toLowerCase());
+  void invalidateGroups([String? groupId]) =>
+      groupId == null ? _groups.clear() : _groups.remove(groupId.toLowerCase());
 
   Future<GroupInfo> _loadGroup(String groupId) async {
     final (details, members) = await (
@@ -1902,7 +1950,8 @@ class CallTypeBot {
       throw ArgumentError.value(text, 'text', 'must not be empty');
     }
     if (threadRoot != null &&
-        (threadRoot.trim().isEmpty || threadRoot.length > maxThreadRootLength)) {
+        (threadRoot.trim().isEmpty ||
+            threadRoot.length > maxThreadRootLength)) {
       throw ArgumentError.value(threadRoot, 'threadRoot', 'invalid root id');
     }
     final target = await _resolveTarget(to);
@@ -2834,7 +2883,9 @@ class CallTypeBot {
     // Threads (arch-threads.md sections 2 and 5): only in groups; an invalid
     // key leaves a main-timeline message. An EVENT (start, rename, archive)
     // is never a turn and never context.
-    final threadRef = groupId == null ? null : parseThreadRef(payload[threadKey]);
+    final threadRef = groupId == null
+        ? null
+        : parseThreadRef(payload[threadKey]);
     if (threadRef != null && threadRef.event != null) {
       await _receiveThreadEvent(
         threadRef,
@@ -2858,11 +2909,7 @@ class CallTypeBot {
       senderId: route.senderIdentityId,
       conversationId: route.conversationId,
       isGroup: groupId != null,
-      textMentionsBot: mentionsBot(
-        body,
-        handle: handle,
-        displayName: displayName,
-      ),
+      textMentionsBot: _textNamesBot(body, payload),
       ackSenderId: senderId,
       groupId: groupId,
       groupName: groupName,
@@ -2892,7 +2939,13 @@ class CallTypeBot {
       // file. The record only lets a restart tell the sender to ask again.
       'p': message.ask == null
           ? payload
-          : {'v': 1, 'id': messageId, 'type': 'text', 'body': '', 'askLost': true},
+          : {
+              'v': 1,
+              'id': messageId,
+              'type': 'text',
+              'body': '',
+              'askLost': true,
+            },
       'a': senderId,
       's': route.senderIdentityId,
       'c': route.conversationId,
@@ -3021,6 +3074,7 @@ class CallTypeBot {
     late final Future<void> next;
     next = tail
         .then((_) async {
+          await _prepareAgentText(message);
           final decision = await _runs.admit(message._subject);
           if (decision == AdmitDecision.start) {
             _queue(key, () => _handle(message, _handler!));
@@ -3082,11 +3136,7 @@ class CallTypeBot {
       senderId: stored['s'] as String,
       conversationId: conversationId,
       isGroup: groupId != null,
-      textMentionsBot: mentionsBot(
-        body,
-        handle: handle,
-        displayName: displayName,
-      ),
+      textMentionsBot: _textNamesBot(body, payload),
       ackSenderId: stored['a'] as String,
       groupId: groupId,
       groupName: payload['groupName'] as String?,
@@ -3164,7 +3214,9 @@ class CallTypeBot {
       final errors = validateFormAnswers(entry.form, response.answers);
       if (errors.isNotEmpty) {
         // Field ids and codes only: the values stay out of the log.
-        return drop('invalid answers ${errors.entries.map((e) => '${e.key}:${e.value}').join(',')}');
+        return drop(
+          'invalid answers ${errors.entries.map((e) => '${e.key}:${e.value}').join(',')}',
+        );
       }
     }
     final previous = entry.answered[sender];
@@ -3210,7 +3262,9 @@ class CallTypeBot {
       try {
         await handler(accepted);
       } catch (e) {
-        _log('Form answer handler failed for ${entry.form.id}: ${e.runtimeType}');
+        _log(
+          'Form answer handler failed for ${entry.form.id}: ${e.runtimeType}',
+        );
       }
     });
   }
@@ -3244,6 +3298,25 @@ class CallTypeBot {
     }
   }
 
+  /// The text fallback of [BotMessage.mentionsBot]: `@handle` or `@display
+  /// name` in [body], outside the spans [payload] assigns to somebody else.
+  bool _textNamesBot(String body, Map<String, dynamic> payload) {
+    final mentions = parseMentions(payload['mentions']);
+    return mentionsBot(
+      textWithoutOthersMentions(
+        body,
+        selfId: deviceId,
+        mentions: mentions,
+        tokens: parseMentionTokens(
+          payload[mentionTokensKey],
+          mentions: mentions,
+        ),
+      ),
+      handle: handle,
+      displayName: displayName,
+    );
+  }
+
   /// [BotMessage.agentText]: null when [message] has no mention that can be
   /// found in its text.
   String? _agentTextOf(BotMessage message, GroupInfo info) {
@@ -3268,6 +3341,22 @@ class CallTypeBot {
     });
   }
 
+  /// Sets [BotMessage.agentText] before the run coordinator decides about
+  /// [message]. WHY here and not only in [_decorate]: a message steered
+  /// into a running turn (or merged by a restart) never reaches the
+  /// handler, and the agent must read public names there too. The member
+  /// list is cached; a failure leaves the text as written.
+  Future<void> _prepareAgentText(BotMessage message) async {
+    final groupId = message.groupId;
+    if (groupId == null || message.mentions.isEmpty) return;
+    try {
+      final info = await _groupWith(groupId, message.senderId);
+      if (info != null) message._agentText = _agentTextOf(message, info);
+    } catch (e) {
+      _log('Mentions of ${message.id} not resolved: ${e.runtimeType}');
+    }
+  }
+
   /// The `mentions` and `mentionTokens` keys for [text] a bot sends to
   /// [groupId]: every `@<profile name>` or `@<handle>` of ONE other member
   /// (exact, case-insensitive; a name two members share names nobody).
@@ -3286,14 +3375,22 @@ class CallTypeBot {
       try {
         final info = await group(groupId);
         final self = deviceId.toLowerCase();
-        tokens = resolveTextMentions(text, [
+        // WHY the whole roster is resolved and only then filtered: a name
+        // this bot (or the auditor) shares with another member is
+        // ambiguous like any shared name. Leaving them out first would
+        // make that name point at the other member.
+        final skipped = {
+          self,
           for (final m in info.members)
-            if (m.deviceId != self && m.role != 'auditor')
-              MentionTarget(
-                id: m.deviceId,
-                names: [?m.displayName, ?m.handle],
-              ),
-        ]);
+            if (m.role == 'auditor') m.deviceId.toLowerCase(),
+        };
+        tokens = [
+          for (final t in resolveTextMentions(text, [
+            for (final m in info.members)
+              MentionTarget(id: m.deviceId, names: [?m.displayName, ?m.handle]),
+          ]))
+            if (!skipped.contains(t.id)) t,
+        ];
       } catch (e) {
         _log('Mentions of a message to $groupId not resolved: $e');
         return const {};
@@ -3424,7 +3521,9 @@ class CallTypeBot {
       try {
         await handler(message);
       } catch (error, stack) {
-        _log('Context handler failed for message ${message.id}: $error\n$stack');
+        _log(
+          'Context handler failed for message ${message.id}: $error\n$stack',
+        );
       }
     } finally {
       await _ack(message._ackSenderId, message.id);
@@ -3440,10 +3539,11 @@ class CallTypeBot {
   /// (e.g. which topic version it last told its backend); null when unset.
   /// Plaintext SQLite like the rest of the runtime state (README "Storage"),
   /// so never put message content here.
-  Future<String?> readBridgeState(String key) async => (await (_db.select(
-    _db.backupState,
-  )..where((r) => r.key.equals(_bridgeStateKey(key)))).getSingleOrNull())
-      ?.value;
+  Future<String?> readBridgeState(String key) async =>
+      (await (_db.select(_db.backupState)
+                ..where((r) => r.key.equals(_bridgeStateKey(key))))
+              .getSingleOrNull())
+          ?.value;
 
   /// Stores [value] under [key], see [readBridgeState].
   Future<void> writeBridgeState(String key, String value) => _db
@@ -3733,16 +3833,13 @@ class CallTypeBot {
       await Future.any([work, message._detached.future]);
     } catch (error, stack) {
       final run = message._runHandle;
-      if (error is BotRunStopped ||
-          (run != null && run.cancelReason != null)) {
+      if (error is BotRunStopped || (run != null && run.cancelReason != null)) {
         // A stopped run posts no apology (section 3.4).
       } else {
         message._failed = true;
         _log('Handler failed for message ${message.id}: $error\n$stack');
         try {
-          await message.reply(
-            'Sorry, something went wrong. Please try again.',
-          );
+          await message.reply('Sorry, something went wrong. Please try again.');
         } catch (e) {
           _log('Could not send the apology either: $e');
         }
@@ -3826,7 +3923,10 @@ class CallTypeBot {
         !(options?.efforts.contains(request.effort) ?? false)) {
       reason = BotRunReason.unknownModel;
     } else if (request.model != null) {
-      final allowed = await _runHost.modelsOf(message.senderId, message._subject);
+      final allowed = await _runHost.modelsOf(
+        message.senderId,
+        message._subject,
+      );
       if (allowed != null && !allowed.contains(request.model)) {
         reason = BotRunReason.modelNotAllowed;
       }
@@ -3907,7 +4007,9 @@ class CallTypeBot {
 
   Future<void> _writeState(String key, String value) => _db
       .into(_db.backupState)
-      .insertOnConflictUpdate(BackupStateCompanion.insert(key: key, value: value));
+      .insertOnConflictUpdate(
+        BackupStateCompanion.insert(key: key, value: value),
+      );
 
   /// The stored bot thread `{title, startedByBot, createdBy?, rootSender?,
   /// rootPreview?}` (arch-threads.md section 5: kept only for bot threads).
@@ -3936,14 +4038,20 @@ class CallTypeBot {
     Map<String, dynamic> row,
   ) => _writeState(_threadRootKey(conversationId, rootId), jsonEncode(row));
 
-  Future<bool> _isThreadCandidate(String conversationId, String messageId) async =>
+  Future<bool> _isThreadCandidate(
+    String conversationId,
+    String messageId,
+  ) async =>
       await _stateValue(_threadCandidateKey(conversationId, messageId)) != null;
 
   var _candidatesSince = 0;
 
   /// Remembers [messageId] as a possible bot thread root; keeps the newest
   /// [rememberedThreadRoots] (pruned every 50 writes).
-  Future<void> _rememberCandidate(String conversationId, String messageId) async {
+  Future<void> _rememberCandidate(
+    String conversationId,
+    String messageId,
+  ) async {
     await _writeState(
       _threadCandidateKey(conversationId, messageId),
       '${DateTime.now().millisecondsSinceEpoch}',
@@ -3955,7 +4063,8 @@ class CallTypeBot {
     )..where((r) => r.key.like('thread-cand:%'))).get();
     if (rows.length <= rememberedThreadRoots) return;
     rows.sort(
-      (a, b) => (int.tryParse(a.value) ?? 0).compareTo(int.tryParse(b.value) ?? 0),
+      (a, b) =>
+          (int.tryParse(a.value) ?? 0).compareTo(int.tryParse(b.value) ?? 0),
     );
     final drop = [
       for (final row in rows.take(rows.length - rememberedThreadRoots)) row.key,
@@ -4025,8 +4134,8 @@ class CallTypeBot {
       }
       row ??= {'startedByBot': false};
       if ((row['title'] as String? ?? '').isNotEmpty) return;
-      final quotesRoot = replyTo != null &&
-          replyTo.id.toLowerCase() == ref.root.toLowerCase();
+      final quotesRoot =
+          replyTo != null && replyTo.id.toLowerCase() == ref.root.toLowerCase();
       await _writeThreadRoot(conversationId, ref.root, {
         ...row,
         'title': title,
@@ -4041,7 +4150,10 @@ class CallTypeBot {
           ? deviceId.toLowerCase()
           : row['createdBy'] as String?;
       if (creator != senderIdentityId.toLowerCase()) return;
-      await _writeThreadRoot(conversationId, ref.root, {...row, 'title': title});
+      await _writeThreadRoot(conversationId, ref.root, {
+        ...row,
+        'title': title,
+      });
     }
   }
 
@@ -4073,13 +4185,17 @@ class CallTypeBot {
   /// whether it is a turn: its thread's key queue when that thread already
   /// has a key (or, with [botThread], is a bot thread), else the main queue
   /// of the conversation, so unknown roots never get a queue of their own.
-  Future<String> _triageKey(BotMessage message, {required bool botThread}) async {
+  Future<String> _triageKey(
+    BotMessage message, {
+    required bool botThread,
+  }) async {
     final thread = message.thread;
     final groupId = message.groupId;
     if (thread == null || groupId == null) return message.conversationId;
     await _loadThreadKeys(groupId);
     if (_threadKeys.has(groupId, thread.rootId)) return message.conversationKey;
-    if (botThread && await _isBotThread(message.conversationId, thread.rootId)) {
+    if (botThread &&
+        await _isBotThread(message.conversationId, thread.rootId)) {
       return message.conversationKey;
     }
     return message.conversationId;
@@ -4672,8 +4788,10 @@ class CallTypeBot {
     // fingerprint; anybody else is dropped without an answer (no oracle).
     if (!await delegation.trusts(identity)) {
       if (_untrustedDelegationLogged.add(identity.toLowerCase())) {
-        _log('Dropped a delegation message from $identity: not the pinned '
-            'root owner (or its key differs from the pin).');
+        _log(
+          'Dropped a delegation message from $identity: not the pinned '
+          'root owner (or its key differs from the pin).',
+        );
       }
       return;
     }
@@ -4721,7 +4839,12 @@ class CallTypeBot {
           () => _db.transaction(() => _fanout.encryptTo([device], payload)),
         );
         for (final e in envelopes.entries) {
-          await _signalR.sendMessage(e.key, e.value, messageId: id, silent: true);
+          await _signalR.sendMessage(
+            e.key,
+            e.value,
+            messageId: id,
+            silent: true,
+          );
         }
       } catch (e) {
         _log('Delegation state to $device not sent: $e');
@@ -4733,7 +4856,11 @@ class CallTypeBot {
 
   /// `/stop`, `/stop all` or the Stop button (section 3.4): the result in
   /// the run state and as text.
-  Future<void> _onStop(BotMessage message, {bool all = false, String? runId}) async {
+  Future<void> _onStop(
+    BotMessage message, {
+    bool all = false,
+    String? runId,
+  }) async {
     try {
       final r = await _runs.stop(message._subject, all: all, runId: runId);
       final run = r.run;
@@ -4798,7 +4925,9 @@ class CallTypeBot {
       RunSubject(
         id: 'query',
         senderId: id,
-        conversationKey: root == null ? conversationId : '$conversationId#$root',
+        conversationKey: root == null
+            ? conversationId
+            : '$conversationId#$root',
         conversationId: conversationId,
         groupId: groupId,
         threadRoot: root,
@@ -4854,7 +4983,12 @@ class CallTypeBot {
           () => _db.transaction(() => _fanout.encryptTo([target], payload)),
         );
         for (final e in envelopes.entries) {
-          await _signalR.sendMessage(e.key, e.value, messageId: id, silent: true);
+          await _signalR.sendMessage(
+            e.key,
+            e.value,
+            messageId: id,
+            silent: true,
+          );
         }
       } catch (e) {
         _log('Run state to $target not sent: $e');
@@ -4955,7 +5089,6 @@ class _FormEntry {
   }
 }
 
-
 /// [DelegationServer] over the runtime's REST client and caches.
 class _RuntimeDelegationServer implements DelegationServer {
   _RuntimeDelegationServer(this._bot);
@@ -4988,7 +5121,10 @@ class _RuntimeDelegationServer implements DelegationServer {
       );
     } on DioException catch (e) {
       final status = e.response?.statusCode;
-      if (status != null && status >= 400 && status < 500 && status != 408 &&
+      if (status != null &&
+          status >= 400 &&
+          status < 500 &&
+          status != 408 &&
           status != 429) {
         throw RelayRefused(
           parseErrorCode(e.response?.data) ??
@@ -5048,7 +5184,8 @@ class _RuntimeRunHost implements RunHost {
 
   final CallTypeBot _bot;
 
-  BotMessage? _m(RunSubject s) => s.ref is BotMessage ? s.ref as BotMessage : null;
+  BotMessage? _m(RunSubject s) =>
+      s.ref is BotMessage ? s.ref as BotMessage : null;
 
   @override
   String get botId => _bot.deviceId.toLowerCase();

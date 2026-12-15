@@ -5,7 +5,8 @@ import 'dart:convert';
 import 'dart:ui' show Locale;
 
 import 'package:calltype_core/messaging/group_topic.dart' show groupTopicType;
-import 'package:calltype_core/messaging/mentions.dart' show mentionIdsOf;
+import 'package:calltype_core/messaging/mentions.dart'
+    show MentionToken, isValidMentionToken, mentionIdsOf;
 import 'package:calltype_core/messaging/ask.dart' show askKey;
 import 'package:calltype_core/messaging/run_options.dart'
     show RunRequest, runKey;
@@ -104,6 +105,7 @@ class ChatController extends ChangeNotifier {
     bool autoMarkRead = true,
     BotRunStore? botRuns,
     BotRunQueries? runQueries,
+    Stream<Map<String, dynamic>>? groupChanged,
   }) : _db = database,
        _botRuns = botRuns ?? runQueries?.store ?? BotRunStore.shared,
        _runQueries = runQueries,
@@ -239,6 +241,16 @@ class ChatController extends ChangeNotifier {
       _mentions = rows;
       if (!_disposed) notifyListeners();
     });
+    // The hub hint carries no data; it only says "re-read this group". WHY
+    // the open chat listens: a member (a bot) added from the channel
+    // details must show in the mention suggestions and bot commands when
+    // the user returns, without reopening the chat.
+    _groupChangedSubscription = groupChanged?.listen((payload) {
+      final id = payload['groupId'];
+      if (id is String && id.toLowerCase() == conversationId.toLowerCase()) {
+        unawaited(_loadGroupMembers());
+      }
+    });
     _incoming = inbox.persistedMessages.listen((message) {
       if (autoMarkRead &&
           message.conversationId == conversationId &&
@@ -297,7 +309,11 @@ class ChatController extends ChangeNotifier {
 
   /// The mentions [text] would carry for the picked or typed [ids]: the ids
   /// plus, for each one found in the text, what stands for it there.
-  Future<MessageMentions?> _mentionsFor(String text, List<String> ids) async {
+  Future<MessageMentions?> _mentionsFor(
+    String text,
+    List<String> ids, {
+    List<MentionToken> known = const [],
+  }) async {
     final mentions = parseMentions(ids);
     if (mentions.isEmpty) return null;
     return MessageMentions(
@@ -307,26 +323,33 @@ class ChatController extends ChangeNotifier {
         mentions,
         members: _groupMembers,
         contacts: await _db.select(_db.contacts).get(),
+        known: known,
       ),
     );
   }
 
   List<GroupMemberInfo> _groupMembers = [];
+  StreamSubscription<Map<String, dynamic>>? _groupChangedSubscription;
+  var _memberLoads = 0;
 
   /// Members of this conversation when it is a group (empty for direct chats
-  /// and until the one-time load finishes); feeds @mentions and sender names.
+  /// and until the first load finishes); feeds @mentions and sender names.
   List<GroupMemberInfo> get groupMembers => List.unmodifiable(_groupMembers);
 
-  /// Loads the member profiles once. Best effort like [_syncBusinessInfo]:
-  /// offline or an old server just means no suggestions / raw sender ids.
+  /// Loads the member profiles: when the chat opens and after every
+  /// `GroupChanged` hint for it. Best effort like [_syncBusinessInfo]:
+  /// offline or an old server just means no suggestions / raw sender ids,
+  /// and a failed reload keeps the list the chat already has.
   Future<void> _loadGroupMembers() async {
+    final load = ++_memberLoads;
     try {
       final conversation = await (_db.select(
         _db.conversations,
       )..where((c) => c.id.equals(conversationId))).getSingleOrNull();
       if (conversation?.type != 'group') return;
       final members = await _api.getGroupMemberInfos(conversationId);
-      if (_disposed) return;
+      // Two hints in a row: only the answer to the latest request counts.
+      if (_disposed || load != _memberLoads) return;
       _groupMembers = members;
       notifyListeners();
     } catch (_) {}
@@ -800,12 +823,77 @@ class ChatController extends ChangeNotifier {
     return text == null || text.trim().isEmpty ? null : text;
   }
 
+  /// WHY inside the thread-draft namespace (`draft:<conversation>:`) also
+  /// for the main composer: deleting a chat already removes that whole
+  /// prefix, so no second cleanup can be forgotten. `@` cannot start a
+  /// message id, so it never collides with a thread's draft.
+  String get _draftMentionsKey =>
+      '${threadDraftPrefix(conversationId)}@mentions'
+      '${threadRootId == null ? '' : ':$threadRootId'}';
+
+  /// The suggestions the user picked in the stored draft (token and id),
+  /// so a restored draft still addresses whom the user picked: the text
+  /// alone holds only the user's private name. Empty when none; a
+  /// malformed row is no picks.
+  Future<List<PickedMention>> loadDraftMentions() async {
+    final row = await (_db.select(
+      _db.backupState,
+    )..where((s) => s.key.equals(_draftMentionsKey))).getSingleOrNull();
+    if (row == null) return const [];
+    try {
+      final raw = jsonDecode(row.value);
+      if (raw is! List) return const [];
+      return [
+        for (final e in raw)
+          if (e is Map)
+            if ((e['id'], e['token']) case (
+              final String id,
+              final String token,
+            ) when id.isNotEmpty && isValidMentionToken(token))
+              (token: token, id: id),
+      ];
+    } on FormatException {
+      return const [];
+    }
+  }
+
+  /// Stores the picks of the current draft (see [loadDraftMentions]); an
+  /// empty list removes the row. Call it with [saveDraft]; a blank draft
+  /// removes the picks on its own.
+  Future<void> saveDraftMentions(List<PickedMention> picked) async {
+    if (picked.isEmpty) {
+      await (_db.delete(
+        _db.backupState,
+      )..where((s) => s.key.equals(_draftMentionsKey))).go();
+      return;
+    }
+    Future<void> persist() => _db
+        .into(_db.backupState)
+        .insertOnConflictUpdate(
+          BackupStateCompanion.insert(
+            key: _draftMentionsKey,
+            value: jsonEncode([
+              for (final p in picked) {'id': p.id, 'token': p.token},
+            ]),
+          ),
+        );
+    final root = threadRootId;
+    if (root == null) {
+      await persist();
+    } else {
+      await _db.transaction(() async {
+        // Like [saveDraft]: never for a thread whose chat is gone.
+        if (await threadRow(_db, conversationId, root) != null) await persist();
+      });
+    }
+  }
+
   /// Stores [text] as the draft; blank text removes it (sent or cleared).
   Future<void> saveDraft(String text) async {
     if (text.trim().isEmpty) {
       await (_db.delete(
         _db.backupState,
-      )..where((s) => s.key.equals(_draftKey))).go();
+      )..where((s) => s.key.isIn([_draftKey, _draftMentionsKey]))).go();
       return;
     }
     Future<void> persist() => _db
@@ -985,7 +1073,15 @@ class ChatController extends ChangeNotifier {
     final before = await readMentions(_db, conversationId, messageId);
     MessageMentions? mentioned;
     if (before != null) {
-      final tokens = (await _mentionsFor(text, before.ids))?.tokens ?? const [];
+      // The stored tokens count too: a contact renamed since the send
+      // keeps its unchanged `@OldName` in the edited text.
+      final tokens =
+          (await _mentionsFor(
+            text,
+            before.ids,
+            known: before.tokens,
+          ))?.tokens ??
+          const [];
       mentioned = MessageMentions(ids: mentionIdsOf(tokens), tokens: tokens);
     }
     final controlId = _uuid.v4();
@@ -1757,6 +1853,7 @@ class ChatController extends ChangeNotifier {
     _voteSubscription.cancel();
     _topicSubscription.cancel();
     _mentionSubscription.cancel();
+    _groupChangedSubscription?.cancel();
     _incoming.cancel();
     _sendFailSubscription?.cancel();
     super.dispose();

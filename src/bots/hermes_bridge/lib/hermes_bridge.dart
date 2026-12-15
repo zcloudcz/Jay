@@ -1168,7 +1168,7 @@ class HermesBridge {
         RunControl(
           support: steerSupportOfHermes(_steer),
           inject: _steer == HermesSteer.native
-              ? (s) => cancel.inject('${_steerLabel(s)}: ${s.text}')
+              ? (s) => cancel.inject('${_steerLabel(s)}: ${steerTextOf(s)}')
               : null,
           cancel: cancel.cancel,
           detachWhen: () => cancel.detached,

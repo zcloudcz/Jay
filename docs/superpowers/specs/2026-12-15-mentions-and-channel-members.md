@@ -63,8 +63,19 @@ A text message payload (inside the E2E envelope, never seen by the server):
   the target are REPLACED (an empty list removes them); key absent = kept.
   The app sends the keys on an edit only when the message had mentions; a bot
   always sends them on a group edit (a streamed answer names somebody only in
-  its last edit).
+  its last edit). An edit by the app looks for each mentioned id by the tokens
+  the message was SENT with and by the sender's current names for it, so a
+  contact renamed since the send keeps its unchanged `@OldName`.
 - 1:1 messages carry neither key.
+- Composer (`composerMentionIds`): a picked suggestion decides whom its
+  `@token` means. A bot whose public name equals a picked token for somebody
+  else is NOT mentioned by that span; a bot name typed outside picked spans
+  still is.
+- Draft: the picks (`token`, `id`) of an unsent text are stored next to the
+  draft (`ChatController.saveDraftMentions` / `loadDraftMentions`,
+  `backup_state` key `draft:<conversationId>:@mentions[:<threadRoot>]`, local
+  only, removed with the draft and with the chat), because the draft text
+  holds only the user's private name.
 
 Finding a mention in a text (`locateMentions`, `calltype_protocol`):
 
@@ -94,13 +105,21 @@ bubble as `MentionView {start, end, id, label, isSelf, isBot}`:
 
 - `body.substring(start, end)` is the `@token` as sent;
 - `label` is THIS viewer's name for the identity: own contact name, else the
-  profile name from the member list, else the handle, else the token as sent;
+  profile name from the member list, else the handle. It is never the text
+  the sender wrote;
+- only an identity this device knows, a member of the chat or an own contact,
+  becomes a chip. Ids and tokens are the sender's claim: `@TrustedAdmin` bound
+  to an unknown id stays plain text and opens nothing;
 - `isSelf`: the viewer itself is mentioned;
 - empty for a message without structured mentions, a deleted message and every
   non-text type: the text then shows as sent.
 
 The UI draws each span as a highlighted `@label`; a tap opens that member
 (section 7).
+
+The open chat re-reads its member list on every `GroupChanged` hint for it
+(`ChatController(groupChanged:)`), so a bot added from the channel details is
+in the suggestions and bot commands without reopening the chat.
 
 ## 4. Bots (R3.3, R3.4)
 
@@ -112,20 +131,27 @@ Incoming:
 - Addressing is unchanged: the structured id first, then the text fallback
   (`@<handle>` / `@<display name>`), then a reply to the bot. A private
   nickname addresses the bot through the id.
+- The text fallback skips every span that `mentionTokens` assigns to ANOTHER
+  identity: a person somebody calls "Hermes" does not address the bot Hermes.
+  Text without tokens (old clients, typed by hand) falls back as before.
 - `BotMessage.mentionTokens` carries the tokens. `BotMessage.agentText` is the
   text for the agent: every located mention is rewritten to
   `@<profile name> (<handle>)` (only `@<handle>` when the member has no name;
   a member the list does not know keeps the text as written). Equal to `text`
   in 1:1, without mentions, or when the group could not be read.
 - The three bridges give `agentText` (also for merged earlier messages) to the
-  agent.
+  agent. A message steered into a running turn is resolved at admission and
+  injected the same way (`steerTextOf`, `hermes_bridge` native steering and
+  `llm_bridge` inject).
 
 Outgoing (`send`, `reply`, edits, in groups only):
 
 - Every `@<profile name>` or `@<handle>` in the bot's text that names exactly
   ONE other member (exact name, case-insensitive, longest first, the rules of
   section 2) becomes a structured mention with its token. A name two members
-  share, the bot's own name and auditors resolve to nobody.
+  share, the bot's own name and auditors resolve to nobody. Ambiguity is
+  decided over the WHOLE roster first: a name the bot shares with another
+  member names nobody, not that member.
 - Never fails a send: without the member list the text goes out as written
   and receivers fall back to matching the text.
 
@@ -235,6 +261,12 @@ and ignores them.
 - A mention typed by hand (not picked) is structured only when the app
   already resolves it to an id (the existing `mentionedIds` rules); a free
   `@word` stays text.
+- The composer does not store or restore the picks of a draft yet (the
+  storage in section 2 is built and tested; the two calls in the composer
+  widget are open UI work). Until then a draft restored after leaving the
+  chat mentions only bots it names by public name or handle.
+- A mention of somebody who is neither a member of the chat nor a contact of
+  the viewer (a member who left) shows as plain text.
 - A bot resolves only names that are exact and unique among the channel's
   members. An agent that writes a shortened or misspelt name mentions nobody;
   the text still goes out.

@@ -136,7 +136,7 @@ TurnControl beginTurn(BotMessage message, LlmProvider provider) {
         final who = message.isGroup
             ? (from?.senderHandle ?? from?.senderDisplayName ?? s.senderId)
             : null;
-        return control.inject(s.text, senderLabel: who);
+        return control.inject(steerTextOf(s), senderLabel: who);
       },
       cancel: () async =>
           control.cancel(restart: run.cancelReason == CancelReason.restart),

@@ -20,6 +20,8 @@ Počty jsou z cíleného běhu na této větvi (jen soubory, které větev přid
 | Server: `SpaceChannelsTests` (17 testů, 2 nové testy: bot dostává zprávy kanálu a nastavení až po přidání do kanálu; správce soukromého kanálu přidá lidi i boty) | PASS |
 | Živě proti místnímu API: `jay_agent/test/e2e/channel_bot_e2e_test.dart` (core klient + skutečný server + skutečný `calltype_bot`: R1, R2, R3 v jednom příběhu) | PASS |
 | Widgety: `message_input_mentions_test`, `bot_talk_test`, `space_screens_test`, `space_join_ui_flow_test` a `test/l10n` (114 testů), `flutter analyze` bez nálezu, 19 jazyků bez chybějících překladů | PASS |
+| Opravy po revizi 1 (cílený běh): app `mention_flow_test` + `mentions_test` + `message_input_mentions_test` (35 testů), `chat_controller_test` + `thread_flow_test` + `message_input_composer_test` (37 testů), `calltype_bot/test/mentions_test.dart` (10 testů), `hermes_bridge/test/steering_test.dart` (9 testů), `flutter analyze` a `dart analyze` botů bez nálezu | PASS |
+| Živě po revizi 1: tentýž e2e test proti místnímu API; bot má v mezipaměti staré nastavení a změnu se dozví jen ze serverové zprávy `GroupChanged` (žádné ruční zahození mezipaměti) | PASS |
 | Sestavení iOS, Android, Windows, web | NOT_RUN |
 
 ## Ruční scénáře
@@ -46,6 +48,12 @@ Počty jsou z cíleného běhu na této větvi (jen soubory, které větev přid
 | Z8 | Dva členové se stejným profilovým jménem, agent napíše to jméno s @ | Nikdo není zmíněn, text odejde, jak je | NOT_RUN |
 | Z9 | Úprava zprávy tak, že jméno zmizí | Štítek zmizí u všech | NOT_RUN |
 | Z10 | Záloha a obnova, přenos historie na nové zařízení | Štítky u starých zpráv zůstanou | NOT_RUN |
+| Z11 | M má člověka pojmenovaného "Echo" a v kanálu je i bot Echo. M vybere člověka a odešle "@Echo pojď sem" | Bot Echo neodpoví, štítek patří člověku | NOT_RUN |
+| Z12 | Zpráva se zmínkou, u které odesílatel podvrhl cizí id (není člen ani kontakt) | Obyčejný text, nic se neotevírá | NOT_RUN |
+| Z13 | M odešle "@Robot ahoj", přejmenuje kontakt na "Robik" a zprávu upraví na "@Robot ahoj, díky" | Zmínka zůstane, M vidí štítek `@Robik` | NOT_RUN |
+| Z14 | M má otevřený kanál, v detailu kanálu přidá bota a vrátí se | Bot je hned v nabídce po `@` a v příkazech | NOT_RUN |
+| Z15 | Agent běží (Hermes, nativní řízení), M pošle doplnění "@Robot zeptej se @Bobika" | Agent dostane `@Echo (CT-...)` a `@Robert (CT-...)` | NOT_RUN |
+| Z16 | UI: M vybere `@Robot`, odejde z kanálu s rozepsanou zprávou, vrátí se a odešle | Echo odpoví. Zatím NEPOSTAVENO ve widgetu (úložiště je hotové, viz spec, Limits) | NOT_RUN |
 
 ## Co je třeba po vydání
 

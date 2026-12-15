@@ -772,6 +772,9 @@ ChatController _chatController(BuildContext ctx, String id, {String? root}) {
     resend: ctx.read<ResendService?>(),
     readSync: ctx.read<ReadStateService?>(),
     runQueries: ctx.read<BotRunQueries?>(),
+    // A member added or removed elsewhere (channel details) refreshes the
+    // open chat's mention suggestions and bot commands.
+    groupChanged: ctx.read<SignalRClient>().onGroupChanged,
   );
 }
 

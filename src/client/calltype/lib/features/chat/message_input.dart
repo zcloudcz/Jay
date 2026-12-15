@@ -143,17 +143,17 @@ class _MessageInputState extends State<MessageInput>
     if (!widget.group) return const [];
     final slashTarget = _slashTarget(text);
     // Resolve typed and restored bot mentions as well as inserted suggestions.
-    // The group roster supplies the bot's wire-facing name and handle.
+    // The group roster supplies the bot's wire-facing name and handle. A
+    // picked suggestion wins over a bot's name (see composerMentionIds).
     return {
-      ...mentionedIds(text, _picked),
-      ...mentionedIds(text.toLowerCase(), [
-        for (final bot in widget.runBots) ...[
-          if (bot.name case final name? when name.isNotEmpty)
-            (token: name.toLowerCase(), id: bot.deviceId),
-          if (bot.handle case final handle? when handle.isNotEmpty)
-            (token: handle.toLowerCase(), id: bot.deviceId),
+      ...composerMentionIds(
+        text,
+        picked: _picked,
+        bots: [
+          for (final bot in widget.runBots)
+            (id: bot.deviceId, name: bot.name, handle: bot.handle),
         ],
-      ]),
+      ),
       if (slashTarget != null)
         for (final bot in widget.runBots)
           if (bot.handle?.toLowerCase() == slashTarget) bot.deviceId,

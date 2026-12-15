@@ -253,6 +253,60 @@ void main() {
     },
   );
 
+  test('native in a group: a steered follow-up with a nickname mention reaches '
+      'Hermes with the public name and handle', () async {
+    const groupId = '00000000-0000-4000-8000-0000000000c0';
+    // A real member: the bot's group answers are encrypted to him too.
+    final bob = await FakeUser.create('00000000-0000-4000-8000-00000000000b');
+    addTearDown(bob.close);
+    final bobId = bob.id;
+    api.keyBundles[bobId] = await bob.keyBundle();
+    api.groups[groupId] = [alice.id, bobId, bot.deviceId];
+    api.memberFields[alice.id] = {
+      'role': 'admin',
+      'userHandle': 'CT-AAAA-0001',
+    };
+    api.memberFields[bobId] = {
+      'userHandle': 'CT-BBBB-0001',
+      'displayName': 'Robert',
+    };
+    api.memberFields[bot.deviceId] = {
+      'isBot': true,
+      'userHandle': bot.handle,
+      'displayName': 'Hermes',
+    };
+    Future<void> toGroup(String body, Map<String, dynamic> extra) async =>
+        hub.deliver(
+          await alice.messageTo(
+            bot.deviceId,
+            api.botBundle,
+            body,
+            groupId: groupId,
+            extra: extra,
+          ),
+        );
+    await start(HermesSteer.native);
+    await toGroup('${'@'}${bot.handle} long task', const {});
+    await until(() => gates.isNotEmpty);
+    // Alice calls the bot "Robot" and Bob "Bobik" on her device only.
+    await toGroup('@Robot ask @Bobik first', {
+      'mentions': [bot.deviceId.toLowerCase(), bobId],
+      'mentionTokens': [
+        {'id': bot.deviceId.toLowerCase(), 'token': 'Robot'},
+        {'id': bobId, 'token': 'Bobik'},
+      ],
+    });
+    await until(() => runs.steered.isNotEmpty);
+    expect(runs.steered.single, (
+      'run_1',
+      '[from CT-AAAA-0001]: @Hermes (${bot.handle}) ask '
+          '@Robert (CT-BBBB-0001) first',
+    ));
+    gates.values.single.complete();
+    await until(() => logs.any((l) => l.contains('ended: done')));
+    expect(prompts, hasLength(1));
+  });
+
   test(
     'native refused by Hermes (409): the message is queued instead',
     () async {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:calltype/features/backup/backup_controller.dart';
 import 'package:calltype/features/backup/backup_import.dart';
 import 'package:calltype/features/chat/chat_controller.dart';
@@ -92,7 +94,11 @@ class _Node {
 
   AppDatabase get db => device.db;
 
+  /// What the hub's `GroupChanged` hint would deliver to this device.
+  final groupChanged = StreamController<Map<String, dynamic>>.broadcast();
+
   ChatController chat(String conversationId) => ChatController(
+    groupChanged: groupChanged.stream,
     database: device.db,
     signalRClient: hub,
     sessionManager: device.sessions,
@@ -111,6 +117,7 @@ class _Node {
       MessageProcessingQueue.forDatabase(device.db).run(() async {});
 
   Future<void> close() async {
+    await groupChanged.close();
     await inbox.dispose();
     hub.dispose();
   }
@@ -315,6 +322,106 @@ void main() {
       expect(await readMentions(node.db, 'g', second), isNull);
     }
   });
+
+  test(
+    'an edit keeps a mention whose contact was renamed since the send',
+    () async {
+      final atPhone = await open(aPhone);
+      final id = await sendPicked(atPhone, (t) => 'ping @$t');
+      await (aPhone.db.update(aPhone.db.contacts)
+            ..where((c) => c.deviceId.equals(bobId)))
+          .write(const ContactsCompanion(displayName: Value('Bobes')));
+
+      // Unrelated wording changes; `@Bobik` is the name it was sent with.
+      expect(await atPhone.editMessage(id, 'ping @Bobik, please'), isTrue);
+      await settle();
+      for (final node in [aPhone, aWeb, bob]) {
+        final stored = await readMentions(node.db, 'g', id);
+        expect(stored!.ids, [bobId]);
+        expect(stored.tokens, [const MentionToken(id: bobId, token: 'Bobik')]);
+        expect((await views(node, id)).single.id, bobId);
+      }
+      // Anna reads her CURRENT name for him.
+      expect((await views(aPhone, id)).single.label, 'Bobes');
+    },
+  );
+
+  test('a GroupChanged hint for this chat reloads the members of the open '
+      'chat', () async {
+    final atPhone = await open(aPhone);
+    expect(atPhone.groupMembers.map((m) => m.deviceId), [aPhoneId, bobId]);
+    var notified = 0;
+    atPhone.addListener(() => notified++);
+
+    // A bot added from the channel details while the chat stays open.
+    server.groups['g'] = [aPhoneId, bobId, botId];
+    aPhone.groupChanged.add({'groupId': 'other'});
+    await settle();
+    expect(atPhone.groupMembers, hasLength(2), reason: 'another group');
+    aPhone.groupChanged.add({'groupId': 'G'});
+    await settle();
+    expect(atPhone.groupMembers.map((m) => m.deviceId), [
+      aPhoneId,
+      bobId,
+      botId,
+    ]);
+    expect(notified, greaterThan(0));
+    expect(
+      buildMentionCandidates(
+        members: atPhone.groupMembers,
+        contacts: await aPhone.contacts(),
+        myIdentityId: aPhoneId,
+      ).map((c) => (c.token, c.isBot)),
+      [('Bobik', false), ('Hermes', true)],
+    );
+  });
+
+  test(
+    'the picks of a draft are stored with it and go when it is cleared',
+    () async {
+      final atPhone = await open(aPhone);
+      expect(await atPhone.loadDraftMentions(), isEmpty);
+      await atPhone.saveDraft('hey @Bobik');
+      await atPhone.saveDraftMentions([(token: 'Bobik', id: bobId)]);
+
+      // The chat is left and opened again: text and picks are back, so the
+      // restored draft still names Bob by id.
+      final again = await open(aPhone);
+      expect(await again.loadDraft(), 'hey @Bobik');
+      final picked = await again.loadDraftMentions();
+      expect(picked, [(token: 'Bobik', id: bobId)]);
+      expect(composerMentionIds('hey @Bobik', picked: picked), [bobId]);
+      // A thread composer of the same chat has its own draft and picks.
+      final thread = ChatController(
+        database: aPhone.db,
+        signalRClient: aPhone.hub,
+        sessionManager: aPhone.device.sessions,
+        inbox: aPhone.inbox,
+        apiClient: _Api(server),
+        conversationId: 'g',
+        directory: aPhone.directory,
+        threadRootId: 'root-1',
+      );
+      addTearDown(thread.dispose);
+      expect(await thread.loadDraftMentions(), isEmpty);
+
+      // A malformed row is no picks, never an error.
+      await (aPhone.db.update(aPhone.db.backupState)
+            ..where((s) => s.key.equals('draft:g:@mentions')))
+          .write(const BackupStateCompanion(value: Value('{not json')));
+      expect(await again.loadDraftMentions(), isEmpty);
+
+      await again.saveDraftMentions([(token: 'Bobik', id: bobId)]);
+      await again.saveDraft('');
+      expect(await again.loadDraftMentions(), isEmpty);
+      expect(
+        await (aPhone.db.select(
+          aPhone.db.backupState,
+        )..where((s) => s.key.like('draft:%'))).get(),
+        isEmpty,
+      );
+    },
+  );
 
   test('delete for me removes the stored mentions of that message', () async {
     final atPhone = await open(aPhone);

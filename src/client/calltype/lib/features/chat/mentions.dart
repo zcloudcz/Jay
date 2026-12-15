@@ -103,6 +103,50 @@ List<String> mentionedIds(String text, Iterable<PickedMention> picked) {
   return result;
 }
 
+/// The ids a composer text mentions (mentions spec section 1): the picked
+/// suggestions still in [text], then every bot of [bots] whose public name
+/// or handle is typed after an `@`.
+///
+/// WHY the picked spans are taken out before the bots are looked for: a
+/// picked token is the user's OWN name for a member and says who is meant.
+/// A person the user calls "Echo" must not also address a bot whose
+/// profile name is "Echo" (it would start a turn of that bot and make the
+/// token ambiguous for every receiver). Typed text that no pick covers
+/// still finds a bot by name, so a restored or hand-typed `@Echo` works.
+List<String> composerMentionIds(
+  String text, {
+  required Iterable<PickedMention> picked,
+  Iterable<({String id, String? name, String? handle})> bots = const [],
+}) {
+  final ids = mentionedIds(text, picked);
+  var rest = text;
+  // Longest first, so `@Echo Bot` is taken whole before `@Echo`.
+  final tokens = {for (final p in picked) p.token}.toList()
+    ..sort((a, b) => b.length.compareTo(a.length));
+  for (final token in tokens) {
+    rest = rest.replaceAllMapped(
+      RegExp(
+        '(^|\\s)@${RegExp.escape(token)}(?![\\p{L}\\p{N}_-])',
+        unicode: true,
+      ),
+      (m) => '${m[1]} ',
+    );
+  }
+  final typed = mentionedIds(rest.toLowerCase(), [
+    for (final bot in bots) ...[
+      if (bot.name case final name? when name.isNotEmpty)
+        (token: name.toLowerCase(), id: bot.id),
+      if (bot.handle case final handle? when handle.isNotEmpty)
+        (token: handle.toLowerCase(), id: bot.id),
+    ],
+  ]);
+  return [
+    ...ids,
+    for (final id in typed)
+      if (!ids.contains(id)) id,
+  ];
+}
+
 /// Case-insensitive "contains" on label (the user's own name for the
 /// member), profile name, token and detail (handle); empty = all.
 List<MentionCandidate> filterMentions(
@@ -196,16 +240,35 @@ List<String> mentionNamesOf(
 /// [mentions], the text written after `@` for it in [text]. An id whose
 /// name is not in the text (or is ambiguous) gets no token; it is still
 /// mentioned by id.
+///
+/// [known]: the tokens the message already carries (an edit). WHY they
+/// count next to the current names: the user may have renamed the contact
+/// since sending, and the unchanged `@OldName` in the edited text must
+/// keep naming the same member.
 List<MentionToken> outgoingMentionTokens(
   String text,
   List<String> mentions, {
   required List<GroupMemberInfo> members,
   required List<Contact> contacts,
+  List<MentionToken> known = const [],
 }) {
+  final ids = [for (final id in mentions) id.toLowerCase()];
   final spans = locateMentions(
     text,
-    mentions: mentions,
-    namesOf: (id) => mentionNamesOf(id, members: members, contacts: contacts),
+    mentions: ids,
+    // Every name as a token: with [tokens] an id is looked for by its
+    // tokens only, and here both sources must count for each id.
+    tokens: [
+      for (final t in known)
+        if (ids.contains(t.id)) t,
+      for (final id in ids)
+        for (final name in mentionNamesOf(
+          id,
+          members: members,
+          contacts: contacts,
+        ))
+          MentionToken(id: id, token: name),
+    ],
   );
   final tokens = <MentionToken>[];
   final seen = <String>{};
@@ -289,21 +352,27 @@ List<MentionView> mentionViews(
   );
   return [
     for (final s in spans)
-      MentionView(
-        start: s.start,
-        end: s.end,
-        id: s.id,
-        label:
-            _nonEmpty(contactOf(s.id)?.displayName) ??
-            _nonEmpty(memberOf(s.id)?.displayName) ??
-            memberOf(s.id)?.userHandle ??
-            contactOf(s.id)?.userHandle ??
-            text.substring(s.start + 1, s.end),
-        isSelf: s.id == me,
-        isBot:
-            (memberOf(s.id)?.isBot ?? false) ||
-            (contactOf(s.id)?.isBot ?? false),
-      ),
+      // WHY only a member of this chat or an own contact becomes a chip:
+      // ids and tokens are the SENDER's claim. `@TrustedAdmin` bound to an
+      // id this device knows nothing about would otherwise be drawn as a
+      // highlighted, tappable identity under the sender's label. Unknown
+      // ids stay plain text, exactly as sent.
+      if (memberOf(s.id) != null || contactOf(s.id) != null)
+        MentionView(
+          start: s.start,
+          end: s.end,
+          id: s.id,
+          label:
+              _nonEmpty(contactOf(s.id)?.displayName) ??
+              _nonEmpty(memberOf(s.id)?.displayName) ??
+              memberOf(s.id)?.userHandle ??
+              contactOf(s.id)?.userHandle ??
+              text.substring(s.start + 1, s.end),
+          isSelf: s.id == me,
+          isBot:
+              (memberOf(s.id)?.isBot ?? false) ||
+              (contactOf(s.id)?.isBot ?? false),
+        ),
   ];
 }
 

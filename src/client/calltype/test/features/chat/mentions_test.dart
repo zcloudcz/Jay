@@ -210,11 +210,10 @@ void main() {
     });
 
     test('mentionViews: ids without tokens are found by public names; the '
-        'viewer is marked; an unknown member keeps the text', () {
+        'viewer is marked', () {
       final views = mentionViews(
-        '@CT-ME and @Hermes and @Ghost',
-        ids: const ['me', 'h', 'gone'],
-        tokens: const [MentionToken(id: 'gone', token: 'Ghost')],
+        '@CT-ME and @Hermes',
+        ids: const ['me', 'h'],
         members: members,
         contacts: const [],
         myIdentityId: 'ME',
@@ -222,8 +221,101 @@ void main() {
       expect(views.map((v) => (v.id, v.label, v.isSelf)), [
         ('me', 'Me', true),
         ('h', 'Hermes', false),
-        ('gone', 'Ghost', false),
       ]);
+    });
+
+    test('mentionViews: a sender label for an id that is neither a member '
+        'nor a contact is no chip; a contact outside the roster is', () {
+      List<MentionView> views(List<Contact> contacts) => mentionViews(
+        'ask @TrustedAdmin and @Anna',
+        ids: const ['x', 'a'],
+        tokens: const [
+          MentionToken(id: 'x', token: 'TrustedAdmin'),
+          MentionToken(id: 'a', token: 'Anna'),
+        ],
+        members: members,
+        contacts: contacts,
+        myIdentityId: 'me',
+      );
+      // Unknown id: the text stays as sent, nothing to tap.
+      expect(views(const []).map((v) => (v.id, v.label)), [('a', 'Anna')]);
+      // Known to this device: drawn with THIS user's name, never with the
+      // sender's label.
+      expect(views([contact('x', 'CT-X', name: 'Xaver')]).map((v) => v.label), [
+        'Xaver',
+        'Anna',
+      ]);
+    });
+
+    test('outgoingMentionTokens: a token the message already carries still '
+        'counts after the contact was renamed', () {
+      List<MentionToken> tokens(List<MentionToken> known) =>
+          outgoingMentionTokens(
+            'still for @Sis, also @Sestra',
+            ['A'],
+            members: members,
+            contacts: [contact('a', 'CT-A', name: 'Sestra')],
+            known: known,
+          );
+      expect(tokens(const []), [const MentionToken(id: 'a', token: 'Sestra')]);
+      expect(
+        tokens(const [
+          MentionToken(id: 'a', token: 'Sis'),
+          // Not one of the mentioned ids: ignored.
+          MentionToken(id: 'h', token: 'also'),
+        ]),
+        [
+          const MentionToken(id: 'a', token: 'Sis'),
+          const MentionToken(id: 'a', token: 'Sestra'),
+        ],
+      );
+    });
+
+    test('composerMentionIds: a picked nickname wins over a bot with that '
+        'public name; typed bot names still count', () {
+      const bots = [(id: 'bot', name: 'Echo', handle: 'CT-ECHO')];
+      const pickedPerson = [(token: 'Echo', id: 'person')];
+      // Picked a PERSON the user calls "Echo": the bot is not addressed.
+      expect(
+        composerMentionIds('@Echo come here', picked: pickedPerson, bots: bots),
+        ['person'],
+      );
+      // The bot named by its handle next to it is addressed as well.
+      expect(
+        composerMentionIds(
+          '@Echo ask @ct-echo',
+          picked: pickedPerson,
+          bots: bots,
+        ),
+        ['person', 'bot'],
+      );
+      // No pick (typed by hand, a restored draft): the bot's public name.
+      expect(composerMentionIds('@echo ping', picked: const [], bots: bots), [
+        'bot',
+      ]);
+      // The pick was deleted from the text again: only what is typed.
+      expect(
+        composerMentionIds('@CT-ECHO ping', picked: pickedPerson, bots: bots),
+        ['bot'],
+      );
+      // A longer picked token is taken whole, not as the bot's `@Echo`.
+      expect(
+        composerMentionIds(
+          '@Echo Base hello',
+          picked: const [(token: 'Echo Base', id: 'person')],
+          bots: bots,
+        ),
+        ['person'],
+      );
+      // The bot itself picked: once.
+      expect(
+        composerMentionIds(
+          '@Echo ping',
+          picked: const [(token: 'Echo', id: 'bot')],
+          bots: bots,
+        ),
+        ['bot'],
+      );
     });
 
     test('mentionViews: no ids, or no name in the text = no chip', () {
