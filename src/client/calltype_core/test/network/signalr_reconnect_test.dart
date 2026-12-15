@@ -243,13 +243,15 @@ void main() {
       secureStorage: _Registered(),
       baseUrl: 'http://localhost',
       dio: http,
-      exchangeTimeout: const Duration(milliseconds: 30),
+      exchangeTimeout: const Duration(milliseconds: 500),
     );
     final authed = net.client(auth: auth);
     addTearDown(authed.dispose);
 
     // Attempt 1 hangs in the token exchange; the exchange gives up first
-    // (30 ms, real), the attempt fails and the next one is planned.
+    // (500 ms, real: a tighter limit also timed out the answered second
+    // exchange under a loaded full run), the attempt fails and the next one
+    // is planned.
     await expectLater(authed.connect(), throwsA(isA<TimeoutException>()));
     expect(authed.connected, isFalse);
     expect(exchanges, 1);
