@@ -39,6 +39,8 @@ class MessageInput extends StatefulWidget {
     this.autofocus = false,
     this.loadDraft,
     this.saveDraft,
+    this.loadDraftMentions,
+    this.saveDraftMentions,
     this.enterSends,
     this.onVoice,
     this.runBots = const [],
@@ -65,6 +67,8 @@ class MessageInput extends StatefulWidget {
   /// Persists the current text (debounced, flushed when the app goes to the
   /// background, on dispose and right after a send). Blank = remove.
   final Future<void> Function(String text)? saveDraft;
+  final Future<List<PickedMention>> Function()? loadDraftMentions;
+  final Future<void> Function(List<PickedMention>)? saveDraftMentions;
   final VoidCallback? onAttachment;
 
   /// Sends a recorded voice message. When set, the mic replaces the send
@@ -298,6 +302,7 @@ class _MessageInputState extends State<MessageInput>
   /// The text last handed to [MessageInput.saveDraft] (or loaded): an
   /// untouched composer never writes.
   String _savedDraft = '';
+  List<PickedMention> _savedPicks = const [];
   static const _draftDelay = Duration(milliseconds: 400);
 
   bool get _enterSends =>
@@ -371,6 +376,21 @@ class _MessageInputState extends State<MessageInput>
   @override
   void didUpdateWidget(MessageInput oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // A roster update can arrive while a query is already open.
+    final text = _controller.text;
+    final cursor = _controller.selection.baseOffset;
+    _mention = activeMentionQuery(text, cursor);
+    _suggestions = _mention == null
+        ? const []
+        : filterMentions(widget.mentionCandidates, _mention!.query);
+    if (!listEquals(
+      [for (final bot in oldWidget.runBots) bot.deviceId],
+      [for (final bot in widget.runBots) bot.deviceId],
+    )) {
+      _commands = null;
+      _commandMatches = const [];
+      _updateCommands(text, cursor);
+    }
     _syncRunBot();
     // Choosing "Reply" means "I want to type now": put the cursor in the
     // field so the user does not have to click or tap it first.
@@ -404,13 +424,21 @@ class _MessageInputState extends State<MessageInput>
     final load = widget.loadDraft;
     if (load == null) return;
     String? draft;
+    List<PickedMention> picks;
     try {
-      draft = await load();
+      (draft, picks) = await (
+        load(),
+        widget.loadDraftMentions?.call() ??
+            Future.value(const <PickedMention>[]),
+      ).wait;
     } catch (_) {
       return;
     }
     // Typing that started before the load finished wins over the old draft.
     if (!mounted || draft == null || _controller.text.isNotEmpty) return;
+    // Setting the text immediately resolves the addressed bot.
+    _savedPicks = picks;
+    _picked.addAll(picks);
     _savedDraft = draft;
     _controller.value = TextEditingValue(
       text: draft,
@@ -429,9 +457,19 @@ class _MessageInputState extends State<MessageInput>
     _draftTimer = null;
     final save = widget.saveDraft;
     final text = _controller.text;
-    if (save == null || text == _savedDraft) return;
+    if (save == null) return;
+    final picks = _picked.toSet().where(
+      (pick) => mentionedIds(text, [pick]).isNotEmpty,
+    ).toList();
+    if (text == _savedDraft && listEquals(picks, _savedPicks)) return;
+    _savedPicks = picks;
     _savedDraft = text;
     unawaited(save(text).catchError((Object _) {}));
+    // A blank draft already deletes both rows in saveDraft.
+    final savePicks = widget.saveDraftMentions;
+    if (savePicks != null && text.trim().isNotEmpty) {
+      unawaited(savePicks(picks).catchError((Object _) {}));
+    }
   }
 
   @override
@@ -505,7 +543,9 @@ class _MessageInputState extends State<MessageInput>
   }
 
   void _onTextChanged() {
-    if (_controller.text != _savedDraft) _scheduleDraft();
+    if (_controller.text != _savedDraft || !listEquals(_picked, _savedPicks)) {
+      _scheduleDraft();
+    }
     final hasText = _controller.text.trim().isNotEmpty;
     final cursor = _controller.selection.baseOffset;
     if (_controller.text.isEmpty) _picked.clear();

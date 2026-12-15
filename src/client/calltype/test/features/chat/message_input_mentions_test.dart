@@ -1,3 +1,4 @@
+import 'package:calltype/features/chat/bot_commands.dart';
 import 'package:calltype/features/chat/mentions.dart';
 import 'package:calltype/features/chat/message_bubble.dart';
 import 'package:calltype/features/chat/message_input.dart';
@@ -25,6 +26,101 @@ Widget _input(List<MentionCandidate> candidates) => localizedApp(
 );
 
 void main() {
+  const robot = MentionCandidate(
+    label: 'Robot',
+    token: 'Robot',
+    profileName: 'Echo',
+    detail: 'CT-AAAA-BBBB',
+    isBot: true,
+    id: 'echo',
+  );
+  const echo = CommandBot(deviceId: 'echo', name: 'Echo');
+
+  testWidgets(
+    'a restored draft addresses the picked nickname even when another bot shares it',
+    (tester) async {
+      String? draft;
+      List<PickedMention> picks = [];
+      List<String>? sent;
+      Widget composer(String key) => localizedApp(
+        home: Scaffold(
+          body: MessageInput(
+            key: ValueKey(key),
+            group: true,
+            runBots: const [
+              echo,
+              CommandBot(deviceId: 'other', name: 'Robot'),
+            ],
+            mentionCandidates: const [robot],
+            loadDraft: () async => draft,
+            loadDraftMentions: () async => picks,
+            saveDraft: (text) async {
+              draft = text;
+              if (text.isEmpty) picks = [];
+            },
+            saveDraftMentions: (value) async => picks = value,
+            onSend: (_) async {},
+            onSendRun: (_, ids, _) async => sent = ids,
+          ),
+        ),
+      );
+      await tester.pumpWidget(composer('thread'));
+      await tester.pump();
+      await tester.enterText(find.byType(TextField), '@rob');
+      await tester.pump();
+      await tester.tap(find.text('Robot'));
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(draft, '@Robot ');
+      expect(picks, [(token: 'Robot', id: 'echo')]);
+
+      await tester.pumpWidget(composer('thread'));
+      await tester.pump();
+      await tester.tap(find.byTooltip(l10nEn.chatInputSend));
+      await tester.pump();
+      expect(sent, ['echo']);
+      expect(draft, isEmpty);
+      expect(picks, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'open mention and command queries follow channel membership changes',
+    (tester) async {
+      Widget composer(bool added) => localizedApp(
+        home: Scaffold(
+          body: MessageInput(
+            onSend: (_) async {},
+            group: true,
+            runBots: added ? const [echo] : const [],
+            mentionCandidates: added ? const [robot] : const [],
+            commandSuggestions: added
+                ? () async => const [
+                    CommandSuggestion(
+                      command: 'ping',
+                      description: 'Ping',
+                      insert: '/ping ',
+                    ),
+                  ]
+                : null,
+          ),
+        ),
+      );
+      await tester.pumpWidget(composer(false));
+      for (final (query, label) in [('@rob', 'Robot'), ('/p', '/ping')]) {
+        await tester.enterText(find.byType(TextField), query);
+        await tester.pump();
+        expect(find.text(label), findsNothing);
+        await tester.pumpWidget(composer(true));
+        await tester.pump();
+        expect(find.text(label), findsOneWidget);
+        await tester.pumpWidget(composer(false));
+        await tester.pump();
+        expect(find.text(label), findsNothing);
+      }
+    },
+  );
+
   testWidgets('a bot nickname, profile and handle find the same row', (
     tester,
   ) async {

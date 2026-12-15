@@ -1987,6 +1987,8 @@ class ChatScreen extends StatelessWidget {
               autofocus: focusComposer,
               loadDraft: controller.loadDraft,
               saveDraft: controller.saveDraft,
+              loadDraftMentions: controller.loadDraftMentions,
+              saveDraftMentions: controller.saveDraftMentions,
               onSend: controller.sendMessage,
               onSendRun: (text, mentions, run) =>
                   controller.sendMessage(text, mentions: mentions, run: run),
