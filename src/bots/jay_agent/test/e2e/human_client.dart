@@ -181,10 +181,76 @@ class HumanClient {
         utf8.decode(base64Decode(data['encryptedBody'] as String)),
       );
       final payload = jsonDecode(plaintext);
-      if (payload is Map<String, dynamic>) payloads.add(payload);
+      if (payload is Map<String, dynamic>) {
+        payloads.add(payload);
+        // A `space-key` (a private channel key sent when this member was
+        // added) goes to the SpaceService like in the app's control queue.
+        // The peers of these tests have one device, so the sender device
+        // is the sender identity.
+        final body = payload['body'];
+        if (payload['type'] == 'space-key' && body is String) {
+          await spaces.handleKeyMessage(
+            senderIdentityId: senderId.toLowerCase(),
+            body: body,
+          );
+        }
+      }
     } finally {
       await signalR.acknowledgeMessage(senderId, data['messageId'] as String);
     }
+  }
+
+  /// Sends a text message into the group or channel [groupId] the way the
+  /// app does: one envelope per verified device of [memberIds] (identity
+  /// ids), through the hub's completeness-checked group fan-out. [extra]
+  /// adds payload keys (`mentions`, `mentionTokens`). Returns the message id.
+  Future<String> sendToChannel(
+    String groupId,
+    Iterable<String> memberIds,
+    String text, {
+    Map<String, Object?> extra = const {},
+  }) async {
+    final others = [
+      for (final m in memberIds)
+        if (m.toLowerCase() != id.toLowerCase()) m.toLowerCase(),
+    ];
+    for (final member in others) {
+      await directory.refresh(
+        member,
+        ensurePinned: (primary) async {
+          if (!await sessions.hasSession(primary)) {
+            await sessions.initiateSession(
+              primary,
+              await api.getKeyBundle(primary),
+            );
+          }
+        },
+      );
+    }
+    final random = Random.secure();
+    String hex(int n) => [
+      for (var i = 0; i < n; i++)
+        random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ].join();
+    final messageId =
+        '${hex(4)}-${hex(2)}-4${hex(2).substring(1)}-8${hex(2).substring(1)}-${hex(6)}';
+    final payload = jsonEncode({
+      'v': 1,
+      'id': messageId,
+      'body': text,
+      'type': 'text',
+      'groupId': groupId,
+      'groupName': null,
+      'createdAt': DateTime.now().toUtc().toIso8601String(),
+      ...extra,
+    });
+    final envelopes = await FanoutSender(
+      directory: directory,
+      sessions: sessions,
+      apiClient: api,
+    ).encrypt(others, payload);
+    await signalR.sendGroupFanout(groupId, envelopes, messageId: messageId);
+    return messageId;
   }
 
   Future<void> close() async {

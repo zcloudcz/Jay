@@ -250,23 +250,8 @@ GoRouter createAppRouter({
                 // controller: it listens to GroupChanged hints only while open.
                 GoRoute(
                   path: 'bot-talk',
-                  builder: (context, state) {
-                    final id = state.pathParameters['id']!;
-                    return ChangeNotifierProvider(
-                      create: (ctx) => BotTalkController(
-                        apiClient: ctx.read<ApiClient>(),
-                        groupId: id,
-                        // THIS device (not the identity): admin rights belong
-                        // to member rows, and a companion has none.
-                        selfDeviceId: ctx
-                            .read<DeviceService>()
-                            .directory
-                            .selfDeviceId,
-                        groupChanged: ctx.read<SignalRClient>().onGroupChanged,
-                      ),
-                      child: const BotTalkScreen(),
-                    );
-                  },
+                  builder: (context, state) =>
+                      _botTalk(state.pathParameters['id']!),
                 ),
                 // Group info (spec 2026-11-13-group-topics row 12): topic,
                 // members and roles; own controller, listens to GroupChanged
@@ -355,6 +340,16 @@ GoRouter createAppRouter({
                         state,
                         state.pathParameters['groupId']!,
                       ),
+                    ),
+                    // "Bot conversation" of a channel (spec
+                    // 2026-12-15-mentions-and-channel-members section 6): a
+                    // channel is a group, so it is the same screen and the
+                    // same `PUT /groups/{id}/bot-talk`. Under the channel's
+                    // own path, so Back returns to the channel chat.
+                    GoRoute(
+                      path: 'bot-talk',
+                      builder: (context, state) =>
+                          _botTalk(state.pathParameters['groupId']!),
                     ),
                   ],
                 ),
@@ -776,6 +771,21 @@ ChatController _chatController(BuildContext ctx, String id, {String? root}) {
     runQueries: ctx.read<BotRunQueries?>(),
   );
 }
+
+/// The "Bot conversation" settings of the group or channel [groupId], with
+/// its own route-scoped controller (it listens to GroupChanged hints only
+/// while open).
+Widget _botTalk(String groupId) => ChangeNotifierProvider(
+  create: (ctx) => BotTalkController(
+    apiClient: ctx.read<ApiClient>(),
+    groupId: groupId,
+    // THIS device (not the identity): admin rights belong to member rows,
+    // and a companion has none.
+    selfDeviceId: ctx.read<DeviceService>().directory.selfDeviceId,
+    groupChanged: ctx.read<SignalRClient>().onGroupChanged,
+  ),
+  child: const BotTalkScreen(),
+);
 
 Widget _buildChat(
   String id,
