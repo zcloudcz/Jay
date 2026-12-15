@@ -34,9 +34,10 @@ void main() {
     await client.connect();
     transports.single.drop();
     expect(client.connected, isFalse);
-    expect(timers.single.$1, const Duration(seconds: 1));
+    // (The first entry is the connect attempt's own time limit.)
+    expect(timers.last.$1, const Duration(seconds: 1));
 
-    timers.single.$2();
+    timers.last.$2();
     await pumpEventQueue();
     expect(client.connected, isTrue);
     expect(transports, hasLength(2));

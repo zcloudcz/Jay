@@ -26,7 +26,8 @@ import 'package:calltype_core/crypto/session_manager.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/network/bot_dtos.dart' show BotMenu;
 import '../../core/network/signalr_client.dart';
-import 'package:calltype_core/messaging/thread.dart' show threadEventMessageType;
+import 'package:calltype_core/messaging/thread.dart'
+    show threadEventMessageType;
 import 'package:calltype_core/storage/database.dart';
 import 'message_inbox_service.dart';
 import '../threads/thread_service.dart';
@@ -186,43 +187,40 @@ class ChatController extends ChangeNotifier {
             });
     // Pins and votes, bound to THIS conversation like the reactions.
     _pinSubscription =
-        (_db.select(
-          _db.messagePins,
-        )..where((p) => p.conversationId.equals(conversationId))).watch().listen(
-          (rows) {
-            _pins = rows;
-            if (!_disposed) notifyListeners();
-          },
-        );
+        (_db.select(_db.messagePins)
+              ..where((p) => p.conversationId.equals(conversationId)))
+            .watch()
+            .listen((rows) {
+              _pins = rows;
+              if (!_disposed) notifyListeners();
+            });
     _voteSubscription =
-        (_db.select(
-          _db.pollVotes,
-        )..where((v) => v.conversationId.equals(conversationId))).watch().listen(
-          (rows) {
-            final byPoll = <String, List<PollVote>>{};
-            for (final row in rows) {
-              (byPoll[row.pollId] ??= []).add(row);
-            }
-            _votes = byPoll;
-            if (!_disposed) notifyListeners();
-          },
-        );
+        (_db.select(_db.pollVotes)
+              ..where((v) => v.conversationId.equals(conversationId)))
+            .watch()
+            .listen((rows) {
+              final byPoll = <String, List<PollVote>>{};
+              for (final row in rows) {
+                (byPoll[row.pollId] ??= []).add(row);
+              }
+              _votes = byPoll;
+              if (!_disposed) notifyListeners();
+            });
     // Which failed messages wait for the manual button only (R8): the
     // others are still retried automatically and show as sending.
     if (resend != null) {
       _sendFailSubscription =
-          (_db.select(
-            _db.backupState,
-          )..where((s) => s.key.like('$sendFailPrefix%'))).watch().listen((
-            rows,
-          ) {
-            _failReasons = {
-              for (final row in rows)
-                row.key.substring(sendFailPrefix.length): row.value,
-            };
-            _manualOnly = _failReasons.keys.toSet();
-            if (!_disposed) notifyListeners();
-          });
+          (_db.select(_db.backupState)
+                ..where((s) => s.key.like('$sendFailPrefix%')))
+              .watch()
+              .listen((rows) {
+                _failReasons = {
+                  for (final row in rows)
+                    row.key.substring(sendFailPrefix.length): row.value,
+                };
+                _manualOnly = _failReasons.keys.toSet();
+                if (!_disposed) notifyListeners();
+              });
     }
     // Spec 2026-11-13-group-topics row 12: the header line follows the
     // stored topic (a drift watch, so a topic the inbox applies shows now).
@@ -231,8 +229,10 @@ class ChatController extends ChangeNotifier {
       if (!_disposed) notifyListeners();
     });
     _incoming = inbox.persistedMessages.listen((message) {
-      if (autoMarkRead && message.conversationId == conversationId &&
-          message.threadRootId == threadRootId && message.type != threadEventMessageType) {
+      if (autoMarkRead &&
+          message.conversationId == conversationId &&
+          message.threadRootId == threadRootId &&
+          message.type != threadEventMessageType) {
         markRead();
       }
     });
@@ -465,15 +465,13 @@ class ChatController extends ChangeNotifier {
       message.status == 'failed' ? _failReasons[message.id] : null;
 
   /// Whether the failed own [message] is still retried automatically: the
-  /// chat then shows it as sending, not failed (R8). False after a
-  /// permanent failure or the 30 day window (the manual button is left).
-  bool retryPending(Message message) {
-    final resend = _resend;
-    return resend != null &&
-        message.status == 'failed' &&
-        !_manualOnly.contains(message.id) &&
-        resend.withinWindow(message.createdAt);
-  }
+  /// chat then shows it as sending, not failed (R8). False only after a
+  /// permanent failure (the manual button is left); there is no age limit
+  /// (spec 2026-12-15-send-reliability D3).
+  bool retryPending(Message message) =>
+      _resend != null &&
+      message.status == 'failed' &&
+      !_manualOnly.contains(message.id);
 
   late StreamSubscription<List<Message>> _subscription;
   late StreamSubscription<List<MessageReaction>> _reactionSubscription;
@@ -493,6 +491,7 @@ class ChatController extends ChangeNotifier {
     }
     return null;
   }
+
   late StreamSubscription<List<MessagePin>> _pinSubscription;
   late StreamSubscription<StoredGroupTopic?> _topicSubscription;
   StoredGroupTopic? _groupTopic;
@@ -516,11 +515,7 @@ class ChatController extends ChangeNotifier {
     if (message.type != pollMessageType || message.deleted) return null;
     final poll = PollPayload.tryDecode(message.body);
     if (poll == null) return null;
-    return tallyPoll(
-      poll,
-      _votes[message.id] ?? const [],
-      myId: myIdentityId,
-    );
+    return tallyPoll(poll, _votes[message.id] ?? const [], myId: myIdentityId);
   }
 
   /// A message of this conversation by id (null when not loaded here).
@@ -586,9 +581,11 @@ class ChatController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  Future<Message?> findMessage(String id) => (_db.select(_db.messages)
-    ..where((m) => m.id.equals(id) & m.conversationId.equals(conversationId)))
-    .getSingleOrNull();
+  Future<Message?> findMessage(String id) =>
+      (_db.select(_db.messages)..where(
+            (m) => m.id.equals(id) & m.conversationId.equals(conversationId),
+          ))
+          .getSingleOrNull();
 
   late StreamSubscription<Message> _incoming;
   bool _disposed = false;
@@ -686,7 +683,9 @@ class ChatController extends ChangeNotifier {
       final threads = _threads;
       if (threads != null && !_disposed) {
         unawaited(
-          threads.markRead(conversationId, root).catchError((Object _) => false),
+          threads
+              .markRead(conversationId, root)
+              .catchError((Object _) => false),
         );
       }
       return;
@@ -745,9 +744,11 @@ class ChatController extends ChangeNotifier {
       )..where((s) => s.key.equals(_draftKey))).go();
       return;
     }
-    Future<void> persist() => _db.into(_db.backupState).insertOnConflictUpdate(
-      BackupStateCompanion.insert(key: _draftKey, value: text),
-    );
+    Future<void> persist() => _db
+        .into(_db.backupState)
+        .insertOnConflictUpdate(
+          BackupStateCompanion.insert(key: _draftKey, value: text),
+        );
     final root = threadRootId;
     if (root == null) {
       await persist();
@@ -952,8 +953,7 @@ class ChatController extends ChangeNotifier {
   }
 
   /// Removes a transient control row with everything that belongs to it.
-  Future<void> _dropControl(String controlId) =>
-      dropControlRow(_db, controlId);
+  Future<void> _dropControl(String controlId) => dropControlRow(_db, controlId);
 
   /// Whether this conversation is known NOT to be a business one: the local
   /// row says so and, for a group, the server confirms it. Fails CLOSED
@@ -1246,8 +1246,7 @@ class ChatController extends ChangeNotifier {
   /// Pinning [messageId] now would push the oldest pin out (the cap of
   /// [maxPinsPerConversation]); the UI asks first.
   bool pinReplacesOldest(String messageId) =>
-      !isPinned(messageId) &&
-      pinnedMessages.length >= maxPinsPerConversation;
+      !isPinned(messageId) && pinnedMessages.length >= maxPinsPerConversation;
 
   /// Pins ([pinned] true) or unpins [messageId] for everyone in the
   /// conversation through a `type: pin` control message. At the cap the
@@ -1387,8 +1386,7 @@ class ChatController extends ChangeNotifier {
         if (current == null || current.votedAt != votedAt) return;
         if (previous == null) {
           await (_db.delete(_db.pollVotes)..where(
-                (v) =>
-                    v.pollId.equals(pollId) & v.voterId.equals(myIdentityId),
+                (v) => v.pollId.equals(pollId) & v.voterId.equals(myIdentityId),
               ))
               .go();
         } else {
@@ -1621,10 +1619,7 @@ class ChatController extends ChangeNotifier {
     _auditRecipientMissing = false;
     _auditorUnavailable = false;
     _businessConversationRequired = false;
-    final outcome = await _sender.send(
-      messageId,
-      localizations: localizations,
-    );
+    final outcome = await _sender.send(messageId, localizations: localizations);
     // The hub reports these as a plain-text HubException message; surfacing
     // them distinctly (rather than a generic "failed") is required by KB1:
     // this must never look like an ordinary delivery hiccup.
@@ -1636,7 +1631,8 @@ class ChatController extends ChangeNotifier {
     } else if (error.contains('business_conversation_required')) {
       _businessConversationRequired = true;
     }
-    if (outcome.reason == 'fanout_too_many_devices' || error.contains('space_device_limit')) {
+    if (outcome.reason == 'fanout_too_many_devices' ||
+        error.contains('space_device_limit')) {
       _spaceSendError = 'space_device_limit';
     } else if (error.contains('channel_archived')) {
       _spaceSendError = 'channel_archived';

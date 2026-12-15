@@ -68,6 +68,16 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
         }
     }
 
+    /// <summary>
+    /// Liveness probe of the app (spec 2026-12-15-send-reliability C4): does
+    /// nothing and returns. WHY its own method: after a phone slept or
+    /// changed network the app asks "is this socket still alive?" before it
+    /// trusts it. The call must cost nothing; RequestPendingMessages queries
+    /// and replays the whole pending batch. An older server has no Ping and
+    /// answers with an invocation error, which the app reads as alive too.
+    /// </summary>
+    public Task Ping() => Task.CompletedTask;
+
     public Task RequestPendingMessages()
         => SendPendingAsync(GetCallerDeviceId() ?? throw new HubException("Invalid device identity"));
 

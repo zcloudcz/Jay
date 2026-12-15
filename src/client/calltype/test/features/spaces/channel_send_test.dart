@@ -8,9 +8,12 @@
 // section B1. Real pipeline: ChatController -> MessageSender -> FanoutSender
 // -> hub model of FakeMultiDeviceServer -> the other device's inbox.
 
+import 'dart:async';
+
 import 'package:calltype/features/chat/chat_controller.dart';
 import 'package:calltype/features/chat/message_inbox_service.dart';
 import 'package:calltype/features/chat/message_sender.dart';
+import 'package:calltype/features/chat/resend_service.dart';
 import 'package:calltype_core/crypto/device_list.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
@@ -242,6 +245,72 @@ void main() {
     server.inboxes[webId]!.stream.listen(copies.add);
     await pumpEventQueue();
     expect(copies.map((c) => c['messageId']), [message.id]);
+  });
+
+  test('a message app 1.2.0 left as "not sent" in a channel (stored reason '
+      'no_recipients) goes out by itself after the update, without a tap; '
+      'the same stored reason in a 1:1 chat stays a failure', () async {
+    final (phone, _, channel) = await phoneWithSpace();
+    const peer = 'b0000000-0000-4000-8000-000000000001';
+    await phone.db
+        .into(phone.db.conversations)
+        .insert(ConversationsCompanion.insert(id: peer, type: 'direct'));
+    // What 1.2.0 left behind: the row failed before anything was sealed
+    // (no outbox), with the permanent reason.
+    for (final (id, conversation) in [
+      ('legacy-channel', channel),
+      ('legacy-direct', peer),
+    ]) {
+      await phone.db
+          .into(phone.db.messages)
+          .insert(
+            MessagesCompanion.insert(
+              id: id,
+              conversationId: conversation,
+              senderId: phoneId,
+              body: const Value('written on 1.2.0'),
+              status: const Value('failed'),
+              createdAt: DateTime.now().subtract(const Duration(days: 3)),
+            ),
+          );
+      await phone.db
+          .into(phone.db.backupState)
+          .insert(
+            BackupStateCompanion.insert(
+              key: '$sendFailPrefix$id',
+              value: 'no_recipients',
+            ),
+          );
+    }
+    final resend = ResendService(
+      database: phone.db,
+      sender: () => MessageSender(
+        database: phone.db,
+        signalRClient: phone.hub,
+        sessionManager: phone.device.sessions,
+        apiClient: FakeDeviceApi(server),
+        directory: phone.directory,
+      ),
+      selfIdentityId: () => phoneId,
+      timer: (_, _) => Timer(const Duration(days: 365), () {}),
+    );
+    addTearDown(resend.dispose);
+
+    // The first connect after the update.
+    await resend.trigger();
+    await phone.settle();
+
+    Future<Message> row(String id) => (phone.db.select(
+      phone.db.messages,
+    )..where((m) => m.id.equals(id))).getSingle();
+    expect((await row('legacy-channel')).status, 'sent');
+    expect(await failure(phone, 'legacy-channel'), isNull);
+    expect(
+      phone.hub.fanoutCalls.map((c) => c.messageId),
+      contains('legacy-channel'),
+    );
+    expect((await row('legacy-direct')).status, 'failed');
+    expect(await failure(phone, 'legacy-direct'), 'no_recipients');
   });
 
   test('a server before this fix rejects a fan-out without payloads AFTER '

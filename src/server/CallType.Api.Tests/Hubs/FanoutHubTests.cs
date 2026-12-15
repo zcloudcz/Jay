@@ -204,6 +204,38 @@ public class FanoutHubTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task Ping_answers_and_stores_or_delivers_nothing()
+    {
+        // Spec C4: the app's liveness probe. A queued message must stay
+        // queued and must not be replayed by it.
+        var a = await RegisterAndAuthenticateAsync();
+        var b = await RegisterAndAuthenticateAsync();
+        await using var sender = Hub(a.Token);
+        await sender.StartAsync();
+        var messageId = Guid.NewGuid();
+        await sender.InvokeAsync("SendReliableMessage", b.DeviceId, messageId, Body);
+
+        await using var hub = Hub(b.Token);
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var received = 0;
+        hub.On<object>("ReceiveMessage", _ =>
+        {
+            Interlocked.Increment(ref received);
+            first.TrySetResult();
+        });
+        await hub.StartAsync();
+        // The connect itself delivers the pending message once.
+        await first.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await hub.InvokeAsync("Ping");
+        await hub.InvokeAsync("Ping");
+        // Hub invocations of one connection run in order, so anything Ping
+        // had triggered would have been sent before this call returned.
+        received.Should().Be(1);
+        (await QueuedForAsync(messageId)).Should().BeEquivalentTo(new[] { b.DeviceId });
+    }
+
+    [Fact]
     public async Task Only_member_with_a_companion_must_still_declare_it()
     {
         var phone = await RegisterAndAuthenticateAsync();

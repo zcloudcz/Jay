@@ -52,9 +52,16 @@ const reopenPrefix = 'reopen:';
 /// into the thread sends it first (see `_reopenThreadFor`).
 const reopenThreadPrefix = 'reopenthread:';
 
-/// Reason stored under [sendFailPrefix] when the 30 day window of automatic
-/// resends ended (R3).
+/// Reason an OLDER app (up to 1.2.0) stored under [sendFailPrefix] when its
+/// 24 h window of automatic resends ended. This app never stores it (there
+/// is no window any more, spec 2026-12-15-send-reliability D3); the rows
+/// that carry it keep their manual button and get a line saying why.
 const sendFailExpired = 'expired';
+
+/// Reason stored when a media message could not go out because its upload
+/// is no longer on the server and cannot be made again (see
+/// MessageSender._renewExpiredMedia).
+const sendFailMediaExpired = 'media_expired';
 
 /// How one send attempt ended.
 enum SendStatus {
@@ -168,6 +175,7 @@ String? sendFailureText(AppLocalizations l10n, String reason) =>
       'fanout_too_many_devices' => l10n.spaceDeviceLimit,
       'audit_recipient_missing' => l10n.hubErrorAuditRecipientMissing,
       sendFailExpired => l10n.chatSendFailExpired,
+      sendFailMediaExpired => l10n.chatSendFailMediaExpired,
       _ => l10n.chatSendFailRejected,
     };
 
@@ -238,7 +246,9 @@ class MessageSender {
     void Function(Set<String> required)? onStale,
     void Function(String deviceId)? onMissingOwnDevice,
     MediaService? media,
+    DateTime Function()? clock,
   }) : _db = database,
+       _clock = clock ?? DateTime.now,
        _signalR = signalRClient,
        _sessions = sessionManager,
        _api = apiClient,
@@ -268,6 +278,12 @@ class MessageSender {
   final DeviceDirectory _directory;
   final FanoutSender _fanout;
   final MediaService media;
+  final DateTime Function() _clock;
+
+  /// A finished upload with less than this left on the server is uploaded
+  /// again before its message goes out: the recipient needs time to fetch
+  /// it, and a reference to a blob that is gone is a broken bubble.
+  static const mediaRenewMargin = Duration(hours: 1);
 
   /// Told about every `device_list_stale` answer. Must not await anything
   /// that runs in MessageProcessingQueue: it is called from inside it.
@@ -319,12 +335,25 @@ class MessageSender {
   /// minutes and must not block decrypting incoming messages. Returns null
   /// when the message may be sent now, else how this attempt ended.
   Future<SendOutcome?> _prepareMedia(String messageId) async {
-    final message = await (_db.select(
+    var message = await (_db.select(
       _db.messages,
     )..where((m) => m.id.equals(messageId))).getSingleOrNull();
     if (message == null || message.type != 'media') return null;
-    final state = await _loadUploadState(messageId);
-    if (state == null || state['uploaded'] == true) return null;
+    var state = await _loadUploadState(messageId);
+    // No upload state: not an upload of this device that is still waiting
+    // (e.g. a forwarded reference to somebody else's media).
+    if (state == null) return null;
+    if (state['uploaded'] == true) {
+      final renewal = await _renewExpiredMedia(message);
+      if (renewal == null) return null;
+      if (renewal.status != SendStatus.skipped) return renewal;
+      // Reset to a draft: the upload below runs like a first one.
+      message = await (_db.select(
+        _db.messages,
+      )..where((m) => m.id.equals(messageId))).getSingleOrNull();
+      state = await _loadUploadState(messageId);
+      if (message == null || state == null) return null;
+    }
     if (message.senderId != _me ||
         (message.status != 'failed' && message.status != 'sending')) {
       return SendOutcome.skipped;
@@ -357,6 +386,109 @@ class MessageSender {
       // A cancel is permanent (the user stopped it), see permanentSendFailure.
       return _failed(messageId, e);
     }
+  }
+
+  /// A media message whose upload FINISHED but whose send did not (the hub
+  /// was down) is retried for as long as it takes (spec
+  /// 2026-12-15-send-reliability D8), while the server keeps the blob only
+  /// for its retention (72 h by default). Sending the old reference after
+  /// that would be "sent" on this side and a file nobody can open on the
+  /// other. So an upload that is gone, or nearly ([mediaRenewMargin]), is
+  /// made again from the local copy, with a new id and key.
+  ///
+  /// Returns null when nothing had to be done, [SendOutcome.skipped] when
+  /// the row was reset to a draft (the caller uploads it), or the permanent
+  /// failure `media_expired` when the upload cannot be made again:
+  ///  - the local copy is gone (web after a reload, storage cleared);
+  ///  - the envelopes were sealed for a business group or by an old app
+  ///    (no stored payload to seal again);
+  ///  - one leg of a split thread fan-out was already delivered: those
+  ///    devices have the old reference, and a second message with the same
+  ///    id would be dropped by them as a duplicate.
+  Future<SendOutcome?> _renewExpiredMedia(Message message) async {
+    if (message.senderId != _me ||
+        (message.status != 'failed' && message.status != 'sending')) {
+      return null;
+    }
+    final info = MediaInfo.tryDecode(message.body);
+    final expiresAt = info?.expiresAt;
+    if (info == null || info.isDraft || expiresAt == null) return null;
+    if (expiresAt.subtract(mediaRenewMargin).isAfter(_clock())) return null;
+    final sealed = await (_db.select(
+      _db.backupState,
+    )..where((s) => s.key.equals('outbox:${message.id}'))).getSingleOrNull();
+    var resealable = true;
+    if (sealed != null) {
+      try {
+        final outbox = jsonDecode(sealed.value) as Map<String, dynamic>;
+        final done = (outbox['split'] as Map?)?['done'];
+        resealable = outbox['fanout'] is Map && (done is! List || done.isEmpty);
+      } catch (_) {
+        resealable = false;
+      }
+    }
+    if (!resealable || !await media.store.exists(info.id, info.name)) {
+      return _failed(
+        message.id,
+        const PermanentSendError(sendFailMediaExpired),
+      );
+    }
+    await _db.transaction(() async {
+      await (_db.update(
+        _db.messages,
+      )..where((m) => m.id.equals(message.id))).write(
+        MessagesCompanion(body: Value(MediaService.freshDraft(info).encode())),
+      );
+      // The local copy lives in the folder of the old server id.
+      await storeUploadState(_db, message.id, folder: info.id);
+    });
+    return SendOutcome.skipped;
+  }
+
+  /// Second half of [_renewExpiredMedia]: the stored outbox still carries
+  /// the envelopes of the OLD media reference. They are sealed again for
+  /// the same recipients from the same payload, with only its `media`
+  /// object replaced. Runs inside MessageProcessingQueue (ratchets).
+  ///
+  /// WHY this is safe although an outbox is otherwise resent byte for
+  /// byte: nothing of the old envelopes was delivered (checked before the
+  /// renewal), so no device has seen this message id yet. The recipients
+  /// only skip the message keys of the envelopes that never arrived.
+  Future<BackupStateData> _resealRenewedMedia(
+    Message message,
+    BackupStateData stored,
+  ) async {
+    if (message.type != 'media') return stored;
+    final info = MediaInfo.tryDecode(message.body);
+    final outbox = jsonDecode(stored.value) as Map<String, dynamic>;
+    final fanout = outbox['fanout'];
+    if (info == null || info.isDraft || fanout is! Map) return stored;
+    final payload = jsonDecode(fanout['payload'] as String);
+    if (payload is! Map<String, dynamic>) return stored;
+    final old = payload['media'];
+    if (old is! Map || old['id'] == info.id) return stored;
+    payload['media'] = info.toJson();
+    final text = jsonEncode(payload);
+    final identityIds = (fanout['identityIds'] as List).cast<String>();
+    await _db.transaction(() async {
+      final envelopes = await _fanout.encrypt(identityIds, text);
+      await (_db.update(
+        _db.backupState,
+      )..where((s) => s.key.equals(stored.key))).write(
+        BackupStateCompanion(
+          value: Value(
+            jsonEncode({
+              ...outbox,
+              'envelopes': envelopes,
+              'fanout': {...fanout, 'payload': text},
+            }),
+          ),
+        ),
+      );
+    });
+    return (_db.select(
+      _db.backupState,
+    )..where((s) => s.key.equals(stored.key))).getSingle();
   }
 
   Future<Map<String, dynamic>?> _loadUploadState(String messageId) async {
@@ -817,6 +949,7 @@ class MessageSender {
           _db.backupState,
         )..where((s) => s.key.equals('outbox:$messageId'))).getSingle();
       }
+      stored = await _resealRenewedMedia(message, stored);
       // Sealing, a thread reopen and a recipient lookup may have awaited
       // since the first check: one more local look before anything leaves.
       await _recheckAskSources(messageId, remote: false);

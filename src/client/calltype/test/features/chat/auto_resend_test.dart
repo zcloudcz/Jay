@@ -7,6 +7,7 @@ import 'package:calltype/features/chat/message_inbox_service.dart';
 import 'package:calltype/features/chat/message_sender.dart';
 import 'package:calltype/features/chat/resend_service.dart';
 import 'package:calltype/features/media/media_service.dart';
+import 'package:calltype_core/media/media_info.dart';
 import 'package:calltype/l10n/app_localizations.dart';
 import 'package:calltype/features/media/media_store_memory.dart';
 import 'package:calltype_core/crypto/device_list.dart';
@@ -373,29 +374,167 @@ void main() {
     },
   );
 
-  test('a message is still resent after days; only after 30 days the '
-      'manual button is all that is left', () async {
-    aPhone.hub.failures = 1000;
+  test('a message is resent whatever its age: a device back after 60 days '
+      'offline sends it by itself (no expiry, D3)', () async {
+    aPhone.hub.failures = 1;
     final chat = aPhone.chat(bobId);
     addTearDown(chat.dispose);
     final row = await send('late', chat: chat);
-    // A week later (the old limit was 24 h): still automatic.
-    now = row.createdAt.add(const Duration(days: 7));
-    final before = aPhone.hub.calls;
-    await aPhone.resend.trigger();
-    expect(aPhone.hub.calls, before + 1);
-    expect(await aPhone.sendFail(row.id), isNull);
+    expect(row.status, 'failed');
+
+    now = row.createdAt.add(const Duration(days: 60));
     await watchers();
     expect(chat.retryPending((await aPhone.message(row.id))!), isTrue);
+    await aPhone.resend.trigger();
+    await settle();
+    expect(await aPhone.sendFail(row.id), isNull);
+    expect((await aPhone.message(row.id))!.status, 'sent');
+    expect(acksOf(bob, row.id), 1);
+  });
 
+  test('a row an older app gave up on after its 24 h window (`expired`) '
+      'keeps its manual button and is not sent out of the blue', () async {
+    aPhone.hub.failures = 1;
+    final chat = aPhone.chat(bobId);
+    addTearDown(chat.dispose);
+    final row = await send('old', chat: chat);
+    await aPhone.db
+        .into(aPhone.db.backupState)
+        .insert(
+          BackupStateCompanion.insert(
+            key: '$sendFailPrefix${row.id}',
+            value: sendFailExpired,
+          ),
+        );
     final calls = aPhone.hub.calls;
-    now = row.createdAt.add(ResendService.giveUpAfter);
     await aPhone.resend.trigger();
     expect(aPhone.hub.calls, calls);
-    expect(await aPhone.sendFail(row.id), sendFailExpired);
-    expect((await aPhone.message(row.id))!.status, 'failed');
     await watchers();
     expect(chat.retryPending((await aPhone.message(row.id))!), isFalse);
+
+    await chat.retryMessage(row.id);
+    await settle();
+    expect((await aPhone.message(row.id))!.status, 'sent');
+  });
+
+  group('a media message whose upload finished but whose send did not', () {
+    late FakeMediaRemote remote;
+    late MemoryMediaStore store;
+    late MediaService media;
+    late ResendService resend;
+    late ChatController chat;
+
+    setUp(() {
+      remote = FakeMediaRemote();
+      store = MemoryMediaStore();
+      media = MediaService(remote: remote, store: store, web: false);
+      resend = ResendService(
+        database: aPhone.db,
+        sender: () => MessageSender(
+          database: aPhone.db,
+          signalRClient: aPhone.hub,
+          sessionManager: aPhone.device.sessions,
+          apiClient: FakeDeviceApi(server),
+          directory: aPhone.directory,
+          media: media,
+          clock: () => now,
+        ),
+        selfIdentityId: () => aPhoneId,
+        clock: () => now,
+        timer: _noTimer,
+      );
+      chat = ChatController(
+        database: aPhone.db,
+        signalRClient: aPhone.hub,
+        sessionManager: aPhone.device.sessions,
+        inbox: aPhone.inbox,
+        apiClient: FakeDeviceApi(server),
+        conversationId: bobId,
+        directory: aPhone.directory,
+        media: media,
+        resend: resend,
+      );
+      addTearDown(resend.dispose);
+      addTearDown(chat.dispose);
+    });
+
+    /// Uploads fine, the hub send fails once: `failed` with a sealed outbox
+    /// that carries the uploaded reference, expiring in 72 h.
+    Future<(Message, MediaInfo)> uploadedButNotSent() async {
+      remote.expiresAt = now.add(const Duration(hours: 72));
+      aPhone.hub.failures = 1;
+      await chat.sendMedia(
+        PickedMedia.bytes(
+          'note.txt',
+          Uint8List.fromList(List.filled(300, 7)),
+          mimeType: 'text/plain',
+        ),
+      );
+      await settle();
+      final row = (await aPhone.messages()).single;
+      expect(row.status, 'failed');
+      final info = MediaInfo.tryDecode(row.body)!;
+      expect(remote.blobs.keys, [info.id]);
+      return (row, info);
+    }
+
+    Future<MediaInfo> receivedByBob(String id) async =>
+        MediaInfo.tryDecode((await bob.message(id))!.body)!;
+
+    test('inside the retention the same upload goes out', () async {
+      final (row, info) = await uploadedButNotSent();
+      now = now.add(const Duration(hours: 70));
+      await resend.trigger();
+      await settle();
+      expect((await aPhone.message(row.id))!.status, 'sent');
+      expect(remote.created, hasLength(1));
+      expect((await receivedByBob(row.id)).id, info.id);
+    });
+
+    test('after the retention (the server dropped the blob) the file is '
+        'uploaded again under a new id and key, and THAT reference is what '
+        'the recipient gets', () async {
+      final (row, old) = await uploadedButNotSent();
+      now = now.add(const Duration(days: 5));
+      remote.blobs.remove(old.id);
+      remote.expiresAt = now.add(const Duration(hours: 72));
+
+      await resend.trigger();
+      await settle();
+
+      final sent = (await aPhone.message(row.id))!;
+      expect(sent.status, 'sent');
+      expect(await aPhone.sendFail(row.id), isNull);
+      final renewed = MediaInfo.tryDecode(sent.body)!;
+      expect(renewed.id, isNot(old.id));
+      expect(renewed.key, isNot(old.key));
+      expect(remote.blobs.keys, [renewed.id]);
+      final got = await receivedByBob(row.id);
+      expect(got.id, renewed.id);
+      expect(got.key, renewed.key);
+      expect(acksOf(bob, row.id), 1);
+      // The linked web device got the new reference too.
+      expect(
+        MediaInfo.tryDecode((await aWeb.message(row.id))!.body)!.id,
+        renewed.id,
+      );
+    });
+
+    test('when the local copy is gone too, the message fails for good with '
+        'a reason instead of delivering a dead reference', () async {
+      final (row, old) = await uploadedButNotSent();
+      now = now.add(const Duration(days: 5));
+      remote.blobs.remove(old.id);
+      await store.deleteFolder(old.id);
+
+      final calls = aPhone.hub.calls;
+      await resend.trigger();
+      await settle();
+      expect(aPhone.hub.calls, calls, reason: 'nothing left the device');
+      expect((await aPhone.message(row.id))!.status, 'failed');
+      expect(await aPhone.sendFail(row.id), sendFailMediaExpired);
+      expect(await bob.message(row.id), isNull);
+    });
   });
 
   test('a reconnect resends at once, also in a chat that is not open; two '
@@ -676,6 +815,10 @@ void main() {
     expect(sendFailureText(en, 'http_404'), en.chatSendFailNotMember);
     expect(sendFailureText(en, 'channel_archived'), en.spaceArchivedSend);
     expect(sendFailureText(en, sendFailExpired), en.chatSendFailExpired);
+    expect(
+      sendFailureText(en, sendFailMediaExpired),
+      en.chatSendFailMediaExpired,
+    );
     expect(sendFailureText(en, 'invalid_payload'), en.chatSendFailRejected);
     expect(sendFailureText(en, 'something_new'), en.chatSendFailRejected);
     expect(sendFailureText(en, 'media_cancelled'), isNull);

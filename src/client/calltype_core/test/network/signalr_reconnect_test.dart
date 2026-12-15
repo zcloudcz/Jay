@@ -6,8 +6,10 @@
 
 import 'dart:async';
 
+import 'package:calltype_core/auth/auth_service.dart';
 import 'package:calltype_core/network/hub_transport.dart';
 import 'package:calltype_core/network/signalr_client.dart';
+import 'package:calltype_protocol/store/secret_store.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -103,7 +105,9 @@ void main() {
     await client.connect();
     await client.reconnectNow();
     expect(net.transports, hasLength(1));
-    expect(net.transports.single.invocations, ['RequestPendingMessages']);
+    // `Ping`, not RequestPendingMessages: the probe must not make the
+    // server replay the pending batch (C4).
+    expect(net.transports.single.invocations, ['Ping']);
   });
 
   test('reconnectNow on a dead socket that still says "connected" (a phone '
@@ -170,6 +174,82 @@ void main() {
     },
   );
 
+  test('a connect that never completes (a stalled token request or '
+      'socket) is given up after the limit and retried', () async {
+    net.stall = true;
+    Object? error;
+    final first = client.connect().catchError((Object e) {
+      error = e;
+    });
+    await pumpEventQueue();
+    final stalled = net.transports.single;
+    expect(net.timers.single.wait, const Duration(seconds: 15));
+
+    // A trigger meanwhile joins the attempt instead of starting another.
+    final joined = client.reconnectNow();
+    await pumpEventQueue();
+    expect(net.transports, hasLength(1));
+
+    await net.fire();
+    await first;
+    await joined;
+    expect(error, isA<TimeoutException>());
+    expect(stalled.stopped, isTrue);
+    expect(client.connected, isFalse);
+    // The loop goes on: next attempt planned, and it works.
+    expect(client.reconnectScheduled, isTrue);
+    net.stall = false;
+    await net.fire();
+    expect(client.connected, isTrue);
+    expect(net.transports, hasLength(2));
+
+    // The given-up start completing late must not disturb the new one.
+    stalled.finishStart();
+    await pumpEventQueue();
+    expect(stalled.isConnected, isFalse);
+    expect(client.connected, isTrue);
+    expect(net.timers, isEmpty);
+  });
+
+  test('dispose during a stalled connect leaves no timer and ends the '
+      'attempt', () async {
+    net.stall = true;
+    final attempt = expectLater(client.connect(), throwsStateError);
+    await pumpEventQueue();
+    client.dispose();
+    await attempt;
+    expect(net.timers, isEmpty);
+  });
+
+  test('after the server refused the connection (401) the next attempt '
+      'asks for a NEW token, until one is accepted', () async {
+    final auth = _Auth();
+    final authed = net.client(auth: auth);
+    addTearDown(authed.dispose);
+    await authed.connect();
+    expect(auth.forced, [false]);
+
+    // The server rotated its signing key: the cached token is refused.
+    net.up = false;
+    net.startError = 'Unauthorized (401)';
+    net.now = net.now.add(const Duration(minutes: 1));
+    net.transports.last.drop();
+    await net.fire();
+    expect(auth.forced, [false, false]);
+    expect(net.timers.single.wait, SignalRClient.refusedDelay);
+
+    net.up = true;
+    await net.fire();
+    expect(authed.connected, isTrue);
+    expect(auth.forced, [false, false, true]);
+
+    // Connected again: later reconnects use the cache as before.
+    net.now = net.now.add(const Duration(minutes: 1));
+    net.transports.last.drop();
+    await net.fire();
+    expect(auth.forced.last, isFalse);
+  });
+
   test('two drops reported for one loss plan one attempt', () async {
     await client.connect();
     net.up = false;
@@ -207,15 +287,20 @@ class _Net {
   final timers = <_Timer>[];
   void Function()? onNotify;
 
-  SignalRClient client({bool autoReconnect = true}) => _Client(
-    this,
-    autoReconnect: autoReconnect,
-    transportFactory: (_, _) {
-      final t = _Transport(this);
-      transports.add(t);
-      return t;
-    },
-  );
+  /// Starts never complete (until [_Transport.finishStart]).
+  bool stall = false;
+
+  SignalRClient client({bool autoReconnect = true, AuthService? auth}) =>
+      _Client(
+        this,
+        autoReconnect: autoReconnect,
+        authService: auth,
+        transportFactory: (_, token) {
+          final t = _Transport(this, token);
+          transports.add(t);
+          return t;
+        },
+      );
 
   /// Fires the one planned reconnect attempt and lets it finish.
   Future<void> fire() async {
@@ -235,6 +320,7 @@ class _Client extends SignalRClient {
     this.net, {
     required super.transportFactory,
     required super.autoReconnect,
+    super.authService,
   }) : super(
          baseUrl: 'http://localhost',
          deviceId: 'device',
@@ -251,6 +337,27 @@ class _Client extends SignalRClient {
 
   @override
   void notifyListeners() => net.onNotify?.call();
+}
+
+/// Records whether each token request asked for a forced refresh.
+class _Auth extends AuthService {
+  _Auth() : super(secureStorage: _NoSecrets(), baseUrl: 'http://localhost');
+  final forced = <bool>[];
+
+  @override
+  Future<String?> getToken({bool forceRefresh = false}) async {
+    forced.add(forceRefresh);
+    return 'token';
+  }
+}
+
+class _NoSecrets extends SecretStore {
+  @override
+  Future<String?> read(String key) async => null;
+  @override
+  Future<void> write(String key, String value) async {}
+  @override
+  Future<void> delete(String key) async {}
 }
 
 class _Timer implements Timer {
@@ -270,8 +377,16 @@ class _Timer implements Timer {
 }
 
 class _Transport implements HubTransport {
-  _Transport(this.net);
+  _Transport(this.net, this.token);
   final _Net net;
+  final Future<String> Function()? token;
+  final _stalled = Completer<void>();
+
+  void finishStart() {
+    isConnected = true;
+    _stalled.complete();
+  }
+
   final invocations = <String>[];
   void Function()? _close;
   bool stopped = false;
@@ -303,6 +418,9 @@ class _Transport implements HubTransport {
 
   @override
   Future<void> start() async {
+    if (net.stall) return _stalled.future;
+    // Like the real transports: the token is asked for on every start.
+    await token?.call();
     if (!net.up) throw Exception(net.startError);
     isConnected = true;
   }

@@ -57,7 +57,7 @@ class _MembersApi extends ApiClient {
   }
 }
 
-/// A sender whose attempt on [holdId] waits for the test: the expiry sweep
+/// A sender whose attempt on [holdId] waits for the test: the resend sweep
 /// of ResendService is then parked between its snapshot and a later row.
 class _HoldingSender extends MessageSender {
   _HoldingSender({
@@ -593,7 +593,7 @@ void main() {
       expect(askDisclosureFailures, contains('ask_source_gone'));
     });
 
-    test('the expiry sweep never overwrites a denial: a sweep parked on an '
+    test('the resend sweep never overwrites a denial: a sweep parked on an '
         'earlier send while Retry is denied leaves the row denied, and '
         'Retry sends nothing once the source is back', () async {
       final mine = await SpaceNode.create(server, me);
@@ -620,8 +620,7 @@ void main() {
       await add(mine.db, 'm1', 'pricing stays at 9 EUR');
       server.groups[sales] = [me, jana];
 
-      // An own failed message the sweep reaches BEFORE the ask row and
-      // still resends (inside the 24 h window when the ask row is not).
+      // An own failed message the sweep reaches BEFORE the ask row.
       const earlier = 'earlier-failed';
       await mine.db
           .into(mine.db.messages)
@@ -673,10 +672,9 @@ void main() {
         database: mine.db,
         sender: () => holding,
         selfIdentityId: () => me,
-        // The ask row's window is over, the earlier row's is not.
-        clock: () => ask.createdAt
-            .add(ResendService.giveUpAfter)
-            .add(const Duration(minutes: 1)),
+        // Long after both rows were created: age ends nothing any more
+        // (spec 2026-12-15-send-reliability D3), the sweep tries both.
+        clock: () => ask.createdAt.add(const Duration(days: 40)),
         timer: (_, _) => Timer(Duration.zero, () {}),
       );
       addTearDown(resend.dispose);

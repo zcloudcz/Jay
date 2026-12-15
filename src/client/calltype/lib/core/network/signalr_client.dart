@@ -49,12 +49,15 @@ class _NetcoreHubTransport implements HubTransport {
                 ? HttpConnectionOptions()
                 : HttpConnectionOptions(accessTokenFactory: accessTokenFactory),
           )
-          // WHY no withAutomaticReconnect: the library's own reconnect
-          // gives up after its last delay and then stays closed, which
-          // left the app "offline" until the user tapped Reconnect. The
-          // core client's loop (reconnectDelays) is the only one: a lost
-          // connection closes here and is rebuilt there, with a fresh
-          // negotiation and token.
+          // WHY an EMPTY retry list instead of leaving the call out: this
+          // library reconnects by itself even when it is not asked to
+          // (HubConnection falls back to DefaultRetryPolicy: 0, 2, 10 and
+          // 30 s), and reports the loss only after those attempts. The
+          // core client's loop would start 42 s late. With no delays the
+          // policy answers "do not retry" at once: a lost connection
+          // closes here and is rebuilt there (reconnectDelays), with a
+          // fresh negotiation and token. One loop, one place.
+          .withAutomaticReconnect(retryDelays: const [])
           .build();
 
   final HubConnection _hub;

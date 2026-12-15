@@ -55,13 +55,6 @@ class ResendService {
     Duration(minutes: 5),
   ];
 
-  /// After this long since `createdAt` only the manual button is left
-  /// (D3). WHY 30 days and not "never": the server itself drops an
-  /// undelivered message after 30 days, and the window is the safety net
-  /// for a failure this app wrongly takes for transient; without it such a
-  /// message would be retried for ever.
-  static const giveUpAfter = Duration(days: 30);
-
   /// A `sending` row this service has not seen fail is only taken over
   /// when it is this old: it is then a leftover of a killed app, not a
   /// first send that is still running (R1).
@@ -87,12 +80,6 @@ class ResendService {
   bool _again = false;
   bool _againAll = false;
   bool _disposed = false;
-
-  /// Whether a failed message created at [createdAt] is still inside the
-  /// window of automatic resends. The chat shows such a message as
-  /// "sending" instead of failed (R8).
-  bool withinWindow(DateTime createdAt) =>
-      _clock().difference(createdAt) < giveUpAfter;
 
   /// When [messageId] is due for its next automatic attempt (tests, UI).
   DateTime? dueAt(String messageId) => _dueAt[messageId];
@@ -164,21 +151,24 @@ class ResendService {
       for (final row in await (_db.select(
         _db.backupState,
       )..where((s) => s.key.like('$sendFailPrefix%'))).get())
-        row.key.substring(sendFailPrefix.length),
+        row.key.substring(sendFailPrefix.length): row.value,
     };
+    await _reopenLonelyGroupFailures(rows, permanent);
     final present = {for (final r in rows) r.id};
     _failures.removeWhere((id, _) => !present.contains(id));
     _dueAt.removeWhere((id, _) => !present.contains(id));
     final registry = OutboxRegistry.forDatabase(_db);
     for (final row in rows) {
       if (_disposed) return;
-      if (permanent.contains(row.id) || registry.busy(row.id)) continue;
+      if (permanent.containsKey(row.id) || registry.busy(row.id)) continue;
+      // WHY no age limit (spec 2026-12-15-send-reliability D3): a message
+      // the server never got is the user's message whatever its age. A
+      // device that was offline for five weeks must send it by itself,
+      // exactly like one that was offline for five minutes. The server's
+      // 30 day retention starts when it ACCEPTS a message and says nothing
+      // about one it never saw.
       final now = _clock();
       final age = now.difference(row.createdAt);
-      if (age >= giveUpAfter) {
-        await _giveUp(row);
-        continue;
-      }
       if (row.status == 'sending' &&
           !_failures.containsKey(row.id) &&
           age < orphanAge) {
@@ -203,47 +193,44 @@ class ResendService {
     }
   }
 
-  /// R3: the window is over. The row stays (or becomes) `failed` with the
-  /// manual button; a leftover control row is dropped, its local effect
-  /// stays as it was applied.
+  /// Before spec 2026-12-15-send-reliability (app 1.2.0 and older) a send
+  /// into a group whose only member was the sender ended as the PERMANENT
+  /// failure `no_recipients`: the bug the owner reported. Those rows are
+  /// still in the database of an updated app, and a stored reason keeps a
+  /// row out of every automatic pass. They are the very messages this fix
+  /// is for, so they are reopened here and sent by the same pass.
   ///
-  /// WHY everything is read again inside the transaction: [row] and the set
-  /// of stored reasons come from the start of the pass, and the pass waits
-  /// on every earlier send. In that time a manual retry can end this row: a
-  /// denied `ask:` disclosure stores its terminal reason and deletes the
-  /// sealed payload with the `ask` marker (MessageSender._denyAsk). Writing
-  /// `expired` over that reason would make the row retryable again, and
-  /// Retry would send the excerpt as ordinary bot input. So the row's
-  /// CURRENT state decides: a stored reason is kept, and a row that was
-  /// sent or deleted meanwhile is left alone.
-  Future<void> _giveUp(Message row) async {
-    _forget(row.id);
-    await _db.transaction(() async {
-      final current = await (_db.select(
-        _db.messages,
-      )..where((m) => m.id.equals(row.id))).getSingleOrNull();
-      if (current == null) return;
-      if (controlTypes.contains(current.type)) {
-        await dropControlRow(_db, current.id);
-        return;
-      }
-      if (current.status != 'failed' && current.status != 'sending') return;
-      final reason =
-          await (_db.select(_db.backupState)
-                ..where((s) => s.key.equals('$sendFailPrefix${current.id}')))
-              .getSingleOrNull();
-      if (reason != null) return;
-      await (_db.update(_db.messages)..where((m) => m.id.equals(current.id)))
-          .write(const MessagesCompanion(status: Value('failed')));
-      await _db
-          .into(_db.backupState)
-          .insert(
-            BackupStateCompanion.insert(
-              key: '$sendFailPrefix${current.id}',
-              value: sendFailExpired,
-            ),
-          );
-    });
+  /// WHY no version flag or one-time migration: the new sender stores
+  /// `no_recipients` only for a 1:1 chat and a business conversation, so
+  /// such a reason on a NON-business group row can only be a leftover. The
+  /// check is idempotent and costs one lookup, and only when such a row
+  /// exists. If the group really needs somebody (it became a business
+  /// group), the send fails again with the right reason.
+  Future<void> _reopenLonelyGroupFailures(
+    List<Message> rows,
+    Map<String, String> permanent,
+  ) async {
+    final lonely = [
+      for (final row in rows)
+        if (permanent[row.id] == 'no_recipients') row,
+    ];
+    if (lonely.isEmpty) return;
+    final groups = {
+      for (final c
+          in await (_db.select(_db.conversations)..where(
+                (c) =>
+                    c.id.isIn({for (final row in lonely) row.conversationId}),
+              ))
+              .get())
+        if (c.type == 'group' && c.organizationId == null) c.id,
+    };
+    for (final row in lonely) {
+      if (!groups.contains(row.conversationId)) continue;
+      await (_db.delete(
+        _db.backupState,
+      )..where((s) => s.key.equals('$sendFailPrefix${row.id}'))).go();
+      permanent.remove(row.id);
+    }
   }
 
   /// A transient control row (edit, delete, reaction, pin, vote) that no

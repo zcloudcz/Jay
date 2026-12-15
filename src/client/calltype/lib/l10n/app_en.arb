@@ -201,9 +201,13 @@
   "@chatSendFailRejected": {
     "description": "Line under an own message that failed for good because the server refused it (spec 2026-12-15-send-reliability D5)"
   },
-  "chatSendFailExpired": "Not sent: it could not be delivered for 30 days.",
+  "chatSendFailExpired": "Not sent: it could not be delivered in time.",
   "@chatSendFailExpired": {
-    "description": "Line under an own message that was not delivered within the 30 day automatic resend window (spec 2026-12-15-send-reliability D3)"
+    "description": "Line under an own message that an older app version (up to 1.2.0) gave up on after its 24 hour resend window; this version has no such window (spec 2026-12-15-send-reliability D3)"
+  },
+  "chatSendFailMediaExpired": "Not sent: the attachment is no longer on the server. Attach it again.",
+  "@chatSendFailMediaExpired": {
+    "description": "Line under an own media message whose upload is no longer kept by the server and cannot be made again from the local copy; the user has to attach the file again (spec 2026-12-15-send-reliability D8)"
   },
   "chatStatusSent": "Sent",
   "chatMessageCopy": "Copy",

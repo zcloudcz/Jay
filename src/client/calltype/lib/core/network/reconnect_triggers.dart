@@ -37,6 +37,10 @@ class NetworkChangeWatcher {
   }) : _signature = signature,
        _onChange = onChange {
     _timer = periodic(interval, (_) => unawaited(check()));
+    // The baseline is read NOW, not at the first tick: a network that
+    // changes within the first interval after the app started is then
+    // already a change.
+    unawaited(check());
   }
 
   final Future<String> Function() _signature;
@@ -46,7 +50,8 @@ class NetworkChangeWatcher {
   bool _checking = false;
   bool _stopped = false;
 
-  /// One comparison. The first reading only sets the baseline, and a
+  /// One comparison. The first reading (taken when the watcher starts)
+  /// only sets the baseline, and a
   /// reading that fails is skipped (the next one compares again).
   Future<void> check() async {
     if (_checking || _stopped) return;

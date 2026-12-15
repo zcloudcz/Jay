@@ -37,6 +37,7 @@ class SignalRClient {
     Timer Function(Duration wait, void Function() callback)? timer,
     DateTime Function()? clock,
     Duration probeTimeout = const Duration(seconds: 5),
+    Duration connectTimeout = const Duration(seconds: 15),
   }) : _baseUrl = baseUrl,
        _deviceId = deviceId,
        _transportFactory = transportFactory,
@@ -44,7 +45,8 @@ class SignalRClient {
        _autoReconnect = autoReconnect,
        _newTimer = timer ?? Timer.new,
        _clock = clock ?? DateTime.now,
-       _probeTimeout = probeTimeout;
+       _probeTimeout = probeTimeout,
+       _connectTimeout = connectTimeout;
 
   /// Reconnect delays in ms of a transport that reconnects by itself (the
   /// bots' WebSocket transport): 2s, 5s, 10s, then every 20s.
@@ -79,6 +81,21 @@ class SignalRClient {
   final Timer Function(Duration wait, void Function() callback) _newTimer;
   final DateTime Function() _clock;
   final Duration _probeTimeout;
+
+  /// The longest one connection attempt may take (token exchange,
+  /// negotiation, socket, handshake). WHY a limit at all: a token request
+  /// or a socket that stalls on a half-dead network never completes and
+  /// never fails. Without the limit that one attempt stays "connecting"
+  /// for ever: no retry is planned, and app resume or a network change
+  /// only join it.
+  final Duration _connectTimeout;
+
+  /// The server refused the last attempt (401/403): the next one asks for
+  /// a NEW token instead of the cached one. The cache only knows the
+  /// token's own expiry, not that the server stopped accepting it (a
+  /// rotated signing key), and would hand out the refused token again
+  /// until then. Cleared by the first connection that works.
+  bool _refreshToken = false;
 
   /// [connect] was asked for and [disconnect] not since: the loop keeps
   /// the connection up only while this holds.
@@ -215,6 +232,7 @@ class SignalRClient {
       _refused = false;
     } catch (e) {
       _refused = _connectionRefused(e);
+      if (_refused) _refreshToken = true;
       rethrow;
     } finally {
       _connecting = null;
@@ -302,13 +320,18 @@ class SignalRClient {
 
   Future<bool> _alive(HubTransport transport) async {
     try {
-      await transport.invoke('RequestPendingMessages').timeout(_probeTimeout);
+      // WHY `Ping` and not a real hub call: the probe must cost the server
+      // nothing. `RequestPendingMessages` replays the whole pending batch,
+      // which on a slow network takes longer than the timeout and made a
+      // healthy connection look dead.
+      await transport.invoke('Ping').timeout(_probeTimeout);
       return true;
     } on TimeoutException {
       return false;
     } catch (_) {
-      // A hub error is an answer: the connection works. Anything else
-      // shows in the transport's own state.
+      // A hub error is an answer: the connection works. A server older
+      // than `Ping` answers "Failed to invoke 'Ping'", which proves the
+      // same. Anything else shows in the transport's own state.
       return transport.isConnected;
     }
   }
@@ -317,7 +340,9 @@ class SignalRClient {
     // Detached first, so its close callback is not taken for a drop.
     final old = _hubConnection;
     _hubConnection = null;
-    await old?.stop();
+    // Not awaited: closing a dead socket can hang for its own timeout and
+    // would hold up the new connection.
+    if (old != null) unawaited(old.stop().catchError((Object _) {}));
     if (_disposed) return;
     // The hub is protected by [Authorize] on the server. WebSockets cannot
     // carry custom HTTP headers, so SignalR passes the JWT as the
@@ -336,7 +361,8 @@ class SignalRClient {
       '$_baseUrl/hub?deviceId=$_deviceId',
       authService == null
           ? null
-          : () async => await authService.getToken() ?? '',
+          : () async =>
+                await authService.getToken(forceRefresh: _refreshToken) ?? '',
     );
     _hubConnection = transport;
 
@@ -386,13 +412,14 @@ class SignalRClient {
       _notify();
     });
 
-    await transport.start();
+    await _startBounded(transport);
     // Disposed, disconnected or replaced while the start was running.
     if (_disposed || !_wanted || !identical(transport, _hubConnection)) {
       if (identical(transport, _hubConnection)) _hubConnection = null;
-      await transport.stop();
+      unawaited(transport.stop().catchError((Object _) {}));
       return;
     }
+    _refreshToken = false;
     _connectedAt = _clock();
     _pendingTimer?.cancel();
     _pendingTimer = Timer.periodic(const Duration(seconds: 15), (_) {
@@ -402,6 +429,50 @@ class SignalRClient {
     });
     _notify();
   }
+
+  /// Starts [transport], but gives up after [_connectTimeout]: the attempt
+  /// then fails with a [TimeoutException] like any other failed attempt
+  /// (so [connect] plans the next one), and the stalled transport is
+  /// detached and stopped. Should its start complete later after all, it
+  /// is no longer the current transport and stays stopped.
+  Future<void> _startBounded(HubTransport transport) {
+    final done = Completer<void>();
+    void giveUp(Object error) {
+      if (done.isCompleted) return;
+      if (identical(transport, _hubConnection)) _hubConnection = null;
+      unawaited(transport.stop().catchError((Object _) {}));
+      done.completeError(error);
+    }
+
+    final limit = _newTimer(
+      _connectTimeout,
+      () => giveUp(
+        TimeoutException('Connecting to the hub timed out', _connectTimeout),
+      ),
+    );
+    // Dispose must not leave the limit's timer (or a caller of connect)
+    // waiting for a start that never ends.
+    _abortStart = () => giveUp(StateError('Connection disposed.'));
+    transport.start().then(
+      (_) {
+        if (done.isCompleted) {
+          // Too late: the attempt was given up and another one may run.
+          unawaited(transport.stop().catchError((Object _) {}));
+        } else {
+          done.complete();
+        }
+      },
+      onError: (Object e, StackTrace s) {
+        if (!done.isCompleted) done.completeError(e, s);
+      },
+    );
+    return done.future.whenComplete(() {
+      limit.cancel();
+      _abortStart = null;
+    });
+  }
+
+  void Function()? _abortStart;
 
   /// Closes the SignalR connection gracefully.
   ///
@@ -845,6 +916,7 @@ class SignalRClient {
     _disposed = true;
     _cancelRetry();
     _pendingTimer?.cancel();
+    _abortStart?.call();
     _hubConnection?.stop();
     _onMessage.close();
     _onTyping.close();

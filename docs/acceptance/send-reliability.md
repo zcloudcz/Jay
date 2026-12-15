@@ -9,9 +9,10 @@ Zařízení: P = telefon (primární, iOS nebo Android), W = web propojený s P,
 
 | Co | Stav |
 | --- | --- |
-| Server: `FanoutHubTests` (30 testů, 3 nové) | PASS |
-| Core: `signalr_reconnect_test` + `signalr_client_test` (31 testů, 12 nových) | PASS |
-| App: `channel_send_test`, `auto_resend_test`, `send_failure_line_test`, `reconnect_triggers_test`, `signalr_client_reconnect_test`, `test/l10n` | PASS |
+| Server: `FanoutHubTests` (31 testů, 4 nové) | PASS |
+| Core: `signalr_reconnect_test` + `signalr_client_test` (34 testů, 15 nových) | PASS |
+| App: `channel_send_test`, `auto_resend_test`, `send_failure_line_test`, `reconnect_triggers_test`, `signalr_client_reconnect_test`, `signalr_netcore_transport_test` (produkční SignalR knihovna proti místnímu socketu), `ask_controller_test`, `media_messaging_test`, `test/l10n` | PASS |
+| Boti: `calltype_bot` (sdílí core klienta) | PASS |
 | Sestavení iOS, Android, Windows, web | NOT_RUN |
 
 ## Ruční scénáře
@@ -22,7 +23,7 @@ Zařízení: P = telefon (primární, iOS nebo Android), W = web propojený s P,
 | K2 | P je v #general sám, W propojený. Napsat zprávu z P | "Odesláno" na P, zpráva se objeví na W | NOT_RUN |
 | K3 | Totéž z W | "Odesláno" na W, zpráva se objeví na P | NOT_RUN |
 | K4 | V prostoru je bot (není v kanálu). Napsat do #general | "Odesláno" | NOT_RUN |
-| K5 | Zpráva z 1.2.0, která zůstala "Neodesláno", po aktualizaci ťuknout "zkusit znovu" | Odešle se | NOT_RUN |
+| K5 | Zpráva v kanálu z 1.2.0, která zůstala "Neodesláno": jen aktualizovat a otevřít aplikaci, na nic neťukat | Odešle se sama po prvním připojení | NOT_RUN |
 | K6 | Přidat A do prostoru, napsat do #general | A zprávu dostane, vše jako dřív | NOT_RUN |
 | P1 | P: zapnout režim Letadlo na 2 minuty, vypnout | Proužek offline zmizí sám do pár sekund, bez ťuknutí | NOT_RUN |
 | P2 | P: přepnout Wi-Fi na mobilní data při otevřené aplikaci | Spojení se obnoví samo do pár sekund | NOT_RUN |
@@ -38,3 +39,7 @@ Zařízení: P = telefon (primární, iOS nebo Android), W = web propojený s P,
 | O4 | A odebere P ze skupiny, P napíše do skupiny | "Neodesláno" s řádkem "už nejste členem této konverzace"; automaticky se neopakuje | NOT_RUN |
 | O5 | Napsat do archivovaného kanálu (druhé zařízení ještě neví o archivaci) | "Neodesláno" s textem o archivovaném kanálu | NOT_RUN |
 | O6 | A zprávu z O1 dostane právě jednou | Jedna bublina | NOT_RUN |
+| O7 | P offline déle než 30 dní s neodeslanou zprávou, pak připojit | Odešle se sama (žádný časový limit) | NOT_RUN |
+| O8 | P: poslat fotku, hned po nahrání vypnout síť (zůstane "Odesílání"), připojit až za 4 dny | Fotka se nahraje znovu a odešle sama; A ji otevře | NOT_RUN |
+| O9 | Totéž na W, ale mezitím znovu načíst stránku | "Neodesláno" s řádkem, že příloha už na serveru není a je třeba ji přiložit znovu | NOT_RUN |
+| P9 | P: síť "připojená", ale bez internetu (router bez linky) při startu aplikace, po minutě linku obnovit | Připojí se samo do 5 s od obnovení; aplikace nezůstane viset na "připojování" | NOT_RUN |

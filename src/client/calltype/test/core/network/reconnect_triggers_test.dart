@@ -30,10 +30,19 @@ void main() {
       await pumpEventQueue();
     }
 
-    await poll();
-    expect(changes, 0, reason: 'the baseline');
+    // The baseline is read at once, before the first tick.
+    await pumpEventQueue();
     await poll();
     expect(changes, 0);
+
+    // Read before the first tick: a change inside the first interval
+    // counts (it used to become the baseline and was missed).
+    signature = 'wlan0|192.168.1.11';
+    await poll();
+    expect(changes, 1);
+    signature = 'wlan0|192.168.1.10';
+    await poll();
+    changes = 0;
 
     // Wi-Fi to mobile data.
     signature = 'rmnet0|10.20.30.40';

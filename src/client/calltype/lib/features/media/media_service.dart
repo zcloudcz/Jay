@@ -274,24 +274,7 @@ class MediaService extends ChangeNotifier {
         } on MediaGone {
           // The 24 h upload window passed (or the server lost it): start
           // over with a NEW key, never reuse a key for a new blob.
-          final fresh = newMediaKey();
-          info = MediaInfo(
-            id: '',
-            kind: info.kind,
-            name: info.name,
-            mime: info.mime,
-            size: info.size,
-            sha256: info.sha256,
-            key: fresh.key,
-            nonce: fresh.nonce,
-            chunkSize: info.chunkSize,
-            durationMs: info.durationMs,
-            width: info.width,
-            height: info.height,
-            thumbnail: info.thumbnail,
-            waveform: info.waveform,
-            caption: info.caption,
-          );
+          info = freshDraft(info);
           await persist(info, currentFolder);
         }
       }
@@ -379,6 +362,29 @@ class MediaService extends ChangeNotifier {
     } finally {
       _uploadTokens.remove(messageId);
     }
+  }
+
+  /// [info] as a draft for a NEW upload of the same file: no server id, no
+  /// expiry, and a NEW key (a key is never reused for another blob).
+  static MediaInfo freshDraft(MediaInfo info) {
+    final fresh = newMediaKey();
+    return MediaInfo(
+      id: '',
+      kind: info.kind,
+      name: info.name,
+      mime: info.mime,
+      size: info.size,
+      sha256: info.sha256,
+      key: fresh.key,
+      nonce: fresh.nonce,
+      chunkSize: info.chunkSize,
+      durationMs: info.durationMs,
+      width: info.width,
+      height: info.height,
+      thumbnail: info.thumbnail,
+      waveform: info.waveform,
+      caption: info.caption,
+    );
   }
 
   MediaInfo _finishUpload(String messageId, MediaInfo info) {
