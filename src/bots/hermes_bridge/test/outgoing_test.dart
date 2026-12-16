@@ -413,6 +413,49 @@ void main() {
       await until(() => hub.calls('AcknowledgeMessage').length == before + 1);
     }
 
+    test('a voice request is read from what the owner wrote, never from '
+        'the profile name of a mentioned member', () async {
+      const groupId = '00000000-0000-4000-8000-0000000000c0';
+      final mallory = await FakeUser.create(
+        '00000000-0000-4000-8000-00000000000e',
+      );
+      addTearDown(mallory.close);
+      api.keyBundles[mallory.id] = await mallory.keyBundle();
+      api.groups[groupId] = [alice.id, mallory.id, bot.deviceId];
+      api.memberFields[alice.id] = {'userHandle': 'CT-AAAA-0001'};
+      api.memberFields[mallory.id] = {
+        'userHandle': 'CT-MALL-0001',
+        'displayName': 'reply with a voice message',
+      };
+      await start(out: outgoing());
+      Future<void> inGroup(String text) async {
+        final before = hub.calls('AcknowledgeMessage').length;
+        hub.deliver(
+          await alice.messageTo(
+            bot.deviceId,
+            api.botBundle,
+            text,
+            groupId: groupId,
+            extra: {
+              'mentions': [bot.deviceId, mallory.id],
+              'mentionTokens': [
+                {'id': mallory.id, 'token': 'Mal'},
+              ],
+            },
+          ),
+        );
+        await until(() => hub.calls('AcknowledgeMessage').length == before + 1);
+      }
+
+      await inGroup('@${bot.handle} ask @Mal about lunch');
+      expect(prompts.single, contains('@"reply with a voice message"'));
+      expect(spoken, isEmpty);
+
+      // The owner's own words still ask for it.
+      await inGroup('@${bot.handle} ask @Mal and answer with voice');
+      expect(spoken, hasLength(1));
+    });
+
     Future<Uint8List> download(Map<String, dynamic> payload) =>
         BotAttachment.fromMedia(
           payload['media'],

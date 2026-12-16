@@ -523,17 +523,23 @@ public static class DeviceEndpoints
         if (Caller(user) != id)
             return Results.Forbid();
 
-        // Empty string clears the name (falls back to showing the handle), so
-        // trim first and treat "" the same as null rather than storing blank.
-        var trimmed = request.DisplayName?.Trim();
-        if (trimmed is { Length: > 60 })
-            return Results.BadRequest(new { error = "DisplayName must be at most 60 characters." });
-        if (trimmed is not null && !IsSingleLineName(trimmed))
+        // WHY the RAW value is checked, before trimming: Trim() also removes
+        // line breaks and other control characters at both ends, so a name
+        // like "Alice\n" would be accepted although the contract refuses
+        // line breaks on write. A client must send a clean name.
+        if (request.DisplayName is not null && !IsSingleLineName(request.DisplayName))
             return Results.BadRequest(new
             {
                 error = "DisplayName must be one line without control characters.",
                 code = "invalid_display_name",
             });
+
+        // Empty string clears the name (falls back to showing the handle), so
+        // trim ordinary blanks and treat "" the same as null rather than
+        // storing blank.
+        var trimmed = request.DisplayName?.Trim();
+        if (trimmed is { Length: > 60 })
+            return Results.BadRequest(new { error = "DisplayName must be at most 60 characters." });
 
         var device = await db.Devices.FirstOrDefaultAsync(d => d.DeviceId == id, ct);
         if (device is null)

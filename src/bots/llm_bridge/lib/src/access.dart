@@ -208,5 +208,5 @@ class LlmAccess {
   }
 
   static String _name(GroupMember m, String id) =>
-      m.handle ?? m.displayName ?? id;
+      memberLabel(handle: m.handle, displayName: m.displayName, id: id);
 }

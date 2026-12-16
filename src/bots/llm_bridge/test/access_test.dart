@@ -98,7 +98,7 @@ void main() {
     test('bot talk on, owner a member: answered with a "(bot)" label', () {
       final a = access();
       expect(a.admitGroupSender(makeGroup(), peer), isTrue);
-      expect(labelOf(a.decide(peer, makeGroup())), 'Peer (bot)');
+      expect(labelOf(a.decide(peer, makeGroup())), '"Peer" (bot)');
     });
 
     test('bot talk off or no owner: ignored', () {

@@ -134,7 +134,10 @@ Future<void> runJayGlue(
     }
     return allowedIds[message.senderId.toLowerCase()] ??
         member?.handle ??
-        member?.displayName ??
+        // A profile name is free text of its owner: quoted in the header.
+        (member?.displayName == null
+            ? null
+            : quotedProfileName(member!.displayName!)) ??
         (await bot.peerProfile(message.senderId))?.handle ??
         message.senderId;
   }
@@ -162,7 +165,7 @@ Future<void> runJayGlue(
       conversationId: message.conversationKey,
       // An `ask:` body goes as it is (question, separator, excerpt): the
       // agent keeps its context (arch-canvas-search-ask.md 3.3).
-      // Mentions reach the agent as `@Name (handle)` (mentions spec 4).
+      // Mentions reach the agent as `@"Name" (handle)` (mentions spec 4).
       text: message.agentText,
       sink: _MessageSink(message, [
         MessageButton(id: '$runStopButtonPrefix${run.id}', label: 'Stop'),

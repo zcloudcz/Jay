@@ -35,7 +35,7 @@ Contract: `docs/superpowers/specs/2026-11-09-bot-factory.md`.
   the server does not even store 1:1 messages from strangers or messages of
   groups without an owner (`BOT_INBOUND=open` turns that off).
 - In a group the answer quotes the asker and is visible to **every** member.
-  The model sees `[from CT-XXXX-XXXX]` (or `[from Name (bot)]`) in front of
+  The model sees `[from CT-XXXX-XXXX]` (or `[from "Name" (bot)]` for a member without a handle) in front of
   group messages; a group has ONE history shared by all its members.
 - Messages are end-to-end encrypted between the owner and **this process**;
   the plaintext of the conversation (the last `LLM_HISTORY_MESSAGES`

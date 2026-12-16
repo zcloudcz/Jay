@@ -141,7 +141,11 @@ TurnControl beginTurn(BotMessage message, LlmProvider provider) {
         // turn (handle when the runtime knows it).
         final from = s.ref is BotMessage ? s.ref as BotMessage : null;
         final who = message.isGroup
-            ? (from?.senderHandle ?? from?.senderDisplayName ?? s.senderId)
+            ? memberLabel(
+                handle: from?.senderHandle,
+                displayName: from?.senderDisplayName,
+                id: s.senderId,
+              )
             : null;
         return control.inject(steerTextOf(s), senderLabel: who);
       },
@@ -280,8 +284,11 @@ Future<void> runJayGlue(
   /// T3: a group message that starts no turn goes into the history as
   /// context, labelled with who wrote it. A file is named, never downloaded.
   Future<void> context(BotMessage message) async {
-    final name =
-        message.senderHandle ?? message.senderDisplayName ?? message.senderId;
+    final name = memberLabel(
+      handle: message.senderHandle,
+      displayName: message.senderDisplayName,
+      id: message.senderId,
+    );
     final attachment = message.attachment;
     final text = attachment == null
         ? message.agentText
@@ -447,9 +454,7 @@ Future<void> runJayGlue(
         // message for this key is steered, queued or refused by the
         // runtime, and `/stop` reaches this turn.
         final control = beginTurn(message, bridge.provider);
-        final earlier = [
-          for (final m in message.mergedMessages) m.agentText,
-        ];
+        final earlier = [for (final m in message.mergedMessages) m.agentText];
         // Files are looked at only now, after the access rules: nothing is
         // downloaded for a sender the bot would not answer (spec M4).
         final attachment = message.attachment;
@@ -461,7 +466,7 @@ Future<void> runJayGlue(
               control,
               () => bridge.handle(
                 conversationId: message.conversationKey,
-                // agentText: mentions as `@Name (handle)` (mentions spec 4).
+                // agentText: mentions as `@"Name" (handle)` (mentions spec 4).
                 text: ask?.question ?? message.agentText,
                 sink: _MessageSink(message, formLanguage, control),
                 choice: runChoiceOf(message),

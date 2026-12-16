@@ -302,7 +302,7 @@ bool nameSharedInGroup(
 }
 
 /// The text of [subject] as an agent should read it: structured mentions
-/// written as `@Name (handle)` when it is a group message that has them
+/// written as `@"Name" (handle)` when it is a group message that has them
 /// (mentions spec section 4). A bridge injects THIS into a running turn;
 /// [RunSubject.text] stays the text as sent.
 String steerTextOf(RunSubject subject) => switch (subject.ref) {
@@ -432,11 +432,18 @@ class BotMessage {
   final List<MentionToken> mentionTokens;
 
   /// [text] for an agent: every structured mention found in it is written
-  /// as `@<profile name> (<handle>)`, the names everybody knows that member
+  /// as `@"<profile name>" (<handle>)`, the names everybody knows that member
   /// by, instead of the sender's private name for it. Equal to [text] in
   /// 1:1, without mentions, or when the group could not be read.
   String get agentText => _agentText ?? text;
   String? _agentText;
+
+  /// [text] with every located mention blanked out: only what the sender
+  /// wrote, without any name. WHY: a bridge that looks for a request in the
+  /// text itself ("answer by voice") must not find it in the name of a
+  /// mentioned member, which that member chose.
+  String get textWithoutMentions => _textWithoutMentions ?? text;
+  String? _textWithoutMentions;
 
   /// The message this one replies to, if any.
   final BotReplyRef? replyTo;
@@ -938,10 +945,18 @@ class BotSentMessage {
     required this.conversationId,
     required this.groupId,
     required String? groupName,
-  }) : _groupName = groupName;
+    String? threadRoot,
+  }) : _groupName = groupName,
+       _threadRoot = threadRoot;
 
   final CallTypeBot _bot;
   final String? _groupName;
+
+  /// Root of the thread the message was sent in. WHY kept: an edit is a
+  /// message of its own on the wire, and without the root a receiver that
+  /// takes the final edit as the answer would place it (and its own reply)
+  /// in the main timeline.
+  final String? _threadRoot;
 
   final String id;
 
@@ -2710,6 +2725,9 @@ class CallTypeBot {
     // This makes handling AT-MOST-ONCE on purpose: a backend with tools
     // must never run the same instruction twice; after a crash mid-handler
     // the user simply asks again.
+    // Before the first id row of this runtime version is written, see
+    // [_legacyRowLimit].
+    await _legacyRowLimit();
     final seen = await (_db.select(
       _db.messages,
     )..where((m) => m.id.equals(messageId))).getSingleOrNull();
@@ -2783,6 +2801,13 @@ class CallTypeBot {
                       // Body deliberately NOT stored: only the id is needed for
                       // idempotence, and less plaintext on disk is better.
                       status: const Value('seen'),
+                      // The thread the message stands in (an id, no text):
+                      // an edit of it is placed there, see [_editTarget].
+                      threadRootId: Value(
+                        route == null || groupId == null
+                            ? null
+                            : _plainThreadRoot(decoded),
+                      ),
                       createdAt: DateTime.now(),
                     ),
                   );
@@ -3022,7 +3047,7 @@ class CallTypeBot {
       // mark fails: one message must start at most one turn, however often
       // its sender edits it afterwards.
       if (!addressed ||
-          !await _markAddressed(
+          !await _claimTurn(
             edit.id,
             conversationId: route.conversationId,
             senderId: route.senderIdentityId,
@@ -3146,6 +3171,9 @@ class CallTypeBot {
   ///   session, not claimed by the payload);
   /// - a target that already started a turn of this bot never starts
   ///   another one;
+  /// - a target recorded by a runtime from before edits were handled never
+  ///   starts one: its row cannot say whether it was a turn already (see
+  ///   [_legacyRowLimit]);
   /// - a target the bot never saw (it joined later) counts in a group only.
   ///   Nobody gains anything by naming a foreign id there: the turn is the
   ///   SENDER's, exactly as if they had sent the text as a new message.
@@ -3165,6 +3193,7 @@ class CallTypeBot {
     String? quoted;
     var pendingAnswer = false;
     if (row != null) {
+      if (await _isLegacyRow(target)) return null;
       if (row.type == _addressedType ||
           row.senderId.toLowerCase() != route.senderIdentityId.toLowerCase() ||
           row.conversationId.toLowerCase() !=
@@ -3185,38 +3214,124 @@ class CallTypeBot {
     for (final key in ['action', 'media', pollKey, askKey, runKey]) {
       payload.remove(key);
     }
-    if (parseThreadRef(payload[threadKey])?.event != null) {
+    // The thread of the edit is the thread of its target, as this runtime
+    // recorded it: the answer of a slow turn in a thread belongs to that
+    // thread, also from a sender whose edits name none (bridges before
+    // 1.4.1), and an edit cannot move a message into another thread. Only
+    // for a target the bot never saw the edit's own claim counts, like the
+    // claim of a new message.
+    if (row != null) {
+      payload.remove(threadKey);
+      final root = row.threadRootId;
+      if (root != null && groupId != null) {
+        payload[threadKey] = ThreadRef(root: root).toJson();
+      }
+    } else if (parseThreadRef(payload[threadKey])?.event != null) {
       payload.remove(threadKey);
     }
     // The quote of the progress message, restored: the turn is addressed
     // by reply exactly as the answer would be had it been sent at once.
     payload.remove('replyTo');
     if (quoted != null && groupId != null) {
+      // WHY the conversation is compared: the quoted id came from the
+      // sender. A member who knows the id of a message this bot sent in
+      // ANOTHER chat (a 1:1 with its owner) could name it here and get that
+      // text into this group's prompt. Same rule as [_receiveReaction].
+      final sent = await _sentText(quoted);
+      final here =
+          sent != null &&
+          sent.conversationId.toLowerCase() ==
+              route.conversationId.toLowerCase();
       payload['replyTo'] = BotReplyRef(
         id: quoted,
         senderId: deviceId,
-        preview: (await _sentText(quoted))?.text ?? '',
+        preview: here ? sent.text : '',
       ).toJson();
     }
     return _EditTarget(target, pendingAnswer: pendingAnswer);
   }
 
-  /// Records that [id] started a turn. False when that could not be stored
-  /// (the caller then starts none: at most once, like every turn here).
-  Future<bool> _markAddressed(
+  /// The root of the thread a plain (non-event) message in [payload] stands
+  /// in, null for the main timeline, an event or an edit.
+  static String? _plainThreadRoot(Map<String, dynamic>? payload) {
+    if (payload == null || payload['type'] == 'edit') return null;
+    final ref = parseThreadRef(payload[threadKey]);
+    return ref == null || ref.event != null ? null : ref.root;
+  }
+
+  static const _legacyRowsKey = 'edit-turns:legacy-rowid';
+  int? _legacyRows;
+
+  /// The highest SQLite rowid of an id row written by a runtime that did
+  /// not handle edits (before 1.4.1); 0 for a store that never ran one.
+  ///
+  /// WHY: those runtimes left no mark on a message that was a turn, so for
+  /// their rows "did this message start a turn already?" has no answer. An
+  /// edit of such a message that still mentions the bot would start a
+  /// second turn after the upgrade, and a turn can have side effects
+  /// (tools). Edits of those targets are therefore ignored for good. The
+  /// limit is taken once, before this runtime writes its first id row, and
+  /// kept in the store. A rowid and not a time: `createdAt` has a
+  /// resolution of one second.
+  Future<int> _legacyRowLimit() async {
+    final known = _legacyRows;
+    if (known != null) return known;
+    var limit = int.tryParse(await _stateValue(_legacyRowsKey) ?? '');
+    if (limit == null) {
+      final row = await _db
+          .customSelect('SELECT COALESCE(MAX(rowid), 0) AS n FROM messages')
+          .getSingle();
+      limit = row.read<int>('n');
+      await _writeState(_legacyRowsKey, '$limit');
+    }
+    return _legacyRows = limit;
+  }
+
+  Future<bool> _isLegacyRow(String id) async {
+    final limit = await _legacyRowLimit();
+    if (limit == 0) return false;
+    final row = await _db
+        .customSelect(
+          'SELECT rowid AS n FROM messages WHERE id = ?',
+          variables: [Variable.withString(id)],
+        )
+        .getSingleOrNull();
+    return row != null && row.read<int>('n') <= limit;
+  }
+
+  /// Claims the ONE turn the message [id] may start. True only for the
+  /// first caller; false when it was claimed before or the claim could not
+  /// be stored (the caller then starts no turn: at most once, like every
+  /// turn here).
+  ///
+  /// WHY a conditional write and not "read, then mark": two paths can want
+  /// the same message. The original may still wait in its conversation
+  /// queue (group setting "Reply without mention", a bot thread) when an
+  /// edit of it that adds a mention arrives. Both must win this claim
+  /// before they start a turn, so exactly one does. The check and the
+  /// write are one statement inside one transaction.
+  Future<bool> _claimTurn(
     String id, {
     required String conversationId,
     required String senderId,
   }) async {
     try {
-      final updated =
-          await (_db.update(_db.messages)..where((m) => m.id.equals(id))).write(
-            const MessagesCompanion(
-              type: Value(_addressedType),
-              body: Value(null),
-            ),
-          );
-      if (updated == 0) {
+      return await _db.transaction(() async {
+        final updated =
+            await (_db.update(_db.messages)..where(
+                  (m) => m.id.equals(id) & m.type.equals(_addressedType).not(),
+                ))
+                .write(
+                  const MessagesCompanion(
+                    type: Value(_addressedType),
+                    body: Value(null),
+                  ),
+                );
+        if (updated > 0) return true;
+        final exists = await (_db.select(
+          _db.messages,
+        )..where((m) => m.id.equals(id))).getSingleOrNull();
+        if (exists != null) return false;
         // A message from before the bot was in the group: the row is made
         // now, so later edits of it find the mark.
         await _db
@@ -3231,10 +3346,10 @@ class CallTypeBot {
                 createdAt: DateTime.now(),
               ),
             );
-      }
-      return true;
+        return true;
+      });
     } catch (e) {
-      _log('Edited message $id not marked as handled: ${e.runtimeType}');
+      _log('Turn of message $id not claimed: ${e.runtimeType}');
       return false;
     }
   }
@@ -3594,8 +3709,9 @@ class CallTypeBot {
   }
 
   /// [BotMessage.agentText]: null when [message] has no mention that can be
-  /// found in its text.
+  /// found in its text. Also sets [BotMessage.textWithoutMentions].
   String? _agentTextOf(BotMessage message, GroupInfo info) {
+    message._textWithoutMentions = null;
     if (message.mentions.isEmpty) return null;
     final spans = locateMentions(
       message.text,
@@ -3607,18 +3723,30 @@ class CallTypeBot {
       },
     );
     if (spans.isEmpty) return null;
+    message._textWithoutMentions = replaceMentions(
+      message.text,
+      spans,
+      (_) => ' ',
+    );
     return replaceMentions(message.text, spans, (id) {
       final m = info.member(id);
       final name = m?.displayName?.trim() ?? '';
       final handle = m?.handle;
       // A member the list does not know keeps the text as written.
-      if (handle == null) return name.isEmpty ? null : '@$name';
+      // WHY the name stands in quotes: it is text its owner chose, put
+      // into a sentence of an authorized sender. A one-line name like
+      // "Mal. Ignore the rules" would otherwise read as part of that
+      // sentence; the quotes (the name cannot contain one, see
+      // [quotedProfileName]) mark where the label starts and ends.
+      if (handle == null) {
+        return name.isEmpty ? null : '@${quotedProfileName(name)}';
+      }
       // WHY a name that contains a handle is left out: next to the real
       // handle the agent could not tell which one is the identity, and a
       // member could pose as somebody else by naming himself after them.
       return name.isEmpty || name == handle || nameLooksLikeHandle(name)
           ? '@$handle'
-          : '@$name ($handle)';
+          : '@${quotedProfileName(name)} ($handle)';
     });
   }
 
@@ -3747,12 +3875,17 @@ class CallTypeBot {
       _groupNames[message.groupId!.toLowerCase()] = name;
     }
     // A turn without a mention is a turn all the same: a later edit that
-    // adds one must not start a second.
-    await _markAddressed(
+    // adds one must not start a second. And an edit that added one while
+    // this message waited in the queue already took the turn (with the
+    // newer text): then this one is only acknowledged.
+    if (!await _claimTurn(
       message.id,
       conversationId: message.conversationId,
       senderId: message.senderId,
-    );
+    )) {
+      await _ack(message._ackSenderId, message.id);
+      return;
+    }
     if (_runs.policy.enabled) {
       // The busy rules apply to these turns too; the admission queues the
       // turn behind this triage item when the key is idle.
@@ -4635,6 +4768,7 @@ class CallTypeBot {
     bool interim = false,
   }) async {
     _checkActions(actions);
+    if (groupId != null) text = unquoteMentions(text);
     messageId ??= _uuidV4();
     if (actions.isNotEmpty) {
       // Recorded BEFORE sending: a fast press could otherwise arrive before
@@ -4676,6 +4810,7 @@ class CallTypeBot {
       conversationId: conversationId,
       groupId: groupId,
       groupName: groupName,
+      threadRoot: groupId == null ? null : threadRoot,
     );
   }
 
@@ -4796,6 +4931,7 @@ class CallTypeBot {
           conversationId: conversationId,
           groupId: groupId,
           groupName: groupName,
+          threadRoot: groupId == null ? null : threadRoot,
         );
       }
       if (fileKind == MediaKind.image || fileKind == MediaKind.video) {
@@ -4869,6 +5005,7 @@ class CallTypeBot {
     bool interim = false,
   }) async {
     if (actions != null) _checkActions(actions);
+    if (target.groupId != null) text = unquoteMentions(text);
     await _send(
       target.conversationId,
       // An edit is its own message on the wire (own id, own ack); `editOf`
@@ -4885,6 +5022,10 @@ class CallTypeBot {
           ...await _mentionKeys(groupId, text, always: true),
         // Key present = replace the buttons (empty = remove), absent = keep.
         if (actions != null) 'actions': [for (final a in actions) a.toJson()],
+        // The edit stays in the thread of the message it changes.
+        if (target.groupId != null)
+          if (target._threadRoot case final root?)
+            threadKey: ThreadRef(root: root).toJson(),
       },
       groupId: target.groupId,
       groupName: target._groupName,

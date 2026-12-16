@@ -114,7 +114,7 @@ void main() {
       expect(m.mentionTokens, hasLength(2));
       expect(
         m.agentText,
-        'hey @Hermes (${bot.handle}) ask @Alice Novak (CT-AAAA-0001) about it',
+        'hey @"Hermes" (${bot.handle}) ask @"Alice Novak" (CT-AAAA-0001) about it',
       );
     });
 
@@ -157,7 +157,7 @@ void main() {
       expect(seen.single.mentionsBot, isTrue);
       expect(
         seen.single.agentText,
-        '@Alice Novak (CT-AAAA-0001) said so, ${'@'}${bot.handle} confirm',
+        '@"Alice Novak" (CT-AAAA-0001) said so, ${'@'}${bot.handle} confirm',
       );
     });
 
@@ -181,7 +181,7 @@ void main() {
       expect(seen[0].mentionsBot, isTrue);
       expect(
         seen[0].agentText,
-        '@Ops (CT-PEER-0001) and @CT-BBBB-0001: status?',
+        '@"Ops" (CT-PEER-0001) and @CT-BBBB-0001: status?',
       );
       expect(seen[1].mentions, isEmpty);
       expect(seen[1].mentionsBot, isTrue);

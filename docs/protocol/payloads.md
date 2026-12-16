@@ -121,7 +121,10 @@ A bot keeps no history, so it applies nothing. It treats an edit without
 `interim` as a message of the edit's sender when the edit NEWLY addresses
 it: at most one turn per target message, rules in
 `docs/superpowers/specs/2026-12-15-mentions-and-channel-members.md`
-section 4a.
+section 4a. A bot sends `thread` (a plain reference, no event) with an edit
+of a message it sent in a thread; a receiving bot places the edit in the
+thread it recorded for the target and reads the edit's own `thread` only
+for a target it never saw.
 
 ### `reaction` (control)
 

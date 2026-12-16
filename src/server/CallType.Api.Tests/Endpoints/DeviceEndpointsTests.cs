@@ -486,6 +486,13 @@ public class DeviceEndpointsTests : IntegrationTestBase
     [InlineData("Para\u2029sep")]
     [InlineData("Bidi\u202eevil")]
     [InlineData("Iso\u2066late")]
+    // At either end too: trimming must not hide them.
+    [InlineData("Alice\n")]
+    [InlineData("\r\nAlice")]
+    [InlineData("\tAlice")]
+    [InlineData("Alice\u0000")]
+    [InlineData("\u2028Alice")]
+    [InlineData("Alice\u0085")]
     public async Task Update_profile_with_a_line_break_or_control_character_is_refused(string name)
     {
         // A name is shown next to other people's messages and reaches the
@@ -524,13 +531,14 @@ public class DeviceEndpointsTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task Update_profile_trims_an_outer_line_break_like_any_blank()
+    public async Task Update_profile_trims_outer_spaces_only()
     {
-        // Trimming comes first, as before: a pasted name with a trailing
-        // newline is the name, not an error.
+        // Ordinary blanks at the ends are trimmed as before. A line break
+        // or control character there is refused like one in the middle
+        // (see the theory above).
         var (deviceId, _, _) = await RegisterAndAuthenticateAsync();
 
-        var response = await Client.PutAsJsonAsync($"/devices/{deviceId}/profile", new { displayName = " Alice\n" });
+        var response = await Client.PutAsJsonAsync($"/devices/{deviceId}/profile", new { displayName = "  Alice \u00a0" });
 
         response.StatusCode.Should().Be(HttpStatusCode.NoContent);
         using var scope = Factory.Services.CreateScope();

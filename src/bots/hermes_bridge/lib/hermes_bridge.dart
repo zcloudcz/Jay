@@ -800,7 +800,11 @@ class HermesBridge {
   Future<String> _labelOf(String senderId, GroupInfo? group) async {
     final member = group?.member(senderId);
     if (member != null) {
-      return member.handle ?? member.displayName ?? senderId;
+      return memberLabel(
+        handle: member.handle,
+        displayName: member.displayName,
+        id: senderId,
+      );
     }
     return _owner(senderId) ??
         (await bot.peerProfile(senderId))?.handle ??
@@ -961,8 +965,12 @@ class HermesBridge {
           break;
       }
       final peer = group.member(message.senderId);
-      label =
-          '[from ${peer?.handle ?? peer?.displayName ?? message.senderId} (bot)]';
+      final who = memberLabel(
+        handle: peer?.handle,
+        displayName: peer?.displayName,
+        id: message.senderId,
+      );
+      label = '[from $who (bot)]';
     }
     // Accepted (an owner, or a peer bot under the bot-talk rules): 👀 now,
     // before the transcription and the turn; refused messages returned
@@ -978,7 +986,7 @@ class HermesBridge {
     // A restart (HERMES_STEER=interrupt): the stopped turn's messages and
     // this follow-up go as ONE turn, so one answer covers both (3.2).
     var text = [
-      // agentText: mentions as `@Name (handle)` (mentions spec section 4).
+      // agentText: mentions as `@"Name" (handle)` (mentions spec section 4).
       for (final m in message.mergedMessages) m.agentText,
       message.agentText,
     ].join('\n');
@@ -999,7 +1007,24 @@ class HermesBridge {
     // directive can still ask for it in auto mode (see _runTurn).
     final outgoing = _outgoing;
     final userSentVoice = !fromBot && attachment?.kind == MediaKind.voice;
-    final userAskedForVoice = !fromBot && asksForVoiceReply(text);
+    // WHY not `text`: it holds the public names of mentioned members
+    // (agentText). A member called "reply with a voice message" would
+    // switch voice on whenever an owner mentions them. With a mention the
+    // request is looked for in what the owner wrote around it.
+    final mentionsSomebody = [
+      ...message.mergedMessages,
+      message,
+    ].any((m) => m.mentions.isNotEmpty);
+    final userAskedForVoice =
+        !fromBot &&
+        asksForVoiceReply(
+          mentionsSomebody
+              ? [
+                  for (final m in message.mergedMessages) m.textWithoutMentions,
+                  message.textWithoutMentions,
+                ].join('\n')
+              : text,
+        );
     final willSpeak =
         !fromBot &&
         outgoing != null &&
@@ -1474,9 +1499,11 @@ class HermesBridge {
     final from = s.ref is BotMessage ? s.ref as BotMessage : null;
     final who =
         _owner(s.senderId) ??
-        from?.senderHandle ??
-        from?.senderDisplayName ??
-        s.senderId;
+        memberLabel(
+          handle: from?.senderHandle,
+          displayName: from?.senderDisplayName,
+          id: s.senderId,
+        );
     return '[from $who]';
   }
 

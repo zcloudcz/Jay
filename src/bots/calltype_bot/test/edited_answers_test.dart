@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:calltype_bot/calltype_bot.dart';
+import 'package:calltype_core/storage/database.dart';
+import 'package:drift/native.dart';
 import 'package:test/test.dart';
 
 import 'helpers.dart';
@@ -414,6 +417,222 @@ void main() {
       expect(seen.last.editOf, 'd-2');
       await deliver(await editFrom(bob, 'd-2', 'another answer', group: null));
       expect(seen, hasLength(2));
+    });
+  });
+
+  group('review of 1.4.1', () {
+    Map<String, dynamic> inThread(String root) => {
+      'thread': {'v': 1, 'root': root},
+    };
+
+    test('an edit that adds a mention while the original still waits in '
+        'the conversation queue: ONE turn, not two', () async {
+      // "Reply without mention": the original is a turn of its own once
+      // the queue reaches it.
+      api.groupDetails[groupId] = {
+        'groupId': groupId,
+        'botTalk': {
+          'mode': 'off',
+          'botsReadAll': false,
+          'replyWithoutMention': true,
+        },
+      };
+      final gate = Completer<void>();
+      final seen = <BotMessage>[];
+      await bot.onMessage((m) async {
+        seen.add(m);
+        if (seen.length == 1) await gate.future;
+      });
+      hub.deliver(await from(bob, '@Hermes first', id: 'q-0'));
+      await until(() => seen.length == 1);
+      // Both arrive while the first turn blocks the conversation queue.
+      hub.deliver(await from(bob, 'and the report', id: 'q-1'));
+      hub.deliver(await editFrom(bob, 'q-1', '@Hermes and the report, today'));
+      // An interim edit is acknowledged when it is received: the runtime
+      // has taken in everything before it.
+      await deliver(
+        await editFrom(bob, 'q-1', 'typing', extra: {interimKey: true}),
+      );
+      expect(seen, hasLength(1));
+      gate.complete();
+      await until(() => hub.calls('AcknowledgeMessage').length == 4);
+      expect(seen, hasLength(2));
+      expect(seen.last.editOf, 'q-1');
+      expect(seen.last.text, '@Hermes and the report, today');
+
+      // And the other order: the original became a turn first.
+      await deliver(await from(bob, 'one more thing', id: 'q-2'));
+      expect(seen, hasLength(3));
+      await deliver(await editFrom(bob, 'q-2', '@Hermes one more thing'));
+      expect(seen, hasLength(3));
+    });
+
+    test('the restored quote of a progress message never shows text the '
+        'bot sent in another conversation', () async {
+      bot.onReaction((_) async {}); // remembers sent texts
+      final seen = <BotMessage>[];
+      await bot.onMessage((m) async => seen.add(m));
+      api.handles['CT-AAAA-0001'] = alice.id;
+      final private = await bot.send(
+        to: 'CT-AAAA-0001',
+        text: 'the code is 4711',
+      );
+      final public = await bot.send(to: groupId, text: 'who is on call?');
+
+      // Bob knows (or guesses) the id of the private message.
+      Map<String, dynamic> quoting(String id) => {
+        interimKey: true,
+        'replyTo': {'id': id, 'senderId': bot.deviceId, 'preview': ''},
+      };
+      await deliver(
+        await from(bob, '...', id: 'x-1', extra: quoting(private.id)),
+      );
+      await deliver(await editFrom(bob, 'x-1', 'what did you say there?'));
+      expect(seen, hasLength(1));
+      expect(seen.single.replyTo?.id, private.id);
+      expect(seen.single.replyTo?.preview, '');
+
+      // A message of this group is quoted with its text, as before.
+      await deliver(
+        await from(bob, '...', id: 'x-2', extra: quoting(public.id)),
+      );
+      await deliver(await editFrom(bob, 'x-2', 'me'));
+      expect(seen.last.replyTo?.preview, 'who is on call?');
+    });
+
+    test('rows of a runtime from before edits were handled: an edit of '
+        'them never starts a turn, new messages work as usual', () async {
+      var seen = 0;
+      await bot.onMessage((_) async => seen++);
+      await deliver(await from(bob, '@Hermes restart nginx', id: 'old-1'));
+      await deliver(await from(bob, 'just talking', id: 'old-2'));
+      expect(seen, 1);
+      await bot.close();
+
+      // What 1.4.0 left behind: id rows without any mark, no limit key.
+      final side = AppDatabase(
+        NativeDatabase(File('${dir.path}/bot.store.sqlite')),
+      );
+      await side.customStatement(
+        "UPDATE messages SET type = 'text', status = 'seen'",
+      );
+      await side.customStatement(
+        "DELETE FROM backup_state WHERE key = 'edit-turns:legacy-rowid'",
+      );
+      await side.close();
+
+      hub = FakeHub();
+      bot = await startHermes();
+      seen = 0;
+      await bot.onMessage((_) async => seen++);
+      // Still mentions the bot: 1.4.0 ran this turn already.
+      await deliver(
+        await editFrom(bob, 'old-1', '@Hermes restart nginx, please'),
+      );
+      // Cannot be told apart from the one above: suppressed as well.
+      await deliver(await editFrom(bob, 'old-2', '@Hermes just talking'));
+      expect(seen, 0);
+
+      await deliver(await from(bob, 'a new one', id: 'new-1'));
+      await deliver(await editFrom(bob, 'new-1', '@Hermes a new one'));
+      expect(seen, 1);
+
+      // The limit is kept: after another restart the old rows stay old
+      // and the new row keeps its mark.
+      await bot.close();
+      hub = FakeHub();
+      bot = await startHermes();
+      seen = 0;
+      await bot.onMessage((_) async => seen++);
+      await deliver(await editFrom(bob, 'old-2', '@Hermes hello?'));
+      await deliver(await editFrom(bob, 'new-1', '@Hermes again'));
+      await deliver(await from(bob, 'newer', id: 'new-2'));
+      await deliver(await editFrom(bob, 'new-2', '@Hermes newer'));
+      expect(seen, 1);
+    });
+
+    test('a slow answer in a thread stays there: the edit carries the '
+        'thread and the other bot answers inside it', () async {
+      final opsSeen = <BotMessage>[];
+      await ops.onMessage((m) async {
+        opsSeen.add(m);
+        await m.reply('on it');
+      });
+      await bot.onMessage((m) async {
+        final progress = await m.reply('Working on it...', progress: true);
+        await progress.edit('@Ops please check the logs');
+      });
+      await deliver(
+        await from(bob, '@Hermes what broke?', extra: inThread('root-1')),
+      );
+      final edit = await bob.readPayload(
+        bot.deviceId,
+        (hub.calls('SendReliableGroupFanout')[1][3]
+            as Map<String, String>)[bob.id]!,
+      );
+      expect(edit['type'], 'edit');
+      expect(edit['thread'], {'v': 1, 'root': 'root-1'});
+
+      relayToOps();
+      await until(() => opsSeen.length == 1);
+      await opsSettled();
+      expect(opsSeen.single.thread?.rootId, 'root-1');
+      final answer = await bob.readPayload(
+        ops.deviceId,
+        (opsHub.calls('SendReliableGroupFanout').single[3]
+            as Map<String, String>)[bob.id]!,
+      );
+      expect(answer['body'], 'on it');
+      expect(answer['thread'], {'v': 1, 'root': 'root-1'});
+    });
+
+    test('the thread of an edit is the thread of its target, whatever '
+        'the edit itself says', () async {
+      final seen = <BotMessage>[];
+      await bot.onMessage((m) async => seen.add(m));
+      // A sender that names no thread in its edits (bridges before 1.4.1).
+      await deliver(
+        await from(bob, 'hm', id: 't-1', extra: inThread('root-2')),
+      );
+      await deliver(await editFrom(bob, 't-1', '@Hermes hm'));
+      expect(seen.single.thread?.rootId, 'root-2');
+
+      // An edit cannot move its message into another thread...
+      await deliver(
+        await from(bob, 'hm', id: 't-2', extra: inThread('root-2')),
+      );
+      await deliver(
+        await editFrom(bob, 't-2', '@Hermes hm', extra: inThread('root-9')),
+      );
+      expect(seen.last.thread?.rootId, 'root-2');
+      // ...or out of the main timeline.
+      await deliver(await from(bob, 'hm', id: 't-3'));
+      await deliver(
+        await editFrom(bob, 't-3', '@Hermes hm', extra: inThread('root-9')),
+      );
+      expect(seen.last.thread, isNull);
+
+      // A progress message that answers the bot inside a thread.
+      final asked = await bot.send(to: groupId, text: 'status?');
+      await deliver(
+        await from(
+          bob,
+          '...',
+          id: 't-4',
+          extra: {
+            interimKey: true,
+            'replyTo': {
+              'id': asked.id,
+              'senderId': bot.deviceId,
+              'preview': '',
+            },
+            ...inThread('root-3'),
+          },
+        ),
+      );
+      await deliver(await editFrom(bob, 't-4', 'all green'));
+      expect(seen.last.text, 'all green');
+      expect(seen.last.thread?.rootId, 'root-3');
     });
   });
 

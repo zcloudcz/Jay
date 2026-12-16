@@ -94,7 +94,8 @@ bot.deepLink(start: 'invite_42'); // calltype://bot/CT-XXXX-XXXX?start=invite_42
 - Mentions by name (spec `2026-12-15-mentions-and-channel-members`): people may
   write `@<their own name for a member>`; `mentionTokens` says which text stands
   for which id. Give an agent `BotMessage.agentText`, where every mention reads
-  `@<profile name> (<handle>)`. In a group, an exact `@<profile name>` or
+  `@"<profile name>" (<handle>)` (the name quoted: it is a label its owner
+  chose). In a group, an exact `@<profile name>` or
   `@<handle>` of one other member in a text the bot sends becomes a structured
   mention (case-insensitive; a name two members share names nobody). Put
   `groupMentionHint` into the agent's prompt so it writes names, not `@CT-` codes.
@@ -114,7 +115,10 @@ bot.deepLink(start: 'invite_42'); // calltype://bot/CT-XXXX-XXXX?start=invite_42
   `BotPeerProfile.displayName`, `senderDisplayName`) are cleaned by
   `safeProfileName` before a bridge sees them: one line, no control or
   invisible characters, `[ ] < >` as round brackets, at most 64 runes. They
-  are still text chosen by a stranger: label them, never obey them.
+  are still text chosen by a stranger: label them, never obey them. In a
+  prompt write a name only through `memberLabel` / `quotedProfileName`
+  (double quotes no name can close), and look for requests of the sender in
+  `BotMessage.textWithoutMentions`, not in `agentText`.
 - A press on a message the bot sent with buttons goes to `onAction` when set,
   even while that conversation's handler is still running (WHY: that handler
   may be waiting for exactly this press, e.g. an approval). Ids of button

@@ -299,8 +299,8 @@ void main() {
     await until(() => runs.steered.isNotEmpty);
     expect(runs.steered.single, (
       'run_1',
-      '[from CT-AAAA-0001]: @Hermes (${bot.handle}) ask '
-          '@Robert (CT-BBBB-0001) first',
+      '[from CT-AAAA-0001]: @"Hermes" (${bot.handle}) ask '
+          '@"Robert" (CT-BBBB-0001) first',
     ));
     gates.values.single.complete();
     await until(() => logs.any((l) => l.contains('ended: done')));
