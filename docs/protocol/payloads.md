@@ -34,6 +34,7 @@ General rules:
 | `actions` | list | no | Bot buttons `{"id", "label"}`, max 8, id `^[A-Za-z0-9_.:-]{1,64}$`, label 1..40 characters. Rendered only under a BOT's message. |
 | `action` | object | no | Button press `{"messageId", "id"}` on a `text` message; `body` = the label. |
 | `editOf` | string | `edit` | Target message id. |
+| `interim` | bool | no | `true` on a `text` or an `edit` of a bot: the text is a status of work in progress ("Working on it...", a partly streamed answer) and more edits of the same message follow. The last edit carries no `interim`. Apps ignore the key; a bot never takes an interim text as addressed to it. |
 | `media` | object | no | Encrypted media descriptor, see `media` below. |
 | `poll` | object | no | Poll, see `poll` below. |
 | `thread` | object | no | Thread reply or thread event (group conversations only), see "Threads" below. |
@@ -115,6 +116,12 @@ target's sender. Never creates a message.
 (present = replace the buttons, empty list = remove them, absent = keep).
 Applied only to an existing, not deleted `text` message of the same sender,
 and only if `createdAt` is newer than the last applied edit.
+
+A bot keeps no history, so it applies nothing. It treats an edit without
+`interim` as a message of the edit's sender when the edit NEWLY addresses
+it: at most one turn per target message, rules in
+`docs/superpowers/specs/2026-12-15-mentions-and-channel-members.md`
+section 4a.
 
 ### `reaction` (control)
 

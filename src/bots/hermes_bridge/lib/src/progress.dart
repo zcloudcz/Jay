@@ -118,7 +118,9 @@ class ProgressReporter {
     _dirty = false;
     _edits++;
     _lastEdit = DateTime.now();
-    await message.edit(_text);
+    // Interim: other bots wait for the answer instead of reading a tool
+    // preview as a message for them.
+    await message.edit(_text, interim: true);
   }
 
   void _enqueue(Future<void> Function() op) {
@@ -131,7 +133,11 @@ class ProgressReporter {
   /// Ends the progress. If a progress message was shown it becomes [text]
   /// (returns true); otherwise nothing is sent (returns false) and the caller
   /// replies normally. Only the first call does anything.
-  Future<bool> finish(String text) async {
+  ///
+  /// [answer] false: [text] is a closing status ("-", "(stopped)"), not
+  /// what the agent has to say. It is sent as an interim edit so another
+  /// bot the progress message answered starts no turn for it.
+  Future<bool> finish(String text, {bool answer = true}) async {
     if (_finished) return false;
     _finished = true;
     _showTimer?.cancel();
@@ -139,7 +145,11 @@ class ProgressReporter {
     await _ops;
     final message = _message;
     if (message == null) return false;
-    await message.edit(text, actions: clearActionsOnFinish ? const [] : null);
+    await message.edit(
+      text,
+      actions: clearActionsOnFinish ? const [] : null,
+      interim: !answer,
+    );
     return true;
   }
 

@@ -490,6 +490,106 @@ void main() {
         },
       );
 
+      test('a peer bot\'s answer that arrives as the edit of its progress '
+          'message is ONE turn and counts for the bot limit', () async {
+        await start();
+        Future<void> raw(
+          String text,
+          Map<String, dynamic> extra, {
+          String? id,
+        }) async {
+          final before = hub.calls('AcknowledgeMessage').length;
+          hub.deliver(
+            await peer.messageTo(
+              bot.deviceId,
+              api.botBundle,
+              text,
+              groupId: groupId,
+              messageId: id,
+              extra: extra,
+            ),
+          );
+          await until(
+            () => hub.calls('AcknowledgeMessage').length == before + 1,
+          );
+        }
+
+        for (var i = 1; i <= 3; i++) {
+          // What a bridge sends for a slow turn: the progress message, a
+          // status edit, the answer as the final edit, a late correction.
+          await raw('Working on it...', {interimKey: true}, id: 'p-$i');
+          await raw('step 2 @${bot.handle}', {
+            'type': 'edit',
+            'editOf': 'p-$i',
+            interimKey: true,
+          });
+          await raw('@${bot.handle} result $i', {
+            'type': 'edit',
+            'editOf': 'p-$i',
+          });
+          await raw('@${bot.handle} result $i, corrected', {
+            'type': 'edit',
+            'editOf': 'p-$i',
+          });
+        }
+        // Limit 2: two turns, then the notice; never a turn per edit.
+        expect(backendCalls, hasLength(2));
+        expect(
+          backendCalls.first,
+          '$groupId: [from CT-PEER-0002 (bot)]: @${bot.handle} result 1'
+          '$botSilenceHint',
+        );
+        final sent = hub.calls('SendReliableGroupFanout');
+        expect(sent, hasLength(3));
+        final texts = [
+          for (final call in sent)
+            await alice.read(
+              bot.deviceId,
+              (call[3] as Map<String, String>)[alice.id]!,
+            ),
+        ];
+        expect(texts.last, botLimitNotice);
+      });
+
+      test(
+        'slow answer to the owner: the progress message is interim, the '
+        'final edit is not and carries the mention of the other bot',
+        () async {
+          api.memberFields[peer.id] = {
+            'isBot': true,
+            'userHandle': 'CT-PEER-0002',
+            'displayName': 'Ops',
+          };
+          await runBridge(
+            bot,
+            ackReactions: false,
+            allowedHandles: {'CT-AAAA-0001'},
+            now: () => clock,
+            backend: backend,
+            progress: const ProgressSettings(after: Duration(milliseconds: 10)),
+            log: logs.add,
+          );
+          delay = const Duration(milliseconds: 600);
+          reply = '@Ops please check the deploy';
+          await say(alice, 'slow');
+          final payloads = [
+            for (final call in hub.calls('SendReliableGroupFanout'))
+              await alice.readPayload(
+                bot.deviceId,
+                (call[3] as Map<String, String>)[alice.id]!,
+              ),
+          ];
+          expect(payloads, hasLength(2));
+          expect(payloads[0]['type'], 'text');
+          expect(payloads[0][interimKey], isTrue);
+          expect(payloads[1]['type'], 'edit');
+          expect(payloads[1]['editOf'], payloads[0]['id']);
+          expect(payloads[1]['body'], '@Ops please check the deploy');
+          expect(payloads[1].containsKey(interimKey), isFalse);
+          expect(payloads[1]['mentions'], [peer.id]);
+        },
+      );
+
       test('[SILENT] answer to the owner: nothing is sent', () async {
         await start();
         reply = '[SILENT]';

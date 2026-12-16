@@ -1270,7 +1270,7 @@ class HermesBridge {
       if (askedForms.isNotEmpty || formNotes.isNotEmpty) {
         // Only forms: close a progress message, post notes and the forms.
         if (text.trim().isEmpty) {
-          await progress.finish('-');
+          await progress.finish('-', answer: false);
           for (final note in formNotes) {
             await message.reply(note);
           }
@@ -1281,7 +1281,7 @@ class HermesBridge {
       if (isSilentReply(text) || (fromBot && text.trim().isEmpty)) {
         // A progress message already on screen cannot be taken back; it is
         // closed with a neutral mark instead of an answer.
-        await progress.finish('-');
+        await progress.finish('-', answer: false);
         // A progress message counts as a reply for the runtime; the turn
         // still said nothing.
         message.finalReaction = _ack?.noReply;
@@ -1337,7 +1337,7 @@ class HermesBridge {
         }
         // Reaction only: no text message; a progress message on screen
         // cannot be deleted by a bot, so it says the turn is over.
-        await progress.finish(reactedProgressText);
+        await progress.finish(reactedProgressText, answer: false);
         return;
       }
       // Voice only (VOICE_REPLY_WITH_TEXT=false) still posts the text when
@@ -1365,7 +1365,7 @@ class HermesBridge {
           textSent = true;
         }
       } else {
-        await progress.finish(reactedProgressText);
+        await progress.finish(reactedProgressText, answer: false);
       }
       final failures = <String>[];
       for (final ref in files) {
@@ -1463,7 +1463,7 @@ class HermesBridge {
             if (run.sideEffects != BotRunSideEffects.none) RunTexts.sideEffects,
           ].join('\n');
     try {
-      await progress.finish(text);
+      await progress.finish(text, answer: false);
     } catch (e) {
       _log('Progress edit after a stop failed: $e');
     }

@@ -528,6 +528,12 @@ public static class DeviceEndpoints
         var trimmed = request.DisplayName?.Trim();
         if (trimmed is { Length: > 60 })
             return Results.BadRequest(new { error = "DisplayName must be at most 60 characters." });
+        if (trimmed is not null && !IsSingleLineName(trimmed))
+            return Results.BadRequest(new
+            {
+                error = "DisplayName must be one line without control characters.",
+                code = "invalid_display_name",
+            });
 
         var device = await db.Devices.FirstOrDefaultAsync(d => d.DeviceId == id, ct);
         if (device is null)
@@ -537,6 +543,32 @@ public static class DeviceEndpoints
         await db.SaveChangesAsync(ct);
 
         return Results.NoContent();
+    }
+
+    /// <summary>
+    /// A profile name is one line of visible text.
+    /// </summary>
+    /// <remarks>
+    /// WHY refused here and not only cleaned by readers: the name is public
+    /// metadata that other people's apps and bots show next to messages. A
+    /// line break lets it pose as a separate line, and agent bridges put the
+    /// name into the text their model reads, where such a line reads like an
+    /// instruction (prompt injection). Bots clean names on their side as
+    /// well, because rows stored before this rule are not rewritten.
+    /// Refused: control characters (C0, DEL, C1: also CR, LF, TAB, NEL), the
+    /// Unicode line and paragraph separators, and the bidi override and
+    /// isolate controls that reorder what a reader sees.
+    /// </remarks>
+    internal static bool IsSingleLineName(string name)
+    {
+        foreach (var c in name)
+        {
+            if (char.IsControl(c)) return false;
+            if (c is '\u2028' or '\u2029') return false;
+            if (c is >= '\u202A' and <= '\u202E') return false;
+            if (c is >= '\u2066' and <= '\u2069') return false;
+        }
+        return true;
     }
 
     // -----------------------------------------------------------------------

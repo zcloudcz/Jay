@@ -32,7 +32,9 @@ class _SentProgress implements ClosableProgress {
   final BotSentMessage _sent;
 
   @override
-  Future<void> update(String text) => _sent.edit(text);
+  // Interim: a status of the task, never the answer (other bots wait for
+  // [close]).
+  Future<void> update(String text) => _sent.edit(text, interim: true);
 
   /// The last edit removes the Stop button.
   @override

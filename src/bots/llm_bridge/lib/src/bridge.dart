@@ -54,6 +54,15 @@ abstract class ProgressHandle {
   Future<void> update(String text);
 }
 
+/// A progress message that can become the ANSWER: [close] sends the last
+/// edit as final, so other bots in the chat act on it, while [update] is a
+/// status they skip (calltype_bot `interim`). Optional, so test sinks keep
+/// implementing [ProgressHandle] only. Same seam as a2a_bridge.
+abstract class ClosableProgress implements ProgressHandle {
+  /// Replaces the text with the final answer (or its first chunk).
+  Future<void> close(String text);
+}
+
 /// Replies are cut into chunks of this many characters (same as the Hermes
 /// and A2A bridges): readability, and far below the hub's envelope limit.
 const maxReplyChars = 4000;
@@ -1223,7 +1232,9 @@ class _Run {
     final progress = _progress;
     if (progress != null) {
       try {
-        await progress.update(chunks.first);
+        await (progress is ClosableProgress
+            ? progress.close(chunks.first)
+            : progress.update(chunks.first));
         rest = chunks.sublist(1);
       } catch (e) {
         // An edit can fail (message gone); the answer must still arrive.

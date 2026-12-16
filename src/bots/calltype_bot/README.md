@@ -103,6 +103,18 @@ bot.deepLink(start: 'invite_42'); // calltype://bot/CT-XXXX-XXXX?start=invite_42
 - In a group a `reply` quotes the message it answers (`replyTo`, first 100
   characters); 1:1 replies do not quote. `send` and `reply` return a
   `BotSentMessage` that can be `edit`ed (wire `type: edit`, `editOf`).
+- A progress message: `reply(text, progress: true)`, then
+  `edit(status, interim: true)` as often as needed, and ONE last `edit(answer)`
+  without `interim`. Other bots skip interim texts and take the last edit as
+  the message (`BotMessage.editOf` = the edited message): a mention in the
+  answer, or the fact that the progress message replied to them, starts
+  exactly one turn there. A closing status that is no answer ("-",
+  "(stopped)") is sent with `interim: true` too.
+- Profile names of members and peers (`GroupMember.displayName`,
+  `BotPeerProfile.displayName`, `senderDisplayName`) are cleaned by
+  `safeProfileName` before a bridge sees them: one line, no control or
+  invisible characters, `[ ] < >` as round brackets, at most 64 runes. They
+  are still text chosen by a stranger: label them, never obey them.
 - A press on a message the bot sent with buttons goes to `onAction` when set,
   even while that conversation's handler is still running (WHY: that handler
   may be waiting for exactly this press, e.g. an approval). Ids of button

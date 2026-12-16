@@ -93,21 +93,28 @@ IncomingFile incomingFileOf(BotAttachment a) => IncomingFile(
   },
 );
 
-class _SentProgress implements ProgressHandle {
+class _SentProgress implements ClosableProgress {
   _SentProgress(this._sent, [this._control]);
   final BotSentMessage _sent;
   final TurnControl? _control;
 
   /// The last edit of a turn removes the Stop button (3.4).
+  List<MessageButton>? get _actions =>
+      (_control?.finishing ?? false) &&
+          (_control?.progressButtons?.isNotEmpty ?? false)
+      ? const []
+      : null;
+
+  /// A status: a partly streamed answer, "Done.", "(stopped)". WHY interim:
+  /// another bot in the chat must not take half an answer (or a status) as
+  /// a message for it; it acts on [close].
   @override
-  Future<void> update(String text) => _sent.edit(
-    text,
-    actions:
-        (_control?.finishing ?? false) &&
-            (_control?.progressButtons?.isNotEmpty ?? false)
-        ? const []
-        : null,
-  );
+  Future<void> update(String text) =>
+      _sent.edit(text, actions: _actions, interim: true);
+
+  /// The answer itself.
+  @override
+  Future<void> close(String text) => _sent.edit(text, actions: _actions);
 }
 
 /// Steering of one turn (arch-steering-model.md 3): registers the run with

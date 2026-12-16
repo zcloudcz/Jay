@@ -60,6 +60,7 @@ import 'src/media_upload.dart';
 import 'src/run_budget.dart';
 import 'src/mutation_boundary.dart';
 import 'src/run_control.dart';
+import 'src/untrusted_names.dart';
 import 'src/ws_hub_transport.dart';
 
 export 'package:calltype_core/media/media_crypto.dart'
@@ -155,6 +156,7 @@ export 'src/group_context.dart';
 export 'src/data_note.dart';
 export 'src/inbound_policy.dart';
 export 'src/group_info.dart';
+export 'src/untrusted_names.dart';
 export 'src/media_tools.dart';
 export 'src/media_upload.dart';
 export 'src/ws_hub_transport.dart';
@@ -347,6 +349,12 @@ class BotReplyRef {
 }
 
 /// Group replies quote this many characters of the message they answer.
+/// Payload key of a text or an edit whose text is a status of work in
+/// progress (`"interim": true`): more edits of the same message follow and
+/// the last one, without the key, is what the sender has to say. Additive;
+/// apps and older bots ignore it.
+const interimKey = 'interim';
+
 const replyPreviewChars = 100;
 
 /// First [replyPreviewChars] characters (runes, so an emoji is never cut in
@@ -378,6 +386,7 @@ class BotMessage {
     this.ask,
     this.run,
     this.createdAt,
+    this.editOf,
   }) : _groupName = groupName,
        _textMentionsBot = textMentionsBot,
        _ackSenderId = ackSenderId;
@@ -393,6 +402,17 @@ class BotMessage {
   /// Server-unique message UUID — the idempotence key.
   final String id;
   final String text;
+
+  /// Set when this turn was started by an EDIT: the id of the message whose
+  /// text the sender replaced with [text] (an agent's progress message that
+  /// became its answer, or a message a person edited to mention the bot).
+  /// [id] is then the id of the edit itself, which nobody sees in a chat.
+  final String? editOf;
+
+  /// The message people see in the chat: what a quote or a reaction of
+  /// this turn must name. The edit ([id]) is a control message without a
+  /// bubble of its own.
+  String get _visibleId => editOf ?? id;
 
   /// The sender's IDENTITY (a user's primary device id): the same for every
   /// device of that user, so allowlists and per-user memory keep working.
@@ -690,13 +710,14 @@ class BotMessage {
       actions: actions,
       replyTo: isGroup
           ? BotReplyRef(
-              id: id,
+              id: _visibleId,
               senderId: senderId,
               preview: _preview(this.text),
             )
           : null,
       threadRoot: thread?.rootId,
       messageId: messageId,
+      interim: progress,
     );
     // A progress message keeps a random id: when and whether one is posted
     // depends on timing, so it must not share the numbering of the answers.
@@ -805,7 +826,7 @@ class BotMessage {
   /// [CallTypeBot.sendReaction]; no handle lookup needed).
   Future<void> react(String emoji) => _bot._sendReactionBody(
     conversationId,
-    _bot._reactionBody(id, emoji),
+    _bot._reactionBody(_visibleId, emoji),
     groupId: isGroup ? conversationId : null,
     groupName: _groupName,
   );
@@ -934,8 +955,17 @@ class BotSentMessage {
   /// Every edit is a full message to every recipient device and an old app
   /// keeps an unknown type queued until the server TTL, so callers should
   /// throttle edits (the Hermes bridge does).
-  Future<void> edit(String text, {List<MessageButton>? actions}) =>
-      _bot._sendEdit(this, text, actions: actions);
+  ///
+  /// [interim]: the text is a status of work in progress and more edits
+  /// follow ("Working on it... (step 3)", a partly streamed answer). Other
+  /// bots never take an interim text as addressed to them; they act on the
+  /// first edit WITHOUT the flag, which is the answer. Leave it false for
+  /// the last edit of a turn.
+  Future<void> edit(
+    String text, {
+    List<MessageButton>? actions,
+    bool interim = false,
+  }) => _bot._sendEdit(this, text, actions: actions, interim: interim);
 }
 
 /// A headless CallType device that answers messages through a handler.
@@ -1900,7 +1930,9 @@ class CallTypeBot {
       final profile = BotPeerProfile(
         isBot: data['isBot'] == true,
         handle: data['userHandle'] as String?,
-        displayName: data['displayName'] as String?,
+        // Free text of the peer, cleaned before any bridge can put it
+        // into a prompt (see untrusted_names.dart).
+        displayName: safeProfileName(data['displayName'] as String?),
       );
       _profiles[key] = profile;
       return profile;
@@ -1933,7 +1965,9 @@ class CallTypeBot {
             deviceId: m.deviceId.toLowerCase(),
             role: m.role,
             handle: m.userHandle,
-            displayName: m.displayName,
+            // Cleaned HERE, once: every later use (mention matching, the
+            // agent's text, a bridge's `[from ...]` label) reads this copy.
+            displayName: safeProfileName(m.displayName),
             isBot: m.isBot,
           ),
       ],
@@ -2875,12 +2909,22 @@ class CallTypeBot {
       return;
     }
     // Text, media (`text` + `media` object) and, when asked for, inline
-    // files. Other types (also `edit`: a bot keeps no history to edit,
-    // `delete`, and the chat extras `pin` / `poll-vote`, spec 2026-11-08)
-    // are acknowledged and ignored.
+    // files, and an `edit` that newly addresses the bot (see [_editTarget]).
+    // Other types (`delete`, and the chat extras `pin` / `poll-vote`, spec
+    // 2026-11-08) are acknowledged and ignored.
     final type = payload['type'] ?? 'text';
     BotAttachment? attachment;
     var body = payload['body'] as String;
+    _EditTarget? edit;
+    if (type == 'edit') {
+      edit = contextOnly
+          ? null
+          : await _editTarget(payload, route: route, groupId: groupId);
+      if (edit == null) {
+        await _ack(senderId, messageId);
+        return;
+      }
+    }
     if ((type == 'text' || type == 'media') && payload['media'] != null) {
       // An invalid `media` object leaves the fallback text, never drops the
       // message (contract section 3).
@@ -2895,7 +2939,7 @@ class CallTypeBot {
         return;
       }
       body = attachment.caption ?? '';
-    } else if (type != 'text') {
+    } else if (type != 'text' && edit == null) {
       await _ack(senderId, messageId);
       return;
     }
@@ -2955,7 +2999,38 @@ class CallTypeBot {
       ask: ask,
       run: _runRequestOf(payload),
       createdAt: _createdAtOf(payload),
+      editOf: edit?.id,
     );
+    if (edit == null && payload[interimKey] == true) {
+      // A progress message ("Working on it..."): its text is not what the
+      // sender has to say, so it is never a turn and never context. Only
+      // WHOM it answers is kept, because the edit that turns it into the
+      // answer carries no quote: see [_editTarget].
+      if (!contextOnly && (groupId == null || message.repliesToBot)) {
+        await _markPendingAnswer(messageId, message.replyTo?.id);
+      }
+      await _ack(senderId, messageId);
+      return;
+    }
+    if (edit != null) {
+      // Addressed by the edit: a mention it added, or the answer to this
+      // bot that the progress message announced. Anything else stays
+      // ignored, as every edit was before.
+      final addressed =
+          edit.pendingAnswer || (groupId != null && message.mentionsBot);
+      // WHY marked BEFORE the turn starts and the turn dropped when the
+      // mark fails: one message must start at most one turn, however often
+      // its sender edits it afterwards.
+      if (!addressed ||
+          !await _markAddressed(
+            edit.id,
+            conversationId: route.conversationId,
+            senderId: route.senderIdentityId,
+          )) {
+        await _ack(senderId, messageId);
+        return;
+      }
+    }
     message._stored = {
       // WHY redacted: the contract keeps `ask:` excerpts out of the queue
       // file. The record only lets a restart tell the sender to ask again.
@@ -3042,6 +3117,143 @@ class CallTypeBot {
     _admit(message);
   }
 
+  /// `type` of the id row of a message that already started a turn of this
+  /// bot (or was handled as one). A later edit of it never starts another.
+  ///
+  /// WHY the `type` column of the id row: the bot stores no message text,
+  /// so "was this message for me?" cannot be worked out again when an edit
+  /// arrives. The row exists anyway (idempotence), lives as long as the
+  /// store and needs no schema change.
+  static const _addressedType = 'addressed';
+
+  /// `type` of the id row of a progress message that answers this bot: the
+  /// first final edit of it is that answer. `body` holds the id of the
+  /// bot's own message it quoted (an id, never text), null in 1:1.
+  static const _pendingAnswerType = 'pending-answer';
+
+  /// Whether the edit in [payload] may start a turn, and of which message.
+  /// Null = ignore it.
+  ///
+  /// WHY edits are handled at all: an agent bridge posts "Working on
+  /// it..." and turns that message into its answer by editing it. A bot
+  /// that ignored every edit never saw an answer that took long, also when
+  /// the answer mentioned it.
+  ///
+  /// The rules, in this order:
+  /// - an interim edit (more follow) is never for anybody;
+  /// - only the author can edit: the target's id row must name the same
+  ///   sender identity and conversation (both authenticated by the E2E
+  ///   session, not claimed by the payload);
+  /// - a target that already started a turn of this bot never starts
+  ///   another one;
+  /// - a target the bot never saw (it joined later) counts in a group only.
+  ///   Nobody gains anything by naming a foreign id there: the turn is the
+  ///   SENDER's, exactly as if they had sent the text as a new message.
+  ///
+  /// Whether the edit's text then addresses the bot is decided by the
+  /// caller, with the same rules as for a new message.
+  Future<_EditTarget?> _editTarget(
+    Map<String, dynamic> payload, {
+    required InboundRoute route,
+    required String? groupId,
+  }) async {
+    final target = parseEditOf(payload['editOf']);
+    if (target == null || payload[interimKey] == true) return null;
+    final row = await (_db.select(
+      _db.messages,
+    )..where((m) => m.id.equals(target))).getSingleOrNull();
+    String? quoted;
+    var pendingAnswer = false;
+    if (row != null) {
+      if (row.type == _addressedType ||
+          row.senderId.toLowerCase() != route.senderIdentityId.toLowerCase() ||
+          row.conversationId.toLowerCase() !=
+              route.conversationId.toLowerCase()) {
+        return null;
+      }
+      pendingAnswer = row.type == _pendingAnswerType;
+      quoted = pendingAnswer ? row.body : null;
+    } else if (groupId == null) {
+      return null;
+    }
+    // In 1:1 every message is for the bot, so its first version was the
+    // turn; only a progress message is still owed its answer.
+    if (groupId == null && !pendingAnswer) return null;
+    // An edit is text only. Keys that would make it a button press, a
+    // poll, a file, a read-only question or a thread event are not part of
+    // an edit and must not reach the handlers that trust them.
+    for (final key in ['action', 'media', pollKey, askKey, runKey]) {
+      payload.remove(key);
+    }
+    if (parseThreadRef(payload[threadKey])?.event != null) {
+      payload.remove(threadKey);
+    }
+    // The quote of the progress message, restored: the turn is addressed
+    // by reply exactly as the answer would be had it been sent at once.
+    payload.remove('replyTo');
+    if (quoted != null && groupId != null) {
+      payload['replyTo'] = BotReplyRef(
+        id: quoted,
+        senderId: deviceId,
+        preview: (await _sentText(quoted))?.text ?? '',
+      ).toJson();
+    }
+    return _EditTarget(target, pendingAnswer: pendingAnswer);
+  }
+
+  /// Records that [id] started a turn. False when that could not be stored
+  /// (the caller then starts none: at most once, like every turn here).
+  Future<bool> _markAddressed(
+    String id, {
+    required String conversationId,
+    required String senderId,
+  }) async {
+    try {
+      final updated =
+          await (_db.update(_db.messages)..where((m) => m.id.equals(id))).write(
+            const MessagesCompanion(
+              type: Value(_addressedType),
+              body: Value(null),
+            ),
+          );
+      if (updated == 0) {
+        // A message from before the bot was in the group: the row is made
+        // now, so later edits of it find the mark.
+        await _db
+            .into(_db.messages)
+            .insert(
+              MessagesCompanion.insert(
+                id: id,
+                conversationId: conversationId,
+                senderId: senderId,
+                status: const Value('seen'),
+                type: const Value(_addressedType),
+                createdAt: DateTime.now(),
+              ),
+            );
+      }
+      return true;
+    } catch (e) {
+      _log('Edited message $id not marked as handled: ${e.runtimeType}');
+      return false;
+    }
+  }
+
+  Future<void> _markPendingAnswer(String messageId, String? quotedId) async {
+    try {
+      await (_db.update(
+        _db.messages,
+      )..where((m) => m.id.equals(messageId))).write(
+        MessagesCompanion(
+          type: const Value(_pendingAnswerType),
+          body: Value(quotedId),
+        ),
+      );
+    } catch (e) {
+      _log('Progress message $messageId not recorded: ${e.runtimeType}');
+    }
+  }
+
   /// `status` of an id row whose message was admitted as a turn and is not
   /// acked yet (the default `seen` = any other message, or a finished turn).
   static const _turnPending = 'turn';
@@ -3051,8 +3263,16 @@ class CallTypeBot {
 
   Future<void> _markTurn(String messageId) async {
     try {
-      await (_db.update(_db.messages)..where((m) => m.id.equals(messageId)))
-          .write(const MessagesCompanion(status: Value(_turnPending)));
+      await (_db.update(
+        _db.messages,
+      )..where((m) => m.id.equals(messageId))).write(
+        const MessagesCompanion(
+          status: Value(_turnPending),
+          // Also for good: an edit of a message that was a turn starts
+          // no second one, see [_addressedType].
+          type: Value(_addressedType),
+        ),
+      );
     } catch (e) {
       _log('Turn marker of $messageId not stored: ${e.runtimeType}');
     }
@@ -3179,6 +3399,9 @@ class CallTypeBot {
       ask: groupId == null ? BotAsk.parse(payload[askKey], body) : null,
       run: _runRequestOf(payload),
       createdAt: _createdAtOf(payload),
+      // A queued turn that an edit started keeps naming the visible
+      // message in its quote (the stored payload was cleaned on receipt).
+      editOf: payload['type'] == 'edit' ? parseEditOf(payload['editOf']) : null,
     );
     message._stored = stored;
     message._redacted = payload['askLost'] == true;
@@ -3390,7 +3613,12 @@ class CallTypeBot {
       final handle = m?.handle;
       // A member the list does not know keeps the text as written.
       if (handle == null) return name.isEmpty ? null : '@$name';
-      return name.isEmpty || name == handle ? '@$handle' : '@$name ($handle)';
+      // WHY a name that contains a handle is left out: next to the real
+      // handle the agent could not tell which one is the identity, and a
+      // member could pose as somebody else by naming himself after them.
+      return name.isEmpty || name == handle || nameLooksLikeHandle(name)
+          ? '@$handle'
+          : '@$name ($handle)';
     });
   }
 
@@ -3518,6 +3746,13 @@ class CallTypeBot {
     if (name != null && name.isNotEmpty) {
       _groupNames[message.groupId!.toLowerCase()] = name;
     }
+    // A turn without a mention is a turn all the same: a later edit that
+    // adds one must not start a second.
+    await _markAddressed(
+      message.id,
+      conversationId: message.conversationId,
+      senderId: message.senderId,
+    );
     if (_runs.policy.enabled) {
       // The busy rules apply to these turns too; the admission queues the
       // turn behind this triage item when the key is idle.
@@ -4262,7 +4497,7 @@ class CallTypeBot {
     if (groupId == null) return;
     final thread = message.thread;
     if (thread == null) {
-      await _rememberCandidate(message.conversationId, message.id);
+      await _rememberCandidate(message.conversationId, message._visibleId);
       return;
     }
     await _loadThreadKeys(groupId);
@@ -4397,6 +4632,7 @@ class CallTypeBot {
     BotReplyRef? replyTo,
     String? threadRoot,
     String? messageId,
+    bool interim = false,
   }) async {
     _checkActions(actions);
     messageId ??= _uuidV4();
@@ -4419,6 +4655,9 @@ class CallTypeBot {
       {
         'body': text,
         'type': 'text',
+        // A progress message: its text is not the answer yet, see
+        // [BotSentMessage.edit].
+        if (interim) interimKey: true,
         if (groupId != null) ...await _mentionKeys(groupId, text),
         if (replyTo != null) 'replyTo': replyTo.toJson(),
         if (actions.isNotEmpty)
@@ -4627,6 +4866,7 @@ class CallTypeBot {
     BotSentMessage target,
     String text, {
     List<MessageButton>? actions,
+    bool interim = false,
   }) async {
     if (actions != null) _checkActions(actions);
     await _send(
@@ -4638,6 +4878,7 @@ class CallTypeBot {
         'body': text,
         'type': 'edit',
         'editOf': target.id,
+        if (interim) interimKey: true,
         // Always present in a group: an edit REPLACES the mentions of the
         // message (a streamed answer names somebody only in its last edit).
         if (target.groupId case final groupId?)
@@ -5077,6 +5318,16 @@ class CallTypeBot {
 
 /// One form this bot sent: the request and, per responder, the time of the
 /// answer that was accepted (never a value).
+/// The message an accepted edit changes, see [CallTypeBot._editTarget].
+class _EditTarget {
+  const _EditTarget(this.id, {required this.pendingAnswer});
+
+  final String id;
+
+  /// The target was a progress message that answers this bot.
+  final bool pendingAnswer;
+}
+
 class _FormEntry {
   _FormEntry(this.form, this.conversationId, this.groupId, this.groupName);
 

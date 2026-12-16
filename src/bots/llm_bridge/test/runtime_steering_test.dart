@@ -28,10 +28,13 @@ void main() {
   final logs = <String>[];
   final read = <int>[];
   final texts = <String>[];
+  // Per entry of [texts]: the payload was marked `interim`.
+  final marks = <bool>[];
 
   setUp(() async {
     read.clear();
     texts.clear();
+    marks.clear();
     dir = await Directory.systemTemp.createTemp('llm_runtime_steer');
     api = await FakeApi.start();
     owner = await FakeUser.create('00000000-0000-4000-8000-00000000000a');
@@ -113,6 +116,7 @@ void main() {
           'edit' => 'edit:${p['body']}',
           _ => p['body'] as String,
         });
+        marks.add(p[interimKey] == true);
       }
       read.add(i + 1);
     }
@@ -168,6 +172,34 @@ void main() {
     expect(t.any((x) => x.startsWith('Sorry')), isFalse);
     expect(provider.calls, hasLength(1));
     gate.complete();
+  });
+
+  test('a streamed answer: the progress message and the partial edits are '
+      'interim, only the final edit is the answer other bots act on', () async {
+    final gate = Completer<void>();
+    provider.scripts.add(() async* {
+      yield 'Partial';
+      await gate.future;
+      yield ' answer.';
+    });
+    await say('long task');
+    await eventually(
+      () async => (await transcript()).any((t) => t.startsWith('Partial')),
+    );
+    gate.complete();
+    await eventually(
+      () async => (await transcript()).contains('edit:Partial answer.'),
+    );
+    final t = await transcript();
+    final last = t.indexOf('edit:Partial answer.');
+    expect(marks[last], isFalse);
+    final progress = t.indexWhere((x) => x.startsWith('Partial'));
+    expect(marks[progress], isTrue, reason: 'the progress message itself');
+    for (var i = 0; i < t.length; i++) {
+      if (i != last && t[i].startsWith('edit:')) {
+        expect(marks[i], isTrue, reason: t[i]);
+      }
+    }
   });
 
   test('restart: M2 of the initiator cancels M1 and ONE call answers both '
