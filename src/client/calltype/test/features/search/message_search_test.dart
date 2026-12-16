@@ -13,6 +13,18 @@ import '../../helpers/localized_app.dart';
 
 /// Message search (spec 2026-11-08-chat-extras): local only, case and
 /// diacritics insensitive, no deleted / control / file rows.
+/// The search query runs on the real database outside the fake clock, so
+/// under a loaded full run `pumpAndSettle` can return before the results
+/// arrive. Poll with real time (5 s budget) until [finder] matches.
+Future<void> _waitFor(WidgetTester tester, Finder finder) async {
+  for (var i = 0; i < 250 && finder.evaluate().isEmpty; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump();
+  }
+}
+
 void main() {
   late AppDatabase db;
   var order = 0;
@@ -198,6 +210,7 @@ void main() {
         'deploy',
       );
       await tester.pumpAndSettle();
+      await _waitFor(tester, find.byKey(const ValueKey('search-hit:m1')));
       expect(find.text('Team'), findsOneWidget);
       expect(find.text('Bob'), findsOneWidget);
       expect(find.textContaining('You · '), findsOneWidget);
@@ -232,6 +245,7 @@ void main() {
           'hello',
         );
         await tester.pumpAndSettle();
+        await _waitFor(tester, find.byKey(const ValueKey('search-hit:m1')));
         expect(find.byKey(const ValueKey('search-hit:m1')), findsOneWidget);
         expect(find.byKey(const ValueKey('search-hit:m2')), findsNothing);
         expect(find.widgetWithText(InputChip, 'Bob'), findsOneWidget);
@@ -241,6 +255,7 @@ void main() {
           'zebra',
         );
         await tester.pumpAndSettle();
+        await _waitFor(tester, find.text(l10nEn.searchNoResults));
         expect(find.text(l10nEn.searchNoResults), findsOneWidget);
       },
     );
