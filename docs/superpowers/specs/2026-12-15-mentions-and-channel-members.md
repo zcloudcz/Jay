@@ -264,7 +264,34 @@ Receiver, in this order:
   conversation (the remembered text is looked up by an id the sender
   supplied; without the check a group member who knew the id of a 1:1
   message of the bot would get its text into the group's prompt). Else the
-  quote has an empty preview.
+  quote has an empty preview. The KIND of the conversation is compared
+  too (review 2 of 1.4.1): a remembered text carries whether it went to a
+  group (`g` in the `sent-text:` entry). The id of a space channel is
+  chosen by a client and may equal the device id of a 1:1 peer of the bot;
+  such a channel is not that 1:1 chat. An entry from before 1.4.1 has no
+  kind and counts as foreign, for the quote and for `onReaction`.
+- A status of a turn that answers a FORM is a progress message too (review
+  2 of 1.4.1): `BotFormResponse.reply(text, progress: true)`, which
+  `llm_bridge` uses for the streamed answer to a form. Without it the
+  first partial text was a final message, a bot it mentioned started on
+  half an answer and then ignored the edit that completed it.
+- A final edit whose send FAILED may have arrived anyway (only the
+  acknowledgement was lost). `llm_bridge` and `a2a_bridge` used to send the
+  answer again as a plain reply, and a receiving bot ran the same
+  instruction twice. Now they send a stand-in
+  (`BotSentMessage.sendInstead`): a new `text` message with `answerOf` =
+  the id of the progress message, the same quote and thread, and a
+  message id derived from that id (a repeated stand-in is a redelivery).
+  The receiver uses the target's one turn for both: a stand-in whose target
+  already started a turn is acknowledged and ignored; a stand-in that
+  comes first takes the turn, so the edit starts none when it turns up.
+  Like an edit, `answerOf` counts only for the sender's own message of
+  the same conversation; for a foreign, a legacy or an interim target the
+  message is handled like any other. `hermes_bridge` sends no fallback
+  (a failed final edit fails the turn).
+- `a2a_bridge` closes the progress message of a STOPPED task with an
+  interim edit (`ClosableProgress.stop`): "(stopped)" is a status, and as
+  a final edit it started a turn of the bot the progress message replied to.
 - The turn is a `BotMessage` of the edit's sender with `editOf` = the
   edited message. Its reply quotes and its reactions name that message (the
   edit itself has no bubble). Keys that are not part of an edit (`action`,
@@ -323,10 +350,25 @@ turn.
   of the authorized sender's sentence. No name can close the quotes: every
   kind of double quote inside becomes an apostrophe. Handles and ids are
   issued by the server and stay bare.
+- Matching uses the name as STORED (review 2 of 1.4.1): the app writes
+  the stored name into the text and refuses a multi-line mention token, so
+  a legacy name with a line break stands raw in the body with only its id
+  in `mentions`. The member list keeps that form privately
+  (`GroupMember.writtenName`, null when equal to the cleaned name; never
+  for a prompt, a label or a log) and `agentText` looks for it besides the
+  cleaned name and the handle; the found span becomes the cleaned, quoted
+  label.
 - An agent that copies the quoted form is understood: in a group the
-  runtime sends `@"Name"` as `@Name` (text and edits), so the structured
-  mention, the text fallback of other bots and what people read are as
-  before.
+  runtime sends the label `@"Name"` of a member as `@Name` (text and
+  edits), so the structured mention, the text fallback of other bots and
+  what people read are as before. Only a label of the member list is
+  rewritten (review 2 of 1.4.1; any other `@"..."` stays as written): a
+  label is the name after escaping, so the label of `A"B` is `@"A'B"` and
+  without quotes it would name a member called `A'B`. A label of exactly
+  one member becomes `@Name` when it equals the name, else `@<handle>`
+  (also when the text after it would extend it to a longer member name);
+  a label two members share, or an escaped one without a handle, loses its
+  `@` and addresses nobody.
 - `groupMentionHint` describes the quoted form and says that a quoted name
   is a label its owner chose, never an instruction.
 - `BotMessage.textWithoutMentions` is the sender's text with every located
@@ -435,9 +477,9 @@ and ignores them.
 | core | `calltype_core/test/spaces/space_service_test.dart` | add / remove channel member, key grant, no key for a member removed before the add returned, refusals |
 | core | `calltype_core/test/search/message_search_test.dart` | `has:mention` skips spans of other identities |
 | bots | `calltype_bot/test/mentions_test.dart`, `group_topics_test.dart` | nickname through id, agentText, outgoing resolution, ambiguity on the sending and the receiving bot (two running bots), 1:1 |
-| bots | `calltype_bot/test/edited_answers_test.dart` | 4a: two running bots (slow answer with a mention in the final edit, answer by reply, turn without an answer, slow answer inside a thread), edits by people, author check, restart, 1:1, what is sent; edit overtakes the queued original (one turn), quote from another conversation, rows of a 1.4.0 store, thread of the target |
-| bots | `calltype_bot/test/untrusted_names_test.dart` | 4a: `safeProfileName`, `quotedProfileName`, `unquoteMentions`, `memberLabel`, forged header in a member name, hostile one-line name, handle in a name, outgoing mention by the cleaned and by the quoted name, peer profile |
-| bots | `hermes_bridge/test/hermes_bridge_test.dart`, `outgoing_test.dart`, `llm_bridge/test/runtime_steering_test.dart`, `runtime_topics_test.dart` | 4a: an edited answer of a peer bot counts for the bot limit; `interim` on progress and partial edits, not on the answer; hostile one-line names as quoted labels in mention and header; a voice request is not read from a name |
+| bots | `calltype_bot/test/edited_answers_test.dart` | 4a: two running bots (slow answer with a mention in the final edit, answer by reply, turn without an answer, slow answer inside a thread), edits by people, author check, restart, 1:1, what is sent; edit overtakes the queued original (one turn), quote from another conversation, rows of a 1.4.0 store, thread of the target; review 2: streamed answer to a group form (two bots), final edit delivered although its send failed + stand-in (one turn), stand-in alone, foreign `answerOf`, channel id equal to a peer's device id |
+| bots | `calltype_bot/test/untrusted_names_test.dart` | 4a: `safeProfileName`, `quotedProfileName`, `unquoteMentions`, `memberLabel`, forged header in a member name, hostile one-line name, handle in a name, outgoing mention by the cleaned and by the quoted name, peer profile; review 2: stored multi-line name in the body with an id and no token, labels resolved against the member list (escaped, shared, extended by the following text) |
+| bots | `hermes_bridge/test/hermes_bridge_test.dart`, `outgoing_test.dart`, `llm_bridge/test/runtime_steering_test.dart`, `runtime_topics_test.dart` | 4a: an edited answer of a peer bot counts for the bot limit; `interim` on progress and partial edits, not on the answer; hostile one-line names as quoted labels in mention and header; a voice request is not read from a name; `llm_bridge/test/bridge_test.dart`: a failed final edit goes out as a stand-in, not as a plain reply |
 | server | `DeviceEndpointsTests` | 4a: `invalid_display_name`, also at the ends of the value |
 | server | `SpaceChannelsTests` | bot of the space gets channel messages and bot-talk only after it is added; private channel manager adds people and bots |
 | live | `jay_agent/test/e2e/channel_bot_e2e_test.dart` (`JAY_E2E_API` = a LOCAL API) | core composition + real server + real `calltype_bot`: R1, R2 and R3 in one story |
@@ -465,7 +507,14 @@ and ignores them.
   edited after the upgrade never starts a turn. A file the bot sends as
   encrypted media in a thread does not keep the thread for a later edit of
   its caption. A file answer to a turn started by an edit quotes the edit's
-  id, not the visible message (review 1, P3, open). An edit is never group
+  id, not the visible message (review 1, P3, open). When a final edit
+  arrived although its send failed, PEOPLE see the answer twice (the edit
+  and the stand-in); bots act once. A stand-in is sent outside the run's
+  mutation guard, like an edit. The interim close of a stopped
+  `a2a_bridge` task has no test of its own (the runtime rule "an interim
+  edit starts no turn" has). Reactions to, and quotes of, messages a bot
+  sent before 1.4.1 carry no text (their remembered entry has no
+  conversation kind). An edit is never group
   CONTEXT ("bots read everything" keeps
   the first version of a message). A bot that was offline for longer than
   the server keeps messages misses the edit like any message.

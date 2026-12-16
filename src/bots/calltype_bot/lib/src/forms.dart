@@ -45,7 +45,7 @@ class BotFormResponse {
     required this.form,
     this.answeredAt,
     this.isUpdate = false,
-    Future<BotSentMessage> Function(String text)? reply,
+    Future<BotSentMessage> Function(String text, {bool progress})? reply,
     Future<BotSentForm> Function(FormRequest form, String language)? sendForm,
   }) : _reply = reply,
        _sendForm = sendForm;
@@ -71,7 +71,7 @@ class BotFormResponse {
 
   /// A questionnaire answer that replaces an earlier one of this responder.
   final bool isUpdate;
-  final Future<BotSentMessage> Function(String text)? _reply;
+  final Future<BotSentMessage> Function(String text, {bool progress})? _reply;
   final Future<BotSentForm> Function(FormRequest form, String language)?
   _sendForm;
 
@@ -90,10 +90,16 @@ class BotFormResponse {
   /// Replies in the conversation the form was posted in (1:1 with the
   /// responder, or the group); the sent message can be edited like any
   /// other. Throws [StateError] on a local `expired` object.
-  Future<BotSentMessage> reply(String text) {
+  ///
+  /// [progress]: the text is a status or a partly streamed answer that
+  /// later edits replace, like `BotMessage.reply(progress: true)`. WHY the
+  /// flag exists here too: without it the first partial text is a final
+  /// message, and another bot it mentions starts its turn on half an
+  /// answer and then ignores the edit that completes it.
+  Future<BotSentMessage> reply(String text, {bool progress = false}) {
     final send = _reply;
     if (send == null) throw StateError('No conversation to reply in.');
-    return send(text);
+    return send(text, progress: progress);
   }
 
   /// Never prints values: a response ends up in logs by accident.

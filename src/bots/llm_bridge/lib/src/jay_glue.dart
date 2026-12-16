@@ -57,7 +57,8 @@ class _FormSink implements ChatSink {
 
   @override
   Future<ProgressHandle> progress(String text) async =>
-      _SentProgress(await _response.reply(text));
+      // Progress like a message turn's: other bots wait for the close.
+      _SentProgress(await _response.reply(text, progress: true));
 
   @override
   Future<void> reply(String text) async {
@@ -115,6 +116,11 @@ class _SentProgress implements ClosableProgress {
   /// The answer itself.
   @override
   Future<void> close(String text) => _sent.edit(text, actions: _actions);
+
+  @override
+  Future<void> resend(String text) async {
+    await _sent.sendInstead(text);
+  }
 }
 
 /// Steering of one turn (arch-steering-model.md 3): registers the run with

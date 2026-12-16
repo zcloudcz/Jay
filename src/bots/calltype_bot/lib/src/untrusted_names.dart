@@ -126,11 +126,52 @@ bool _isDoubleQuote(int r) =>
 
 final _quotedMention = RegExp(r'@"([^"\n]{1,64})"');
 
-/// [text] an agent wrote, with `@"Name"` as `@Name`.
+/// [text] an agent wrote, with the `@"Name"` labels of [members] as plain
+/// mentions: `@Name`, or `@handle` when the label is not the name itself.
 ///
 /// WHY: agents read members as `@"Name" (handle)` and tend to copy that
 /// form. A structured mention (and the text fallback of other bots) needs
 /// the plain `@Name`, and people should not read the quotes either.
-String unquoteMentions(String text) => text.contains('@"')
-    ? text.replaceAllMapped(_quotedMention, (m) => '@${m[1]}')
-    : text;
+///
+/// WHY against the member list and not for every `@"..."`: the label is
+/// the name AFTER escaping (a double quote inside became an apostrophe).
+/// Taking the quotes off blindly would turn the label of a member named
+/// `A"B` into `@A'B`, which is the name of somebody else. So:
+/// - a text that is no member's label stays as written;
+/// - a label of exactly one member becomes `@Name` when the label is the
+///   name, else `@handle` (the identity, whatever the name looks like);
+/// - a label two members share, or one that cannot be written safely,
+///   loses its `@`: it addresses nobody, like every ambiguous name.
+String unquoteMentions(
+  String text,
+  Iterable<({String name, String? handle})> members,
+) {
+  if (!text.contains('@"')) return text;
+  final list = members.toList();
+  return text.replaceAllMapped(_quotedMention, (m) {
+    final label = m[1]!;
+    final folded = label.toLowerCase();
+    final quoted = '"$folded"';
+    final hits = [
+      for (final member in list)
+        if (quotedProfileName(member.name).toLowerCase() == quoted) member,
+    ];
+    if (hits.isEmpty) return m[0]!;
+    final nobody = '"$label"';
+    if (hits.length > 1) return nobody;
+    final hit = hits.single;
+    final handle = hit.handle;
+    // The text after the label may continue the name of ANOTHER member
+    // (`@"Ops" team` next to a member "Ops team"): the plain form would
+    // then be read as that longer name.
+    final rest = text.substring(m.end).toLowerCase();
+    final longer = list.any((o) {
+      final other = o.name.toLowerCase();
+      return other.length > folded.length &&
+          other.startsWith(folded) &&
+          rest.startsWith(other.substring(folded.length));
+    });
+    if (hit.name.toLowerCase() == folded && !longer) return '@$label';
+    return handle == null ? nobody : '@$handle';
+  });
+}

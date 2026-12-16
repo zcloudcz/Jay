@@ -61,6 +61,12 @@ abstract class ProgressHandle {
 abstract class ClosableProgress implements ProgressHandle {
   /// Replaces the text with the final answer (or its first chunk).
   Future<void> close(String text);
+
+  /// Sends [text] as a new message in place of a [close] that failed
+  /// (calltype_bot `sendInstead`). WHY not a plain reply: the failed edit
+  /// may have arrived after all, and another bot must not act on the same
+  /// answer twice.
+  Future<void> resend(String text);
 }
 
 /// Replies are cut into chunks of this many characters (same as the Hermes
@@ -1237,8 +1243,14 @@ class _Run {
             : progress.update(chunks.first));
         rest = chunks.sublist(1);
       } catch (e) {
-        // An edit can fail (message gone); the answer must still arrive.
+        // An edit can fail; the answer must still arrive. A closable
+        // progress sends it as a stand-in for the edit, so a bot that did
+        // get the edit does not act twice.
         bridge.log('LLM: progress edit failed ($e); replying instead.');
+        if (progress is ClosableProgress) {
+          await progress.resend(chunks.first);
+          rest = chunks.sublist(1);
+        }
       }
     }
     for (final chunk in rest) {

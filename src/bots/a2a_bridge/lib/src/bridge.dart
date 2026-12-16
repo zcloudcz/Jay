@@ -43,6 +43,16 @@ abstract class ProgressHandle {
 abstract class ClosableProgress implements ProgressHandle {
   /// Replaces the text and removes the buttons.
   Future<void> close(String text);
+
+  /// Sends [text] as a new message in place of a [close] that failed
+  /// (calltype_bot `sendInstead`). WHY not a plain reply: the failed edit
+  /// may have arrived after all, and another bot must not act on the same
+  /// answer twice.
+  Future<void> resend(String text);
+
+  /// The turn was stopped: [text] is a closing status, never an answer.
+  /// Removes the buttons like [close], but other bots start no turn on it.
+  Future<void> stop(String text);
 }
 
 /// A stop of the turn (arch-steering-model.md 3.3, 3.4): `CancelTask` for
@@ -688,8 +698,14 @@ class _Run {
             : progress.update(chunks.first));
         rest = chunks.sublist(1);
       } catch (e) {
-        // An edit can fail (message gone); the answer must still arrive.
+        // An edit can fail; the answer must still arrive. A closable
+        // progress sends it as a stand-in for the edit, so a bot that did
+        // get the edit does not act twice.
         bridge.log('A2A: progress edit failed ($e); replying instead.');
+        if (progress is ClosableProgress) {
+          await progress.resend(chunks.first);
+          rest = chunks.sublist(1);
+        }
       }
     }
     for (final chunk in rest) {
@@ -704,7 +720,7 @@ class _Run {
     if (progress == null) return;
     try {
       await (progress is ClosableProgress
-          ? progress.close(RunTexts.stoppedMark)
+          ? progress.stop(RunTexts.stoppedMark)
           : progress.update(RunTexts.stoppedMark));
     } catch (e) {
       bridge.log('A2A: progress edit failed ($e).');

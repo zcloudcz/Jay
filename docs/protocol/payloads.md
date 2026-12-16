@@ -35,6 +35,7 @@ General rules:
 | `action` | object | no | Button press `{"messageId", "id"}` on a `text` message; `body` = the label. |
 | `editOf` | string | `edit` | Target message id. |
 | `interim` | bool | no | `true` on a `text` or an `edit` of a bot: the text is a status of work in progress ("Working on it...", a partly streamed answer) and more edits of the same message follow. The last edit carries no `interim`. Apps ignore the key; a bot never takes an interim text as addressed to it. |
+| `answerOf` | string | no | On a `text` of a bot: this message stands in for the final edit of the sender's message with this id, whose send failed and may have arrived anyway. Apps ignore the key (they show the message). A bot starts at most one turn for the target, its edits and its stand-in together, and reads the key only for the sender's own message of the same conversation. |
 | `media` | object | no | Encrypted media descriptor, see `media` below. |
 | `poll` | object | no | Poll, see `poll` below. |
 | `thread` | object | no | Thread reply or thread event (group conversations only), see "Threads" below. |

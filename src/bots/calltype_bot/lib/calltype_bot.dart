@@ -355,6 +355,12 @@ class BotReplyRef {
 /// apps and older bots ignore it.
 const interimKey = 'interim';
 
+/// Payload key of a new `text` message that stands in for the final edit
+/// of the sender's message with this id (see [BotSentMessage.sendInstead]).
+/// A receiving bot starts at most one turn for the target, its edits and
+/// its stand-in together. Apps ignore the key.
+const answerOfKey = 'answerOf';
+
 const replyPreviewChars = 100;
 
 /// First [replyPreviewChars] characters (runes, so an emoji is never cut in
@@ -946,8 +952,14 @@ class BotSentMessage {
     required this.groupId,
     required String? groupName,
     String? threadRoot,
+    BotReplyRef? replyTo,
   }) : _groupName = groupName,
-       _threadRoot = threadRoot;
+       _threadRoot = threadRoot,
+       _replyTo = replyTo;
+
+  /// What the message quotes; a stand-in for it ([sendInstead]) quotes the
+  /// same.
+  final BotReplyRef? _replyTo;
 
   final CallTypeBot _bot;
   final String? _groupName;
@@ -981,6 +993,29 @@ class BotSentMessage {
     List<MessageButton>? actions,
     bool interim = false,
   }) => _bot._sendEdit(this, text, actions: actions, interim: interim);
+
+  /// Sends [text] as a NEW message that stands in for the final [edit] of
+  /// this one, for a caller whose final edit failed and who must get the
+  /// answer out anyway.
+  ///
+  /// WHY not a plain reply: a failed send is ambiguous. The relay may have
+  /// delivered the edit and only its acknowledgement was lost. Another bot
+  /// would then get the same instruction twice, as the edit and as the new
+  /// message, and run it twice. The stand-in names this message
+  /// (`answerOf`), so a receiving bot starts ONE turn for both. Its id is
+  /// derived from this message's id: a repeated call is a redelivery.
+  /// People may see the answer twice in that case; that is the price of
+  /// not losing it.
+  Future<BotSentMessage> sendInstead(String text) => _bot._sendText(
+    conversationId,
+    text,
+    groupId: groupId,
+    groupName: _groupName,
+    replyTo: _replyTo,
+    threadRoot: _threadRoot,
+    messageId: _bot._replyMessageId(id, 'instead', 0),
+    answerOf: id,
+  );
 }
 
 /// A headless CallType device that answers messages through a handler.
@@ -1983,11 +2018,16 @@ class CallTypeBot {
             // Cleaned HERE, once: every later use (mention matching, the
             // agent's text, a bridge's `[from ...]` label) reads this copy.
             displayName: safeProfileName(m.displayName),
+            writtenName: _writtenName(m.displayName),
             isBot: m.isBot,
           ),
       ],
     );
   }
+
+  /// [GroupMember.writtenName] of the stored name [raw].
+  static String? _writtenName(String? raw) =>
+      raw == null || raw == safeProfileName(raw) ? null : raw;
 
   // -- Starting a message -----------------------------------------------------
 
@@ -3055,6 +3095,12 @@ class CallTypeBot {
         await _ack(senderId, messageId);
         return;
       }
+    } else if (!contextOnly &&
+        type == 'text' &&
+        !await _standInAllowed(payload, route)) {
+      // The edit this message stands in for arrived and was the turn.
+      await _ack(senderId, messageId);
+      return;
     }
     message._stored = {
       // WHY redacted: the contract keeps `ask:` excerpts out of the queue
@@ -3237,15 +3283,11 @@ class CallTypeBot {
       // sender. A member who knows the id of a message this bot sent in
       // ANOTHER chat (a 1:1 with its owner) could name it here and get that
       // text into this group's prompt. Same rule as [_receiveReaction].
-      final sent = await _sentText(quoted);
-      final here =
-          sent != null &&
-          sent.conversationId.toLowerCase() ==
-              route.conversationId.toLowerCase();
+      final sent = await _ownSentText(quoted, route, group: true);
       payload['replyTo'] = BotReplyRef(
         id: quoted,
         senderId: deviceId,
-        preview: here ? sent.text : '',
+        preview: sent ?? '',
       ).toJson();
     }
     return _EditTarget(target, pendingAnswer: pendingAnswer);
@@ -3352,6 +3394,41 @@ class CallTypeBot {
       _log('Turn of message $id not claimed: ${e.runtimeType}');
       return false;
     }
+  }
+
+  /// Whether the NEW message in [payload] may go on. False only for a
+  /// stand-in ([answerOfKey]) whose target already started a turn here:
+  /// the final edit did arrive, and the sender, who could not know, sent
+  /// the answer again.
+  ///
+  /// A stand-in that goes on takes the target's one turn ([_claimTurn]),
+  /// so the edit starts none when it arrives later. WHY the target must be
+  /// the sender's own message of this conversation, like for an edit:
+  /// otherwise a member could use up the turn of somebody else's message.
+  /// For a foreign, a legacy (see [_legacyRowLimit]) or an interim target
+  /// the key means nothing and the message is handled like any other.
+  Future<bool> _standInAllowed(
+    Map<String, dynamic> payload,
+    InboundRoute route,
+  ) async {
+    final target = parseEditOf(payload[answerOfKey]);
+    if (target == null) return true;
+    final row = await (_db.select(
+      _db.messages,
+    )..where((m) => m.id.equals(target))).getSingleOrNull();
+    if (row != null) {
+      if (row.senderId.toLowerCase() != route.senderIdentityId.toLowerCase() ||
+          row.conversationId.toLowerCase() !=
+              route.conversationId.toLowerCase() ||
+          await _isLegacyRow(target)) {
+        return true;
+      }
+    }
+    return _claimTurn(
+      target,
+      conversationId: route.conversationId,
+      senderId: route.senderIdentityId,
+    );
   }
 
   Future<void> _markPendingAnswer(String messageId, String? quotedId) async {
@@ -3601,11 +3678,12 @@ class CallTypeBot {
       form: entry.form,
       answeredAt: response.answeredAt,
       isUpdate: previous != null,
-      reply: (text) => _sendText(
+      reply: (text, {progress = false}) => _sendText(
         entry.conversationId,
         text,
         groupId: entry.groupId,
         groupName: entry.groupName,
+        interim: progress,
       ),
       sendForm: (form, language) => _sendFormTo(
         entry.conversationId,
@@ -3717,9 +3795,13 @@ class CallTypeBot {
       message.text,
       mentions: message.mentions,
       tokens: message.mentionTokens,
+      // WHY also the name as stored: that is what the app put into the
+      // text. A name from before the server refused line breaks is found
+      // only in that form, and only a found name can be replaced by its
+      // cleaned, quoted label below ([GroupMember.writtenName]).
       namesOf: (id) {
         final m = info.member(id);
-        return [?m?.displayName, ?m?.handle];
+        return [?m?.writtenName, ?m?.displayName, ?m?.handle];
       },
     );
     if (spans.isEmpty) return null;
@@ -4076,12 +4158,14 @@ class CallTypeBot {
       await _ack(ackSenderId, messageId);
       return;
     }
-    final sent = await _sentText(reaction.targetId);
     // Only a message of THIS conversation counts as ours: a reaction naming
     // the id of a message the bot sent elsewhere learns nothing about it.
-    final own =
-        sent != null &&
-        sent.conversationId.toLowerCase() == route.conversationId.toLowerCase();
+    final sent = await _ownSentText(
+      reaction.targetId,
+      route,
+      group: groupId != null,
+    );
+    final own = sent != null;
     if (groupId != null && !own) {
       await _ack(ackSenderId, messageId);
       return;
@@ -4095,7 +4179,7 @@ class CallTypeBot {
       isGroup: groupId != null,
       groupId: groupId,
       targetIsOwn: own,
-      targetText: own ? sent.text : null,
+      targetText: sent,
     );
     final key = route.conversationId;
     final tail = _conversations[key] ?? Future.value();
@@ -4118,8 +4202,32 @@ class CallTypeBot {
   static String _sentTextKey(String messageId) =>
       'sent-text:${messageId.toLowerCase()}';
 
-  /// What the bot remembers of a message it sent (see [onReaction]).
-  Future<({String conversationId, String text})?> _sentText(
+  /// The remembered text of [messageId] when this bot sent it into the
+  /// conversation of [route], which is a group or not ([group]); else null.
+  ///
+  /// WHY the kind is compared and not only the id: a 1:1 conversation is
+  /// named by the peer's device id and a group by its own id, and the id
+  /// of a space channel is chosen by a client. A channel made with the id
+  /// of somebody's device would otherwise pass as the bot's 1:1 chat with
+  /// that person and get the texts the bot sent there. An entry written
+  /// before the kind was stored cannot be judged and counts as foreign.
+  Future<String?> _ownSentText(
+    String messageId,
+    InboundRoute route, {
+    required bool group,
+  }) async {
+    final sent = await _sentText(messageId);
+    return sent != null &&
+            sent.group == group &&
+            sent.conversationId.toLowerCase() ==
+                route.conversationId.toLowerCase()
+        ? sent.text
+        : null;
+  }
+
+  /// What the bot remembers of a message it sent (see [onReaction]);
+  /// `group` is null for an entry from before 1.4.1.
+  Future<({String conversationId, String text, bool? group})?> _sentText(
     String messageId,
   ) async {
     final row = await (_db.select(
@@ -4128,7 +4236,11 @@ class CallTypeBot {
     if (row == null) return null;
     try {
       final json = jsonDecode(row.value) as Map<String, dynamic>;
-      return (conversationId: json['c'] as String, text: json['t'] as String);
+      return (
+        conversationId: json['c'] as String,
+        text: json['t'] as String,
+        group: json['g'] is bool ? json['g'] as bool : null,
+      );
     } catch (_) {
       return null;
     }
@@ -4141,8 +4253,9 @@ class CallTypeBot {
   Future<void> _rememberSent(
     String messageId,
     String conversationId,
-    String text,
-  ) async {
+    String text, {
+    required bool group,
+  }) async {
     if (_reactionHandler == null) return;
     final short = text.runes.length <= reactionTargetChars
         ? text
@@ -4154,6 +4267,7 @@ class CallTypeBot {
             key: _sentTextKey(messageId),
             value: jsonEncode({
               'c': conversationId,
+              'g': group,
               't': short,
               'at': DateTime.now().millisecondsSinceEpoch,
             }),
@@ -4756,6 +4870,23 @@ class CallTypeBot {
     }
   }
 
+  /// [text] of an agent for [groupId] with copied `@"Name"` labels as plain
+  /// mentions, see [unquoteMentions]. Without the member list the text
+  /// goes out as written: a quoted label then addresses nobody.
+  Future<String> _plainMentions(String groupId, String text) async {
+    if (!text.contains('@"')) return text;
+    try {
+      final info = await group(groupId);
+      return unquoteMentions(text, [
+        for (final m in info.members)
+          if (m.displayName case final name?) (name: name, handle: m.handle),
+      ]);
+    } catch (e) {
+      _log('Members of $groupId not read for a label: ${e.runtimeType}');
+      return text;
+    }
+  }
+
   Future<BotSentMessage> _sendText(
     String conversationId,
     String text, {
@@ -4766,9 +4897,10 @@ class CallTypeBot {
     String? threadRoot,
     String? messageId,
     bool interim = false,
+    String? answerOf,
   }) async {
     _checkActions(actions);
-    if (groupId != null) text = unquoteMentions(text);
+    if (groupId != null) text = await _plainMentions(groupId, text);
     messageId ??= _uuidV4();
     if (actions.isNotEmpty) {
       // Recorded BEFORE sending: a fast press could otherwise arrive before
@@ -4792,6 +4924,7 @@ class CallTypeBot {
         // A progress message: its text is not the answer yet, see
         // [BotSentMessage.edit].
         if (interim) interimKey: true,
+        answerOfKey: ?answerOf,
         if (groupId != null) ...await _mentionKeys(groupId, text),
         if (replyTo != null) 'replyTo': replyTo.toJson(),
         if (actions.isNotEmpty)
@@ -4802,7 +4935,12 @@ class CallTypeBot {
       groupId: groupId,
       groupName: groupName,
     );
-    await _rememberSent(messageId, conversationId, text);
+    await _rememberSent(
+      messageId,
+      conversationId,
+      text,
+      group: groupId != null,
+    );
     await _sentInGroup(conversationId, messageId, groupId, threadRoot);
     return BotSentMessage._(
       this,
@@ -4811,6 +4949,7 @@ class CallTypeBot {
       groupId: groupId,
       groupName: groupName,
       threadRoot: groupId == null ? null : threadRoot,
+      replyTo: replyTo,
     );
   }
 
@@ -4923,6 +5062,7 @@ class CallTypeBot {
           messageId,
           conversationId,
           inlineCaption ?? fileName,
+          group: groupId != null,
         );
         await _sentInGroup(conversationId, messageId, groupId, threadRoot);
         return BotSentMessage._(
@@ -4981,7 +5121,12 @@ class CallTypeBot {
         'Sent ${fileKind.name} $fileName (${formatMediaSize(info.size)}) '
         'as media ${info.id}.',
       );
-      await _rememberSent(messageId, conversationId, text ?? fallback);
+      await _rememberSent(
+        messageId,
+        conversationId,
+        text ?? fallback,
+        group: groupId != null,
+      );
       return BotSentMessage._(
         this,
         id: messageId,
@@ -5005,7 +5150,9 @@ class CallTypeBot {
     bool interim = false,
   }) async {
     if (actions != null) _checkActions(actions);
-    if (target.groupId != null) text = unquoteMentions(text);
+    if (target.groupId case final groupId?) {
+      text = await _plainMentions(groupId, text);
+    }
     await _send(
       target.conversationId,
       // An edit is its own message on the wire (own id, own ack); `editOf`
@@ -5032,7 +5179,12 @@ class CallTypeBot {
     );
     // A reaction to the edited message is about its CURRENT text.
     if (await _sentText(target.id) != null) {
-      await _rememberSent(target.id, target.conversationId, text);
+      await _rememberSent(
+        target.id,
+        target.conversationId,
+        text,
+        group: target.groupId != null,
+      );
     }
   }
 

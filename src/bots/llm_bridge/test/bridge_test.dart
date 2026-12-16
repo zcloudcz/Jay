@@ -392,6 +392,21 @@ void main() {
     },
   );
 
+  test('a final edit that fails: the answer goes out as a stand-in for the '
+      'edit, never as a second plain reply', () async {
+    provider.scripts.add(
+      () => answer(['Jedna ', 'dva.'], pause: const Duration(milliseconds: 60)),
+    );
+    final sink = _FailingCloseSink();
+    await bridge(
+      progressAfter: const Duration(milliseconds: 30),
+      editInterval: const Duration(seconds: 5),
+    ).handle(conversationId: 'c', text: 'počítej', sink: sink);
+    expect(sink.resent, ['Jedna dva.']);
+    // Only the progress message itself: no plain reply with the answer.
+    expect(sink.messages, hasLength(1));
+  });
+
   test('progress edits are capped', () async {
     provider.scripts.add(
       () => answer([
@@ -677,4 +692,30 @@ class _FakeRunner extends ActionRunner {
     if (delay > Duration.zero) await Future<void>.delayed(delay);
     return ActionResult(name: name, exitCode: 0, output: 'ok $name');
   }
+}
+
+/// A sink whose progress message cannot be closed (the hub failed the
+/// final edit).
+class _FailingCloseSink extends FakeSink {
+  final resent = <String>[];
+
+  @override
+  Future<ProgressHandle> progress(String text) async {
+    await super.progress(text);
+    return _FailingClose(resent);
+  }
+}
+
+class _FailingClose implements ClosableProgress {
+  _FailingClose(this.resent);
+  final List<String> resent;
+
+  @override
+  Future<void> update(String text) async {}
+
+  @override
+  Future<void> close(String text) async => throw StateError('hub down');
+
+  @override
+  Future<void> resend(String text) async => resent.add(text);
 }

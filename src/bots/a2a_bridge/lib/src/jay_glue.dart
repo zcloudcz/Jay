@@ -39,6 +39,17 @@ class _SentProgress implements ClosableProgress {
   /// The last edit removes the Stop button.
   @override
   Future<void> close(String text) => _sent.edit(text, actions: const []);
+
+  @override
+  Future<void> resend(String text) async {
+    await _sent.sendInstead(text);
+  }
+
+  /// Interim: "(stopped)" is a status. As a final edit it would start a
+  /// turn of the bot this progress message replied to.
+  @override
+  Future<void> stop(String text) =>
+      _sent.edit(text, actions: const [], interim: true);
 }
 
 /// The `stop` entry of the "/" menu (3.4).

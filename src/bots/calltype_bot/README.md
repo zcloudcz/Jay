@@ -110,7 +110,11 @@ bot.deepLink(start: 'invite_42'); // calltype://bot/CT-XXXX-XXXX?start=invite_42
   the message (`BotMessage.editOf` = the edited message): a mention in the
   answer, or the fact that the progress message replied to them, starts
   exactly one turn there. A closing status that is no answer ("-",
-  "(stopped)") is sent with `interim: true` too.
+  "(stopped)") is sent with `interim: true` too. The same for an answer to
+  a form: `BotFormResponse.reply(text, progress: true)`. When the last
+  `edit(answer)` throws, send the answer with `sent.sendInstead(answer)`
+  and not as a new reply: the edit may have arrived, and a stand-in
+  (`answerOf`) makes other bots act once for both.
 - Profile names of members and peers (`GroupMember.displayName`,
   `BotPeerProfile.displayName`, `senderDisplayName`) are cleaned by
   `safeProfileName` before a bridge sees them: one line, no control or

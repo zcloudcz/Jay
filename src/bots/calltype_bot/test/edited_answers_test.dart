@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:calltype_bot/calltype_bot.dart';
@@ -166,6 +167,16 @@ void main() {
     final before = hub.calls('AcknowledgeMessage').length;
     hub.deliver(message);
     await until(() => hub.calls('AcknowledgeMessage').length == before + 1);
+  }
+
+  /// What Ops reads in group message number [index] Hermes sent. Only for
+  /// messages NOT relayed to Ops (a ratchet message decrypts once).
+  Future<Map<String, dynamic>> opsReads(int index) async {
+    final call = hub.calls('SendReliableGroupFanout')[index];
+    return bob.readPayload(
+      bot.deviceId,
+      (call[3] as Map<String, String>)[bob.id]!,
+    );
   }
 
   group('two running bots', () {
@@ -633,6 +644,222 @@ void main() {
       await deliver(await editFrom(bob, 't-4', 'all green'));
       expect(seen.last.text, 'all green');
       expect(seen.last.thread?.rootId, 'root-3');
+    });
+  });
+
+  group('review 2 of 1.4.1', () {
+    Future<Map<String, dynamic>> opsPayload(int index) => opsReads(index);
+
+    test('a streamed answer to a group form: the partial text is no turn '
+        'of the bot it mentions, the final edit is, once', () async {
+      final opsSeen = <BotMessage>[];
+      await ops.onMessage((m) async => opsSeen.add(m));
+      await bot.onMessage((_) async {});
+      final closed = Completer<void>();
+      bot.onFormResponse((r) async {
+        // What llm_bridge's form sink does for a streamed answer.
+        final progress = await r.reply('@Ops please dep', progress: true);
+        await progress.edit('@Ops please deploy the', interim: true);
+        await progress.edit('@Ops please deploy the API');
+        closed.complete();
+      });
+      final sent = await bot.sendForm(
+        to: groupId,
+        form: FormRequest.create(
+          id: 'f-1',
+          title: 'Deploy?',
+          fields: const [
+            BotFormField(id: 'env', label: 'Where', type: FormFieldType.text),
+          ],
+          expiresAt: DateTime.now().toUtc().add(const Duration(minutes: 10)),
+        ),
+      );
+      hub.deliver(
+        await bob.messageTo(
+          bot.deviceId,
+          api.botBundle,
+          jsonEncode({
+            'v': 1,
+            'formId': sent.form.id,
+            'messageId': sent.messageId,
+            'state': 'submitted',
+            'answers': {'env': 'beta'},
+            'groupId': groupId,
+            'answeredAt': DateTime.now().millisecondsSinceEpoch,
+            'redacted': false,
+          }),
+          extra: {'type': formResponseType},
+        ),
+      );
+      await closed.future.timeout(const Duration(seconds: 20));
+      // The first partial text is marked as progress on the wire.
+      final calls = hub.calls('SendReliableGroupFanout');
+      expect((await opsPayload(calls.length - 3))[interimKey], isTrue);
+      relayToOps();
+      await until(() => opsSeen.length == 1);
+      await opsSettled();
+      expect(opsSeen.single.text, '@Ops please deploy the API');
+      expect(opsSeen, hasLength(1));
+    });
+
+    test('a final edit that arrived although its send failed, then the '
+        'stand-in message: ONE turn', () async {
+      final opsSeen = <BotMessage>[];
+      await ops.onMessage((m) async => opsSeen.add(m));
+      final sentAll = Completer<void>();
+      late BotSentMessage progress;
+      late BotSentMessage standIn;
+      await bot.onMessage((m) async {
+        progress = await m.reply('Working on it...', progress: true);
+        // The hub takes the edit (the fake records it, so it can be
+        // delivered) and then fails every attempt: the acknowledgement
+        // was lost.
+        hub.failures['SendReliableGroupFanout'] = [
+          for (var i = 0; i < 8; i++) () => Exception('ack lost'),
+        ];
+        await expectLater(
+          progress.edit('@Ops please deploy the API'),
+          throwsA(anything),
+        );
+        hub.failures.clear();
+        // What llm_bridge and a2a_bridge do then.
+        standIn = await progress.sendInstead('@Ops please deploy the API');
+        await progress.sendInstead('@Ops please deploy the API');
+        sentAll.complete();
+      });
+      await deliver(await from(bob, '@Hermes get the API deployed'));
+      await sentAll.future.timeout(const Duration(seconds: 20));
+
+      final calls = hub.calls('SendReliableGroupFanout');
+      final last = await opsPayload(calls.length - 1);
+      expect(last['type'], 'text');
+      expect(last[answerOfKey], progress.id);
+      expect(last['replyTo']['id'], isNotNull);
+      // A repeated stand-in is a redelivery of the same message.
+      expect(calls.last[1], standIn.id);
+      expect(calls[calls.length - 2][1], standIn.id);
+
+      // Ops gets the progress message, the edit whose send "failed" and
+      // then the stand-in.
+      void toOpsNow(int index) {
+        opsDelivered++;
+        opsHub.deliver({
+          'senderId': bot.deviceId,
+          'messageId': calls[index][1],
+          'groupId': groupId,
+          'encryptedBody':
+              (calls[index][3] as Map<String, String>)[ops.deviceId]!,
+        });
+      }
+
+      toOpsNow(0);
+      toOpsNow(1);
+      await until(() => opsSeen.isNotEmpty);
+      await opsSettled();
+      toOpsNow(calls.length - 1);
+      await opsSettled();
+      expect(opsSeen, hasLength(1));
+      expect(opsSeen.single.editOf, progress.id);
+      expect(opsSeen.single.text, '@Ops please deploy the API');
+    });
+
+    test('the stand-in alone is the turn when the edit was lost; the edit '
+        'that turns up later starts no second one', () async {
+      final opsSeen = <BotMessage>[];
+      await ops.onMessage((m) async => opsSeen.add(m));
+      final sentAll = Completer<void>();
+      late BotSentMessage progress;
+      await bot.onMessage((m) async {
+        progress = await m.reply('Working on it...', progress: true);
+        await progress.edit('@Ops please deploy the API');
+        await progress.sendInstead('@Ops please deploy the API');
+        sentAll.complete();
+      });
+      await deliver(await from(bob, '@Hermes get the API deployed'));
+      await sentAll.future.timeout(const Duration(seconds: 20));
+      final calls = hub.calls('SendReliableGroupFanout');
+      expect(calls, hasLength(3));
+      void toOpsNow(int index) {
+        opsDelivered++;
+        opsHub.deliver({
+          'senderId': bot.deviceId,
+          'messageId': calls[index][1],
+          'groupId': groupId,
+          'encryptedBody':
+              (calls[index][3] as Map<String, String>)[ops.deviceId]!,
+        });
+      }
+
+      toOpsNow(0);
+      await opsSettled();
+      toOpsNow(2);
+      await until(() => opsSeen.length == 1);
+      await opsSettled();
+      expect(opsSeen.single.editOf, isNull);
+      expect(opsSeen.single.text, '@Ops please deploy the API');
+      toOpsNow(1);
+      await opsSettled();
+      expect(opsSeen, hasLength(1));
+
+      // The key gives nobody a hold on a message of somebody else: Bob
+      // names Hermes' progress message, and is handled like any message.
+      final seen = <BotMessage>[];
+      await ops.close();
+      ops = await CallTypeBot.start(
+        apiBaseUrl: opsApi.url,
+        storePath: '${dir.path}/ops.store',
+        storeKeyBase64: testStoreKey,
+        displayName: 'Ops',
+        transportFactory: (_, _) => opsHub,
+        log: (_) {},
+        sendRetryDelay: Duration.zero,
+      );
+      await ops.onMessage((m) async => seen.add(m));
+      opsHub.deliver(
+        await bob.messageTo(
+          ops.deviceId,
+          opsApi.botBundle,
+          '@Ops hello',
+          groupId: groupId,
+          extra: {answerOfKey: progress.id},
+        ),
+      );
+      await until(() => seen.length == 1);
+    });
+
+    test('a group whose id is the device id of a 1:1 peer never gets the '
+        'text the bot sent that peer', () async {
+      // A space channel's id is chosen by a client.
+      final channel = alice.id;
+      api.groups[channel] = [alice.id, bob.id, bot.deviceId];
+      bot.onReaction((_) async {}); // remembers sent texts
+      final seen = <BotMessage>[];
+      await bot.onMessage((m) async => seen.add(m));
+      api.handles['CT-AAAA-0001'] = alice.id;
+      final private = await bot.send(
+        to: 'CT-AAAA-0001',
+        text: 'the code is 4711',
+      );
+      await deliver(
+        await from(
+          bob,
+          '...',
+          group: channel,
+          id: 'y-1',
+          extra: {
+            interimKey: true,
+            'replyTo': {
+              'id': private.id,
+              'senderId': bot.deviceId,
+              'preview': '',
+            },
+          },
+        ),
+      );
+      await deliver(await editFrom(bob, 'y-1', 'what was it?', group: channel));
+      expect(seen, hasLength(1));
+      expect(seen.single.replyTo?.id, private.id);
+      expect(seen.single.replyTo?.preview, '');
     });
   });
 

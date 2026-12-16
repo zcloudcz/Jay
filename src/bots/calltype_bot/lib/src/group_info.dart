@@ -7,6 +7,7 @@ class GroupMember {
     this.role = 'member',
     this.handle,
     this.displayName,
+    this.writtenName,
     this.isBot = false,
   });
 
@@ -19,6 +20,16 @@ class GroupMember {
   /// `CT-XXXX-XXXX`; null on servers older than the profile fields.
   final String? handle;
   final String? displayName;
+
+  /// The profile name exactly as the server stores it; null when it equals
+  /// [displayName] (the cleaned copy, see `safeProfileName`).
+  ///
+  /// ONLY for finding the name in a text somebody wrote. WHY kept at all:
+  /// the app inserts the stored name into the text of a mention, so a name
+  /// from before the server refused line breaks stands there raw. A search
+  /// for the cleaned name would miss it and leave the raw name in the text
+  /// an agent reads. Never put this value into a prompt, a label or a log.
+  final String? writtenName;
   final bool isBot;
 
   bool get isAdmin => role == 'admin';

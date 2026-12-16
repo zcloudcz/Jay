@@ -905,10 +905,13 @@ class HermesBridge {
         return;
       }
     }
+    // WHY the edited message and not the edit: an edit is invisible, and a
+    // reaction to its id attaches to nothing people see.
+    final visibleId = message.editOf ?? message.id;
     if (groupId != null) {
-      _lastReceived[groupId.toLowerCase()] = message.id;
+      _lastReceived[groupId.toLowerCase()] = visibleId;
     } else if (human != null) {
-      _lastReceived[human] = message.id;
+      _lastReceived[human] = visibleId;
     }
     String label;
     if (human != null) {
