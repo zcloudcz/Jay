@@ -1239,6 +1239,7 @@
   "delegationSign": "Assinar e enviar lista",
   "delegationSignedMode": "Modo assinado: identificadores estáticos não concedem mais acesso. As opções abaixo definem o acesso implícito máximo.",
   "delegationSpaceHelp": "Uma concessão de espaço cobre os membros atuais em canais abertos aos quais o bot aderiu. Selecione canais específicos para incluir os privados.",
+  "delegationDraftSuperseded": "Uma lista de outro dispositivo substituiu seu rascunho. Confira as permissões atuais antes de fazer alterações.",
   "delegationStale": "O bot tem uma lista mais recente ou conflitante. Atualize e revise-o antes de assinar novamente.",
   "delegationSteer": "Dirija ou interrompa uma corrida",
   "delegationTitle": "Delegação de bots",

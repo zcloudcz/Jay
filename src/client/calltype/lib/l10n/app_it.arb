@@ -1239,6 +1239,7 @@
   "delegationSign": "Firma e invia la lista",
   "delegationSignedMode": "Modalità firmata: gli handle statici non concedono più l'accesso. Gli interruttori sottostanti impostano l'accesso implicito massimo.",
   "delegationSpaceHelp": "Una concessione di spazio copre i membri attuali nei canali aperti a cui si è unito il bot. Seleziona canali specifici per includere quelli privati.",
+  "delegationDraftSuperseded": "Un elenco da un altro dispositivo ha sostituito la tua bozza. Controlla le autorizzazioni attuali prima di apportare modifiche.",
   "delegationStale": "Il bot ha un elenco più recente o in conflitto. Aggiornalo e rivedilo prima di firmare nuovamente.",
   "delegationSteer": "Sterzare o interrompere una corsa",
   "delegationTitle": "Delega del bot",

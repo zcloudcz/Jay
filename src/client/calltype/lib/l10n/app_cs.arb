@@ -1239,6 +1239,7 @@
   "delegationSign": "Podepsat a odeslat seznam",
   "delegationSignedMode": "Podepsaný režim. Původní identifikátory už přístup neudělují. Přepínače určují nejširší povolený přístup k chatu.",
   "delegationSpaceHelp": "Oprávnění platí pro aktuální členy prostoru v otevřených kanálech, ve kterých je bot členem. Soukromé kanály vyberte jednotlivě.",
+  "delegationDraftSuperseded": "Váš návrh nahradil seznam z jiného zařízení. Před dalšími změnami zkontrolujte aktuální oprávnění.",
   "delegationStale": "Bot má novější nebo odlišný seznam. Před opětovným podpisem obnovte stav a zkontrolujte seznam.",
   "delegationSteer": "Usměrnit nebo přerušit běh",
   "delegationTitle": "Delegování oprávnění bota",

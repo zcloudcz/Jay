@@ -1239,6 +1239,7 @@
   "delegationSign": "Semnează și trimite lista",
   "delegationSignedMode": "Modul semnat: mânerele statice nu mai acordă acces. Comutatoarele de mai jos stabilesc accesul implicit maxim.",
   "delegationSpaceHelp": "Un acord de spațiu acoperă membrii actuali din canalele deschise la care botul aderat. Selectați anumite canale pentru a le include pe cele private.",
+  "delegationDraftSuperseded": "O listă de pe alt dispozitiv a înlocuit schița ta. Verifică permisiunile actuale înainte de a face modificări.",
   "delegationStale": "Botul are o listă mai nouă sau conflictuală. Actualizați-l și examinați-l înainte de a semna din nou.",
   "delegationSteer": "Dirijați sau întrerupeți o alergare",
   "delegationTitle": "Delegarea permisiunilor botului",

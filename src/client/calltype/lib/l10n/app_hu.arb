@@ -1239,6 +1239,7 @@
   "delegationSign": "Írja alá és küldje el a listát",
   "delegationSignedMode": "Aláírt mód: a statikus fogantyúk már nem adnak hozzáférést. Az alábbi kapcsolók a maximális implicit hozzáférést állítják be.",
   "delegationSpaceHelp": "A területtámogatás azon nyitott csatornák jelenlegi tagjaira vonatkozik, amelyekhez a bot csatlakozott. Válassza ki a privát csatornákat.",
+  "delegationDraftSuperseded": "Egy másik eszközről érkezett lista felváltotta a piszkozatodat. Módosítás előtt ellenőrizd a jelenlegi jogosultságokat.",
   "delegationStale": "A botnak van egy újabb vagy ütköző listája. Frissítse és tekintse át, mielőtt újra aláírná.",
   "delegationSteer": "Kormányozzon vagy szakítsa meg a futást",
   "delegationTitle": "Botjogosultságok átadása",

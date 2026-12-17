@@ -1239,6 +1239,7 @@
   "delegationSign": "Podpisz i wyślij listę",
   "delegationSignedMode": "Tryb podpisu: uchwyty statyczne nie zapewniają już dostępu. Poniższe przełączniki ustawiają maksymalny niejawny dostęp.",
   "delegationSpaceHelp": "Przydział miejsca obejmuje obecnych członków w otwartych kanałach, do których dołączył bot. Wybierz konkretne kanały, aby uwzględnić kanały prywatne.",
+  "delegationDraftSuperseded": "Lista z innego urządzenia zastąpiła Twoją wersję roboczą. Przed wprowadzeniem zmian sprawdź obecne uprawnienia.",
   "delegationStale": "Bot ma nowszą lub sprzeczną listę. Odśwież i przejrzyj go przed ponownym podpisaniem.",
   "delegationSteer": "Steruj lub przerywaj bieg",
   "delegationTitle": "Delegacja bota",

@@ -1239,6 +1239,7 @@
   "delegationSign": "Podpíšte a odošlite zoznam",
   "delegationSignedMode": "Podpísaný režim: statické rukoväte už neudeľujú prístup. Nižšie uvedené prepínače nastavujú maximálny implicitný prístup.",
   "delegationSpaceHelp": "Priestorový grant pokrýva aktuálnych členov v otvorených kanáloch, ku ktorým sa robot pripojil. Ak chcete zahrnúť súkromné, vyberte konkrétne kanály.",
+  "delegationDraftSuperseded": "Váš návrh nahradil zoznam z iného zariadenia. Pred ďalšími zmenami skontrolujte aktuálne oprávnenia.",
   "delegationStale": "Robot má novší alebo konfliktný zoznam. Pred opätovným podpísaním ho obnovte a skontrolujte.",
   "delegationSteer": "Riadiť alebo prerušiť beh",
   "delegationTitle": "Delegácia botov",

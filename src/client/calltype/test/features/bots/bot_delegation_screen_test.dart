@@ -42,6 +42,7 @@ BotDelegationSnapshot _state({
   bool answered = true,
   bool mismatch = false,
   bool hasKey = true,
+  bool superseded = false,
   BotDelegationList? applied,
   BotDelegationList? sent,
   BotDelegationProgress? progress,
@@ -78,6 +79,8 @@ BotDelegationSnapshot _state({
   ),
   mode: applied == null ? BotDelegationMode.legacy : BotDelegationMode.signed,
   inForce: applied,
+  reported: superseded ? applied : null,
+  draftSuperseded: superseded,
   sent: sent,
   status: progress,
   isolation: isolation,
@@ -210,6 +213,50 @@ void main() {
     await tester.pumpAndSettle();
     expect(service.resends, 1);
     expect(service.submissions, hasLength(1));
+  });
+
+  testWidgets('a same-version replacement invalidates an open revocation', (
+    tester,
+  ) async {
+    final sent = _list(2, [_grant]);
+    final service = _Service(
+      _state(sent: sent, progress: BotDelegationProgress.pending),
+    );
+    await _open(tester, service);
+    await tester.tap(find.text('Revoke all grants'));
+    await tester.pumpAndSettle();
+    service.current = _state(
+      applied: _list(2, []),
+      sent: sent,
+      superseded: true,
+      progress: BotDelegationProgress.applied,
+    );
+    service.updates.add(_bot);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Revoke all grants'));
+    await tester.pumpAndSettle();
+    expect(service.submissions, isEmpty);
+    expect(find.textContaining('replaced your draft'), findsOneWidget);
+    expect(find.text('Jana'), findsNothing);
+    expect(find.text('Resend signed list'), findsNothing);
+    expect(find.textContaining('newer or conflicting list'), findsOneWidget);
+  });
+
+  testWidgets('an incoming first list clears the unsigned proposal', (
+    tester,
+  ) async {
+    final service = _Service(_state());
+    await _open(tester, service);
+    await tester.tap(find.text('Review proposed first list'));
+    await tester.pumpAndSettle();
+    expect(find.text('Jana'), findsOneWidget);
+    service.current = _state(applied: _list(1, []));
+    service.updates.add(_bot);
+    await tester.pumpAndSettle();
+    expect(find.text('Jana'), findsNothing);
+    expect(find.text('Sign and send list'), findsNothing);
+    expect(find.textContaining('replaced your draft'), findsNothing);
+    expect(service.submissions, isEmpty);
   });
 
   testWidgets('keeps the applied grant during revocation until confirmation', (

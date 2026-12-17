@@ -1239,6 +1239,7 @@
   "delegationSign": "Listeyi imzala ve gönder",
   "delegationSignedMode": "İmzalı mod: statik tanıtıcılar artık erişim vermiyor. Aşağıdaki anahtarlar maksimum örtülü erişimi ayarlar.",
   "delegationSpaceHelp": "Alan bağışı, botun katıldığı açık kanallardaki mevcut üyeleri kapsar. Özel kanalları dahil etmek için belirli kanalları seçin.",
+  "delegationDraftSuperseded": "Başka bir cihazdan gelen liste taslağınızın yerini aldı. Değişiklik yapmadan önce mevcut izinleri gözden geçirin.",
   "delegationStale": "Botun daha yeni veya çakışan bir listesi var. Tekrar imzalamadan önce yenileyin ve inceleyin.",
   "delegationSteer": "Bir koşuyu yönlendirin veya kesintiye uğratın",
   "delegationTitle": "Bot yetkilendirmesi",

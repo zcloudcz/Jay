@@ -1239,6 +1239,7 @@
   "delegationSign": "Signer et envoyer la liste",
   "delegationSignedMode": "Mode signé : les handles statiques n’accordent plus l’accès. Les commutateurs ci-dessous définissent l’accès implicite maximum.",
   "delegationSpaceHelp": "Une subvention d'espace couvre les membres actuels des canaux ouverts auxquels le bot a rejoint. Sélectionnez des chaînes spécifiques pour inclure les chaînes privées.",
+  "delegationDraftSuperseded": "Une liste provenant d’un autre appareil a remplacé votre brouillon. Vérifiez les autorisations actuelles avant toute modification.",
   "delegationStale": "Le bot a une liste plus récente ou contradictoire. Actualisez-le et vérifiez-le avant de signer à nouveau.",
   "delegationSteer": "Diriger ou interrompre une course",
   "delegationTitle": "Délégation des permissions du bot",

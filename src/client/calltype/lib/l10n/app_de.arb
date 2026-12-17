@@ -1239,6 +1239,7 @@
   "delegationSign": "Liste unterschreiben und versenden",
   "delegationSignedMode": "Signierter Modus: Statische Handles gewähren keinen Zugriff mehr. Die folgenden Schalter legen den maximalen impliziten Zugriff fest.",
   "delegationSpaceHelp": "Ein Space-Stipendium deckt aktuelle Mitglieder in offenen Kanälen ab, denen der Bot beigetreten ist. Wählen Sie bestimmte Kanäle aus, um private Kanäle einzubeziehen.",
+  "delegationDraftSuperseded": "Eine Liste von einem anderen Gerät hat deinen Entwurf ersetzt. Prüfe vor weiteren Änderungen die aktuellen Berechtigungen.",
   "delegationStale": "Der Bot hat eine neuere oder widersprüchliche Liste. Aktualisieren und überprüfen Sie es, bevor Sie erneut unterschreiben.",
   "delegationSteer": "Einen Lauf steuern oder unterbrechen",
   "delegationTitle": "Bot-Berechtigungen",

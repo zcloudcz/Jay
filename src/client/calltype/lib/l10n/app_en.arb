@@ -3515,6 +3515,10 @@
   "delegationSign": "Sign and send list",
   "delegationSignedMode": "Signed mode: static handles no longer grant access. The switches below set the maximum implicit access.",
   "delegationSpaceHelp": "A space grant covers current members in open channels the bot has joined. Select specific channels to include private ones.",
+  "delegationDraftSuperseded": "A list from another device replaced your draft. Review the current grants before making changes.",
+  "@delegationDraftSuperseded": {
+    "description": "Notice to a bot owner when a verified list from another device replaces a local draft."
+  },
   "delegationStale": "The bot has a newer or conflicting list. Refresh and review it before signing again.",
   "delegationSteer": "Steer or interrupt a run",
   "delegationTitle": "Bot delegation",

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:calltype_core/crypto/bot_delegation.dart';
 import 'package:calltype_core/messaging/bot_delegation.dart';
 import 'package:calltype_core/network/bot_dtos.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
@@ -40,6 +41,7 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
   bool _busy = false;
   bool _refreshing = false;
   int _readGeneration = 0;
+  int _listRevision = 0;
   List<BotGrant>? _draft;
   BotDelegationPolicy? _draftPolicy;
 
@@ -80,7 +82,19 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
     try {
       final state = await _service.snapshot(_id);
       if (mounted && generation == _readGeneration) {
-        setState(() => _state = state);
+        setState(() {
+          // Two linked devices can sign different lists at the same version.
+          if (!listEquals(
+            _state.trackedList?.canonicalBytes(),
+            state.trackedList?.canonicalBytes(),
+          )) {
+            _listRevision++;
+            _proposal = null;
+            _draft = null;
+            _draftPolicy = null;
+          }
+          _state = state;
+        });
       }
     } catch (_) {
       // The last authenticated report remains visible.
@@ -154,7 +168,9 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
   }
 
   Future<void> _reviewFirstList() => _run(() async {
+    final revision = _listRevision;
     final proposal = await _service.proposeFirstList(_id);
+    if (revision != _listRevision) return;
     if (!mounted) return;
     if (proposal == null) {
       _notice(Text(context.l10n.delegationUnavailable));
@@ -201,7 +217,7 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
     List<BotGrant> grants,
     int? index,
   ) async {
-    final baseVersion = _state.trackedList?.version;
+    final revision = _listRevision;
     final result = await Navigator.of(context).push<BotGrant>(
       MaterialPageRoute(
         builder: (_) => BotGrantEditor(
@@ -213,7 +229,7 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
       ),
     );
     if (!mounted || result == null || !_canSign) return;
-    if (baseVersion != _state.trackedList?.version) {
+    if (revision != _listRevision) {
       _notice(Text(context.l10n.delegationStale));
       return;
     }
@@ -235,7 +251,7 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
     List<BotGrant> grants,
     int? index,
   ) async {
-    final baseVersion = _state.trackedList?.version;
+    final revision = _listRevision;
     final remaining = index == null
         ? <BotGrant>[]
         : ([...grants]..removeAt(index));
@@ -266,7 +282,7 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
       ),
     );
     if (!mounted || confirmed != true || !_canSign) return;
-    if (baseVersion != _state.trackedList?.version) {
+    if (revision != _listRevision) {
       _notice(Text(context.l10n.delegationStale));
       return;
     }
@@ -331,6 +347,11 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
                       style: Theme.of(context).textTheme.headlineSmall,
                     ),
                     if (_busy || _refreshing) const LinearProgressIndicator(),
+                    if (_state.draftSuperseded)
+                      Semantics(
+                        liveRegion: true,
+                        child: Text(l10n.delegationDraftSuperseded),
+                      ),
                     if (!_state.isPrimary) Text(l10n.delegationKeyNotHere),
                     if (_state.root case final root?) ...[
                       Text(

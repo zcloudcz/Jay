@@ -1239,6 +1239,7 @@
   "delegationSign": "Lijst ondertekenen en verzenden",
   "delegationSignedMode": "Ondertekende modus: statische handvatten verlenen geen toegang meer. Met de onderstaande schakelaars wordt de maximale impliciete toegang ingesteld.",
   "delegationSpaceHelp": "Een ruimtesubsidie ​​dekt huidige leden in open kanalen waar de bot lid van is. Selecteer specifieke kanalen om privékanalen op te nemen.",
+  "delegationDraftSuperseded": "Een lijst van een ander apparaat heeft je concept vervangen. Controleer de huidige rechten voordat je wijzigingen aanbrengt.",
   "delegationStale": "De bot heeft een nieuwere of conflicterende lijst. Vernieuw en controleer het voordat u opnieuw ondertekent.",
   "delegationSteer": "Een run sturen of onderbreken",
   "delegationTitle": "Bot-delegatie",

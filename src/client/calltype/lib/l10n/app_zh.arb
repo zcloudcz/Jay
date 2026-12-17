@@ -1239,6 +1239,7 @@
   "delegationSign": "签署并发送清单",
   "delegationSignedMode": "签名模式：静态句柄不再授予访问权限。下面的开关设置最大隐式访问。",
   "delegationSpaceHelp": "空间补助金涵盖机器人已加入的开放渠道中的当前成员。选择特定频道以包括私人频道。",
+  "delegationDraftSuperseded": "来自另一台设备的列表已替换你的草稿。请先核对当前授权，再进行更改。",
   "delegationStale": "机器人有一个更新的或冲突的列表。在再次签名之前刷新并检查它。",
   "delegationSteer": "引导或中断跑步",
   "delegationTitle": "机器人权限委托",
