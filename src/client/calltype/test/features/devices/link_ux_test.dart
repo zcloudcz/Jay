@@ -203,6 +203,7 @@ void main() {
       await settle(tester);
       // ...but the warning that says what is lost.
       expect(find.text(l10nEn.disconnectAndLinkWarning), findsOneWidget);
+      expect(find.text(l10nEn.linkDeviceFullAccess), findsWidgets);
       expect(find.text(l10nEn.disconnectAndLinkBackup), findsOneWidget);
 
       await tester.tap(find.text(l10nEn.commonCancel));

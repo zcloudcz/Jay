@@ -3,12 +3,25 @@
 // codes ui.md gives concrete guidance for.
 
 import 'package:calltype/features/spaces/space_error.dart';
+import 'package:calltype/features/spaces/space_ui.dart';
 import 'package:calltype_core/spaces/space_api.dart';
 import 'package:calltype_core/spaces/space_service.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../helpers/localized_app.dart';
+
 void main() {
+  test('an old server refusing a linked device shows unavailable', () {
+    expect(
+      spaceErrorText(
+        l10nEn,
+        SpaceApiException(403, 'companion_cannot_manage_groups'),
+      ),
+      l10nEn.spaceUnavailable,
+    );
+  });
+
   SpaceError api(int status, String code) =>
       spaceFailureOf(SpaceApiException(status, code)).error;
 

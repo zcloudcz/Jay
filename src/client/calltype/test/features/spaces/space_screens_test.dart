@@ -25,10 +25,9 @@ const _private = 'private';
 const _bot = 'reviewer';
 
 class ScreenSpaces extends ChangeNotifier implements SpaceController {
-  ScreenSpaces({this.isCompanion = false, this.previewError});
+  ScreenSpaces({this.role = 'owner', this.previewError});
 
-  @override
-  final bool isCompanion;
+  final String role;
   final SpaceFailure? previewError;
   final link = SpaceInviteLink.generate().toUri();
   String? savedName;
@@ -71,7 +70,7 @@ class ScreenSpaces extends ChangeNotifier implements SpaceController {
             name: 'Studio',
             categories: [SpaceCategory(id: 'work', name: 'Work')],
           ),
-          role: 'owner',
+          role: role,
           keyState: SpaceKeyState.ready,
           settings: const SpaceSettings(
             membersCanCreateChannels: true,
@@ -96,10 +95,10 @@ class ScreenSpaces extends ChangeNotifier implements SpaceController {
               archived: archivedChannel == _private,
             ),
           ],
-          people: const [
+          people: [
             SpaceMemberRow(
               identityId: 'owner',
-              role: 'owner',
+              role: role,
               userHandle: 'CT-OWNER',
               isSelf: true,
             ),
@@ -110,12 +109,12 @@ class ScreenSpaces extends ChangeNotifier implements SpaceController {
               role: 'member',
               userHandle: 'CT-BOT',
               displayName: 'Reviewer',
+              profileName: 'Hermes',
               isBot: true,
             ),
           ],
           defaultChannelId: _general,
           capacity: const SpaceCapacity(members: 2, devices: 8, channels: 2),
-          isCompanion: isCompanion,
           fresh: true,
         );
 
@@ -307,9 +306,9 @@ void main() {
 
   for (final width in [390.0, 1280.0]) {
     testWidgets(
-      'companion can browse members, settings and invites at $width',
+      'linked owner manages members, settings and invites at $width',
       (tester) async {
-        final controller = ScreenSpaces(isCompanion: true);
+        final controller = ScreenSpaces();
         addTearDown(controller.dispose);
         Future<void> show(Widget screen) => _pump(
           tester,
@@ -325,10 +324,11 @@ void main() {
             page: SpaceManagementPage.members,
           ),
         );
-        expect(find.text(l10nEn.spaceCompanion), findsOneWidget);
         expect(find.text('Reviewer'), findsOneWidget);
         expect(find.text('BOT'), findsOneWidget);
-        expect(find.byTooltip(l10nEn.commonAdd), findsNothing);
+        expect(find.textContaining('Hermes · CT-BOT'), findsOneWidget);
+        expect(find.textContaining('CT-OWNER'), findsOneWidget);
+        expect(find.byTooltip(l10nEn.commonAdd), findsOneWidget);
 
         await show(
           const SpaceManagement(
@@ -336,30 +336,50 @@ void main() {
             page: SpaceManagementPage.settings,
           ),
         );
-        expect(find.text(l10nEn.spaceCompanion), findsOneWidget);
         expect(
           tester
               .widgetList<SwitchListTile>(find.byType(SwitchListTile))
-              .every((tile) => tile.onChanged == null),
+              .every((tile) => tile.onChanged != null),
           isTrue,
         );
-        expect(find.text(l10nEn.spaceDelete), findsNothing);
+        expect(find.text(l10nEn.spaceDelete), findsOneWidget);
 
         await show(const SpaceInvitesScreen(spaceId: _space));
-        expect(find.textContaining(l10nEn.spaceNoSecret), findsOneWidget);
+        expect(
+          find.textContaining(l10nEn.spaceInviteOtherDevice),
+          findsOneWidget,
+        );
         expect(find.textContaining(l10nEn.spaceStaleInvite), findsOneWidget);
         expect(find.byTooltip(l10nEn.spaceInviteQr), findsOneWidget);
-        expect(find.byTooltip(l10nEn.spaceRevoke), findsNothing);
+        expect(find.byTooltip(l10nEn.spaceRevoke), findsNWidgets(3));
         expect(tester.takeException(), isNull);
       },
-      // SKIPPED until the UI step of 1.5.0 (jay-150-pipeline/ui-todo.md U1,
-      // U6): this asserts the removed rule "a companion cannot manage"
-      // (the notice text and hidden actions). The state under it changed
-      // on purpose (spec 2026-12-17-any-device-management C1); the screens
-      // and this test are rewritten together.
-      skip: true,
     );
   }
+
+  testWidgets('linked ordinary member may leave but cannot manage settings', (
+    tester,
+  ) async {
+    final controller = ScreenSpaces(role: 'member');
+    addTearDown(controller.dispose);
+    await _pump(
+      tester,
+      const SpaceManagement(
+        spaceId: _space,
+        page: SpaceManagementPage.settings,
+      ),
+      controller,
+      locale: const Locale('en'),
+      width: 390,
+    );
+    expect(find.text(l10nEn.spaceLeave), findsOneWidget);
+    expect(find.text(l10nEn.spaceDelete), findsNothing);
+    for (final tile in tester.widgetList<SwitchListTile>(
+      find.byType(SwitchListTile),
+    )) {
+      expect(tile.onChanged, isNull);
+    }
+  });
 
   testWidgets('settings keeps the edit on the S09 action path', (tester) async {
     final controller = ScreenSpaces();
@@ -410,10 +430,10 @@ void main() {
     },
   );
 
-  testWidgets('companion sees channel roster without membership actions', (
+  testWidgets('linked owner can remove a bot from an open channel', (
     tester,
   ) async {
-    final controller = ScreenSpaces(isCompanion: true);
+    final controller = ScreenSpaces();
     addTearDown(controller.dispose);
     await _pump(
       tester,
@@ -426,13 +446,15 @@ void main() {
       locale: const Locale('en'),
       width: 390,
     );
-    expect(find.text(l10nEn.spaceCompanion), findsOneWidget);
     expect(find.text(l10nEn.spaceChannelOpenPeopleNote), findsOneWidget);
     expect(find.byKey(const ValueKey('channel-add-people')), findsNothing);
-    expect(find.byKey(const ValueKey('channel-remove-reviewer')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('channel-remove-reviewer')),
+      findsOneWidget,
+    );
     expect(find.byKey(const ValueKey('channel-add-bot')), findsNothing);
     expect(find.byKey(const ValueKey('channel-bot-talk')), findsOneWidget);
-  }, skip: true); // UI step of 1.5.0, see the note at the first skipped test.
+  });
 
   testWidgets('a manager can archive a private channel without opening it', (
     tester,
@@ -497,10 +519,8 @@ void main() {
     });
   }
 
-  testWidgets('companion invite preview renders without allowing join', (
-    tester,
-  ) async {
-    final controller = ScreenSpaces(isCompanion: true);
+  testWidgets('linked device can join from an invite preview', (tester) async {
+    final controller = ScreenSpaces();
     addTearDown(controller.dispose);
     await _pump(
       tester,
@@ -517,7 +537,7 @@ void main() {
             find.widgetWithText(FilledButton, l10nEn.spaceJoin),
           )
           .onPressed,
-      isNull,
+      isNotNull,
     );
   });
 

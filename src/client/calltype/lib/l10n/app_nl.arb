@@ -1020,10 +1020,9 @@
   "spaceRemoved": "Je bent geen lid meer.",
   "spaceUnavailable": "Deze bestemming is niet beschikbaar.",
   "spaceHistoryBoundary": "Berichten van vóór uw aanmelding zijn niet beschikbaar.",
-  "spaceCompanion": "Doe dit op uw primaire apparaat.",
   "spaceSyncNames": "Namen worden gesynchroniseerd.",
   "spaceRekey": "Sleutelroulatie is in behandeling. Wijzigingen in gecodeerde gegevens en nieuwe uitnodigingen worden onderbroken.",
-  "spaceRekeyHint": "Houd het primaire apparaat van een in aanmerking komend lid aangesloten en probeer het opnieuw te synchroniseren.",
+  "spaceRekeyHint": "Houd een apparaat van een eigenaar of beheerder verbonden en probeer opnieuw te synchroniseren.",
   "spaceFull": "Deze werkruimte heeft de limiet van 100 leden bereikt.",
   "spaceDeviceLimit": "Te veel apparaten in dit kanaal. De limiet is 256.",
   "spaceBotsDenied": "Vraag om een ​​uitnodiging die bots toestaat.",
@@ -1312,5 +1311,9 @@
   "botTalkModeAllHintChannel": "Elke bot in het kanaal, ook bots die later worden toegevoegd.",
   "botTalkReadAllHintChannel": "Bots zien elk bericht in het kanaal als context, niet alleen de berichten aan hen.",
   "botTalkErrorNotABotChannel": "Een van de geselecteerde bots zit niet meer in het kanaal. Controleer de lijst en sla opnieuw op.",
-  "botTalkBotsHeaderChannel": "Bots in dit kanaal"
+  "botTalkBotsHeaderChannel": "Bots in dit kanaal",
+  "spaceInviteOtherDevice": "Gemaakt op een van je andere apparaten. Deel de uitnodiging vanaf dat apparaat.",
+  "delegationKeyNotHere": "Dit apparaat heeft je ondertekeningssleutel nog niet ontvangen. Open Jay op een van je andere apparaten en probeer het opnieuw.",
+  "linkDeviceFullAccess": "Een gekoppeld apparaat kan je chats lezen, je ruimtes en groepen beheren en anderen toegang geven tot je bots. Koppel alleen apparaten die je zelf beheert.",
+  "removeDeviceBotNote": "Als dit apparaat is gestolen, stel dan ook voor elk van je bots de eigenaar opnieuw in. Het apparaat kan nog een sleutel hebben waarmee toegang tot je bots kan worden verleend."
 }

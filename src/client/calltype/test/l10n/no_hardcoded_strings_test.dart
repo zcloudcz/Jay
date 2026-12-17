@@ -34,6 +34,7 @@ void main() {
 
   test('lib/features and lib/shared contain no hard-coded UI strings', () {
     final offenders = <String>[];
+    const obsolete = ['Do this on your primary device.', 'Tuto akci proveďte na primárním zařízení.'];
     for (final root in ['lib/features', 'lib/shared', 'lib/app']) {
       final files = Directory(root)
           .listSync(recursive: true)
@@ -41,6 +42,9 @@ void main() {
           .where((f) => f.path.endsWith('.dart') && !f.path.endsWith('.g.dart'));
       for (final file in files) {
         final source = file.readAsStringSync();
+        for (final notice in obsolete) {
+          expect(source, isNot(contains(notice)), reason: file.path);
+        }
         for (final pattern in patterns) {
           for (final match in pattern.allMatches(source)) {
             final literal = match.group(2)!;

@@ -5,6 +5,7 @@ import 'package:calltype/features/channels/channel_screen.dart';
 import 'package:calltype/features/channels/channels_controller.dart';
 import 'package:calltype/features/channels/updates_screen.dart';
 import 'package:calltype/features/onboarding/onboarding_controller.dart';
+import 'package:calltype/features/devices/link_device_screen.dart';
 import 'package:calltype/features/onboarding/onboarding_screen.dart';
 import 'package:calltype/l10n/l10n.dart';
 import 'package:calltype_core/network/channel_dtos.dart';
@@ -95,6 +96,21 @@ void main() {
     final expectedDirection = code == 'ar'
         ? TextDirection.rtl
         : TextDirection.ltr;
+
+    testWidgets('linked-device warning fits the phone in $code', (
+      tester,
+    ) async {
+      usePhoneSurface(tester);
+      await tester.pumpWidget(
+        localizedApp(
+          locale: locale,
+          home: const Scaffold(body: LinkSteps()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.linkDeviceFullAccess), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets('onboarding renders in $code', (tester) async {
       await pumpOnboarding(tester, locale);

@@ -74,6 +74,12 @@ void main() {
     expect(find.text(l10nEn.devicesDeviceLabel(webId.substring(0, 8))), findsOneWidget);
     expect(find.text(l10nEn.devicesRemove), findsOneWidget);
     expect(find.text(l10nEn.devicesAdd), findsOneWidget);
+    expect(find.text(l10nEn.linkDeviceFullAccess), findsOneWidget);
+    await tester.tap(find.text(l10nEn.devicesRemove));
+    await tester.pumpAndSettle();
+    expect(find.textContaining(l10nEn.removeDeviceBotNote), findsOneWidget);
+    await tester.tap(find.text(l10nEn.commonCancel));
+    await tester.pumpAndSettle();
     // A primary with a companion is not an empty device.
     expect(find.text(l10nEn.linkDeviceAction), findsNothing);
     await tearDownDevices(tester);

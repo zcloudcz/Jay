@@ -2,7 +2,7 @@
 
 Statusy: PASS / FAIL / BLOCKED / NOT_RUN. PASS jen pro skutečně provedený scénář.
 Spec: `docs/superpowers/specs/2026-12-17-any-device-management.md`. Větev `feat/companion-admin`.
-Bez migrace databáze. UI krok (odstranění hlášky, jména v seznamech) je zvlášť.
+Bez migrace databáze.
 
 Zařízení: P = telefon (primární), W = web propojený s P, D = počítač propojený s P později,
 A, B = další lidé, AW = web propojený s A, BOT = bot, jehož vlastníkem je P.
@@ -16,6 +16,7 @@ A, B = další lidé, AW = web propojený s A, BOT = bot, jehož vlastníkem je 
 | Protokol | Kodek `identity-key`, druhý slot klíče v `KeyManager` | `calltype_protocol/test/messaging/identity_key_test.dart` |
 | Core | Komu se klíč pošle, kdy se nepošle nic (odebrané zařízení, neověřený seznam, starý server), co companion přijme | `calltype_core/test/devices/identity_key_sync_test.dart` |
 | Aplikace | Web dostane klíč při propojení; tablet propojený, když telefon nic nedělá, obslouží web; odebrání a nové propojení; prostor založený na webu vidí telefon; web spravuje členy kanálu; delegace z webu; jména | `companion_link_sync_test.dart`, `space_flow_test.dart`, `bot_delegation_service_test.dart`, `group_info_controller_test.dart`, `bot_talk_test.dart` |
+| Flutter UI | Správa podle role, jména členů, připojení přes pozvánku, upozornění při propojení a odebrání zařízení, delegování po přijetí klíče | `space_screens_test.dart`, `group_info_test.dart`, `bot_delegation_screen_test.dart`, `devices_screen_test.dart`, `link_ux_test.dart` |
 
 ## Ruční scénáře
 
@@ -31,7 +32,7 @@ A, B = další lidé, AW = web propojený s A, BOT = bot, jehož vlastníkem je 
 | AD-8 | W propojený se starým P (1.4.x): prostory spravuje, delegace je jen ke čtení | NOT_RUN |
 | AD-9 | Odebrat W na P: W se vyprázdní; po novém propojení zase spravuje i deleguje | NOT_RUN |
 | AD-10 | Starý W (1.4.x) proti novému serveru: ukazuje hlášku, nic se nerozbije | NOT_RUN |
-| AD-11 | Seznam členů prostoru, kanálu a skupiny: bot s profilovým jménem se ukáže jménem; kontakt s mou přezdívkou přezdívkou; bez obojího kódem CT-... (po UI kroku) | NOT_RUN |
+| AD-11 | Seznam členů prostoru, kanálu a skupiny: bot s profilovým jménem se ukáže jménem; kontakt s mou přezdívkou přezdívkou; bez obojího kódem CT-... | NOT_RUN |
 
 Známé limity (nejsou chybou přejímky): firemní konverzace jdou z companionu jen číst; tajemství pozvánky
 je jen na zařízení, které ji vytvořilo; ukradené propojené zařízení může delegovat a odebráním ze seznamu

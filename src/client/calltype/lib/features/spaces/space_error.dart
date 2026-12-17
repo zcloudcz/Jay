@@ -48,9 +48,7 @@ enum SpaceError {
   /// of the scope wait (`rekey_pending`, `rekey_in_progress`).
   rekeyPending,
 
-  /// This device is a companion: management happens on the primary
-  /// (`companion_cannot_manage_groups`, also refused locally before any
-  /// request).
+  /// A server older than 1.5.0 refused management from a linked device.
   companion,
 
   /// The role does not allow it (`not_allowed`, any other 403).

@@ -1020,10 +1020,9 @@
   "spaceRemoved": "Ya no eres miembro.",
   "spaceUnavailable": "Este destino no está disponible.",
   "spaceHistoryBoundary": "Los mensajes anteriores a que te unieras no están disponibles.",
-  "spaceCompanion": "Haga esto en su dispositivo principal.",
   "spaceSyncNames": "Los nombres se están sincronizando.",
   "spaceRekey": "La rotación de claves está pendiente. Se pausan los cambios en los detalles cifrados y las nuevas invitaciones.",
-  "spaceRekeyHint": "Mantenga conectado el dispositivo principal de un miembro elegible y luego vuelva a intentar la sincronización.",
+  "spaceRekeyHint": "Mantén conectado un dispositivo de un propietario o administrador y vuelve a intentar la sincronización.",
   "spaceFull": "Este espacio de trabajo ha alcanzado su límite de 100 miembros.",
   "spaceDeviceLimit": "Demasiados dispositivos en este canal. El límite es 256.",
   "spaceBotsDenied": "Solicite una invitación que permita bots.",
@@ -1312,5 +1311,9 @@
   "botTalkModeAllHintChannel": "Todos los bots del canal, también los que se añadan después.",
   "botTalkReadAllHintChannel": "Los bots ven cada mensaje del canal como contexto, no solo los dirigidos a ellos.",
   "botTalkErrorNotABotChannel": "Uno de los bots seleccionados ya no está en el canal. Revisa la lista y guarda de nuevo.",
-  "botTalkBotsHeaderChannel": "Bots de este canal"
+  "botTalkBotsHeaderChannel": "Bots de este canal",
+  "spaceInviteOtherDevice": "Se creó en otro de tus dispositivos. Compártela desde allí.",
+  "delegationKeyNotHere": "Este dispositivo aún no ha recibido tu clave de firma. Abre Jay en otro de tus dispositivos y vuelve a intentarlo.",
+  "linkDeviceFullAccess": "Un dispositivo vinculado puede leer tus chats, gestionar tus espacios y grupos y dar a otras personas acceso a tus bots. Vincula solo dispositivos que controles.",
+  "removeDeviceBotNote": "Si te robaron este dispositivo, restablece también el propietario de cada uno de tus bots. El dispositivo podría conservar una clave que aún permite dar acceso a ellos."
 }

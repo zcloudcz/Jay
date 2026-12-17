@@ -33,10 +33,10 @@ String spaceErrorText(AppLocalizations l, Object error) {
     SpaceError.channelLimit => l.spaceChannelLimit,
     SpaceError.inviteLimit => l.spaceInviteLimit,
     SpaceError.rekeyPending => l.spaceRekey,
-    SpaceError.companion => l.spaceCompanion,
     SpaceError.ownerMustTransfer => l.spaceTransferFirst,
     SpaceError.defaultChannel => l.spaceChangeDefault,
     SpaceError.missingKey => l.spaceSyncNames,
+    SpaceError.companion ||
     SpaceError.notFound ||
     SpaceError.notAllowed ||
     SpaceError.unsupported => l.spaceUnavailable,

@@ -1020,10 +1020,9 @@
   "spaceRemoved": "Már nem vagy tag.",
   "spaceUnavailable": "Ez az úti cél nem érhető el.",
   "spaceHistoryBoundary": "A csatlakozás előtti üzenetek nem érhetők el.",
-  "spaceCompanion": "Tegye ezt az elsődleges eszközén.",
   "spaceSyncNames": "A nevek szinkronizálása folyamatban van.",
   "spaceRekey": "A kulcs elforgatása függőben van. A titkosított adatok módosítása és az új meghívók szünetelnek.",
-  "spaceRekeyHint": "Tartsa csatlakoztatva a jogosult tag elsődleges eszközét, majd próbálkozzon újra a szinkronizálással.",
+  "spaceRekeyHint": "Maradjon csatlakoztatva egy tulajdonos vagy rendszergazda egyik eszköze, majd próbáld újra a szinkronizálást.",
   "spaceFull": "Ez a munkaterület elérte a 100 tagos korlátot.",
   "spaceDeviceLimit": "Túl sok eszköz van ezen a csatornán. A határ 256.",
   "spaceBotsDenied": "Kérjen olyan meghívót, amely engedélyezi a robotokat.",
@@ -1312,5 +1311,9 @@
   "botTalkModeAllHintChannel": "A csatorna minden botja, a később hozzáadottak is.",
   "botTalkReadAllHintChannel": "A botok a csatorna minden üzenetét kontextusként látják, nem csak a nekik szólókat.",
   "botTalkErrorNotABotChannel": "Az egyik kiválasztott bot már nincs a csatornában. Ellenőrizd a listát, és mentsd újra.",
-  "botTalkBotsHeaderChannel": "Botok ebben a csatornában"
+  "botTalkBotsHeaderChannel": "Botok ebben a csatornában",
+  "spaceInviteOtherDevice": "A meghívó egy másik eszközödön készült. Onnan oszd meg.",
+  "delegationKeyNotHere": "Ez az eszköz még nem kapta meg az aláírókulcsodat. Nyisd meg a Jayt egy másik eszközödön, majd próbáld újra.",
+  "linkDeviceFullAccess": "Egy összekapcsolt eszköz elolvashatja a beszélgetéseidet, kezelheti a tereidet és csoportjaidat, és másoknak hozzáférést adhat a botjaidhoz. Csak olyan eszközt kapcsolj össze, amelyet te felügyelsz.",
+  "removeDeviceBotNote": "Ha ellopták ezt az eszközt, állítsd be újra minden botod tulajdonosát is. Az eszközön maradhatott egy kulcs, amellyel továbbra is hozzáférést lehet adni a botjaidhoz."
 }

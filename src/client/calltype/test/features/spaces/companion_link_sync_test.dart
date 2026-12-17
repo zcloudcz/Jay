@@ -147,7 +147,7 @@ void main() {
     };
     expect(titles.values.toSet(), {'general', 'home', 'board'});
     expect(titles[board], 'board', reason: 'the private channel key came too');
-    expect(web.spaces.isCompanion, isTrue);
+    expect(web.spaces.service!.isCompanion, isTrue);
   }
 
   setUp(() {

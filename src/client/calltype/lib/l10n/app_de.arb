@@ -1020,10 +1020,9 @@
   "spaceRemoved": "Sie sind kein Mitglied mehr.",
   "spaceUnavailable": "Dieses Ziel ist nicht verfügbar.",
   "spaceHistoryBoundary": "Nachrichten von vor Ihrem Beitritt sind nicht verfügbar.",
-  "spaceCompanion": "Tun Sie dies auf Ihrem primären Gerät.",
   "spaceSyncNames": "Namen werden synchronisiert.",
   "spaceRekey": "Die Schlüsselrotation steht aus. Änderungen an verschlüsselten Details und neue Einladungen werden angehalten.",
-  "spaceRekeyHint": "Lassen Sie das primäre Gerät eines berechtigten Mitglieds verbunden und versuchen Sie dann erneut, die Synchronisierung durchzuführen.",
+  "spaceRekeyHint": "Lass ein Gerät eines Besitzers oder Administrators verbunden und versuche die Synchronisierung erneut.",
   "spaceFull": "Dieser Arbeitsbereich hat sein Limit von 100 Mitgliedern erreicht.",
   "spaceDeviceLimit": "Zu viele Geräte in diesem Kanal. Die Grenze liegt bei 256.",
   "spaceBotsDenied": "Bitten Sie um eine Einladung, die Bots zulässt.",
@@ -1312,5 +1311,9 @@
   "botTalkModeAllHintChannel": "Jeder Bot in dem Kanal, auch später hinzugefügte.",
   "botTalkReadAllHintChannel": "Bots sehen jede Nachricht in dem Kanal als Kontext, nicht nur die an sie gerichteten.",
   "botTalkErrorNotABotChannel": "Einer der ausgewählten Bots ist nicht mehr in dem Kanal. Prüfe die Liste und speichere erneut.",
-  "botTalkBotsHeaderChannel": "Bots in diesem Kanal"
+  "botTalkBotsHeaderChannel": "Bots in diesem Kanal",
+  "spaceInviteOtherDevice": "Auf einem deiner anderen Geräte erstellt. Teile die Einladung von dort aus.",
+  "delegationKeyNotHere": "Dieses Gerät hat deinen Signaturschlüssel noch nicht erhalten. Öffne Jay auf einem deiner anderen Geräte und versuche es erneut.",
+  "linkDeviceFullAccess": "Ein verknüpftes Gerät kann deine Chats lesen, deine Bereiche und Gruppen verwalten und anderen Zugriff auf deine Bots gewähren. Verknüpfe nur Geräte, die du kontrollierst.",
+  "removeDeviceBotNote": "Falls dieses Gerät gestohlen wurde, setze auch den Besitzer jedes deiner Bots zurück. Das Gerät könnte noch einen Schlüssel haben, mit dem sich Zugriff auf die Bots gewähren lässt."
 }

@@ -74,7 +74,6 @@ class _SpaceDirectoryState extends State<SpaceDirectory> {
         header: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (controller.isCompanion) SpaceNotice(l.spaceCompanion),
             if (controller.supported == false)
               SpaceNotice(l.spaceUnavailable)
             else
@@ -83,9 +82,7 @@ class _SpaceDirectoryState extends State<SpaceDirectory> {
                 runSpacing: 8,
                 children: [
                   FilledButton.icon(
-                    onPressed: controller.isCompanion
-                        ? null
-                        : () => editSpace(context),
+                    onPressed: () => editSpace(context),
                     icon: const Icon(Icons.add),
                     label: Text(l.spaceCreate),
                   ),
@@ -302,7 +299,6 @@ class SpaceShell extends StatelessWidget {
                                 ),
                               ),
                             PopupMenuButton<bool>(
-                              enabled: !controller.isCompanion,
                               tooltip: l.spaceCreateOrJoin,
                               icon: const Icon(Icons.add),
                               onSelected: (create) => create
@@ -521,7 +517,6 @@ class _SpaceChannelListState extends State<SpaceChannelList> {
                         padding: const EdgeInsets.all(12),
                         child: Text(description),
                       ),
-                    if (detail.isCompanion) SpaceNotice(l.spaceCompanion),
                     if (detail.state == null ||
                         detail.channels.any(
                           (row) => row.isMember && row.name == null,

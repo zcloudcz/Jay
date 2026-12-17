@@ -92,6 +92,7 @@ Future<bool> confirmDisconnectAndLink(BuildContext context) async {
     builder: (dialogContext) {
       final colors = Theme.of(dialogContext).colorScheme;
       return AlertDialog(
+        scrollable: true,
         title: Text(l10n.disconnectAndLinkTitle),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -100,6 +101,8 @@ Future<bool> confirmDisconnectAndLink(BuildContext context) async {
             Text(l10n.disconnectAndLinkWarning),
             const SizedBox(height: 12),
             Text(l10n.disconnectAndLinkBackupHint),
+            const SizedBox(height: 12),
+            Text(l10n.linkDeviceFullAccess),
           ],
         ),
         actions: [

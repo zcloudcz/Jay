@@ -37,6 +37,17 @@ const _group = 'd0000000-0000-4000-8000-000000000004';
 const _business = 'e0000000-0000-4000-8000-000000000005';
 const _bot = 'f0000000-0000-4000-8000-000000000006';
 
+class _LinkedDevice extends ChangeNotifier implements DeviceService {
+  @override
+  bool get isOpen => true;
+  @override
+  bool get isCompanion => true;
+  @override
+  CompanionStatus get status => CompanionStatus.ok;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _Deletion extends ChatDeletionService {
   _Deletion(AppDatabase db)
     : super(database: db, sender: null, directory: () => null);
@@ -199,6 +210,21 @@ void main() {
     signal.dispose();
     await tester.runAsync(db.close);
   }
+
+  testWidgets('New group is available on a linked device', (tester) async {
+    devices.dispose();
+    devices = _LinkedDevice();
+    await pumpList(tester, wide: true);
+    expect(
+      tester
+          .widget<IconButton>(
+            find.widgetWithIcon(IconButton, Icons.group_add_outlined),
+          )
+          .onPressed,
+      isNotNull,
+    );
+    await cleanUp(tester);
+  });
 
   testWidgets('phone: long press on a 1:1 chat deletes it after the '
       'confirmation that says the other side keeps its copy', (tester) async {

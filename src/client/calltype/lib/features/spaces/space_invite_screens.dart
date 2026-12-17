@@ -1,4 +1,5 @@
 import 'package:calltype_core/messaging/space_invite.dart';
+import 'package:calltype_core/storage/database.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +9,8 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../l10n/l10n.dart';
+import '../../shared/models/member_names.dart';
+import '../contacts/contacts_controller.dart';
 import '../contacts/qr_scanner_screen.dart';
 import 'space_controller.dart';
 import 'space_forms.dart';
@@ -66,6 +69,18 @@ class _SpaceJoinScreenState extends State<SpaceJoinScreen> {
   final _action = SpaceAction();
   SpaceJoinPreviewData? _preview;
   String? _link;
+  MemberNames _names = MemberNames.empty;
+
+  String? _inviterName(SpaceJoinPreviewData preview) {
+    final id = preview.inviterId;
+    final contacts = context.watch<ContactsController?>();
+    final nick = _names.nickname(id);
+    if (nick != null) return nick;
+    final profile = contacts?.peerProfile(id);
+    return _names.name(id, profile?.displayName) ??
+        preview.inviterName ??
+        profile?.handle;
+  }
 
   @override
   void initState() {
@@ -85,7 +100,16 @@ class _SpaceJoinScreenState extends State<SpaceJoinScreen> {
       final result = await context.read<SpaceController>().previewInvite(
         _link!,
       );
-      if (mounted) _preview = result;
+      if (!mounted) return;
+      final db = context.read<AppDatabase?>();
+      if (db != null) {
+        try {
+          _names = await MemberNames.load(db);
+        } catch (_) {
+          // A missing contact cache must not prevent joining.
+        }
+      }
+      _preview = result;
     }, () => setState(() {}));
   }
 
@@ -123,7 +147,6 @@ class _SpaceJoinScreenState extends State<SpaceJoinScreen> {
         defaultTargetPlatform == TargetPlatform.android ||
         defaultTargetPlatform == TargetPlatform.iOS ||
         defaultTargetPlatform == TargetPlatform.macOS;
-    final companion = context.watch<SpaceController>().isCompanion;
     final preview = _preview;
     return Scaffold(
       appBar: AppBar(title: Text(l.spaceJoin)),
@@ -134,7 +157,6 @@ class _SpaceJoinScreenState extends State<SpaceJoinScreen> {
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
-              if (companion) SpaceNotice(l.spaceCompanion),
               if (widget.invalid && _link == null)
                 SpaceNotice(l.spaceInvalidLink),
               ?_action.status(context),
@@ -182,7 +204,7 @@ class _SpaceJoinScreenState extends State<SpaceJoinScreen> {
                   title: Text(preview.name ?? l.spacePlaceholder),
                   subtitle: Text(preview.description),
                 ),
-                if (preview.inviterName case final name?)
+                if (_inviterName(preview) case final name?)
                   Text(l.spaceInvitedBy(name)),
                 Text(l.spaceMembersCount(preview.memberCount)),
                 Text(l.spaceMembersLeft(preview.membersLeft)),
@@ -201,7 +223,7 @@ class _SpaceJoinScreenState extends State<SpaceJoinScreen> {
                       onPressed:
                           _action.busy ||
                               (!preview.alreadyMember &&
-                                  (companion || preview.membersLeft == 0))
+                                  preview.membersLeft == 0)
                           ? null
                           : () => _join(preview),
                       child: Text(
@@ -344,7 +366,6 @@ class _SpaceInvitesScreenState extends State<SpaceInvitesScreen> {
           if (removed)
             SpaceNotice(l.spaceRemoved)
           else ...[
-            if (controller.isCompanion) SpaceNotice(l.spaceCompanion),
             if (detail?.rekeyPending == true) SpaceNotice(l.spaceRekey),
             ?_action.status(context),
             if (_action.error != null)
@@ -387,7 +408,10 @@ class _SpaceInvitesScreenState extends State<SpaceInvitesScreen> {
                         !row.expired &&
                         !row.usedUp)
                       l.spaceStaleInvite,
-                    if (!row.hasSecret && row.usable) l.spaceNoSecret,
+                    if (!row.hasSecret && row.usable)
+                      self?.identityId == row.createdBy
+                          ? l.spaceInviteOtherDevice
+                          : l.spaceNoSecret,
                     if (row.revoked || row.expired || row.usedUp)
                       l.spaceInvalidInvite,
                     if (detail != null)
@@ -407,8 +431,7 @@ class _SpaceInvitesScreenState extends State<SpaceInvitesScreen> {
                         icon: const Icon(Icons.qr_code),
                         onPressed: () => _shareOptions(row.link!),
                       ),
-                    if (!controller.isCompanion &&
-                        !row.revoked &&
+                    if (!row.revoked &&
                         (detail?.canManage == true ||
                             self?.identityId == row.createdBy))
                       IconButton(

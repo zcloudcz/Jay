@@ -7,7 +7,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../l10n/l10n.dart';
 import '../../shared/widgets/bot_badge.dart';
-import '../contacts/contacts_controller.dart';
+import '../contacts/member_picker.dart';
 import 'space_controller.dart';
 import 'space_directory.dart';
 import 'space_error.dart';
@@ -119,7 +119,6 @@ class _SpaceManagementState extends State<SpaceManagement> {
           : ListView(
               padding: const EdgeInsets.all(12),
               children: [
-                if (detail.isCompanion) SpaceNotice(l.spaceCompanion),
                 ?_action.status(context),
                 ...switch (widget.page) {
                   SpaceManagementPage.settings => _settings(l, detail),
@@ -209,7 +208,7 @@ class _SpaceManagementState extends State<SpaceManagement> {
           Icons.push_pin_outlined,
           manage ? () => _chooseDefault(detail) : null,
         ),
-      if (!detail.isCompanion && detail.role != 'owner')
+      if (detail.role != 'owner')
         _tile(
           l.spaceLeave,
           Icons.exit_to_app,
@@ -220,7 +219,7 @@ class _SpaceManagementState extends State<SpaceManagement> {
                   if (mounted) context.go('/spaces');
                 }),
         ),
-      if (!detail.isCompanion && detail.role == 'owner') ...[
+      if (detail.role == 'owner') ...[
         SpaceNotice(l.spaceTransferFirst),
         _tile(
           l.spaceDelete,
@@ -316,7 +315,10 @@ class _SpaceManagementState extends State<SpaceManagement> {
       title: NameWithBotBadge(name: memberTitle(l, row), isBot: row.isBot),
       subtitle: Text(
         [
-          if (row.userHandle.isNotEmpty) row.userHandle,
+          ?row.profileName,
+          if (row.userHandle.isNotEmpty &&
+              row.userHandle != memberTitle(l, row))
+            row.userHandle,
           role,
           if (row.isSelf) l.groupMemberYou,
         ].join(' · '),
@@ -358,35 +360,12 @@ class _SpaceManagementState extends State<SpaceManagement> {
         );
 
   Future<void> _addMember(SpaceDetail detail) async {
-    final contacts = context.read<ContactsController?>()?.contacts ?? [];
-    final members = {
+    final l = context.l10n;
+    final contact = await pickNewMember(context, [
       ...detail.people.map((row) => row.identityId),
       ...detail.bots.map((row) => row.identityId),
-    };
-    final available = contacts
-        .where((c) => !members.contains(c.deviceId))
-        .toList();
-    final l = context.l10n;
-    final selected = await showDialog<int>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: Text(l.spaceAddMember),
-        children: [
-          if (available.isEmpty)
-            SimpleDialogOption(child: Text(l.spaceNoContacts)),
-          for (final (index, contact) in available.indexed)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(context, index),
-              child: NameWithBotBadge(
-                name: contact.displayName ?? contact.userHandle,
-                isBot: contact.isBot,
-              ),
-            ),
-        ],
-      ),
-    );
-    if (selected == null || !mounted) return;
-    final contact = available[selected];
+    ]);
+    if (contact == null || !mounted) return;
     if (contact.isBot &&
         !await confirmSpaceChange(
           context,
@@ -407,9 +386,7 @@ class _SpaceManagementState extends State<SpaceManagement> {
       ...detail.people,
       ...detail.bots,
     ].where((r) => r.isSelf).firstOrNull;
-    final manage =
-        !detail.isCompanion &&
-        (detail.isAdmin || row.managers.contains(self?.identityId));
+    final manage = detail.isAdmin || row.managers.contains(self?.identityId);
     final enabled = manage && !_action.busy;
     final archive = row.archived ? l.spaceRestore : l.spaceArchive;
     return [

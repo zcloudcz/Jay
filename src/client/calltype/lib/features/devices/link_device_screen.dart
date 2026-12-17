@@ -97,6 +97,8 @@ class _LinkCodeViewState extends State<LinkCodeView> {
           ),
           const SizedBox(height: 12),
           Text(l10n.linkDeviceConfirmBody(handle), textAlign: TextAlign.center),
+          const SizedBox(height: 12),
+          Text(l10n.linkDeviceFullAccess, textAlign: TextAlign.center),
           const SizedBox(height: 24),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -174,6 +176,8 @@ class LinkSteps extends StatelessWidget {
                 ],
               ),
             ),
+          const SizedBox(height: 12),
+          Text(l10n.linkDeviceFullAccess),
         ],
       ),
     );

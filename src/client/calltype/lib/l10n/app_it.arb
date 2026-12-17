@@ -1020,10 +1020,9 @@
   "spaceRemoved": "Non sei più un membro.",
   "spaceUnavailable": "Questa destinazione non è disponibile.",
   "spaceHistoryBoundary": "I messaggi precedenti alla tua iscrizione non sono disponibili.",
-  "spaceCompanion": "Fallo sul tuo dispositivo principale.",
   "spaceSyncNames": "I nomi sono in fase di sincronizzazione.",
   "spaceRekey": "La rotazione della chiave è in sospeso. Le modifiche ai dettagli crittografati e ai nuovi inviti vengono sospesi.",
-  "spaceRekeyHint": "Mantieni connesso il dispositivo principale di un membro idoneo, quindi riprova la sincronizzazione.",
+  "spaceRekeyHint": "Mantieni connesso un dispositivo di un proprietario o amministratore, poi riprova la sincronizzazione.",
   "spaceFull": "Quest'area di lavoro ha raggiunto il limite di 100 membri.",
   "spaceDeviceLimit": "Troppi dispositivi in ​​questo canale. Il limite è 256.",
   "spaceBotsDenied": "Richiedi un invito che consenta i bot.",
@@ -1312,5 +1311,9 @@
   "botTalkModeAllHintChannel": "Ogni bot del canale, anche quelli aggiunti in seguito.",
   "botTalkReadAllHintChannel": "I bot vedono ogni messaggio del canale come contesto, non solo quelli rivolti a loro.",
   "botTalkErrorNotABotChannel": "Uno dei bot selezionati non è più nel canale. Controlla l'elenco e salva di nuovo.",
-  "botTalkBotsHeaderChannel": "Bot in questo canale"
+  "botTalkBotsHeaderChannel": "Bot in questo canale",
+  "spaceInviteOtherDevice": "Invito creato su un altro dei tuoi dispositivi. Condividilo da lì.",
+  "delegationKeyNotHere": "Questo dispositivo non ha ancora ricevuto la tua chiave di firma. Apri Jay su un altro dei tuoi dispositivi e riprova.",
+  "linkDeviceFullAccess": "Un dispositivo collegato può leggere le tue chat, gestire i tuoi spazi e gruppi e dare ad altri accesso ai tuoi bot. Collega solo dispositivi che controlli.",
+  "removeDeviceBotNote": "Se questo dispositivo è stato rubato, reimposta anche il proprietario di ciascuno dei tuoi bot. Il dispositivo potrebbe conservare una chiave che consente ancora di concedere l’accesso ai bot."
 }

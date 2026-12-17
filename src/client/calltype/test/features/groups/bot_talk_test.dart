@@ -258,7 +258,8 @@ void main() {
           create: (_) => BotTalkController(
             apiClient: api,
             groupId: _group,
-            selfDeviceId: _me,
+            selfDeviceId: 'linked-web',
+            selfIdentityId: _me,
           ),
           child: localizedApp(home: BotTalkScreen(channel: channel)),
         ),
@@ -298,32 +299,33 @@ void main() {
       );
     });
 
-    testWidgets('admin sees the bot checklist with BOT badges and can save', (
-      tester,
-    ) async {
-      final api = await pumpScreen(tester);
-      expect(find.text('Hermes Dev'), findsOneWidget);
-      expect(find.text('Hermes Ops'), findsOneWidget);
-      expect(find.text('Archiver'), findsNothing);
-      expect(find.byType(BotBadge), findsNWidgets(2));
-      expect(find.text(l10nEn.botTalkReadOnly), findsNothing);
+    testWidgets(
+      'linked admin sees the bot checklist with BOT badges and can save',
+      (tester) async {
+        final api = await pumpScreen(tester);
+        expect(find.text('Hermes Dev'), findsOneWidget);
+        expect(find.text('Hermes Ops'), findsOneWidget);
+        expect(find.text('Archiver'), findsNothing);
+        expect(find.byType(BotBadge), findsNWidgets(2));
+        expect(find.text(l10nEn.botTalkReadOnly), findsNothing);
 
-      await tester.tap(find.text(l10nEn.botTalkModeSelected));
-      await tester.pump();
-      await tester.tap(find.text('Hermes Ops'));
-      await tester.pump();
-      await tester.enterText(
-        find.byKey(const ValueKey('bot-talk-max-turns')),
-        '12',
-      );
-      await tester.tap(find.text(l10nEn.commonSave));
-      await tester.pumpAndSettle();
+        await tester.tap(find.text(l10nEn.botTalkModeSelected));
+        await tester.pump();
+        await tester.tap(find.text('Hermes Ops'));
+        await tester.pump();
+        await tester.enterText(
+          find.byKey(const ValueKey('bot-talk-max-turns')),
+          '12',
+        );
+        await tester.tap(find.text(l10nEn.commonSave));
+        await tester.pumpAndSettle();
 
-      expect(api.saves.single['mode'], 'selected');
-      expect(api.saves.single['allowedBotDeviceIds'], [_botB]);
-      expect(api.saves.single['maxBotTurns'], 12);
-      expect(find.text(l10nEn.botTalkSaved), findsOneWidget);
-    });
+        expect(api.saves.single['mode'], 'selected');
+        expect(api.saves.single['allowedBotDeviceIds'], [_botB]);
+        expect(api.saves.single['maxBotTurns'], 12);
+        expect(find.text(l10nEn.botTalkSaved), findsOneWidget);
+      },
+    );
 
     testWidgets('T3/T4 switches show the server value and are saved', (
       tester,

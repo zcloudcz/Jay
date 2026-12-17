@@ -1020,10 +1020,9 @@
   "spaceRemoved": "Nu mai sunteți membru.",
   "spaceUnavailable": "Această destinație este indisponibilă.",
   "spaceHistoryBoundary": "Mesajele dinainte de a vă alătura nu sunt disponibile.",
-  "spaceCompanion": "Faceți acest lucru pe dispozitivul dvs. principal.",
   "spaceSyncNames": "Numele se sincronizează.",
   "spaceRekey": "Rotirea tastelor este în așteptare. Modificările detaliilor criptate și noile invitații sunt întrerupte.",
-  "spaceRekeyHint": "Păstrați conectat dispozitivul principal al unui membru eligibil, apoi încercați din nou sincronizarea.",
+  "spaceRekeyHint": "Menține conectat un dispozitiv al unui proprietar sau administrator, apoi reîncearcă sincronizarea.",
   "spaceFull": "Acest spațiu de lucru a atins limita de 100 de membri.",
   "spaceDeviceLimit": "Prea multe dispozitive pe acest canal. Limita este 256.",
   "spaceBotsDenied": "Solicitați o invitație care permite roboții.",
@@ -1312,5 +1311,9 @@
   "botTalkModeAllHintChannel": "Fiecare bot din canal, inclusiv cei adăugați ulterior.",
   "botTalkReadAllHintChannel": "Boții văd fiecare mesaj din canal drept context, nu doar pe cele adresate lor.",
   "botTalkErrorNotABotChannel": "Unul dintre boții selectați nu mai este în canal. Verifică lista și salvează din nou.",
-  "botTalkBotsHeaderChannel": "Boții din acest canal"
+  "botTalkBotsHeaderChannel": "Boții din acest canal",
+  "spaceInviteOtherDevice": "Invitație creată pe alt dispozitiv al tău. Distribuie-o de acolo.",
+  "delegationKeyNotHere": "Acest dispozitiv nu a primit încă cheia ta de semnare. Deschide Jay pe alt dispozitiv al tău și încearcă din nou.",
+  "linkDeviceFullAccess": "Un dispozitiv conectat îți poate citi conversațiile, îți poate gestiona spațiile și grupurile și le poate da altora acces la boții tăi. Conectează doar dispozitive pe care le controlezi.",
+  "removeDeviceBotNote": "Dacă acest dispozitiv a fost furat, resetează și proprietarul fiecărui bot al tău. Dispozitivul poate păstra o cheie care permite în continuare acordarea accesului la boți."
 }

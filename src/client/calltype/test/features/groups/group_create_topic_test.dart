@@ -34,7 +34,7 @@ class CreateApi extends ApiClient {
   Future<List<GroupMemberInfo>> getGroupMemberInfos(String groupId) async => [
     const GroupMemberInfo(deviceId: _me, role: 'admin'),
     // A contact, but the server sends the id in another case.
-    const GroupMemberInfo(deviceId: 'BOB', displayName: 'Bob'),
+    const GroupMemberInfo(deviceId: 'BOB', displayName: 'Robert'),
     // Not a contact: listed by the server profile.
     const GroupMemberInfo(
       deviceId: 'bot-1',
@@ -217,6 +217,8 @@ void main() {
           find.byKey(ValueKey('group-create-member-$id')),
         )
         .value!;
+    expect(find.text('Bob'), findsOneWidget);
+    expect(find.text('Robert · CT-BOB'), findsOneWidget);
     expect(checked('bob'), isTrue, reason: 'contact matched ignoring case');
     expect(checked('carol'), isFalse, reason: 'not in the source group');
     expect(find.text('Hermes'), findsOneWidget);

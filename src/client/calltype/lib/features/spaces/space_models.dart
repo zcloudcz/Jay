@@ -144,7 +144,6 @@ class SpaceChannelRoster {
     required this.addableBots,
     required this.canManage,
     required this.membersKnown,
-    this.readOnlyReason,
   });
 
   /// [memberIds]: identity ids from `GET /groups/{id}/members`, or null
@@ -186,7 +185,6 @@ class SpaceChannelRoster {
       // By identity (1.5.0): every linked device of a manager manages.
       canManage: manager,
       membersKnown: known,
-      readOnlyReason: manager ? detail.readOnlyReason : null,
     );
   }
 
@@ -208,9 +206,6 @@ class SpaceChannelRoster {
   /// False when the member list could not be read (an owner or admin who
   /// is not in this private channel, or offline).
   final bool membersKnown;
-
-  /// Set when the role would allow managing but this device may not.
-  final SpaceReadOnlyReason? readOnlyReason;
 
   /// Whether [member] may be removed here: a bot from any channel, a
   /// person only from a private one; never the viewer itself (leaving is
@@ -239,10 +234,6 @@ class SpaceCapacity {
   int get channelsLeft => (maxChannels - channels).clamp(0, maxChannels);
 }
 
-/// Why management is read only here (ui.md "Do this on your primary
-/// device"); null = this device may manage per role.
-enum SpaceReadOnlyReason { companion }
-
 /// Everything one space screen shows.
 class SpaceDetail {
   const SpaceDetail({
@@ -254,7 +245,6 @@ class SpaceDetail {
     required this.people,
     required this.bots,
     required this.capacity,
-    required this.isCompanion,
     required this.fresh,
     this.state,
     this.defaultChannelId,
@@ -283,7 +273,6 @@ class SpaceDetail {
   final bool rekeyPending;
   final DateTime? rekeyPendingSince;
   final SpaceCapacity capacity;
-  final bool isCompanion;
 
   /// False when the server could not be asked (offline): cached rows only,
   /// private channels the user is not a member of are missing.
@@ -291,10 +280,6 @@ class SpaceDetail {
 
   bool get isAdmin => role == 'owner' || role == 'admin';
 
-  /// Always null since 1.5.0 (spec 2026-12-17-any-device-management C1):
-  /// management is decided by the identity's role on every linked device.
-  /// Kept, like [isCompanion], until the screens stop reading it.
-  SpaceReadOnlyReason? get readOnlyReason => null;
   bool get canManage => isAdmin;
   bool get canCreateChannel => isAdmin || settings.membersCanCreateChannels;
   bool get canInvite => isAdmin || settings.membersCanInvite;
@@ -326,7 +311,7 @@ class SpaceInviteRow {
   final bool allowBots;
   final bool revoked;
 
-  /// Paused after a rotation until its creator's primary re-wraps it.
+  /// Paused after a rotation until the device holding its secret re-wraps it.
   final bool stale;
 
   /// THIS device created it and still holds the link secret.

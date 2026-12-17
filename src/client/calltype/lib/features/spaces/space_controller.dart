@@ -5,7 +5,7 @@
 // UI and user actions); ui.md section 3 for which states the screens need.
 // Every state change goes through SpaceService (calltype_core); this class
 // only reads drift rows, keeps the last server listing per space for the
-// detail view, gates management on a companion, and turns every refusal into
+// detail view and turns every refusal into
 // a [SpaceFailure]. No widget and no text lives here (the screens are S11).
 // ---------------------------------------------------------------------------
 
@@ -292,10 +292,6 @@ class SpaceController extends ChangeNotifier {
 
   /// The canvas editor (S19), built with the service.
   CanvasService? get canvas => _ensureRuntime()?.canvas;
-
-  /// Management is read only on a companion (arch section 2: companions
-  /// cannot manage groups; ui.md "Do this on your primary device").
-  bool get isCompanion => _ensureRuntime()?.service.isCompanion ?? false;
 
   /// Home = every conversation outside a space: 1:1 chats, bot chats and
   /// standalone groups, exactly as before spaces (README migration).
@@ -739,7 +735,6 @@ class SpaceController extends ChangeNotifier {
         devices: dto?.deviceCount ?? 0,
         channels: channels.where((c) => !c.archived).length,
       ),
-      isCompanion: svc.isCompanion,
       fresh: fresh,
     );
   }
@@ -805,7 +800,7 @@ class SpaceController extends ChangeNotifier {
     ),
   );
 
-  /// The join preview (allowed on a companion: it only reads).
+  /// The join preview with a local fallback for the inviter.
   Future<SpaceJoinPreviewData> previewInvite(String link) => _act((r) async {
     final preview = await r.service.previewInvite(link);
     final inviter = await (_db.select(
@@ -966,7 +961,7 @@ class SpaceController extends ChangeNotifier {
   /// Adds a space member to a channel: a bot to any channel, a person to a
   /// private one (an open channel has every person of the space already:
   /// [SpaceError.openChannel]). For a channel manager, the owner or an
-  /// admin on the primary device.
+  /// admin.
   Future<void> addChannelMember(
     String spaceId,
     String groupId,

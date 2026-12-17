@@ -1020,10 +1020,9 @@
   "spaceRemoved": "Nie jesteś już członkiem.",
   "spaceUnavailable": "To miejsce docelowe jest niedostępne.",
   "spaceHistoryBoundary": "Wiadomości sprzed dołączenia nie są dostępne.",
-  "spaceCompanion": "Zrób to na swoim głównym urządzeniu.",
   "spaceSyncNames": "Nazwy synchronizują się.",
   "spaceRekey": "Oczekuje na zmianę klucza. Zmiany w zaszyfrowanych szczegółach i nowe zaproszenia są wstrzymane.",
-  "spaceRekeyHint": "Nie odłączaj głównego urządzenia kwalifikującego się członka, a następnie spróbuj ponownie przeprowadzić synchronizację.",
+  "spaceRekeyHint": "Pozostaw połączone urządzenie właściciela lub administratora i ponów synchronizację.",
   "spaceFull": "Ten obszar roboczy osiągnął limit 100 członków.",
   "spaceDeviceLimit": "Zbyt wiele urządzeń w tym kanale. Limit wynosi 256.",
   "spaceBotsDenied": "Poproś o zaproszenie, które umożliwia botom.",
@@ -1312,5 +1311,9 @@
   "botTalkModeAllHintChannel": "Każdy bot na kanale, także boty dodane później.",
   "botTalkReadAllHintChannel": "Boty widzą każdą wiadomość na kanale jako kontekst, nie tylko te skierowane do nich.",
   "botTalkErrorNotABotChannel": "Jednego z wybranych botów nie ma już na kanale. Sprawdź listę i zapisz ponownie.",
-  "botTalkBotsHeaderChannel": "Boty na tym kanale"
+  "botTalkBotsHeaderChannel": "Boty na tym kanale",
+  "spaceInviteOtherDevice": "Zaproszenie utworzono na innym Twoim urządzeniu. Udostępnij je z tamtego urządzenia.",
+  "delegationKeyNotHere": "To urządzenie nie otrzymało jeszcze Twojego klucza do podpisywania. Otwórz Jay na innym swoim urządzeniu i spróbuj ponownie.",
+  "linkDeviceFullAccess": "Połączone urządzenie może czytać Twoje czaty, zarządzać przestrzeniami i grupami oraz przyznawać innym dostęp do Twoich botów. Łącz tylko urządzenia, które kontrolujesz.",
+  "removeDeviceBotNote": "Jeśli skradziono Ci to urządzenie, ustaw też ponownie właściciela każdego ze swoich botów. Na urządzeniu mógł pozostać klucz, który nadal pozwala przyznawać do nich dostęp."
 }

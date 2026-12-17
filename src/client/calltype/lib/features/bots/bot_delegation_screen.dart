@@ -30,7 +30,8 @@ class BotDelegationScreen extends StatefulWidget {
   State<BotDelegationScreen> createState() => _BotDelegationScreenState();
 }
 
-class _BotDelegationScreenState extends State<BotDelegationScreen> {
+class _BotDelegationScreenState extends State<BotDelegationScreen>
+    with WidgetsBindingObserver {
   late BotDelegationSnapshot _state = widget.initial;
   late final StreamSubscription<String> _changes;
   BotDelegationProposal? _proposal;
@@ -54,6 +55,7 @@ class _BotDelegationScreenState extends State<BotDelegationScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _changes = _service.changes.where((bot) => bot == _id).listen((_) {
       unawaited(_read());
     });
@@ -62,7 +64,13 @@ class _BotDelegationScreenState extends State<BotDelegationScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_read());
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(_changes.cancel());
     super.dispose();
   }
@@ -120,7 +128,11 @@ class _BotDelegationScreenState extends State<BotDelegationScreen> {
       if (!mounted) return;
       final l10n = context.l10n;
       _notice(switch (error.reason) {
-        BotDelegationRefusal.notPrimary => Text(l10n.spaceCompanion),
+        BotDelegationRefusal.notPrimary => Text(
+          _state.isMine && !_state.isPrimary
+              ? l10n.delegationKeyNotHere
+              : l10n.delegationUnavailable,
+        ),
         BotDelegationRefusal.notRootOwner => Text(l10n.delegationUnavailable),
         BotDelegationRefusal.invalidList => DelegationRejection(
           reason: error.detail == 'not_canonical'
@@ -319,7 +331,7 @@ class _BotDelegationScreenState extends State<BotDelegationScreen> {
                       style: Theme.of(context).textTheme.headlineSmall,
                     ),
                     if (_busy || _refreshing) const LinearProgressIndicator(),
-                    if (!_canSign) Text(l10n.spaceCompanion),
+                    if (!_state.isPrimary) Text(l10n.delegationKeyNotHere),
                     if (_state.root case final root?) ...[
                       Text(
                         l10n.delegationRoot(

@@ -120,14 +120,11 @@ class _ChatListScreenState extends State<ChatListScreen> {
               tooltip: l10n.searchMessagesTooltip,
               onPressed: () => context.push('/search'),
             ),
-            // A companion would become a group member on its own; groups are
-            // created from the primary (the server refuses it too).
-            if (!devices.isCompanion)
-              IconButton(
-                icon: const Icon(Icons.group_add_outlined),
-                tooltip: l10n.chatListNewGroup,
-                onPressed: () => context.push('/groups/create'),
-              ),
+            IconButton(
+              icon: const Icon(Icons.group_add_outlined),
+              tooltip: l10n.chatListNewGroup,
+              onPressed: () => context.push('/groups/create'),
+            ),
             // Link UX A2: linking the web or a computer was three levels deep
             // in Settings; it is what people look for on this screen.
             const LinkWebButton(),
@@ -141,7 +138,7 @@ class _ChatListScreenState extends State<ChatListScreen> {
               tooltip: l10n.settingsTitle,
               onPressed: () => context.push('/settings'),
             ),
-          ] else if (!devices.isCompanion)
+          ] else
             IconButton(
               icon: const Icon(Icons.group_add_outlined),
               tooltip: l10n.chatListNewGroup,

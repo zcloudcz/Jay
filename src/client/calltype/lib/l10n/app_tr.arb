@@ -1020,10 +1020,9 @@
   "spaceRemoved": "Artık üye değilsiniz.",
   "spaceUnavailable": "Bu hedef kullanılamıyor.",
   "spaceHistoryBoundary": "Katılmadan önceki mesajlara ulaşılamıyor.",
-  "spaceCompanion": "Bunu birincil cihazınızda yapın.",
   "spaceSyncNames": "İsimler senkronize ediliyor.",
   "spaceRekey": "Anahtar rotasyonu bekleniyor. Şifrelenmiş ayrıntılarda yapılan değişiklikler ve yeni davetler duraklatıldı.",
-  "spaceRekeyHint": "Uygun bir üyenin birincil cihazını bağlı tutun, ardından senkronizasyonu yeniden deneyin.",
+  "spaceRekeyHint": "Bir sahibin veya yöneticinin bir cihazını bağlı tutun, ardından eşitlemeyi yeniden deneyin.",
   "spaceFull": "Bu çalışma alanı 100 üye sınırına ulaştı.",
   "spaceDeviceLimit": "Bu kanalda çok fazla cihaz var. Sınır 256'dır.",
   "spaceBotsDenied": "Botlara izin veren bir davet isteyin.",
@@ -1312,5 +1311,9 @@
   "botTalkModeAllHintChannel": "Kanaldaki her bot, sonradan eklenenler dahil.",
   "botTalkReadAllHintChannel": "Botlar kanaldaki her mesajı bağlam olarak görür, yalnızca kendilerine yazılanları değil.",
   "botTalkErrorNotABotChannel": "Seçilen botlardan biri artık kanalda değil. Listeyi kontrol edip tekrar kaydedin.",
-  "botTalkBotsHeaderChannel": "Bu kanaldaki botlar"
+  "botTalkBotsHeaderChannel": "Bu kanaldaki botlar",
+  "spaceInviteOtherDevice": "Diğer cihazlarınızdan birinde oluşturuldu. Daveti oradan paylaşın.",
+  "delegationKeyNotHere": "Bu cihaz imzalama anahtarınızı henüz almadı. Diğer cihazlarınızdan birinde Jay’i açıp tekrar deneyin.",
+  "linkDeviceFullAccess": "Bağlı bir cihaz sohbetlerinizi okuyabilir, alanlarınızı ve gruplarınızı yönetebilir ve başkalarına botlarınıza erişim verebilir. Yalnızca kontrolünüzdeki cihazları bağlayın.",
+  "removeDeviceBotNote": "Bu cihaz çalındıysa her botunuzun sahibini de sıfırlayın. Cihazda botlarınıza hâlâ erişim verebilen bir anahtar kalmış olabilir."
 }

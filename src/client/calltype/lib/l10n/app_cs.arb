@@ -1020,10 +1020,9 @@
   "spaceRemoved": "Již nejste členem.",
   "spaceUnavailable": "Tato destinace není dostupná.",
   "spaceHistoryBoundary": "Zprávy z doby před vaším připojením nejsou dostupné.",
-  "spaceCompanion": "Tuto akci proveďte na primárním zařízení.",
   "spaceSyncNames": "Jména se synchronizují.",
   "spaceRekey": "Čeká se na otočení klíče. Změny zašifrovaných podrobností a nové pozvánky jsou pozastaveny.",
-  "spaceRekeyHint": "Ponechejte připojené primární zařízení oprávněného člena a poté opakujte synchronizaci.",
+  "spaceRekeyHint": "Nechte připojené některé zařízení vlastníka nebo správce a zkuste synchronizaci znovu.",
   "spaceFull": "Tento pracovní prostor dosáhl limitu 100 členů.",
   "spaceDeviceLimit": "V tomto kanálu je příliš mnoho zařízení. Limit je 256.",
   "spaceBotsDenied": "Požádejte o pozvánku, která umožňuje robotům.",
@@ -1312,5 +1311,9 @@
   "botTalkModeAllHintChannel": "Každý bot v kanálu, i boti přidaní později.",
   "botTalkReadAllHintChannel": "Boti vidí každou zprávu v kanálu jako kontext, nejen ty, které jsou určené jim.",
   "botTalkErrorNotABotChannel": "Jeden z vybraných botů už v kanálu není. Zkontrolujte seznam a uložte znovu.",
-  "botTalkBotsHeaderChannel": "Boti v tomto kanálu"
+  "botTalkBotsHeaderChannel": "Boti v tomto kanálu",
+  "spaceInviteOtherDevice": "Pozvánka vznikla na jiném vašem zařízení. Sdílejte ji odtud.",
+  "delegationKeyNotHere": "Toto zařízení ještě neobdrželo váš podpisový klíč. Otevřete Jay na jiném svém zařízení a zkuste to znovu.",
+  "linkDeviceFullAccess": "Propojené zařízení může číst vaše chaty, spravovat vaše prostory a skupiny a udělit dalším lidem přístup k vašim botům. Propojujte jen zařízení, která máte pod kontrolou.",
+  "removeDeviceBotNote": "Pokud vám toto zařízení ukradli, nastavte znovu vlastníka u každého svého bota. V zařízení mohl zůstat klíč, který stále umožňuje udělovat přístup k botům."
 }

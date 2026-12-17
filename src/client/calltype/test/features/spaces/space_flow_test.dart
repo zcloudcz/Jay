@@ -135,14 +135,13 @@ void main() {
     final onWeb = web.spaces.spaces.single;
     expect(onWeb.name, 'Jay dev');
     expect(onWeb.keyState, SpaceKeyState.ready);
-    expect(web.spaces.isCompanion, isTrue);
+    expect(web.spaces.service!.isCompanion, isTrue);
     final webDetail = (await web.spaces.loadDetail(spaceId))!;
     expect(webDetail.channels.single.name, 'general');
     // By identity: the owner's companion is the owner.
     expect(webDetail.canManage, isTrue);
     expect(webDetail.canInvite, isTrue);
     expect(webDetail.canCreateChannel, isTrue);
-    expect(webDetail.readOnlyReason, isNull);
     // No row, no unread, a control marker only.
     expect(await web.db.select(web.db.messages).get(), isEmpty);
     expect(
@@ -566,7 +565,6 @@ void main() {
     await web.spaces.loadDetail(spaceId);
     final onWeb = (await web.spaces.channelRoster(spaceId, boardId))!;
     expect(onWeb.canManage, isTrue);
-    expect(onWeb.readOnlyReason, isNull);
 
     await web.spaces.removeChannelMember(spaceId, boardId, botId);
     expect(server.groupMembers(boardId), isNot(contains(botId)));

@@ -1,3 +1,4 @@
+import 'package:calltype/features/contacts/contacts_controller.dart';
 import 'package:calltype/features/groups/group_info_controller.dart';
 import 'package:calltype/features/groups/group_info_screen.dart';
 import 'package:calltype/features/groups/group_topic_service.dart';
@@ -31,6 +32,14 @@ class FakeGroupApi extends ApiClient {
   final roleCalls = <(String, String)>[];
   DioException? roleError;
   var reads = 0;
+  final added = <String>[];
+  final removed = <String>[];
+  @override
+  Future<void> addGroupMember(String groupId, String deviceId) async =>
+      added.add(deviceId);
+  @override
+  Future<void> removeGroupMember(String groupId, String deviceId) async =>
+      removed.add(deviceId);
 
   @override
   Future<GroupDetails> getGroup(String groupId) async =>
@@ -126,16 +135,25 @@ void main() {
     addTearDown(tester.view.reset);
     final api = FakeGroupApi(myRole: myRole);
     final topics = FakeTopicService(db, api);
+    final contacts = ContactsController(database: db);
+    addTearDown(contacts.dispose);
+    await tester.runAsync(contacts.loadContacts);
     await tester.pumpWidget(
-      ChangeNotifierProvider(
-        create: (_) => GroupInfoController(
-          database: db,
-          apiClient: api,
-          groupId: _group,
-          selfDeviceId: _me,
-          selfIdentityId: _me,
-          topics: topics,
-        ),
+      MultiProvider(
+        providers: [
+          Provider<ApiClient>.value(value: api),
+          ChangeNotifierProvider.value(value: contacts),
+          ChangeNotifierProvider(
+            create: (_) => GroupInfoController(
+              database: db,
+              apiClient: api,
+              groupId: _group,
+              selfDeviceId: 'linked-web',
+              selfIdentityId: _me,
+              topics: topics,
+            ),
+          ),
+        ],
         child: localizedApp(home: const GroupInfoScreen()),
       ),
     );
@@ -154,6 +172,45 @@ void main() {
   Finder menuOf(String id) => find.byKey(ValueKey('group-member-menu-$id'));
 
   group('GroupInfoScreen', () {
+    testWidgets('linked admin sees nicknames and can add and remove members', (
+      tester,
+    ) async {
+      final db = await seed(tester);
+      await tester.runAsync(() async {
+        for (final id in [_alice, 'new']) {
+          await db
+              .into(db.contacts)
+              .insert(
+                ContactsCompanion.insert(
+                  deviceId: id,
+                  userHandle: 'CT-$id',
+                  displayName: Value(id == _alice ? 'Al' : 'New contact'),
+                  identityKey: Uint8List(32),
+                  addedAt: DateTime.utc(2026),
+                ),
+              );
+        }
+      });
+      final (api, _) = await pumpInfo(tester, db);
+      expect(find.text('Al'), findsOneWidget);
+      expect(find.text('Alice · CT-ALIC-0001'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('group-add-member')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('New contact'));
+      await settle(tester);
+      expect(api.added, ['new']);
+      await tester.tap(menuOf(_alice));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('group-remove-member')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(FilledButton, l10nEn.spaceRemoveMember),
+      );
+      await settle(tester);
+      expect(api.removed, [_alice]);
+      await closeDb(tester, db);
+    });
+
     testWidgets('shows the name, the full topic and the role labels', (
       tester,
     ) async {
@@ -176,7 +233,10 @@ void main() {
       final db = await seed(tester);
       await pumpInfo(tester, db);
       expect(menuOf(_alice), findsOneWidget);
-      expect(menuOf(_bot), findsNothing, reason: 'bots are never admins');
+      await tester.tap(menuOf(_bot));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('group-make-admin')), findsNothing);
+      expect(find.byKey(const ValueKey('group-remove-member')), findsOneWidget);
       expect(menuOf(_auditor), findsNothing, reason: 'auditor immutable');
       expect(menuOf(_me), findsNothing, reason: 'the only admin');
       expect(
@@ -189,7 +249,8 @@ void main() {
     testWidgets('non-admin: no role menus and no Edit topic', (tester) async {
       final db = await seed(tester, topic: 'Read only');
       await pumpInfo(tester, db, myRole: 'member');
-      expect(find.byType(PopupMenuButton<bool>), findsNothing);
+      expect(menuOf(_alice), findsNothing);
+      expect(find.byKey(const ValueKey('group-add-member')), findsNothing);
       expect(find.byKey(const ValueKey('group-info-edit-topic')), findsNothing);
       expect(find.text('Read only'), findsOneWidget);
       await closeDb(tester, db);

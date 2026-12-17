@@ -27,7 +27,9 @@ itself: the export compliance answer and the console forms are the owner's.
   - No ads, no trackers.
 
   Privacy policy: https://app.jaychat.app/legal/privacy-en.html
-- What's new (1.0): First public release: account deletion, data export, blocking and reporting people, legal pages.
+- What's new (1.5.0)
+
+  Manage spaces, groups and bot access from any linked device. Member lists show names.
 
 ### Česky
 
@@ -49,7 +51,9 @@ itself: the export compliance answer and the console forms are the owner's.
   - Žádné reklamy ani sledování.
 
   Zásady ochrany osobních údajů: https://app.jaychat.app/legal/privacy-cs.html
-- Co je nového (1.0): První veřejná verze: smazání účtu, export dat, blokování a nahlašování lidí, právní stránky.
+- Co je nového (1.5.0)
+
+  Spravujte prostory, skupiny a přístup k botům z kteréhokoli propojeného zařízení. V seznamech členů uvidíte jména.
 
 ### URLs
 

@@ -1822,8 +1822,8 @@ class ChatScreen extends StatelessWidget {
                   child: Text(l10n.botTalkTitle),
                 ),
                 // T6 (spec 2026-11-13-group-topics row 16): not in business
-                // groups, and groups are created from the primary only.
-                if (organizationName == null && !controller.isCompanion)
+                // groups. Any linked device can create an ordinary group.
+                if (organizationName == null)
                   PopupMenuItem(
                     key: const ValueKey('chat-new-topic'),
                     onTap: () =>

@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../../l10n/l10n.dart';
 import '../../shared/widgets/avatar.dart';
+import '../contacts/member_picker.dart';
 import '../../shared/widgets/bot_badge.dart';
 import '../privacy/block_controller.dart';
 import '../privacy/chat_safety.dart';
@@ -27,6 +28,66 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
     super.initState();
     final controller = context.read<GroupInfoController>();
     if (controller.loading) controller.load();
+  }
+
+  bool _changingMembers = false;
+
+  bool _canManageMembers(GroupInfoController controller) =>
+      controller.isAdmin &&
+      !controller.business &&
+      controller.conversation != null &&
+      controller.conversation!.spaceId == null;
+
+  Future<void> _changeMember(
+    GroupInfoController controller, [
+    GroupMemberInfo? remove,
+  ]) async {
+    if (_changingMembers || controller.busy || !_canManageMembers(controller)) {
+      return;
+    }
+    final l = context.l10n;
+    final api = context.read<ApiClient>();
+    String? id;
+    if (remove == null) {
+      final contact = await pickNewMember(
+        context,
+        controller.members.map((m) => m.deviceId),
+      );
+      id = contact?.deviceId;
+    } else {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(l.spaceRemoveMember),
+          content: Text(controller.nameOf(remove)),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(l.commonCancel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(l.spaceRemoveMember),
+            ),
+          ],
+        ),
+      );
+      if (confirmed == true) id = remove.deviceId;
+    }
+    if (!mounted || id == null || !_canManageMembers(controller)) return;
+    setState(() => _changingMembers = true);
+    try {
+      if (remove == null) {
+        await api.addGroupMember(controller.groupId, id);
+      } else {
+        await api.removeGroupMember(controller.groupId, id);
+      }
+    } catch (_) {
+      if (mounted) _snack(l.backupErrorUnknown);
+    } finally {
+      if (mounted) await controller.load();
+      if (mounted) setState(() => _changingMembers = false);
+    }
   }
 
   void _snack(String text) {
@@ -134,6 +195,15 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
               style: theme.textTheme.titleSmall,
             ),
           ),
+          if (_canManageMembers(controller))
+            ListTile(
+              key: const ValueKey('group-add-member'),
+              leading: const Icon(Icons.person_add_outlined),
+              title: Text(l10n.spaceAddMember),
+              onTap: controller.busy || _changingMembers
+                  ? null
+                  : () => _changeMember(controller),
+            ),
           for (final member in controller.members)
             _memberTile(context, controller, member),
         ],
@@ -152,14 +222,14 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
   ) {
     final l10n = context.l10n;
     final self = controller.isSelf(member);
-    final name = self
-        ? l10n.groupMemberYou
-        : member.displayName ?? member.userHandle ?? member.deviceId;
+    final name = self ? l10n.groupMemberYou : controller.nameOf(member);
     final labels = [
       if (member.role == 'admin') l10n.groupRoleAdmin,
       if (member.role == 'auditor') l10n.groupRoleAuditor,
       if (member.isBot && member.role != 'auditor') l10n.groupRoleBot,
     ];
+    final removeMember =
+        _canManageMembers(controller) && !self && member.role != 'auditor';
     final makeAdmin = controller.canMakeAdmin(member);
     final removeAdmin = controller.canRemoveAdmin(member);
     // Spec 2026-11-14-go-live A7: report / block another member; not in
@@ -173,6 +243,7 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
         member.role != 'auditor';
     final blocked = safety && blocks.isBlocked(member.deviceId);
     final subtitle = [
+      ?controller.profileNameOf(member),
       if (member.userHandle != null && member.userHandle != name)
         member.userHandle!,
       ...labels,
@@ -182,11 +253,11 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
       leading: LetterAvatar(name: name),
       title: NameWithBotBadge(name: name, isBot: member.isBot),
       subtitle: subtitle.isEmpty ? null : Text(subtitle),
-      trailing: makeAdmin || removeAdmin || safety
+      trailing: makeAdmin || removeAdmin || removeMember || safety
           ? PopupMenuButton<_MemberAction>(
               key: ValueKey('group-member-menu-${member.deviceId}'),
               tooltip: l10n.groupMemberActions,
-              enabled: !controller.busy,
+              enabled: !controller.busy && !_changingMembers,
               onSelected: (action) => switch (action) {
                 _MemberAction.makeAdmin => _setRole(controller, member, true),
                 _MemberAction.removeAdmin => _setRole(
@@ -194,6 +265,7 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
                   member,
                   false,
                 ),
+                _MemberAction.remove => _changeMember(controller, member),
                 _MemberAction.report => reportPersonFromMenu(
                   context,
                   personId: member.deviceId,
@@ -225,6 +297,12 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
                     value: _MemberAction.removeAdmin,
                     child: Text(l10n.groupRemoveAdmin),
                   ),
+                if (removeMember)
+                  PopupMenuItem(
+                    key: const ValueKey('group-remove-member'),
+                    value: _MemberAction.remove,
+                    child: Text(l10n.spaceRemoveMember),
+                  ),
                 if (safety) ...[
                   PopupMenuItem(
                     key: const ValueKey('group-report-member'),
@@ -248,4 +326,4 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
   }
 }
 
-enum _MemberAction { makeAdmin, removeAdmin, report, block, unblock }
+enum _MemberAction { remove, makeAdmin, removeAdmin, report, block, unblock }

@@ -1020,10 +1020,9 @@
   "spaceRemoved": "Você não é mais um membro.",
   "spaceUnavailable": "Este destino não está disponível.",
   "spaceHistoryBoundary": "Mensagens anteriores à sua adesão não estão disponíveis.",
-  "spaceCompanion": "Faça isso no seu dispositivo principal.",
   "spaceSyncNames": "Os nomes estão sincronizando.",
   "spaceRekey": "A rotação de chaves está pendente. As alterações nos detalhes criptografados e os novos convites estão pausados.",
-  "spaceRekeyHint": "Mantenha o dispositivo principal de um membro qualificado conectado e tente sincronizar novamente.",
+  "spaceRekeyHint": "Mantenha conectado um dispositivo de um proprietário ou administrador e tente sincronizar novamente.",
   "spaceFull": "Este espaço de trabalho atingiu o limite de 100 membros.",
   "spaceDeviceLimit": "Muitos dispositivos neste canal. O limite é 256.",
   "spaceBotsDenied": "Peça um convite que permita bots.",
@@ -1312,5 +1311,9 @@
   "botTalkModeAllHintChannel": "Todos os bots do canal, incluindo os adicionados depois.",
   "botTalkReadAllHintChannel": "Os bots veem todas as mensagens do canal como contexto, não só as dirigidas a eles.",
   "botTalkErrorNotABotChannel": "Um dos bots selecionados não está mais no canal. Verifique a lista e salve novamente.",
-  "botTalkBotsHeaderChannel": "Bots neste canal"
+  "botTalkBotsHeaderChannel": "Bots neste canal",
+  "spaceInviteOtherDevice": "Convite criado em outro dispositivo seu. Compartilhe a partir dele.",
+  "delegationKeyNotHere": "Este dispositivo ainda não recebeu sua chave de assinatura. Abra o Jay em outro dispositivo seu e tente novamente.",
+  "linkDeviceFullAccess": "Um dispositivo vinculado pode ler suas conversas, gerenciar seus espaços e grupos e dar a outras pessoas acesso aos seus bots. Vincule apenas dispositivos que você controla.",
+  "removeDeviceBotNote": "Se este dispositivo foi roubado, redefina também o proprietário de cada um dos seus bots. O dispositivo pode ter mantido uma chave que ainda permite conceder acesso a eles."
 }

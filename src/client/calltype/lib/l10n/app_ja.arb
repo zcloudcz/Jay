@@ -1020,10 +1020,9 @@
   "spaceRemoved": "あなたはもうメンバーではありません。",
   "spaceUnavailable": "この宛先は利用できません。",
   "spaceHistoryBoundary": "入会前のメッセージはご利用いただけません。",
-  "spaceCompanion": "これをプライマリ デバイスで実行します。",
   "spaceSyncNames": "名前は同期中です。",
   "spaceRekey": "キーのローテーションが保留中です。暗号化された詳細の変更と新しい招待は一時停止されます。",
-  "spaceRekeyHint": "対象となるメンバーのプライマリ デバイスを接続したままにして、同期を再試行します。",
+  "spaceRekeyHint": "オーナーまたは管理者の端末を1台接続したまま、もう一度同期してください。",
   "spaceFull": "このワークスペースのメンバー数は上限の 100 人に達しました。",
   "spaceDeviceLimit": "このチャネルにはデバイスが多すぎます。制限は 256 です。",
   "spaceBotsDenied": "ボットを許可する招待をリクエストしてください。",
@@ -1312,5 +1311,9 @@
   "botTalkModeAllHintChannel": "チャネル内のすべてのボット（後から追加されたボットを含む）。",
   "botTalkReadAllHintChannel": "ボットは自分宛てのメッセージだけでなく、チャネル内のすべてのメッセージを文脈として見ます。",
   "botTalkErrorNotABotChannel": "選択したボットの一部がチャネルにいません。リストを確認して、もう一度保存してください。",
-  "botTalkBotsHeaderChannel": "このチャネルのボット"
+  "botTalkBotsHeaderChannel": "このチャネルのボット",
+  "spaceInviteOtherDevice": "別の端末で作成した招待です。その端末から共有してください。",
+  "delegationKeyNotHere": "この端末にはまだ署名鍵が届いていません。お使いの別の端末でJayを開いてから、もう一度お試しください。",
+  "linkDeviceFullAccess": "リンクした端末では、チャットの閲覧、スペースやグループの管理、他の人へのボットのアクセス権の付与ができます。自分で管理している端末だけをリンクしてください。",
+  "removeDeviceBotNote": "この端末が盗まれた場合は、各ボットのオーナーも再設定してください。ボットへのアクセス権を付与できる鍵が端末に残っている可能性があります。"
 }

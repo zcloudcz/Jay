@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/storage/database.dart';
 import '../../l10n/l10n.dart';
+import '../../shared/models/member_names.dart';
 import '../../shared/widgets/avatar.dart';
 import '../../shared/widgets/bot_badge.dart';
 import 'group_controller.dart';
@@ -58,7 +59,9 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
   final Set<String> _selectedMembers = {};
 
   /// Contact list loaded from local database.
-  List<dynamic> _contacts = [];
+  List<Contact> _contacts = [];
+  MemberNames _names = MemberNames.empty;
+  final _profiles = <String, String?>{};
   bool _loading = true;
 
   /// Device ids enrolled in [GroupCreateScreen.organizationId], or null when
@@ -88,11 +91,11 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
   /// the organization's enrolled devices (once loaded) — the server rejects
   /// non-enrolled devices with 403 `not_enrolled` anyway, so filtering here
   /// just surfaces that up front instead of after submit.
-  List<dynamic> get _pickableContacts {
+  List<Contact> get _pickableContacts {
     final enrolled = _enrolledDeviceIds;
     if (enrolled == null) return _contacts;
     return _contacts
-        .where((contact) => enrolled.contains(contact.deviceId as String))
+        .where((contact) => enrolled.contains(contact.deviceId))
         .toList();
   }
 
@@ -135,6 +138,7 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
     final fromGroup = widget.membersFromGroupId;
     if (fromGroup != null) {
       try {
+        _names = await MemberNames.load(db);
         final self = widget.selfIdentityId?.toLowerCase();
         final byId = {
           for (final c in contacts) c.deviceId.toLowerCase(): c.deviceId,
@@ -144,6 +148,7 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
           if (id == self || m.role == 'auditor') continue;
           final contactId = byId[id];
           if (contactId != null) {
+            _profiles[contactId] = m.displayName;
             preselected.add(contactId);
           } else {
             others.add(m);
@@ -166,11 +171,20 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
 
   Widget _memberTile({
     required String deviceId,
-    required String name,
+    required String? profile,
     required String? handle,
     required bool isBot,
   }) {
     final theme = Theme.of(context);
+    final name = _names.title(
+      identityId: deviceId,
+      profileName: profile,
+      handle: handle,
+    );
+    final subtitle = [
+      ?_names.profileIfDifferent(deviceId, profile),
+      if (handle != null && handle.isNotEmpty && handle != name) handle,
+    ].join(' · ');
     return CheckboxListTile(
       key: ValueKey('group-create-member-$deviceId'),
       value: _selectedMembers.contains(deviceId),
@@ -187,10 +201,10 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
             },
       secondary: LetterAvatar(name: name),
       title: NameWithBotBadge(name: name, isBot: isBot),
-      subtitle: handle == null
+      subtitle: subtitle.isEmpty
           ? null
           : Text(
-              handle,
+              subtitle,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
@@ -305,20 +319,17 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
                           children: [
                             for (final contact in _pickableContacts)
                               _memberTile(
-                                deviceId: contact.deviceId as String,
-                                name:
-                                    (contact.displayName as String?) ??
-                                    contact.userHandle as String,
-                                handle: contact.userHandle as String,
-                                isBot: contact.isBot as bool,
+                                deviceId: contact.deviceId,
+                                profile:
+                                    _profiles[contact.deviceId] ??
+                                    contact.displayName,
+                                handle: contact.userHandle,
+                                isBot: contact.isBot,
                               ),
                             for (final member in _otherMembers)
                               _memberTile(
                                 deviceId: member.deviceId,
-                                name:
-                                    member.displayName ??
-                                    member.userHandle ??
-                                    member.deviceId,
+                                profile: member.displayName,
                                 handle: member.userHandle,
                                 isBot: member.isBot,
                               ),

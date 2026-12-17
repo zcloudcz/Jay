@@ -41,7 +41,7 @@ BotDelegationSnapshot _state({
   bool mine = true,
   bool answered = true,
   bool mismatch = false,
-  bool primary = true,
+  bool hasKey = true,
   BotDelegationList? applied,
   BotDelegationList? sent,
   BotDelegationProgress? progress,
@@ -51,8 +51,8 @@ BotDelegationSnapshot _state({
   answered: answered,
   isMine: mine,
   keyMismatch: mismatch,
-  canSign: primary && mine && !mismatch,
-  isPrimary: primary,
+  canSign: hasKey && mine && !mismatch,
+  isPrimary: hasKey,
   devicesTotal: 2,
   devicesApplied: progress == BotDelegationProgress.partial ? 1 : 0,
   acks: const {
@@ -170,6 +170,28 @@ Future<void> _open(WidgetTester tester, _Service service) async {
 }
 
 void main() {
+  testWidgets('a linked owner can grant after receiving the key while away', (
+    tester,
+  ) async {
+    final service = _Service(_state(hasKey: false));
+    await _open(tester, service);
+    expect(find.text('Review proposed first list'), findsNothing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    service.current = _state();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('has not received your signing key yet'),
+      findsNothing,
+    );
+    await tester.tap(find.text('Review proposed first list'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sign and send list'));
+    await tester.pumpAndSettle();
+    expect(service.submissions.single.single.granteeId, _member);
+    expect(find.text('Pending'), findsWidgets);
+  });
+
   testWidgets('reviews the first list and unresolved handles before signing', (
     tester,
   ) async {
@@ -214,15 +236,16 @@ void main() {
     expect(find.text('No applied signed grants.'), findsOneWidget);
   });
 
-  testWidgets('companion reads grants without mutation actions', (
-    tester,
-  ) async {
+  testWidgets('owner awaiting the key can only read grants', (tester) async {
     await _open(
       tester,
-      _Service(_state(primary: false, applied: _list(1, [_grant]))),
+      _Service(_state(hasKey: false, applied: _list(1, [_grant]))),
     );
     expect(find.text('Jana'), findsOneWidget);
-    expect(find.text('Do this on your primary device.'), findsOneWidget);
+    expect(
+      find.textContaining('has not received your signing key yet'),
+      findsOneWidget,
+    );
     for (final action in [
       'Add grant',
       'Edit',

@@ -1,8 +1,6 @@
 # Any linked device manages: spaces, groups, delegation (Jay 1.5.0)
 
-Status: server, protocol, core and app state implemented and tested on branch `feat/companion-admin`.
-Flutter UI (removing the "do this on your primary device" notice, showing the names) is a separate step,
-listed in `jay-150-pipeline/ui-todo.md`. Not released.
+Implemented on branch `feat/companion-admin`, including Flutter UI. Not released.
 
 Owner decision (Martin, 2026-12-17): "Obecne nechci u propojenych zarizenich resit ktere zarizeni je
 primarni." A user does not have to know which of the linked devices is the primary one. This answers
@@ -18,7 +16,7 @@ question Q3 of `2026-12-09-spaces/README.md` and replaces the "management stays 
 | C1 | Author of signed things | Key commitments and sealed blobs are signed by the DEVICE that made them, with its own signing key, and the server records that device (`SignerDeviceId`, `UpdatedBy`) next to the identity's role (`SignerRole`, `AuthorRole`). Readers already resolve a companion author through the primary's signed device list (`SignerResolver`), so no wire change. |
 | C2 | Identity signing key | Option B: the identity signing key (the primary's Ed25519 key, the bot "owner key") is copied to every verified linked device over the end-to-end encrypted own-device channel. A device that holds it issues and revokes delegations. |
 | C3 | Names in member lists | One rule everywhere: the viewer's own name for the contact, else the member's profile name, else the handle. Bots follow the same rule. |
-| C4 | Companion notice | Removed from the app (UI step). The ARB key `spaceCompanion` goes away with it. |
+| C4 | Companion notice | Removed from the app and all 19 translations. |
 
 ## C1 Server
 
@@ -57,9 +55,8 @@ spec "Limits of v1"). That needs the auditor analysis and stays open.
   web can be shared and re-wrapped only from the web; the phone lists it without a secret. Unchanged
   rule, now reachable from companions.
 - `SpaceController._act` no longer refuses management locally. `SpaceDetail.canManage`,
-  `canCreateChannel`, `canInvite` and `SpaceChannelRoster.canManage` depend on the role only;
-  `readOnlyReason` is always null. `isCompanion` stays as plain information until the screens stop
-  reading it.
+  `canCreateChannel`, `canInvite` and `SpaceChannelRoster.canManage` depend on the role only.
+  The screens no longer read device type to decide which actions to show.
 - `DeviceService` emits `OwnLinkEvent.companionsAdded` on companions too, so a companion that holds keys
   serves a device linked while the phone sleeps. The contact snapshot stays with the primary.
 - Groups: `GroupInfoController.isAdmin` and `BotTalkController.canEdit` compare the member row with the
@@ -166,9 +163,9 @@ as the last resort, the id.
 - Spaces: `SpaceMemberRow.displayName` is now the name to SHOW (rule above), `profileName` is the
   member's own name when the viewer's nickname hides it. Every space screen that shows a member
   (members, channel roster, pickers, invite creator, canvas author) reads `memberTitle`, so they follow
-  without a UI change. The sort order uses the shown name.
+  the same rule. The sort order uses the shown name.
 - Groups: `GroupInfoController.nameOf(member)` and `profileNameOf(member)`; the list is sorted by
-  `nameOf`. The screen switches to them in the UI step.
+  `nameOf`. The screen shows a distinct profile name below the nickname.
 - A bot with no profile name on the server and no contact is still shown by its handle: there is no
   other name to show.
 

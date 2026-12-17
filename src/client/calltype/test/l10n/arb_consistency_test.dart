@@ -142,6 +142,19 @@ void main() {
     }
   });
 
+  test('linked device guidance is localized in every language', () {
+    for (final locale in AppLocalizations.supportedLocales) {
+      final arb = load(locale.languageCode);
+      final l = lookupAppLocalizations(locale);
+      expect(arb.containsKey('spaceCompanion'), isFalse);
+      expect(l.spaceInviteOtherDevice, arb['spaceInviteOtherDevice']);
+      expect(l.spaceRekeyHint, arb['spaceRekeyHint']);
+      expect(l.linkDeviceFullAccess, arb['linkDeviceFullAccess']);
+      expect(l.removeDeviceBotNote, arb['removeDeviceBotNote']);
+      expect(l.delegationKeyNotHere, arb['delegationKeyNotHere']);
+    }
+  });
+
   test('push settings use the translation for each supported locale', () {
     for (final locale in AppLocalizations.supportedLocales) {
       final language = locale.languageCode;

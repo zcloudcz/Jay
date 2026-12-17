@@ -1,9 +1,12 @@
+import 'package:calltype_core/network/api_client.dart' show GroupMemberInfo;
 import 'package:calltype_core/network/group_dtos.dart';
+import 'package:calltype_core/storage/database.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../l10n/l10n.dart';
+import '../../shared/models/member_names.dart';
 import '../../shared/widgets/bot_badge.dart';
 import 'bot_talk_controller.dart';
 
@@ -26,12 +29,24 @@ class _BotTalkScreenState extends State<BotTalkScreen> {
   final _turns = TextEditingController();
   final _pause = TextEditingController();
   int _seenDraft = -1;
+  MemberNames _names = MemberNames.empty;
+
+  Future<void> _loadNames(AppDatabase db) async {
+    try {
+      final names = await MemberNames.load(db);
+      if (mounted) setState(() => _names = names);
+    } catch (_) {
+      // The server profile is still usable without local contacts.
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     final controller = context.read<BotTalkController>();
     if (controller.loading) controller.load();
+    final db = context.read<AppDatabase?>();
+    if (db != null) _loadNames(db);
   }
 
   @override
@@ -39,6 +54,34 @@ class _BotTalkScreenState extends State<BotTalkScreen> {
     _turns.dispose();
     _pause.dispose();
     super.dispose();
+  }
+
+  Widget _botTile(
+    BotTalkController controller,
+    GroupMemberInfo bot,
+    bool editable,
+  ) {
+    final name = _names.title(
+      identityId: bot.deviceId,
+      profileName: bot.displayName,
+      handle: bot.userHandle,
+    );
+    final subtitle = [
+      ?_names.profileIfDifferent(bot.deviceId, bot.displayName),
+      if (bot.userHandle != null && bot.userHandle != name) bot.userHandle!,
+    ].join(' · ');
+    return CheckboxListTile(
+      key: ValueKey('bot-${bot.deviceId}'),
+      value: controller.isSelected(bot.deviceId),
+      // Checkboxes only matter for "Selected bots"; in the other
+      // modes they stay visible (so the list is not lost when the
+      // admin switches back) but cannot be changed.
+      onChanged: editable && controller.mode == BotTalkMode.selected
+          ? (on) => controller.toggleBot(bot.deviceId, on ?? false)
+          : null,
+      title: NameWithBotBadge(name: name, isBot: true),
+      subtitle: subtitle.isEmpty ? null : Text(subtitle),
+    );
   }
 
   String _errorText(BotTalkError error) {
@@ -162,23 +205,7 @@ class _BotTalkScreenState extends State<BotTalkScreen> {
             )
           else
             for (final bot in controller.bots)
-              CheckboxListTile(
-                key: ValueKey('bot-${bot.deviceId}'),
-                value: controller.isSelected(bot.deviceId),
-                // Checkboxes only matter for "Selected bots"; in the other
-                // modes they stay visible (so the list is not lost when the
-                // admin switches back) but cannot be changed.
-                onChanged: editable && controller.mode == BotTalkMode.selected
-                    ? (on) => controller.toggleBot(bot.deviceId, on ?? false)
-                    : null,
-                title: NameWithBotBadge(
-                  name: bot.displayName ?? bot.userHandle ?? bot.deviceId,
-                  isBot: true,
-                ),
-                subtitle: bot.displayName != null && bot.userHandle != null
-                    ? Text(bot.userHandle!)
-                    : null,
-              ),
+              _botTile(controller, bot, editable),
           const Divider(),
           // T3/T4 (spec 2026-11-13-group-topics row 15): how the bots treat
           // people's messages, independent of the bot-to-bot mode above.

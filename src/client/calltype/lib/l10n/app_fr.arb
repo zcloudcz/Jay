@@ -1020,10 +1020,9 @@
   "spaceRemoved": "Vous n'êtes plus membre.",
   "spaceUnavailable": "Cette destination n'est pas disponible.",
   "spaceHistoryBoundary": "Les messages antérieurs à votre adhésion ne sont pas disponibles.",
-  "spaceCompanion": "Faites-le sur votre appareil principal.",
   "spaceSyncNames": "Les noms se synchronisent.",
   "spaceRekey": "La rotation des clés est en attente. Les modifications apportées aux informations chiffrées et les nouvelles invitations sont suspendues.",
-  "spaceRekeyHint": "Gardez l'appareil principal d'un membre éligible connecté, puis réessayez la synchronisation.",
+  "spaceRekeyHint": "Gardez un appareil d’un propriétaire ou d’un administrateur connecté, puis relancez la synchronisation.",
   "spaceFull": "Cet espace de travail a atteint sa limite de 100 membres.",
   "spaceDeviceLimit": "Trop d'appareils sur cette chaîne. La limite est de 256.",
   "spaceBotsDenied": "Demandez une invitation autorisant les robots.",
@@ -1312,5 +1311,9 @@
   "botTalkModeAllHintChannel": "Chaque bot du canal, y compris ceux ajoutés plus tard.",
   "botTalkReadAllHintChannel": "Les bots voient chaque message du canal comme contexte, pas seulement ceux qui leur sont adressés.",
   "botTalkErrorNotABotChannel": "L'un des bots sélectionnés ne fait plus partie du canal. Vérifiez la liste et enregistrez à nouveau.",
-  "botTalkBotsHeaderChannel": "Bots de ce canal"
+  "botTalkBotsHeaderChannel": "Bots de ce canal",
+  "spaceInviteOtherDevice": "Invitation créée sur un autre de vos appareils. Partagez-la depuis cet appareil.",
+  "delegationKeyNotHere": "Cet appareil n’a pas encore reçu votre clé de signature. Ouvrez Jay sur un autre de vos appareils, puis réessayez.",
+  "linkDeviceFullAccess": "Un appareil associé peut lire vos discussions, gérer vos espaces et vos groupes et donner à d’autres personnes accès à vos bots. N’associez que des appareils que vous contrôlez.",
+  "removeDeviceBotNote": "Si cet appareil a été volé, réinitialisez aussi le propriétaire de chacun de vos bots. L’appareil peut avoir conservé une clé qui permet encore d’en accorder l’accès."
 }

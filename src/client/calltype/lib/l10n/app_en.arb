@@ -2835,10 +2835,9 @@
   "spaceRemoved": "You are no longer a member.",
   "spaceUnavailable": "This destination is unavailable.",
   "spaceHistoryBoundary": "Messages from before you joined are not available.",
-  "spaceCompanion": "Do this on your primary device.",
   "spaceSyncNames": "Names are syncing.",
   "spaceRekey": "Key rotation is pending. Changes to encrypted details and new invites are paused.",
-  "spaceRekeyHint": "Keep an eligible member’s primary device connected, then retry sync.",
+  "spaceRekeyHint": "Keep a device of an owner or admin connected, then retry sync.",
   "spaceFull": "This space has reached its limit of 100 members.",
   "spaceDeviceLimit": "Too many devices in this channel. The limit is 256.",
   "spaceBotsDenied": "Ask for an invite that allows bots.",
@@ -3847,5 +3846,21 @@
   "botTalkBotsHeaderChannel": "Bots in this channel",
   "@botTalkBotsHeaderChannel": {
     "description": "Channel version of botTalkBotsHeader in bot conversation settings"
+  },
+  "spaceInviteOtherDevice": "Created on another of your devices. Share it from there.",
+  "@spaceInviteOtherDevice": {
+    "description": "Shown for your own invite when its secret is on your other device."
+  },
+  "delegationKeyNotHere": "This device has not received your signing key yet. Open Jay on another of your devices, then try again.",
+  "@delegationKeyNotHere": {
+    "description": "Root owner waiting for the signing key to sync."
+  },
+  "linkDeviceFullAccess": "A linked device can read your chats, manage your spaces and groups, and give other people access to your bots. Link only devices you control.",
+  "@linkDeviceFullAccess": {
+    "description": "Security warning when linking a device."
+  },
+  "removeDeviceBotNote": "If this device was stolen, also reset the owner on each of your bots: it may keep a key that can still grant access to them.",
+  "@removeDeviceBotNote": {
+    "description": "Warning in the device removal confirmation about a retained signing key."
   }
 }

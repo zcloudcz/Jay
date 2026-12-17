@@ -102,6 +102,7 @@ class DevicesScreen extends StatelessWidget {
                       ListTile(
                         leading: const Icon(Icons.qr_code_scanner_rounded),
                         title: Text(l10n.devicesAdd),
+                        subtitle: Text(l10n.linkDeviceFullAccess),
                         onTap: () => linkNewDevice(context),
                       ),
                     // Decision 3: only an empty device may become a companion,
@@ -221,7 +222,16 @@ class DevicesScreen extends StatelessWidget {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        content: Text(l10n.devicesRemoveConfirm),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(l10n.devicesRemoveConfirm),
+            const SizedBox(height: 12),
+            Text(l10n.removeDeviceBotNote),
+          ],
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -265,6 +275,7 @@ class PrimaryLinkDialog extends StatelessWidget {
         state == PrimaryLinkState.working ||
         state == PrimaryLinkState.waitingForConsent;
     return AlertDialog(
+      scrollable: true,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -280,6 +291,8 @@ class PrimaryLinkDialog extends StatelessWidget {
           if (message != null) ...[
             const SizedBox(height: 16),
             Text(message, textAlign: TextAlign.center),
+            if (state == PrimaryLinkState.waitingForConsent)
+              Text(l10n.linkDeviceFullAccess, textAlign: TextAlign.center),
           ],
         ],
       ),
