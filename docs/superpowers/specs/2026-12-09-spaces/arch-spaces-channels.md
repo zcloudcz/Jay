@@ -259,6 +259,9 @@ As built (S05), additions for A14-A19:
   cap for a link that races a FIRST admission. A6 re-reads the target after the lock (400
   `device_not_found` when it was deleted or linked as a companion meanwhile); a join whose device was
   moved under another identity while it waited answers 409 `identity_changed` (1.5.0; the caller retries).
+  The same answer comes from every space, channel, invite, rekey and blob mutation whose calling device
+  no longer belongs to the identity it was resolved to once the space row lock is held (a companion
+  removed while its request waited), and from A1 after the identity lock.
 - Device linking: `PUT /devices/{id}/device-list` answers 409 `companion_has_spaces` when a NEW companion is
   a space member on its own (it leaves or transfers first): its space and channel rows are keyed by its id
   while its later requests resolve to the new primary. Old apps show their generic linking error.
@@ -753,10 +756,14 @@ state decrypted) -> `stale` (server epoch > newest verified key) -> `ready`; `re
    app start), or a channel manager for a private channel, runs:
 
    ```
+   0. only a device that holds the verified current key of every slot it must re-seal starts (1.5.0;
+      a freshly linked device without keys leaves the flag to another device or to its next refresh)
    a. generate key K', compute commitment + signature; persist {scope, epoch, K', step} in SpaceOutbox
    b. POST rekey (begin)                      -> rekeyId, memberVersion, slots
    c. GET /spaces/{id}; send space-key {K', commitment} to every capable device of every CURRENT member
-      of the scope (receivers store it as staged, 5.4); the sends are reliable (queued by the server)
+      of the scope (receivers store it as staged, 5.4); the sends are reliable (queued by the server).
+      The device list of each member is fetched and verified again first (1.5.0): an unverifiable list
+      limits that member to its primary device, an unreachable one stops the step until a later resume
    d. for every slot: open with the old key, re-seal under K' (own signature, version + 1), stage it
    e. POST commit {memberVersion, invites: [own invites re-wrapped under K']}
         one transaction: memberVersion unchanged, every slot staged, versions unchanged

@@ -116,6 +116,7 @@ class _Service extends Fake implements BotDelegationService {
     String botId, {
     required BotDelegationPolicy policy,
     required List<BotGrant> grants,
+    String? expectedBase,
   }) async {
     submissions.add(grants);
     current = _state(

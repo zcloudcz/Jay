@@ -417,10 +417,144 @@ void main() {
         reason: 'stale_version',
       ),
     );
-    final s = await service.snapshot(botId);
+    var s = await service.snapshot(botId);
     expect(s.reported?.grants, isEmpty);
     expect(s.trackedList?.grants, isEmpty);
     expect(s.draftSuperseded, isTrue);
+    // Review 2: the rejection of the draft names the list the device
+    // HOLDS, which is the replacement: that one is applied, not pending.
+    expect(s.status, BotDelegationProgress.applied);
+    expect(s.devicesApplied, 1);
+    // A refresh after the collision records the bot's `current` answer
+    // (it used to be dropped because it differs from the obsolete draft).
+    sender.onSend = (device, type, body) {
+      if (type != botDelegationRequestType) return;
+      final requestId = BotDelegationRequest.decode(body)!.requestId;
+      scheduleMicrotask(
+        () => answer(
+          device,
+          stateBody(
+            device: device,
+            status: BotDelegationStatus.current,
+            requestId: requestId,
+            list: theirs,
+            version: 1,
+          ),
+        ),
+      );
+    };
+    s = await service.load(botId);
+    expect(s.acks[botId]?.status, BotDelegationStatus.current);
+    expect(s.status, BotDelegationProgress.applied);
+    expect(s.inForce?.grants, isEmpty);
+  });
+
+  test('publish refuses a list prepared from another base than the one '
+      'tracked now (review 2): a revocation from another device that '
+      'arrives before the serialized publish is not undone; revoke reads '
+      'the base again', () async {
+    const policy = BotDelegationPolicy(groupMembers: false, publicDm: false);
+    final grantX = BotGrant(
+      kind: GranteeKind.identity,
+      granteeId: x,
+      scopes: {BotScope.chat},
+    );
+    await loadAnswered([botId]);
+    await service.publish(botId, policy: policy, grants: [grantX]);
+    final v1 = lastSentList();
+    await answer(
+      botId,
+      stateBody(
+        device: botId,
+        status: BotDelegationStatus.applied,
+        list: v1,
+        version: 1,
+      ),
+    );
+    // The screen prepared an edit from this snapshot (x plus a new grant).
+    final shown = await service.snapshot(botId);
+    expect(shown.baseHash, botDelegationPayloadHash(v1));
+    final prepared = [
+      ...shown.trackedList!.grants,
+      BotGrant(
+        kind: GranteeKind.identity,
+        granteeId: ownerId.replaceFirst('8a1d', '8a1e'),
+        scopes: {BotScope.chat},
+      ),
+    ];
+    // Another device revokes x; the bot reports that list before the
+    // prepared one reaches the record queue.
+    final revoked = await signBotDelegation(
+      BotDelegationList(
+        botId: botId,
+        ownerId: ownerId,
+        version: 2,
+        issuedAt: clock.millisecondsSinceEpoch,
+        policy: policy,
+        grants: const [],
+      ),
+      await owner.keys.getSigningKeyPair(),
+    );
+    final report = answer(
+      botId,
+      stateBody(
+        device: botId,
+        status: BotDelegationStatus.applied,
+        list: revoked,
+        version: 2,
+      ),
+    );
+    final lists = sender.sent.where((s) => s.type == botDelegationType).length;
+    // Queued right behind the report, like a tap that passed the screen's
+    // own check a moment before.
+    await expectLater(
+      service.publish(
+        botId,
+        policy: policy,
+        grants: prepared,
+        expectedBase: shown.baseHash,
+      ),
+      throwsA(
+        isA<BotDelegationRefused>().having(
+          (e) => e.reason,
+          'reason',
+          BotDelegationRefusal.staleBase,
+        ),
+      ),
+    );
+    await report;
+    expect(
+      sender.sent.where((s) => s.type == botDelegationType).length,
+      lists,
+      reason: 'nothing was signed or sent',
+    );
+    var s = await service.snapshot(botId);
+    expect(s.trackedList?.version, 2);
+    expect(s.trackedList?.grants, isEmpty);
+    expect(s.baseHash, botDelegationPayloadHash(revoked));
+    // From the current snapshot the same call goes through.
+    s = await service.publish(
+      botId,
+      policy: policy,
+      grants: [grantX],
+      expectedBase: s.baseHash,
+    );
+    expect(s.sent?.version, 3);
+    // revoke works on whatever is tracked when it runs.
+    s = await service.revoke(botId, grantX);
+    expect(s.sent?.version, 4);
+    expect(s.sent?.grants, isEmpty);
+  });
+
+  test('the identity signing key arriving announces every known bot, so '
+      'an open screen reloads (review 2)', () async {
+    await loadAnswered([botId]);
+    final seen = <String>[];
+    final sub = service.changes.listen(seen.add);
+    await service.signingKeyChanged();
+    await pumpEventQueue();
+    expect(seen, [botId]);
+    await sub.cancel();
   });
 
   test(

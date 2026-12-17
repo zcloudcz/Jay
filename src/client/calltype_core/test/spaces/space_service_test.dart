@@ -10,6 +10,8 @@ import 'package:calltype_core/spaces/capabilities.dart';
 import 'package:calltype_core/spaces/lost_channels.dart';
 import 'package:calltype_core/spaces/space_service.dart';
 import 'package:calltype_core/spaces/space_key_store.dart';
+import 'package:calltype_protocol/crypto/device_list.dart'
+    show DeviceListException;
 import 'package:calltype_protocol/crypto/space_crypto.dart';
 import 'package:calltype_protocol/messaging/canvas.dart';
 import 'package:calltype_protocol/messaging/space_key.dart';
@@ -529,6 +531,102 @@ void main() {
         )).firstWhere((x) => x.groupId == groupId).name,
         'ops',
       );
+    });
+
+    test(
+      'a device that does not hold the current key yet does not begin '
+      'a pending rotation; it rotates once the key arrived (review 2)',
+      () async {
+        final (owner, bob, carol, spaceId) = await threeMembers();
+        // Linked after the space existed, not served yet.
+        final laptop = await client(primary: owner.id);
+        final s = server.spaces[spaceId]!;
+        server.removeIdentity(s, carol.id);
+        net.queue.clear();
+        final begun = <String>[];
+        server.beforeCall = (device, method) {
+          if (method == 'beginRekey') begun.add(device);
+        };
+
+        await laptop.svc.refresh(spaceId);
+        expect(begun, isEmpty, reason: 'it could not re-seal the blobs');
+        expect(s.rekeys, isEmpty);
+        expect(s.rekeyPending, isTrue);
+        expect(bob.queuedKeys(), isEmpty, reason: 'no pending key went out');
+        expect(
+          await laptop.svc.rotateKey(spaceId, onlyIfPending: true),
+          RotationResult.missingKey,
+        );
+        // Asked for by the user it is an error, still nothing is begun.
+        await expectLater(
+          laptop.svc.rotateKey(spaceId),
+          throwsA(
+            isA<SpaceServiceException>().having(
+              (e) => e.code,
+              'code',
+              'missing_key',
+            ),
+          ),
+        );
+        expect(begun, isEmpty);
+
+        // The phone answers the laptop's request; the refresh after the key
+        // arrived takes the rotation up.
+        await owner.deliver();
+        await laptop.deliver();
+        expect(begun, [laptop.id]);
+        expect(s.keyEpoch, 2);
+        expect(s.rekeyPending, isFalse);
+        await bob.deliver();
+        expect((await bob.svc.keys.current(spaceId))!.epoch, 2);
+        await owner.deliver();
+        expect((await owner.svc.keys.current(spaceId))!.epoch, 2);
+      },
+    );
+
+    test('the replacement key goes to the device lists as they are NOW: a '
+        'device a member revoked since the stored list gets nothing, an '
+        'unverifiable list limits the member to its primary, and a list '
+        'that cannot be fetched stops the step (review 2)', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      final dave = await client();
+      await owner.svc.addMember(spaceId, dave.id);
+      final bobWeb = await client(primary: bob.id);
+      final daveWeb = await client(primary: dave.id);
+      await deliverAll([bob, carol, dave]);
+      // Bob revoked his web device; the owner's stored list still has it.
+      owner.storedDevices[bob.id] = [bob.id, bobWeb.id];
+      server.devices[bobWeb.id]!.identity = bobWeb.id;
+      // Dave's list does not verify right now.
+      owner.listRefreshErrors[dave.id] = const DeviceListException(
+        'bad_signature',
+      );
+      net.queue.clear();
+
+      await owner.svc.removeMember(spaceId, carol.id);
+      final s = server.spaces[spaceId]!;
+      expect(s.keyEpoch, 2);
+      expect(owner.refreshedLists.toSet(), {owner.id, bob.id, dave.id});
+      expect(bobWeb.queuedKeys(), isEmpty, reason: 'revoked');
+      expect(bob.queuedKeys().single.epoch, 2);
+      expect(dave.queuedKeys().single.epoch, 2);
+      expect(daveWeb.queuedKeys(), isEmpty, reason: 'list unconfirmed');
+
+      // Offline for one list: nothing of the next rotation leaves.
+      owner.listRefreshErrors[bob.id] = StateError('offline');
+      net.queue.clear();
+      await expectLater(
+        owner.svc.removeMember(spaceId, dave.id),
+        throwsStateError,
+      );
+      expect(net.queue.where((m) => m.type == spaceKeyType), isEmpty);
+      expect(s.keyEpoch, 2);
+      // Resumed when the list can be read again.
+      owner.listRefreshErrors.clear();
+      await owner.svc.refresh(spaceId);
+      expect(s.keyEpoch, 3);
+      expect(s.rekeyPending, isFalse);
+      expect(bob.queuedKeys().single.epoch, 3);
     });
 
     test('AC-A16: a removal during the rotation forces a new key', () async {

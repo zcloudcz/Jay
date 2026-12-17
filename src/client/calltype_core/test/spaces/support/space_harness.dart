@@ -88,6 +88,16 @@ class TestClient {
   /// Makes the refresh of the own verified device list fail.
   Object? ownListRefreshError;
 
+  /// STORED device lists of OTHER identities that are behind the server's
+  /// (a device revoked since); a refresh of that identity drops the entry.
+  final storedDevices = <String, List<String>>{};
+
+  /// Makes the list refresh of these identities fail with the given error.
+  final listRefreshErrors = <String, Object>{};
+
+  /// Identities whose list was refreshed, in order.
+  final refreshedLists = <String>[];
+
   String get id => device.id;
 
   static Future<TestClient> create(
@@ -139,13 +149,19 @@ class TestClient {
       signingKey: device.keys.getSigningKeyPair,
       devicesOf: (identity) async => identity == this.identity
           ? storedOwnDevices ?? server.devicesOf(identity)
-          : server.devicesOf(identity),
+          : storedDevices[identity] ?? server.devicesOf(identity),
       // A successful refresh stores what the server has.
       verifiedOwnDevices: () async {
         final error = ownListRefreshError;
         if (error != null) throw error;
         storedOwnDevices = null;
         return server.devicesOf(identity);
+      },
+      refreshDevicesOf: (identity) async {
+        refreshedLists.add(identity);
+        final error = listRefreshErrors[identity];
+        if (error != null) throw error;
+        storedDevices.remove(identity);
       },
       now: now,
       autoRotate: autoRotate,

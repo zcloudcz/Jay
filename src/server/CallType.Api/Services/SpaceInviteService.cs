@@ -74,7 +74,7 @@ public class SpaceInviteService(AppDbContext db, SpaceService spaces, ChannelMut
             throw new SpaceException(400, "invalid_invite");
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var space = await channels.LockSpaceAsync(spaceId, ct);
+        var space = await channels.LockSpaceAsync(spaceId, caller, ct);
         var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
         if (!MayInvite(space, role, caller)) throw new SpaceException(403, "not_allowed");
         // "No expiry" is an owner and admin decision (owner question Q5).
@@ -131,7 +131,7 @@ public class SpaceInviteService(AppDbContext db, SpaceService spaces, ChannelMut
     public async Task RevokeAsync(Guid spaceId, Guid inviteId, SpaceCaller caller, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        await channels.LockSpaceAsync(spaceId, ct);
+        await channels.LockSpaceAsync(spaceId, caller, ct);
         var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
         var invite = await VisibleInviteAsync(spaceId, inviteId, caller.Identity, role, ct);
         invite.RevokedAt ??= clock.GetUtcNow();
@@ -149,7 +149,7 @@ public class SpaceInviteService(AppDbContext db, SpaceService spaces, ChannelMut
         if (request.KeyEpoch is not { } keyEpoch) throw new SpaceException(400, "invalid_request");
         var wrappedKey = ParseWrappedKey(request.WrappedKey);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var space = await channels.LockSpaceAsync(spaceId, ct);
+        var space = await channels.LockSpaceAsync(spaceId, caller, ct);
         var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
         var invite = await VisibleInviteAsync(spaceId, inviteId, caller.Identity, role, ct);
         if (invite.CreatedBy != caller.Identity) throw new SpaceException(403, "not_allowed");

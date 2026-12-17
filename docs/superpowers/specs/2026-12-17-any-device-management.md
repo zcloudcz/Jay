@@ -35,6 +35,17 @@ for it and never see it again.
 | `POST /spaces/{id}/channels` (A9), `PUT /groups/{id}/space` (A13) | state blob author and key signer = caller device (always a primary) | membership, `CreatedBy` and the role come from the IDENTITY, but `UpdatedBy` of the state blob and `SignerDeviceId` of the key are the calling DEVICE, like `PUT blob` and the rekey commit. A companion seals and signs with its own key; recording its primary would make the channel name and the private key unverifiable for every reader. |
 | `PUT /groups/{id}/members/{id}/role` | target = exact member row | the target may be named by any device of the member: no exact row (a row from before 1.5.0) means the row of its identity, like add and remove |
 
+Identity under the lock (review 2): a caller's identity is resolved before its request waits for a lock.
+Every space, channel, invite, rekey and blob mutation therefore reads the device's identity again once
+it holds the space row lock (`ChannelMutationService.LockSpaceAsync(spaceId, caller, ct)`), and
+`POST /spaces` after the identity lock (it now also takes the lock of the calling device, like join). A
+device that was removed from the list, or moved under another identity, while it waited answers 409
+`identity_changed` and nothing is changed; the retry resolves it as what it is now (a removed companion
+is a stranger: 404 `space_not_found`). Ordinary groups already authorize under the group row lock; the
+"is the caller leaving for its own identity" decision of `DELETE /groups/{id}/members/{id}` moved under
+that lock too. Old apps never see the code unless they are removed mid-request, and then show their
+generic error.
+
 Rows from before 1.5.0: `POST /groups` used to store ids as supplied, and a device could be linked as a
 companion after it joined a group. Such a row still authorizes THAT device (and only it; its primary gains
 nothing), still answers 409 `non_primary_members` on a move into a space, and can be removed by its id.
@@ -53,6 +64,21 @@ spec "Limits of v1"). That needs the auditor analysis and stays open.
   (`_sendKeys`, unchanged) and to the identity's own other devices through the checked own-device relay
   (`shareKeysWithOwnDevices`, unchanged). Covered by `space_flow_test.dart` (a space created on the web
   shows on the phone with its name).
+- A device rotates only when it holds the verified CURRENT key the slots are sealed under (space key
+  at the listed epoch; for a private channel its key, plus the space key when it turns open; for an
+  open channel turning private the space key). A companion linked a moment ago would otherwise win the
+  begin, send the replacement key to everybody and then fail with `missing_key` at the first blob,
+  leaving `rekey_in_progress` for every other device until the staged rekey expires. An automatic
+  rotation answers `RotationResult.missingKey` (new value) and begins nothing; a rotation the user asked
+  for throws `missing_key`. `refresh` has already asked for the key, and the refresh that follows its
+  arrival runs the pending rotation.
+- Before the replacement key is sent (step c), the device list of EVERY member is fetched and verified
+  again (`refreshDevicesOf`, app: `DeviceDirectory.refresh` in the inbox queue). A stored list may still
+  name a device its owner revoked. A list that does not verify limits that member to its primary device
+  (its other devices are served by it over the own-device relay); a list that cannot be fetched fails
+  the step, and the rotation resumes from the outbox at the next refresh. Bots keep no lists and never
+  rotate. NOT done: the server's plain relay does not check that the recipient device belongs to a
+  member (it cannot tell a key message from any other 1:1 message); see Limits.
 - Invites: the link secret lives only on the device that created the invite. An invite created on the
   web can be shared and re-wrapped only from the web; the phone lists it without a secret. Unchanged
   rule, now reachable from companions.
@@ -109,6 +135,9 @@ list gained a device (forced: markers are deleted first, the device may be an ea
 wiped), and every sync (app start, reconnect). Rules, the same as for space keys to own devices
 (`arch-spaces-channels.md` 5.4):
 
+0. A forced pass deletes every served marker BEFORE anything that can fail (the refresh of rule 1, a
+   send). Deleted after the refresh, a failed refresh left the marker of a device that was wiped and
+   linked again, and every later ordinary pass skipped it.
 1. Recipients are the devices of the own device list as a refresh that SUCCEEDED in this pass returned
    it. A failed refresh throws and nothing is sent. The seed is read only AFTER that refresh and is bound
    to one identity snapshot (identity id, seed, and a public key that the seed derives to): a refresh can
@@ -156,6 +185,22 @@ own unfinished list is never sent again (`resend`, `resendPending`), and
 `BotDelegationSnapshot.draftSuperseded` is true until the next publish so the screen can say that the
 change was replaced. WHY: keeping the stale draft as the base would re-publish, at a higher version, a
 grant the other device had just revoked.
+
+A whole prepared list (review 2): `publish` takes `expectedBase`, the `BotDelegationSnapshot.baseHash`
+(payload hash of the tracked signed list, empty when there is none) of the snapshot the list was prepared
+from. It is compared inside the serialized record queue, right before signing. If another device's change
+was recorded in between, nothing is signed and `BotDelegationRefusal.staleBase` is thrown; the screen
+passes the hash of the snapshot it shows. `revoke` and `revokeAll` read the base again and retry, so they
+always apply to the current list.
+
+After a same-version collision the bot's `rejected` answer names the list it HOLDS. When that is the
+list tracked now (the replacement), the device counts as having it, so the status is `applied`, not a
+permanent `pending`; and a later `current` answer is recorded instead of being dropped as "not our
+draft" (the rule that a refresh must not erase a rejection holds only while the draft is still tracked).
+
+A companion that is handed the identity key while the bot access screen is open:
+`SpaceController.onIdentityKeyStored` calls `BotDelegationService.signingKeyChanged()`, which announces
+every known bot on `changes`; the screen reloads its snapshot and stops being read only.
 
 ### Security consequence (accepted by the owner with option B)
 
@@ -212,6 +257,13 @@ as the last resort, the id.
   `SpaceRekeyTests.Companion_of_the_owner_rotates_the_space_key_and_signs_as_itself`, adjusted cases in
   `SpaceInvitesTests`, `SpaceMembersTests`, `SpaceChannelsTests`, `SpaceBlobsTests`,
   `GroupTopicsAndRolesTests`, `GroupBotTalkAndMuteEndpointsTests`.
+- Server, review 2: `SpaceEndpointsTests.Companion_removed_while_its_request_waits_for_the_lock_no_longer_acts_for_the_identity`
+  (settings under the space row lock, create under the identity lock; the request is seen waiting in
+  `pg_stat_activity` before the removal commits).
+- Core, review 2: `space_service_test.dart` (no begin without the current key, rotation after it
+  arrived; replacement key against fresh lists), `identity_key_sync_test.dart` (forced markers).
+- App, review 2: `bot_delegation_service_test.dart` (`staleBase`, status after a collision,
+  `signingKeyChanged`).
 - Protocol: `test/messaging/identity_key_test.dart`.
 - Core: `test/devices/identity_key_sync_test.dart`, `test/spaces/space_service_test.dart`.
 - App: `companion_link_sync_test.dart` (key handed at the link, tablet served by the web while the phone
@@ -225,4 +277,9 @@ as the last resort, the id.
 - An invite's secret is not synced between devices.
 - No rotation of the identity signing key (see the security consequence).
 - A companion linked to a primary that runs an older app cannot sign delegations.
+- The replacement key of a rotation is sent to the device lists as the rotating device verified them
+  just before; a device revoked between that refresh and the send can still be sent the key. Closing
+  it needs a relay that knows the space (a hub method that checks the recipient's identity against the
+  member list), which is a wire change and is not part of 1.5.0. The same window existed for a rotating
+  primary before 1.5.0.
 - Nothing here was run by hand on real devices; see `docs/acceptance/any-device-management.md`.

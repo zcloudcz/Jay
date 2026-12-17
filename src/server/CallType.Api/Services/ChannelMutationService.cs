@@ -52,6 +52,33 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
     }
 
     /// <summary>
+    /// The space row lock for a mutation made by <paramref name="caller"/>,
+    /// with the caller's identity confirmed again under it.
+    ///
+    /// WHY: since 1.5.0 a companion acts for its identity, and that identity
+    /// is resolved before the request waits for the lock. A device removed
+    /// from the device list while it waited would still mutate the space as
+    /// its former primary. Read committed shows the removal once the lock is
+    /// held, so the check is repeated here: 409 identity_changed, and the
+    /// client's retry resolves the device as what it is now.
+    /// </summary>
+    public async Task<Space> LockSpaceAsync(Guid spaceId, SpaceCaller caller, CancellationToken ct)
+    {
+        var space = await LockSpaceAsync(spaceId, ct);
+        await RequireSameIdentityAsync(caller, ct);
+        return space;
+    }
+
+    /// <summary>409 identity_changed unless the caller device still belongs to the identity it was resolved to.</summary>
+    public async Task RequireSameIdentityAsync(SpaceCaller caller, CancellationToken ct)
+    {
+        // Same mapping as DeviceListService.PrimaryOfAsync, read fresh.
+        var current = await db.DeviceListMembers.Where(m => m.DeviceId == caller.Device)
+            .Select(m => (Guid?)m.PrimaryDeviceId).FirstOrDefaultAsync(ct) ?? caller.Device;
+        if (current != caller.Identity) throw new SpaceException(409, "identity_changed");
+    }
+
+    /// <summary>
     /// Advisory transaction locks on identities (and devices about to
     /// become one), taken BEFORE any space row lock and always in the same
     /// order, so two callers never wait on each other in a cycle.

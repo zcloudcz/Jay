@@ -153,7 +153,7 @@ public class SpaceKeyService(AppDbContext db, SpaceService spaces, ChannelMutati
             throw new SpaceException(400, "invalid_request");
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var space = await channels.LockSpaceAsync(spaceId, ct);
+        var space = await channels.LockSpaceAsync(spaceId, caller, ct);
         var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
         var scope = await ScopeAsync(space, scopeId, ct);
         await RequireScopeMemberAsync(scope, caller.Identity, ct);
@@ -290,7 +290,7 @@ public class SpaceKeyService(AppDbContext db, SpaceService spaces, ChannelMutati
         if (request.ScopeId is not { } scopeId || request.Epoch is not { } epoch)
             throw new SpaceException(400, "invalid_request");
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var space = await channels.LockSpaceAsync(spaceId, ct);
+        var space = await channels.LockSpaceAsync(spaceId, caller, ct);
         var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
         var scope = await ScopeAsync(space, scopeId, ct);
         var target = request.TargetVisibility;
@@ -360,7 +360,7 @@ public class SpaceKeyService(AppDbContext db, SpaceService spaces, ChannelMutati
         if (request.BaseVersion is not { } baseVersion) throw new SpaceException(400, "invalid_request");
         var ciphertext = SpaceService.ParseBlob(request.Ciphertext, kind);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var space = await channels.LockSpaceAsync(spaceId, ct);
+        var space = await channels.LockSpaceAsync(spaceId, caller, ct);
         var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
         var rekey = await OwnRekeyAsync(spaceId, rekeyId, caller, ct);
         // Authority is re-checked NOW, before any slot or conflict data is
@@ -400,7 +400,7 @@ public class SpaceKeyService(AppDbContext db, SpaceService spaces, ChannelMutati
     {
         if (request.MemberVersion is not { } memberVersion) throw new SpaceException(400, "invalid_request");
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var space = await channels.LockSpaceAsync(spaceId, ct);
+        var space = await channels.LockSpaceAsync(spaceId, caller, ct);
         var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
         var rekey = await OwnRekeyAsync(spaceId, rekeyId, caller, ct);
         var scope = await ScopeAsync(space, rekey.ScopeId, ct);

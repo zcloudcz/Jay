@@ -22,6 +22,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:calltype_protocol/crypto/device_list.dart'
+    show DeviceListException;
 import 'package:calltype_protocol/crypto/space_crypto.dart';
 import 'package:calltype_protocol/messaging/space_invite.dart';
 import 'package:calltype_protocol/messaging/space_key.dart';
@@ -142,6 +144,11 @@ enum RotationResult {
 
   /// Nothing to rotate (no permission, no flag, companion device).
   notNeeded,
+
+  /// This device does not hold the current key of the scope yet (linked a
+  /// moment ago). Nothing was started; the pending rotation is taken up
+  /// again by the refresh that follows the key's arrival.
+  missingKey,
 }
 
 /// What a received `space-key` message did.
@@ -169,6 +176,7 @@ class SpaceService {
     required Future<SimpleKeyPair> Function() signingKey,
     required Future<List<String>> Function(String identityId) devicesOf,
     Future<List<String>> Function()? verifiedOwnDevices,
+    Future<void> Function(String identityId)? refreshDevicesOf,
     DateTime Function()? now,
     Random? random,
     this.autoRotate = true,
@@ -184,6 +192,7 @@ class SpaceService {
        _signingKey = signingKey,
        _devicesOf = devicesOf,
        _verifiedOwnDevices = verifiedOwnDevices,
+       _refreshDevicesOf = refreshDevicesOf,
        _now = now ?? DateTime.now,
        _random = random ?? Random.secure() {
     keys = SpaceKeyRing(keyStore, now: _now);
@@ -205,6 +214,13 @@ class SpaceService {
   /// has no such refresh (bots: one device per identity), and then no key
   /// is ever pushed to own devices ([shareKeysWithOwnDevices]).
   final Future<List<String>> Function()? _verifiedOwnDevices;
+
+  /// Fetches and verifies the device list of [identityId] NOW, so that
+  /// [_devicesOf] answers the current one afterwards. Throws
+  /// [DeviceListException] when what the server serves does not verify,
+  /// anything else when it could not be fetched. Null = this client keeps
+  /// no lists to refresh (bots, which never rotate).
+  final Future<void> Function(String identityId)? _refreshDevicesOf;
   final DateTime Function() _now;
   final Random _random;
 
@@ -1687,8 +1703,9 @@ class SpaceService {
   Future<void> _sendKeys(
     String spaceId,
     Iterable<String> identities,
-    List<StoredSpaceKey> list,
-  ) async {
+    List<StoredSpaceKey> list, {
+    Set<String> primaryOnly = const {},
+  }) async {
     if (list.isEmpty) return;
     final body = SpaceKeyPayload(
       spaceId: spaceId,
@@ -1703,7 +1720,13 @@ class SpaceService {
       ],
     ).encode();
     for (final identity in {for (final i in identities) i.toLowerCase()}) {
-      for (final device in await _capableDevices(identity)) {
+      final devices = primaryOnly.contains(identity)
+          // Only the device that IS the identity; see [_confirmDevices].
+          ? (identity == selfDeviceId
+                ? const <String>[]
+                : await _caps.withCapability([identity], capabilitySpaces))
+          : await _capableDevices(identity);
+      for (final device in devices) {
         try {
           await _sender.send(
             deviceId: device,
@@ -1724,6 +1747,36 @@ class SpaceService {
         }
       }
     }
+  }
+
+  /// Re-reads the device list of every identity that is about to be sent
+  /// a replacement key. Returns the identities whose list could NOT be
+  /// confirmed.
+  ///
+  /// WHY: [_devicesOf] answers the stored lists, and a stored list of
+  /// another member is refreshed only now and then. A rotation usually
+  /// runs right after a removal, often on a device that was offline or
+  /// was linked recently, and the stored list of a member may still name
+  /// a device that member has revoked. The replacement key would be
+  /// encrypted for it, and the plain relay delivers to any device.
+  ///
+  /// An identity whose list does not verify gets the key on its primary
+  /// only: the primary IS the identity (membership names it), and its
+  /// other devices are served by it through the checked own-device relay.
+  /// A list that cannot be FETCHED (offline) fails the step instead: the
+  /// rotation is resumed later, and nothing leaves on a guess.
+  Future<Set<String>> _confirmDevices(Iterable<String> identities) async {
+    final refresh = _refreshDevicesOf;
+    if (refresh == null) return const {};
+    final unconfirmed = <String>{};
+    for (final identity in {for (final i in identities) i.toLowerCase()}) {
+      try {
+        await refresh(identity);
+      } on DeviceListException {
+        unconfirmed.add(identity);
+      }
+    }
+    return unconfirmed;
   }
 
   /// The verified keys of [spaceId] this device holds: the space key and the
@@ -2298,12 +2351,45 @@ class SpaceService {
               : space.channel(scopeId)?.rekeyPending ?? false)) {
         return RotationResult.notNeeded;
       }
+      if (!await _holdsKeysToRotate(space, scopeId, targetVisibility)) {
+        // [refresh] has asked for the key (own devices first); the
+        // refresh that follows its arrival runs [_maybeRotate] again.
+        if (onlyIfPending) return RotationResult.missingKey;
+        throw const SpaceServiceException('missing_key');
+      }
       final opId = await _startRotation(space, scopeId, targetVisibility);
       if (opId == null) return RotationResult.notNeeded;
       return await _runRotation(opId, resumed: false);
     } finally {
       _rotating.remove(scopeId);
     }
+  }
+
+  /// Whether this device can re-seal every slot of the rotation: it must
+  /// hold the verified CURRENT key the slots are sealed under now.
+  ///
+  /// WHY before anything is begun: since 1.5.0 every device of an owner,
+  /// admin or manager rotates, also one linked a moment ago that was not
+  /// sent the keys yet. It would win the begin, send the replacement key
+  /// to everybody, then fail with `missing_key` at the first slot, and
+  /// the begun rekey keeps every other device out (`rekey_in_progress`)
+  /// until it expires. A device that cannot finish must not start.
+  Future<bool> _holdsKeysToRotate(
+    SpaceDto space,
+    String scopeId,
+    String? target,
+  ) async {
+    Future<bool> spaceKey() async =>
+        await keys.verified(space.spaceId, space.keyEpoch) != null;
+    if (scopeId == space.spaceId) return spaceKey();
+    final c = space.channel(scopeId);
+    // Not listed: [_startRotation] decides (nothing to rotate).
+    if (c == null) return true;
+    // An open channel (turning private) is sealed under the space key.
+    if (!c.isPrivate) return spaceKey();
+    if (await keys.verified(scopeId, c.keyEpoch) == null) return false;
+    // Private to open re-seals under a key derived from the space key.
+    return target != 'open' || await spaceKey();
   }
 
   /// Step a: new key, commitment, signature, persisted before any request.
@@ -2507,7 +2593,9 @@ class SpaceService {
         p['recipients'] = {...previous, ...members}.toList();
         await _savePayload(opId, p);
         if (pending != null) {
-          await _sendKeys(spaceId, members, [pending]);
+          await _sendKeys(spaceId, members, [
+            pending,
+          ], primaryOnly: await _confirmDevices(members));
         }
         _step('rotate:c');
       }

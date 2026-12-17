@@ -163,19 +163,26 @@ SpaceRuntime buildSpaceRuntime({
   // verified in this very pass (a revoked companion must never get one).
   // In the inbox queue like every list refresh: it may pin the primary,
   // which creates a session.
-  Future<List<String>> verifiedOwnDevices() =>
-      MessageProcessingQueue.forDatabase(database).run(
-        () => directory.refreshOwnDevices(
-          ensurePinned: (deviceId) async {
-            if (!await sessionManager.hasSession(deviceId)) {
-              await sessionManager.initiateSession(
-                deviceId,
-                await apiClient.getKeyBundle(deviceId),
-              );
-            }
-          },
-        ),
+  Future<void> ensurePinned(String deviceId) async {
+    if (!await sessionManager.hasSession(deviceId)) {
+      await sessionManager.initiateSession(
+        deviceId,
+        await apiClient.getKeyBundle(deviceId),
       );
+    }
+  }
+
+  Future<List<String>> verifiedOwnDevices() =>
+      MessageProcessingQueue.forDatabase(
+        database,
+      ).run(() => directory.refreshOwnDevices(ensurePinned: ensurePinned));
+  // A replacement key goes to the devices of every member: their lists
+  // are re-read right before, so a device a member revoked since the
+  // last refresh here is not sent the new key.
+  Future<void> refreshDevicesOf(String identityId) =>
+      MessageProcessingQueue.forDatabase(
+        database,
+      ).run(() => directory.refresh(identityId, ensurePinned: ensurePinned));
   final service = SpaceService(
     api: api,
     db: database,
@@ -188,6 +195,7 @@ SpaceRuntime buildSpaceRuntime({
     signingKey: keyManager.getSigningKeyPair,
     devicesOf: directory.devicesOf,
     verifiedOwnDevices: verifiedOwnDevices,
+    refreshDevicesOf: refreshDevicesOf,
   );
   // The identity signing key travels to own devices under the same rules
   // and through the same queue and relay as the space keys above.
@@ -246,6 +254,12 @@ class SpaceController extends ChangeNotifier {
        _linkEvents = linkEvents,
        _capabilities = capabilities,
        _now = now ?? DateTime.now;
+
+  /// Called when this device stored the identity signing key it was sent
+  /// (it can sign delegations now). Set by the app once the delegation
+  /// service exists; the space runtime is the only receiver of that
+  /// message, and nothing else listened to it.
+  void Function()? onIdentityKeyStored;
 
   final AppDatabase _db;
   final SpaceRuntime? Function() _runtimeFactory;
@@ -325,10 +339,13 @@ class SpaceController extends ChangeNotifier {
           } else if (type == identityKeyType) {
             // Throws while the primary is not pinned yet: the row stays
             // queued and is handled at the next drain.
-            await runtime.identityKeys?.handleMessage(
+            final outcome = await runtime.identityKeys?.handleMessage(
               senderIdentityId: senderIdentityId,
               body: body,
             );
+            if (outcome == IdentityKeyOutcome.stored) {
+              onIdentityKeyStored?.call();
+            }
           }
         };
     return runtime;

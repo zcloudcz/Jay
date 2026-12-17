@@ -148,6 +148,7 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
               : l10n.delegationUnavailable,
         ),
         BotDelegationRefusal.notRootOwner => Text(l10n.delegationUnavailable),
+        BotDelegationRefusal.staleBase => Text(l10n.delegationStale),
         BotDelegationRefusal.invalidList => DelegationRejection(
           reason: error.detail == 'not_canonical'
               ? error.detail
@@ -186,7 +187,14 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
         _draft = grants;
         _draftPolicy = policy;
       });
-      await _service.publish(_id, policy: policy, grants: grants);
+      await _service.publish(
+        _id,
+        policy: policy,
+        grants: grants,
+        // The list was prepared from the snapshot on screen; the service
+        // refuses it when another device changed the list meanwhile.
+        expectedBase: _state.baseHash,
+      );
       if (!mounted) return;
       setState(() {
         _proposal = null;

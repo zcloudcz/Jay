@@ -110,7 +110,7 @@ public static partial class SpaceEndpoints
             if (await deviceLists.PrimaryOfAsync(requested, ct) != target
                 || !await db.Devices.AnyAsync(d => d.DeviceId == target, ct))
                 throw new SpaceException(400, "device_not_found");
-            var space = await channels.LockSpaceAsync(spaceId, ct);
+            var space = await channels.LockSpaceAsync(spaceId, caller, ct);
             SpaceService.RequireSpaceAdmin(await spaces.RoleOr404Async(spaceId, caller.Identity, ct));
             var member = await channels.AddSpaceMemberAsync(space, target, isBot, caller.Identity, null, batch, ct);
             await tx.CommitAsync(ct);
@@ -128,7 +128,7 @@ public static partial class SpaceEndpoints
             var caller = await spaces.CallerAsync(user, ct);
             var target = await deviceLists.PrimaryOfAsync(deviceId, ct);
             await using var tx = await db.Database.BeginTransactionAsync(ct);
-            var space = await channels.LockSpaceAsync(spaceId, ct);
+            var space = await channels.LockSpaceAsync(spaceId, caller, ct);
             var callerRole = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
             if (target != caller.Identity)
             {
@@ -180,7 +180,7 @@ public static partial class SpaceEndpoints
             var identities = listed.Select(id => primaries[id]).Distinct().ToList();
 
             await using var tx = await db.Database.BeginTransactionAsync(ct);
-            var space = await channels.LockSpaceAsync(spaceId, ct);
+            var space = await channels.LockSpaceAsync(spaceId, caller, ct);
             var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
             if (!ChannelMutationService.IsSpaceAdmin(role) && !space.MembersCanCreateChannels)
                 throw new SpaceException(403, "not_allowed");
@@ -197,7 +197,7 @@ public static partial class SpaceEndpoints
     private static async Task<(Space Space, Group Group, string Role)> ManagedChannelAsync(Guid spaceId, Guid groupId,
         SpaceCaller caller, SpaceService spaces, ChannelMutationService channels, AppDbContext db, CancellationToken ct)
     {
-        var space = await channels.LockSpaceAsync(spaceId, ct);
+        var space = await channels.LockSpaceAsync(spaceId, caller, ct);
         var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
         var group = await db.Groups.SingleOrDefaultAsync(g => g.GroupId == groupId && g.SpaceId == spaceId, ct)
             ?? throw new SpaceException(404, "channel_not_found");
@@ -259,7 +259,7 @@ public static partial class SpaceEndpoints
             var key = SpaceService.ParseKey(request.Key);
             var state = SpaceService.ParseBlob(request.State, SpaceBlob.KindState);
             await using var tx = await db.Database.BeginTransactionAsync(ct);
-            var space = await channels.LockSpaceAsync(spaceId, ct);
+            var space = await channels.LockSpaceAsync(spaceId, caller, ct);
             var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"SELECT 1 FROM \"Groups\" WHERE \"GroupId\" = {groupId} FOR UPDATE", ct);

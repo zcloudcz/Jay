@@ -331,6 +331,31 @@ void main() {
     expect(await markers(phone), isEmpty);
   });
 
+  test('a forced pass forgets the earlier markers before the list refresh: '
+      'when that refresh fails, a device that was wiped and linked again '
+      'is not left marked served (review 2)', () async {
+    final phone = await node(phoneId);
+    await node(webId, primary: phone.device);
+    verified = [phoneId, webId];
+    stored = [phoneId, webId];
+    expect(await phone.sync.shareWithOwnDevices(), 1);
+    expect(await markers(phone), [webId]);
+
+    refreshError = StateError('offline');
+    await expectLater(
+      phone.sync.shareWithOwnDevices(force: true),
+      throwsStateError,
+    );
+    expect(await markers(phone), isEmpty);
+
+    // The next ORDINARY pass serves it again.
+    refreshError = null;
+    log.clear();
+    expect(await phone.sync.shareWithOwnDevices(), 1);
+    expect(log.single.to, webId);
+    expect(await markers(phone), [webId]);
+  });
+
   test('a device whose key bundle is gone is not marked served: the next '
       'pass sends the key again', () async {
     final phone = await node(phoneId);

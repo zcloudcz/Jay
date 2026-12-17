@@ -275,6 +275,10 @@ Future<void> _start() async {
   );
   // Before the device is open the handler throws and the rows wait.
   botDelegationStates.handler = botDelegation.handleState;
+  // A companion that is handed the identity signing key while the bot
+  // access screen is open becomes able to sign without reopening it.
+  spaces.onIdentityKeyStored = () =>
+      unawaited(botDelegation.signingKeyChanged());
   if (devices.isOpen) {
     unawaited(
       botDelegationStates.drain().then((_) => botDelegation.resendPending()),

@@ -494,9 +494,11 @@ public static class GroupEndpoints
         // identity may remove that identity's own member device, admin or
         // not. Membership lives on the primary, so a companion leaves by
         // removing its primary. Everybody else needs the admin gate.
-        var leaving = await deviceLists.PrimaryOfAsync(caller, ct) == await deviceLists.PrimaryOfAsync(deviceId, ct);
         var standalone = await StandaloneLockedAsync(groupId, db, async () =>
         {
+            // Resolved under the group row lock: a companion removed from its
+            // identity while the request waited must not leave on its behalf.
+            var leaving = await deviceLists.PrimaryOfAsync(caller, ct) == await deviceLists.PrimaryOfAsync(deviceId, ct);
             // A non-member "leaving" gets the same 403 as any outsider (Authorize).
             // The row is the identity; a row from before 1.5.0 may be the
             // named device itself, so that one is tried first.
@@ -568,7 +570,7 @@ public static class GroupEndpoints
             var targetIsBot = await db.Devices.Where(d => d.DeviceId == target).Select(d => (bool?)d.IsBot)
                 .SingleOrDefaultAsync(ct) ?? throw new SpaceException(400, "device_not_found");
             await using var tx = await db.Database.BeginTransactionAsync(ct);
-            var space = await channels.LockSpaceAsync(spaceId, ct);
+            var space = await channels.LockSpaceAsync(spaceId, caller, ct);
             // Re-read under the space lock: the channel may have been deleted meanwhile.
             var group = await db.Groups.SingleOrDefaultAsync(g => g.GroupId == groupId && g.SpaceId == spaceId, ct);
             if (group is null) return Results.NotFound();
@@ -602,7 +604,7 @@ public static class GroupEndpoints
             var caller = await spaces.CallerAsync(user, ct);
             var target = await deviceLists.PrimaryOfAsync(deviceId, ct);
             await using var tx = await db.Database.BeginTransactionAsync(ct);
-            var space = await channels.LockSpaceAsync(spaceId, ct);
+            var space = await channels.LockSpaceAsync(spaceId, caller, ct);
             // Re-read under the space lock: the channel may have been deleted meanwhile.
             var group = await db.Groups.SingleOrDefaultAsync(g => g.GroupId == groupId && g.SpaceId == spaceId, ct);
             if (group is null) return Results.NotFound();

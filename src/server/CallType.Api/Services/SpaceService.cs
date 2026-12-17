@@ -107,7 +107,13 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         // Serializes creates of one identity so two parallel requests cannot
         // both pass the limit check (the space row lock does not exist yet).
-        await channels.LockIdentitiesAsync([caller.Identity], ct);
+        // The device's own lock too: a link that moves this device under
+        // another identity takes it (PUT device-list), like in JoinAsync.
+        await channels.LockIdentitiesAsync([caller.Device, caller.Identity], ct);
+        // The identity was resolved before the lock: a companion removed
+        // while this request waited must not create a space its former
+        // primary owns.
+        await channels.RequireSameIdentityAsync(caller, ct);
         // A device deletion that held the lock is committed now: without
         // this check the insert below would die on the foreign key.
         if (!await db.Devices.AnyAsync(d => d.DeviceId == caller.Identity, ct))
@@ -283,7 +289,7 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
         if (request is { MembersCanCreateChannels: null, MembersCanInvite: null, CanvasEdit: null, BotsEditCanvas: null })
             throw new SpaceException(400, "invalid_setting");
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var space = await channels.LockSpaceAsync(spaceId, ct);
+        var space = await channels.LockSpaceAsync(spaceId, caller, ct);
         RequireSpaceAdmin(await RoleOr404Async(spaceId, caller.Identity, ct));
         space.MembersCanCreateChannels = request.MembersCanCreateChannels ?? space.MembersCanCreateChannels;
         space.MembersCanInvite = request.MembersCanInvite ?? space.MembersCanInvite;
@@ -303,7 +309,7 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
     public async Task DeleteAsync(Guid spaceId, SpaceCaller caller, SpaceChangeBatch batch, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var space = await channels.LockSpaceAsync(spaceId, ct);
+        var space = await channels.LockSpaceAsync(spaceId, caller, ct);
         if (await RoleOr404Async(spaceId, caller.Identity, ct) != SpaceMember.RoleOwner)
             throw new SpaceException(403, "not_allowed");
         var recipients = await channels.SpaceIdentitiesAsync(spaceId, ct);
@@ -348,7 +354,7 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
         // with its creates and with its device deletion (identity lock
         // first, then the space row, like every other path).
         if (role == SpaceMember.RoleOwner) await channels.LockIdentitiesAsync([target], ct);
-        await channels.LockSpaceAsync(spaceId, ct);
+        await channels.LockSpaceAsync(spaceId, caller, ct);
         if (await RoleOr404Async(spaceId, caller.Identity, ct) != SpaceMember.RoleOwner)
             throw new SpaceException(403, "not_allowed");
         var member = await db.SpaceMembers.Include(m => m.Device)
@@ -391,7 +397,7 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
         CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var space = await channels.LockSpaceAsync(spaceId, ct);
+        var space = await channels.LockSpaceAsync(spaceId, caller, ct);
         RequireSpaceAdmin(await RoleOr404Async(spaceId, caller.Identity, ct));
         if (!await db.Groups.AnyAsync(g => g.GroupId == groupId && g.SpaceId == spaceId
                 && g.Visibility == Group.VisibilityOpen && g.ArchivedAt == null, ct))

@@ -13,6 +13,8 @@ using System.Text.Json;
 using FluentAssertions;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using CallType.Api.Data;
 using CallType.Api.Models;
 using CallType.Api.Tests.TestFixtures;
 
@@ -397,6 +399,69 @@ public class SpaceEndpointsTests : SpaceTestBase
         // Capabilities stay per device.
         (await web.Http.PutAsJsonAsync($"/devices/{web.Id}/capabilities", new { capabilities = new[] { "spaces1" } }))
             .StatusCode.Should().Be(HttpStatusCode.NoContent);
+    }
+
+    /// <summary>
+    /// Review 2: the caller's identity is resolved before the request waits
+    /// for the space row lock (or, for a create, the identity lock). A
+    /// companion removed from the device list while it waits must not act
+    /// as its former primary once the lock is free.
+    /// </summary>
+    [Fact]
+    public async Task Companion_removed_while_its_request_waits_for_the_lock_no_longer_acts_for_the_identity()
+    {
+        var owner = await DeviceAsync();
+        var web = await DeviceAsync();
+        await LinkAsync(owner.Id, web.Id);
+        var space = await CreateSpaceAsync(owner.Http);
+
+        // Holds [lockSql] in an open transaction, starts the companion's
+        // request, waits until Postgres reports it blocked on a lock, removes
+        // the companion (committed), then lets the request continue.
+        async Task<HttpResponseMessage> RaceAsync(FormattableString lockSql, Func<Task<HttpResponseMessage>> request)
+        {
+            using var scope = Factory.Services.CreateScope();
+            var locker = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await using var tx = await locker.Database.BeginTransactionAsync();
+            await locker.Database.ExecuteSqlInterpolatedAsync(lockSql);
+            var pending = request();
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (await QueryDbAsync(db => db.Database.SqlQuery<int>(
+                       $"SELECT count(*)::int AS \"Value\" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                       .SingleAsync()) == 0)
+            {
+                pending.IsCompleted.Should().BeFalse("the request must wait for the lock held by the test");
+                DateTime.UtcNow.Should().BeBefore(deadline);
+                await Task.Delay(20);
+            }
+            await WithDbAsync(db => db.DeviceListMembers.Where(m => m.DeviceId == web.Id).ExecuteDeleteAsync());
+            await tx.CommitAsync();
+            return await pending;
+        }
+
+        var s = $"/spaces/{space.SpaceId}";
+        await ShouldBeErrorAsync(
+            await RaceAsync($"SELECT 1 FROM \"Spaces\" WHERE \"SpaceId\" = {space.SpaceId} FOR UPDATE",
+                () => web.Http.PatchAsJsonAsync(s, new { membersCanInvite = true })),
+            HttpStatusCode.Conflict, "identity_changed");
+        (await SpaceRowAsync(space.SpaceId)).MembersCanInvite.Should().BeFalse();
+        // The retry resolves the device as what it is now: a stranger.
+        await ShouldBeErrorAsync(await web.Http.PatchAsJsonAsync(s, new { membersCanInvite = true }),
+            HttpStatusCode.NotFound, "space_not_found");
+
+        // Create waits for the identity lock instead (no space row yet).
+        await WithDbAsync(db =>
+        {
+            db.DeviceListMembers.Add(new DeviceListMember { DeviceId = web.Id, PrimaryDeviceId = owner.Id });
+            return Task.CompletedTask;
+        });
+        var created = Guid.NewGuid();
+        var ownerKey = owner.Id.ToString();
+        await ShouldBeErrorAsync(
+            await RaceAsync($"SELECT pg_advisory_xact_lock(7261209, hashtext({ownerKey}))",
+                () => PostSpaceAsync(web.Http, created, Guid.NewGuid())),
+            HttpStatusCode.Conflict, "identity_changed");
+        (await QueryDbAsync(db => db.Spaces.AnyAsync(x => x.SpaceId == created))).Should().BeFalse();
     }
 
     // -----------------------------------------------------------------------

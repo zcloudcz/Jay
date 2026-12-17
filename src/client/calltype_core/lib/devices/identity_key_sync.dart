@@ -212,6 +212,18 @@ class IdentityKeySync {
   )..where((r) => r.key.equals('$identityKeyServedPrefix$device'))).go();
 
   Future<int> _share(bool force) async {
+    if (force) {
+      // Before anything that can fail (the list refresh below, a send),
+      // like SpaceService.shareKeysWithOwnDevices: what an earlier link of
+      // a device id was sent says nothing about the device as it is now
+      // (wiped and linked again). Cleared only after the refresh, a failed
+      // refresh left the old marker, and every later ordinary pass skipped
+      // that device for good. Markers are written again per accepted
+      // message, so whatever this pass does not deliver the next one sends.
+      await (_db.delete(
+        _db.backupState,
+      )..where((r) => r.key.like('$identityKeyServedPrefix%'))).go();
+    }
     // Cheap exit before any network call: a companion without the copy has
     // nothing to hand on. The value is NOT used below.
     if (await _key.seedToShare() == null) return 0;
@@ -235,11 +247,6 @@ class IdentityKeySync {
     // starts from the new state.
     if (_identity != identity || !constantTimeEquals(derived.bytes, public)) {
       return 0;
-    }
-    if (force) {
-      await (_db.delete(
-        _db.backupState,
-      )..where((r) => r.key.like('$identityKeyServedPrefix%'))).go();
     }
     final own = _others(devices, identity);
     final fingerprint = base64Encode(public);

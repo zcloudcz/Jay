@@ -88,6 +88,11 @@ enum BotDelegationRefusal {
 
   /// The list breaks a rule every bot would reject (shape, limits).
   invalidList,
+
+  /// The list was prepared from another base than the one tracked now:
+  /// another device published or revoked meanwhile. Nothing was signed;
+  /// the caller starts again from the current snapshot.
+  staleBase,
 }
 
 class BotDelegationRefused implements Exception {
@@ -264,6 +269,7 @@ class BotDelegationSnapshot {
     this.isolation,
     this.appliedAt,
     this.draftSuperseded = false,
+    this.baseHash = '',
   });
 
   final String botId;
@@ -304,6 +310,11 @@ class BotDelegationSnapshot {
   final BotDelegationList? reported;
 
   BotDelegationList? get trackedList => reported ?? sent ?? inForce;
+
+  /// Identifies the signed list [trackedList] was parsed from (empty when
+  /// there is none). An edit prepared from this snapshot hands it to
+  /// [BotDelegationService.publish] as `expectedBase`.
+  final String baseHash;
 
   final BotDelegationProgress? status;
   final String? reason;
@@ -474,6 +485,11 @@ class BotDelegationService {
       isolation: r.isolation,
       appliedAt: r.appliedAt,
       draftSuperseded: r.superseded && tracked != r.signed,
+      // The payload itself stands in when it cannot be hashed (malformed
+      // base64): still one value per list, never the "no list" value.
+      baseHash: tracked == null
+          ? ''
+          : botDelegationPayloadHash(tracked) ?? tracked.payload,
     );
   }
 
@@ -539,8 +555,13 @@ class BotDelegationService {
       progress[d] = BotDelegationProgress.pending;
       final ack = r.acks[d];
       if (ack == null) continue;
+      // WHY a `rejected` answer counts when the tracked list is not our
+      // draft: the rejection is about the draft, while its version and
+      // hash name the list the device HOLDS. After a same-version
+      // collision that is exactly the replacement tracked now; ignoring it
+      // left the replacement shown as pending for good.
       final hasIt =
-          ack.status != BotDelegationStatus.rejected &&
+          (ack.status != BotDelegationStatus.rejected || signed != r.signed) &&
           ack.version == version &&
           ack.payloadHash == hash;
       if (hasIt) {
@@ -690,28 +711,6 @@ class BotDelegationService {
     r.isolation = state.isolation ?? r.isolation;
     r.legacy = state.legacy ?? r.legacy;
     r.mode = state.mode;
-    final previousAck = r.acks[state.deviceId];
-    final currentHash = r.signed == null
-        ? null
-        : botDelegationPayloadHash(r.signed!);
-    // Refreshing a bot that still has the old list must not erase a rejection.
-    if (!(state.status == BotDelegationStatus.current &&
-        previousAck?.status == BotDelegationStatus.rejected &&
-        previousAck!.at >= (r.sentAt ?? 0) &&
-        currentHash != null &&
-        state.payloadHash != currentHash)) {
-      r.acks[state.deviceId] = BotDelegationDeviceAck(
-        status: state.status,
-        botTime: state.botTime,
-        version: state.version,
-        payloadHash: state.payloadHash,
-        relay: state.relay,
-        relayError: state.relayError,
-        reason: state.reason,
-        detail: state.detail,
-        at: _now().millisecondsSinceEpoch,
-      );
-    }
     final ownDraft =
         r.signed != null &&
         _tracked(r) == r.signed &&
@@ -729,6 +728,33 @@ class BotDelegationService {
     final tracked = _tracked(r);
     // An unfinished own list just lost against the bot's report.
     if (ownDraft && tracked != r.signed) r.superseded = true;
+    final previousAck = r.acks[state.deviceId];
+    final currentHash = r.signed == null
+        ? null
+        : botDelegationPayloadHash(r.signed!);
+    // Refreshing a bot that still has the old list must not erase a
+    // rejection of our draft. Only while the draft is still the tracked
+    // list: once the bot's own list replaced it (decided above, so this
+    // comes after the report was taken in), the rejection describes an
+    // obsolete draft and the answer must update what the device holds.
+    if (!(state.status == BotDelegationStatus.current &&
+        tracked == r.signed &&
+        previousAck?.status == BotDelegationStatus.rejected &&
+        previousAck!.at >= (r.sentAt ?? 0) &&
+        currentHash != null &&
+        state.payloadHash != currentHash)) {
+      r.acks[state.deviceId] = BotDelegationDeviceAck(
+        status: state.status,
+        botTime: state.botTime,
+        version: state.version,
+        payloadHash: state.payloadHash,
+        relay: state.relay,
+        relayError: state.relayError,
+        reason: state.reason,
+        detail: state.detail,
+        at: _now().millisecondsSinceEpoch,
+      );
+    }
     final derived = _derive(r, devices, tracked);
     if (verified != null &&
         devices.every((id) => r.acks[id]?.payloadHash == state.payloadHash)) {
@@ -837,14 +863,27 @@ class BotDelegationService {
 
   /// Signs and sends a new version: max(local, every bot device) + 1.
   /// Throws [BotDelegationRefused].
+  ///
+  /// [expectedBase] is the [BotDelegationSnapshot.baseHash] of the
+  /// snapshot [policy] and [grants] were prepared from. WHY it is compared
+  /// here, inside the record queue, and not by the caller: a whole list is
+  /// handed in, and another device's revocation can be recorded between
+  /// the caller's own check and this serialized step. Signing the prepared
+  /// list then would re-issue the revoked grant at the next version. With
+  /// a changed base nothing is signed (`staleBase`). Null skips the check
+  /// (a caller that has no snapshot, tests of the plain flow).
   Future<BotDelegationSnapshot> publish(
     String botId, {
     required BotDelegationPolicy policy,
     required List<BotGrant> grants,
+    String? expectedBase,
   }) async {
     final id = botId.toLowerCase();
     final signed = await _updateRecords(() async {
       final current = await snapshot(id);
+      if (expectedBase != null && expectedBase != current.baseHash) {
+        throw const BotDelegationRefused(BotDelegationRefusal.staleBase);
+      }
       if (!current.isPrimary) {
         throw const BotDelegationRefused(BotDelegationRefusal.notPrimary);
       }
@@ -913,39 +952,62 @@ class BotDelegationService {
     }
   }
 
-  /// The list a change starts from: the newest sent one, else the one the
-  /// bot reports in force.
-  Future<BotDelegationList?> _base(String botId) async {
-    final s = await snapshot(botId);
-    return s.trackedList;
+  /// Publishes what [change] makes of the tracked list. The base is read
+  /// again when another device changed it between the read and the
+  /// serialized publish, so a revocation is always applied to the list
+  /// that is current, never to a stale copy.
+  Future<BotDelegationSnapshot> _change(
+    String botId,
+    List<BotGrant> Function(List<BotGrant> grants) change,
+  ) async {
+    for (var attempt = 0; ; attempt++) {
+      final s = await snapshot(botId);
+      final base = s.trackedList;
+      try {
+        return await publish(
+          botId,
+          policy:
+              base?.policy ??
+              const BotDelegationPolicy(groupMembers: false, publicDm: false),
+          grants: change(base?.grants ?? const <BotGrant>[]),
+          expectedBase: s.baseHash,
+        );
+      } on BotDelegationRefused catch (e) {
+        if (e.reason != BotDelegationRefusal.staleBase || attempt >= 4) {
+          rethrow;
+        }
+      }
+    }
   }
 
   /// A new version without [grant] (matched by its canonical JSON).
-  Future<BotDelegationSnapshot> revoke(String botId, BotGrant grant) async {
-    final base = await _base(botId);
+  Future<BotDelegationSnapshot> revoke(String botId, BotGrant grant) {
     final drop = jsonEncode(grant.toJson());
-    return publish(
+    return _change(
       botId,
-      policy:
-          base?.policy ??
-          const BotDelegationPolicy(groupMembers: false, publicDm: false),
-      grants: [
-        for (final g in base?.grants ?? const <BotGrant>[])
+      (grants) => [
+        for (final g in grants)
           if (jsonEncode(g.toJson()) != drop) g,
       ],
     );
   }
 
   /// A new version with no grants (the policy switches are kept).
-  Future<BotDelegationSnapshot> revokeAll(String botId) async {
-    final base = await _base(botId);
-    return publish(
-      botId,
-      policy:
-          base?.policy ??
-          const BotDelegationPolicy(groupMembers: false, publicDm: false),
-      grants: const [],
-    );
+  Future<BotDelegationSnapshot> revokeAll(String botId) =>
+      _change(botId, (_) => const []);
+
+  /// The identity signing key arrived on this device (IdentityKeySync):
+  /// every known bot is announced as changed, so an open delegation screen
+  /// reads its snapshot again and stops being read only. Without this the
+  /// screen only heard bot answers and stayed read only until reopened.
+  Future<void> signingKeyChanged() async {
+    final rows = await (_db.select(
+      _db.backupState,
+    )..where((s) => s.key.like('$botDelegationKeyPrefix%'))).get();
+    if (_changes.isClosed) return;
+    for (final row in rows) {
+      _changes.add(row.key.substring(botDelegationKeyPrefix.length));
+    }
   }
 
   /// Sends the newest list again: same version, same bytes (idempotent on
