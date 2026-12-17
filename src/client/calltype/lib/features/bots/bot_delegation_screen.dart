@@ -42,6 +42,7 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
   bool _refreshing = false;
   int _readGeneration = 0;
   int _listRevision = 0;
+  MaterialPageRoute<BotGrant>? _editor;
   List<BotGrant>? _draft;
   BotDelegationPolicy? _draftPolicy;
 
@@ -82,6 +83,7 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
     try {
       final state = await _service.snapshot(_id);
       if (mounted && generation == _readGeneration) {
+        final revision = _listRevision;
         setState(() {
           // Two linked devices can sign different lists at the same version.
           if (_state.baseHash != state.baseHash ||
@@ -96,6 +98,15 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
           }
           _state = state;
         });
+        // Grants have no stable IDs. Return to the updated list instead of
+        // applying an open form to whoever now occupies the same index.
+        final editor = _editor;
+        if (revision != _listRevision && editor != null && editor.isActive) {
+          editor.navigator!.removeRoute(editor);
+          if (!state.draftSuperseded) {
+            _notice(Text(context.l10n.delegationStale));
+          }
+        }
       }
     } catch (_) {
       // The last authenticated report remains visible.
@@ -227,16 +238,17 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
     int? index,
   ) async {
     final revision = _listRevision;
-    final result = await Navigator.of(context).push<BotGrant>(
-      MaterialPageRoute(
-        builder: (_) => BotGrantEditor(
-          targets: _targets.where((target) => target.id != _id).toList(),
-          models: _models,
-          allowedScopes: _allowedScopes,
-          grant: index == null ? null : grants[index],
-        ),
+    final editor = MaterialPageRoute<BotGrant>(
+      builder: (_) => BotGrantEditor(
+        targets: _targets.where((target) => target.id != _id).toList(),
+        models: _models,
+        allowedScopes: _allowedScopes,
+        grant: index == null ? null : grants[index],
       ),
     );
+    _editor = editor;
+    final result = await Navigator.of(context).push(editor);
+    if (_editor == editor) _editor = null;
     if (!mounted || result == null || !_canSign) return;
     if (revision != _listRevision) {
       _notice(Text(context.l10n.delegationStale));

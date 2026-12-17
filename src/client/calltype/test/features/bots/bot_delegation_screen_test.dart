@@ -239,6 +239,36 @@ void main() {
     expect(service.submissions, hasLength(1));
   });
 
+  testWidgets('a replaced draft returns the editor to the current grants', (
+    tester,
+  ) async {
+    final sent = _list(2, [_grant]);
+    final service = _Service(
+      _state(sent: sent, progress: BotDelegationProgress.pending),
+    );
+    await _open(tester, service);
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BotGrantEditor), findsOneWidget);
+
+    service.updates.add(_bot);
+    await tester.pumpAndSettle();
+    expect(find.byType(BotGrantEditor), findsOneWidget);
+
+    service.current = _state(
+      applied: _list(2, []),
+      sent: sent,
+      superseded: true,
+      progress: BotDelegationProgress.applied,
+    );
+    service.updates.add(_bot);
+    await tester.pumpAndSettle();
+    expect(find.byType(BotGrantEditor), findsNothing);
+    expect(find.textContaining('replaced your draft'), findsOneWidget);
+    expect(find.text('Jana'), findsNothing);
+    expect(service.submissions, isEmpty);
+  });
+
   testWidgets('a same-version replacement invalidates an open revocation', (
     tester,
   ) async {
