@@ -102,23 +102,39 @@ void main() {
       },
     );
 
-    test('a member (or a companion, which has no row) is read-only', () async {
+    test('a member, its companion and a device of nobody in the group are '
+        'read-only; a companion of an admin edits (by identity)', () async {
       final member = BotTalkController(
         apiClient: FakeBotTalkApi(myRole: 'member'),
         groupId: _group,
         selfDeviceId: _me,
       );
+      final memberCompanion = BotTalkController(
+        apiClient: FakeBotTalkApi(myRole: 'member'),
+        groupId: _group,
+        selfDeviceId: 'companion-device',
+        selfIdentityId: _me,
+      );
+      // No identity given (an old call site): only the device row counts.
       final companion = BotTalkController(
         apiClient: FakeBotTalkApi(),
         groupId: _group,
         selfDeviceId: 'companion-device',
       );
-      addTearDown(member.dispose);
-      addTearDown(companion.dispose);
-      await member.load();
-      await companion.load();
+      final adminCompanion = BotTalkController(
+        apiClient: FakeBotTalkApi(),
+        groupId: _group,
+        selfDeviceId: 'companion-device',
+        selfIdentityId: _me.toUpperCase(),
+      );
+      for (final c in [member, memberCompanion, companion, adminCompanion]) {
+        addTearDown(c.dispose);
+        await c.load();
+      }
       expect(member.canEdit, isFalse);
+      expect(memberCompanion.canEdit, isFalse);
       expect(companion.canEdit, isFalse);
+      expect(adminCompanion.canEdit, isTrue);
       // Read-only means the draft cannot be changed either.
       member.setMode(BotTalkMode.all);
       expect(member.mode, BotTalkMode.off);

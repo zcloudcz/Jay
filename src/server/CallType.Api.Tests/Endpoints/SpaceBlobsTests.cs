@@ -106,13 +106,11 @@ public class SpaceBlobsTests : SpaceTestBase
         var open = await CreateChannelAsync(manager.Http, space.SpaceId, "open", bots: null);
         var priv = await CreateChannelAsync(manager.Http, space.SpaceId, "private", [member.Id]);
 
-        // Space state: owner and admin only; companions never write state.
+        // Space state: owner and admin only, from any of their devices.
         await ShouldBeErrorAsync(await PutBlobAsync(member.Http, space.SpaceId, space.SpaceId, "state", 1, 1),
             HttpStatusCode.Forbidden, "not_allowed");
         await ShouldBeErrorAsync(await PutBlobAsync(bot.Http, space.SpaceId, space.SpaceId, "state", 1, 1),
             HttpStatusCode.Forbidden, "not_allowed");
-        await ShouldBeErrorAsync(await PutBlobAsync(companion.Http, space.SpaceId, space.SpaceId, "state", 1, 1),
-            HttpStatusCode.Forbidden, "companion_cannot_manage_groups");
         await ShouldBeErrorAsync(await PutBlobAsync(outsider.Http, space.SpaceId, space.SpaceId, "state", 1, 1),
             HttpStatusCode.NotFound, "space_not_found");
         var byAdmin = await (await PutBlobAsync(admin.Http, space.SpaceId, space.SpaceId, "state", 1, 1))

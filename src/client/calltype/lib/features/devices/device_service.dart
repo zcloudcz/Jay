@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:calltype_core/crypto/device_list.dart';
 import 'package:calltype_core/devices/device_directory.dart';
+import 'package:calltype_core/devices/identity_key_sync.dart'
+    show identityKeyServedPrefix;
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
@@ -235,7 +237,11 @@ class DeviceService extends ChangeNotifier {
     if (change.identityId == directory.selfIdentityId) {
       await _pruneVanished();
       _notify();
-      if (!directory.isCompanion && change.added.isNotEmpty) {
+      // Also on a companion (1.5.0): every device that holds space keys
+      // or the identity signing key serves a newly linked one, so the new
+      // device does not wait for a phone that sleeps in the background.
+      // Contact snapshots stay with the primary (ContactSync checks).
+      if (change.added.isNotEmpty) {
         _emit(OwnLinkEvent.companionsAdded);
       }
       return;
@@ -329,6 +335,7 @@ class DeviceService extends ChangeNotifier {
                 s.key.like('ownsync:%') |
                 s.key.like('control:%') |
                 s.key.like('$spaceControlKeyPrefix%') |
+                s.key.like('$identityKeyServedPrefix%') |
                 s.key.like('$botDelegationKeyPrefix%') |
                 s.key.like('$botDelegationQueuePrefix%') |
                 s.key.like('sendfail:%') |
@@ -345,6 +352,12 @@ class DeviceService extends ChangeNotifier {
           ))
           .go();
     });
+    // The identity signing key this companion was handed (spec
+    // 2026-12-17-any-device-management C2) belongs to the identity it just
+    // left. It lives in the secret store, outside the transaction above;
+    // IdentitySigningKey also refuses a copy that does not match the
+    // current identity, should a crash land between the two.
+    await _keys.clearSyncedIdentitySigningSeed();
     await _directory!.load();
     _setStatus(CompanionStatus.removed);
   });
@@ -381,6 +394,7 @@ class DeviceService extends ChangeNotifier {
                   s.key.like('ownsync:%') |
                   s.key.like('control:%') |
                   s.key.like('$spaceControlKeyPrefix%') |
+                  s.key.like('$identityKeyServedPrefix%') |
                   s.key.like('$botDelegationKeyPrefix%') |
                   s.key.like('$botDelegationQueuePrefix%') |
                   s.key.like('sendfail:%') |
@@ -398,6 +412,8 @@ class DeviceService extends ChangeNotifier {
             ))
             .go();
       });
+      // A copy from an earlier link (see _wipe) must not meet a new one.
+      await _keys.clearSyncedIdentitySigningSeed();
       await directory.load();
     });
     _pendingPrimary = null;

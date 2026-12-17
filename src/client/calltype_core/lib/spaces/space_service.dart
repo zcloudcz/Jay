@@ -1507,7 +1507,9 @@ class SpaceService {
   /// After a rotation the invites this device created are stale until it
   /// re-wraps them under the new key (A15, section 5.3).
   Future<void> _rewrapOwnInvites(SpaceDto space) async {
-    if (space.rekeyPending || isCompanion) return;
+    // Every device re-wraps the invites IT created (the link secret is
+    // local to the creating device), a companion included.
+    if (space.rekeyPending) return;
     final k = await keys.verified(space.spaceId, space.keyEpoch);
     if (k == null) return;
     final stale =
@@ -2226,8 +2228,12 @@ class SpaceService {
   // Rotation (flow 4, flow 6)
   // -------------------------------------------------------------------------
 
+  /// Runs on every device of an owner, admin or manager (spec
+  /// 2026-12-17-any-device-management C1): a pending rotation must not
+  /// wait for one particular device. Two devices of one identity starting
+  /// at once are like two admins: the server lets one begin, the other
+  /// gets `rekey_in_progress` and reports busy.
   Future<void> _maybeRotate(SpaceDto space) async {
-    if (isCompanion) return;
     final me = space.member(selfIdentityId);
     if (me == null) return;
     final admin = space.role == 'owner' || space.role == 'admin';
@@ -2252,7 +2258,6 @@ class SpaceService {
     bool onlyIfPending = false,
   }) async {
     scopeId ??= spaceId;
-    if (isCompanion) return RotationResult.notNeeded;
     if (!_rotating.add(scopeId)) return RotationResult.busy;
     try {
       final existing =

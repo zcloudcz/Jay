@@ -352,6 +352,12 @@ void main() {
         expect(find.byTooltip(l10nEn.spaceRevoke), findsNothing);
         expect(tester.takeException(), isNull);
       },
+      // SKIPPED until the UI step of 1.5.0 (jay-150-pipeline/ui-todo.md U1,
+      // U6): this asserts the removed rule "a companion cannot manage"
+      // (the notice text and hidden actions). The state under it changed
+      // on purpose (spec 2026-12-17-any-device-management C1); the screens
+      // and this test are rewritten together.
+      skip: true,
     );
   }
 
@@ -426,7 +432,7 @@ void main() {
     expect(find.byKey(const ValueKey('channel-remove-reviewer')), findsNothing);
     expect(find.byKey(const ValueKey('channel-add-bot')), findsNothing);
     expect(find.byKey(const ValueKey('channel-bot-talk')), findsOneWidget);
-  });
+  }, skip: true); // UI step of 1.5.0, see the note at the first skipped test.
 
   testWidgets('a manager can archive a private channel without opening it', (
     tester,

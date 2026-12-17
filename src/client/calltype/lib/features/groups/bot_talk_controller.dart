@@ -34,9 +34,11 @@ class BotTalkController extends ChangeNotifier {
     required ApiClient apiClient,
     required this.groupId,
     required String selfDeviceId,
+    String? selfIdentityId,
     Stream<Map<String, dynamic>>? groupChanged,
   }) : _api = apiClient,
-       _self = selfDeviceId.toLowerCase() {
+       _self = selfDeviceId.toLowerCase(),
+       _selfIdentity = (selfIdentityId ?? selfDeviceId).toLowerCase() {
     // The hub hint carries no data; it only says "re-read this group".
     _hint = groupChanged?.listen((payload) {
       final id = payload['groupId'];
@@ -54,6 +56,11 @@ class BotTalkController extends ChangeNotifier {
   final ApiClient _api;
   final String groupId;
   final String _self;
+
+  /// Admin rights belong to the IDENTITY since 1.5.0 (server:
+  /// AuthorizeIdentityAsync): a companion of an admin edits too. The raw
+  /// device still counts for a member row from before identity rows.
+  final String _selfIdentity;
   StreamSubscription<Map<String, dynamic>>? _hint;
   bool _disposed = false;
 
@@ -101,7 +108,10 @@ class BotTalkController extends ChangeNotifier {
       final members = results[1] as List<GroupMemberInfo>;
       saved = details.botTalk;
       canEdit = members.any(
-        (m) => m.deviceId.toLowerCase() == _self && m.role == 'admin',
+        (m) =>
+            m.role == 'admin' &&
+            (m.deviceId.toLowerCase() == _selfIdentity ||
+                m.deviceId.toLowerCase() == _self),
       );
       bots = [
         for (final m in members)

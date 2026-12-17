@@ -314,10 +314,12 @@ conversation uses the identity ID.
   against membership and archives metadata there; companions need their own
   analysis together with the auditor rules.
 - Calls ring on the primary only. Typing indicators are unchanged.
-- Group membership is not normalized to identities: adding a companion's
-  device id to a group directly makes it a member on its own (the fan-out
-  then ignores the rest of that identity). Clients add primaries only; the
-  server does not enforce it yet. Business policy is not affected, it is
+- Group membership IS normalized to identities since 1.5.0 (spec
+  `2026-12-17-any-device-management.md`): `POST /groups` and
+  `PUT /groups/{id}/members` store the primary of every supplied id, and
+  groups and spaces are created and managed from any linked device (the
+  server authorizes by identity). Rows written before that may still name
+  a companion device; such a row keeps working for that device only. Business policy is not affected, it is
   evaluated over identities for every send path.
 - A server can answer a group fan-out with `fanout_unsupported_in_business_group`
   for a group that is not a business group. The client then sends it the
@@ -424,3 +426,20 @@ backup holds contacts, conversations and messages, not keys.
   `text/image/file/audio/video`, but the backup exports every `messages` row,
   including `call-event` (and `delete` control rows if present). One such row
   fails the whole restore with `restoreFailed`.
+
+## 1.5.0: no device is special for the user (2026-12-17)
+
+Owner decision: a user does not have to know which linked device is the
+primary. What changed, with the reasons and the security consequence, is in
+`2026-12-17-any-device-management.md`:
+
+- management of spaces, channels, invites, key rotation and ordinary groups
+  from every linked device (server: authorization by identity);
+- the identity signing key (the primary's key) is copied to every verified
+  linked device through the checked own-device relay, so bot delegations can
+  be issued and revoked anywhere;
+- every device that holds keys serves a newly linked device
+  (`OwnLinkEvent.companionsAdded` fires on companions too).
+
+Still tied to the primary: signing the device list (linking and removing
+devices), business conversations, the contact snapshot for a new device.

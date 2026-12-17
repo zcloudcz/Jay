@@ -265,7 +265,10 @@ class ContactSyncService {
         links.listen((event) {
           switch (event) {
             case OwnLinkEvent.companionsAdded:
-              unawaited(sendSnapshot());
+              // The event reaches companions too since 1.5.0 (they serve
+              // keys to a new device); the contact snapshot stays with
+              // the primary, like the answer to a request above.
+              if (!_directory().isCompanion) unawaited(sendSnapshot());
             case OwnLinkEvent.becameCompanion:
               // Repairs a snapshot the primary sent before this device knew
               // it was linked (it was dropped as not ours then).

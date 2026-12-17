@@ -19,10 +19,7 @@ using CallType.Api.Models;
 namespace CallType.Api.Services;
 
 /// <summary>The authenticated device and the identity (primary) it belongs to.</summary>
-public sealed record SpaceCaller(Guid Device, Guid Identity, bool IsBot)
-{
-    public bool IsCompanion => Device != Identity;
-}
+public sealed record SpaceCaller(Guid Device, Guid Identity, bool IsBot);
 
 public class SpaceService(AppDbContext db, DeviceListService deviceLists, ChannelMutationService channels,
     TimeProvider clock)
@@ -40,14 +37,12 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
         return new SpaceCaller(device, identity, isBot);
     }
 
-    /// <summary>
-    /// Q3 / section 2: management stays with the primary device, like groups.
-    /// A companion reads, sends, publishes capabilities and edits the canvas.
-    /// </summary>
-    public static void RequirePrimary(SpaceCaller caller)
-    {
-        if (caller.IsCompanion) throw new SpaceException(403, "companion_cannot_manage_groups");
-    }
+    // Q3 (answered 2026-12-17, spec 2026-12-17-any-device-management C1):
+    // there is no "primary only" gate any more. Every check below is on
+    // caller.Identity and its role, so each linked device of an owner, admin
+    // or manager may do what the identity may. caller.Device is recorded
+    // only as the AUTHOR of signed things (key epochs, blobs), because the
+    // signature is made with that device's own signing key.
 
     /// <summary>
     /// The caller's role, or 404 for an unknown, deleted or foreign space
@@ -102,7 +97,6 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
     public async Task<CreateSpaceResponse> CreateAsync(SpaceCaller caller, CreateSpaceRequest request,
         SpaceChangeBatch batch, CancellationToken ct)
     {
-        RequirePrimary(caller);
         if (request.SpaceId is not { } spaceId || spaceId == Guid.Empty
             || request.DefaultChannelId is not { } channelId || channelId == Guid.Empty || spaceId == channelId)
             throw new SpaceException(400, "invalid_request");
@@ -284,7 +278,6 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
     public async Task<SpaceSettingsDto> PatchSettingsAsync(Guid spaceId, SpaceCaller caller, PatchSpaceRequest request,
         SpaceChangeBatch batch, CancellationToken ct)
     {
-        RequirePrimary(caller);
         if (request.CanvasEdit is not null and not (Space.CanvasEditAdmins or Space.CanvasEditMembers))
             throw new SpaceException(400, "invalid_setting");
         if (request is { MembersCanCreateChannels: null, MembersCanInvite: null, CanvasEdit: null, BotsEditCanvas: null })
@@ -309,7 +302,6 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
     /// </summary>
     public async Task DeleteAsync(Guid spaceId, SpaceCaller caller, SpaceChangeBatch batch, CancellationToken ct)
     {
-        RequirePrimary(caller);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var space = await channels.LockSpaceAsync(spaceId, ct);
         if (await RoleOr404Async(spaceId, caller.Identity, ct) != SpaceMember.RoleOwner)
@@ -348,7 +340,6 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
     public async Task<SpaceRoleResponse> SetRoleAsync(Guid spaceId, Guid target, SpaceCaller caller, string? role,
         SpaceChangeBatch batch, CancellationToken ct)
     {
-        RequirePrimary(caller);
         if (role is not (SpaceMember.RoleOwner or SpaceMember.RoleAdmin or SpaceMember.RoleMember))
             throw new SpaceException(400, "invalid_role");
         target = await deviceLists.PrimaryOfAsync(target, ct);
@@ -399,7 +390,6 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
     public async Task SetDefaultChannelAsync(Guid spaceId, SpaceCaller caller, Guid groupId, SpaceChangeBatch batch,
         CancellationToken ct)
     {
-        RequirePrimary(caller);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var space = await channels.LockSpaceAsync(spaceId, ct);
         RequireSpaceAdmin(await RoleOr404Async(spaceId, caller.Identity, ct));

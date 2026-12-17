@@ -1,0 +1,333 @@
+// The identity signing key on every own device (spec
+// 2026-12-17-any-device-management C2): who is sent the key, when nothing
+// is sent, and what a companion accepts.
+
+import 'dart:convert';
+
+import 'package:calltype_core/devices/identity_key_sync.dart';
+import 'package:calltype_core/network/signalr_client.dart'
+    show NotOwnDevice, OwnDeviceRelayUnsupported;
+import 'package:calltype_core/spaces/capabilities.dart';
+import 'package:calltype_core/spaces/space_control_sender.dart';
+import 'package:calltype_core/storage/drift_protocol_store.dart';
+import 'package:calltype_protocol/messaging/identity_key.dart';
+import 'package:cryptography/cryptography.dart';
+import 'package:test/test.dart';
+
+import '../helpers/test_device.dart';
+import '../spaces/support/fake_space_server.dart';
+
+const phoneId = 'a0000000-0000-4000-8000-000000000001';
+const webId = 'a0000000-0000-4000-8000-000000000002';
+const desktopId = 'a0000000-0000-4000-8000-000000000003';
+const oldWebId = 'a0000000-0000-4000-8000-000000000004';
+const strangerId = 'b0000000-0000-4000-8000-000000000001';
+
+class _Sent {
+  _Sent(this.from, this.to, this.toIdentity, this.type, this.body);
+  final String from;
+  final String to;
+  final String toIdentity;
+  final String type;
+  final String body;
+}
+
+class _Sender implements SpaceControlSender {
+  _Sender(this.from, this.log);
+  final String from;
+  final List<_Sent> log;
+  Object? error;
+
+  @override
+  Future<void> send({
+    required String deviceId,
+    required String toIdentity,
+    required String type,
+    required String body,
+  }) async {
+    if (error != null) throw error!;
+    log.add(_Sent(from, deviceId, toIdentity, type, body));
+  }
+}
+
+class _Node {
+  _Node(this.device, this.identity, this.sync, this.sender);
+  final TestDevice device;
+  final String identity;
+  final IdentityKeySync sync;
+  final _Sender sender;
+  String get id => device.id;
+}
+
+void main() {
+  late FakeSpaceServer server;
+  late List<_Sent> log;
+
+  /// The verified own list as a fresh refresh returns it, and the stored
+  /// snapshot; tests change them separately.
+  late List<String> verified;
+  late List<String> stored;
+  Object? refreshError;
+
+  setUp(() {
+    server = FakeSpaceServer();
+    log = [];
+    verified = [phoneId, webId, desktopId, oldWebId];
+    stored = [phoneId, webId, desktopId, oldWebId];
+    refreshError = null;
+  });
+
+  Future<_Node> node(
+    String id, {
+    String identity = phoneId,
+    bool capable = true,
+    TestDevice? primary,
+  }) async {
+    final device = await TestDevice.create(id);
+    server.devices[id] = FakeDevice(
+      id: id,
+      identity: identity,
+      bundle: await device.keyBundle(includeOneTime: false),
+    )..capabilities = capable ? const [capabilityIdentityKey] : const [];
+    if (primary != null) {
+      // What linking leaves on a companion: the primary's pinned identity.
+      final bundle = await primary.keys.getSignedIdentityBundle();
+      await DriftProtocolStore(device.db).pinIdentity(
+        primary.id,
+        '${bundle['identityKey']}|${bundle['signingKey']}',
+      );
+    }
+    final sender = _Sender(id, log);
+    final sync = IdentityKeySync(
+      db: device.db,
+      key: IdentitySigningKey(
+        keys: device.keys,
+        identities: DriftProtocolStore(device.db),
+        selfDeviceId: id,
+        selfIdentityId: () => identity,
+      ),
+      sender: sender,
+      capabilities: CapabilityDirectory(api: server.api(id)),
+      selfDeviceId: id,
+      selfIdentityId: () => identity,
+      verifiedOwnDevices: () async {
+        if (refreshError != null) throw refreshError!;
+        return verified;
+      },
+      devicesOf: (_) async => stored,
+    );
+    addTearDown(device.close);
+    return _Node(device, identity, sync, sender);
+  }
+
+  Future<List<String>> markers(_Node n) async => [
+    for (final r in await (n.device.db.select(n.device.db.backupState)).get())
+      if (r.key.startsWith(identityKeyServedPrefix))
+        r.key.substring(identityKeyServedPrefix.length),
+  ]..sort();
+
+  Future<List<int>> publicOf(SimpleKeyPair pair) async =>
+      (await pair.extractPublicKey()).bytes;
+
+  test('the primary sends the key once to every capable own device, never '
+      'to an old app, and again only when forced', () async {
+    final phone = await node(phoneId);
+    await node(webId, primary: phone.device);
+    await node(desktopId, primary: phone.device);
+    await node(oldWebId, capable: false, primary: phone.device);
+
+    expect(await phone.sync.shareWithOwnDevices(), 2);
+    expect(log.map((s) => s.to).toSet(), {webId, desktopId});
+    expect(log.every((s) => s.type == identityKeyType), isTrue);
+    expect(log.every((s) => s.toIdentity == phoneId), isTrue);
+    expect(await markers(phone), [webId, desktopId]);
+    final payload = IdentityKeyPayload.decode(log.first.body)!;
+    expect(payload.identityId, phoneId);
+    expect(payload.seed, await phone.device.keys.exportSigningSeed());
+
+    // Served devices are skipped; the old app is asked again each pass
+    // (it may have been updated) but gets nothing while it lacks `idkey1`.
+    expect(await phone.sync.shareWithOwnDevices(), 0);
+    expect(log, hasLength(2));
+    // A device wiped and linked again under the same id: forced.
+    expect(await phone.sync.shareWithOwnDevices(force: true), 2);
+    expect(log, hasLength(4));
+  });
+
+  test('a companion stores the key only when it is the pinned key of its '
+      'primary, then signs as the identity and serves the next device '
+      'itself (never the primary)', () async {
+    final phone = await node(phoneId);
+    final web = await node(webId, primary: phone.device);
+    await node(desktopId, primary: phone.device);
+    verified = stored = [phoneId, webId, desktopId];
+    final phoneKey = await publicOf(
+      await phone.device.keys.getSigningKeyPair(),
+    );
+
+    // Nothing yet: the web cannot sign and has nothing to hand on.
+    expect(await web.sync.key.canSign, isFalse);
+    expect(await web.sync.shareWithOwnDevices(), 0);
+    expect(await web.sync.key.publicKey(), phoneKey, reason: 'the pin');
+
+    final events = <void>[];
+    web.sync.changes.listen(events.add);
+    final good = IdentityKeyPayload(
+      identityId: phoneId,
+      seed: await phone.device.keys.exportSigningSeed(),
+    ).encode();
+
+    // Not from our identity; not for our identity; not the pinned key;
+    // garbage: all acknowledged and dropped.
+    expect(
+      await web.sync.handleMessage(senderIdentityId: strangerId, body: good),
+      IdentityKeyOutcome.dropped,
+    );
+    expect(
+      await web.sync.handleMessage(
+        senderIdentityId: phoneId,
+        body: IdentityKeyPayload(
+          identityId: strangerId,
+          seed: await phone.device.keys.exportSigningSeed(),
+        ).encode(),
+      ),
+      IdentityKeyOutcome.dropped,
+    );
+    expect(
+      await web.sync.handleMessage(
+        senderIdentityId: phoneId,
+        body: IdentityKeyPayload(
+          identityId: phoneId,
+          seed: List<int>.filled(32, 7),
+        ).encode(),
+      ),
+      IdentityKeyOutcome.dropped,
+    );
+    expect(
+      await web.sync.handleMessage(senderIdentityId: phoneId, body: '{}'),
+      IdentityKeyOutcome.dropped,
+    );
+    expect(await web.sync.key.canSign, isFalse);
+    expect(events, isEmpty);
+
+    expect(
+      await web.sync.handleMessage(senderIdentityId: phoneId, body: good),
+      IdentityKeyOutcome.stored,
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(events, hasLength(1));
+    final pair = (await web.sync.key.keyPair())!;
+    expect(await publicOf(pair), phoneKey);
+    // What a bot does with a delegation: verify against the owner key.
+    final signature = await Ed25519().sign(utf8.encode('grant'), keyPair: pair);
+    expect(
+      await Ed25519().verify(
+        utf8.encode('grant'),
+        signature: Signature(
+          signature.bytes,
+          publicKey: SimplePublicKey(phoneKey, type: KeyPairType.ed25519),
+        ),
+      ),
+      isTrue,
+    );
+
+    // The web is a holder now: it serves the desktop, not the phone.
+    log.clear();
+    expect(await web.sync.shareWithOwnDevices(), 1);
+    expect(log.single.to, desktopId);
+    expect(log.single.from, webId);
+
+    // The primary never takes a key from anybody.
+    expect(
+      await phone.sync.handleMessage(senderIdentityId: phoneId, body: good),
+      IdentityKeyOutcome.dropped,
+    );
+    expect(await phone.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+  });
+
+  test('without a pin the message is kept for later (it throws), and a '
+      'copy that is not the key of the current identity never signs and is '
+      'deleted', () async {
+    final phone = await node(phoneId);
+    final other = await node(strangerId, identity: strangerId);
+    final web = await node(webId); // no pin yet
+    final good = IdentityKeyPayload(
+      identityId: phoneId,
+      seed: await phone.device.keys.exportSigningSeed(),
+    ).encode();
+    await expectLater(
+      web.sync.handleMessage(senderIdentityId: phoneId, body: good),
+      throwsStateError,
+    );
+    expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+
+    // A copy left from an earlier link to ANOTHER primary (a wipe that
+    // crashed before the secret store was cleared).
+    await web.device.keys.storeSyncedIdentitySigningSeed(
+      await other.device.keys.exportSigningSeed(),
+    );
+    expect(await web.sync.key.keyPair(), isNull, reason: 'no pin: no verdict');
+    expect(
+      await web.device.keys.getSyncedIdentitySigningKeyPair(),
+      isNotNull,
+      reason: 'kept while nothing can be said',
+    );
+    final bundle = await phone.device.keys.getSignedIdentityBundle();
+    await DriftProtocolStore(
+      web.device.db,
+    ).pinIdentity(phoneId, '${bundle['identityKey']}|${bundle['signingKey']}');
+    expect(await web.sync.key.keyPair(), isNull);
+    expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+    expect(await web.sync.shareWithOwnDevices(), 0);
+  });
+
+  test('a revoked device gets nothing: not when the fresh list lacks it, '
+      'not when only the stored list lost it, not when the hub refuses, and '
+      'nothing at all while the list cannot be confirmed', () async {
+    final phone = await node(phoneId);
+    await node(webId, primary: phone.device);
+    await node(desktopId, primary: phone.device);
+
+    // The refresh failed (offline, a list that does not verify).
+    refreshError = StateError('offline');
+    await expectLater(phone.sync.shareWithOwnDevices(), throwsStateError);
+    expect(log, isEmpty);
+    refreshError = null;
+
+    // The fresh list lacks the desktop: only the web is served.
+    verified = [phoneId, webId];
+    expect(await phone.sync.shareWithOwnDevices(), 1);
+    expect(log.single.to, webId);
+    expect(await markers(phone), [webId]);
+
+    // The web was revoked while the pass was queued: the fresh list of
+    // this pass still names it, the stored list (re-read inside the send
+    // queue) no longer does.
+    log.clear();
+    verified = [phoneId, webId, desktopId];
+    stored = [phoneId, desktopId];
+    expect(await phone.sync.shareWithOwnDevices(force: true), 1);
+    expect(log.single.to, desktopId);
+    expect(await markers(phone), [desktopId]);
+
+    // The server's list is ahead of both (NotOwnDevice from the relay):
+    // not counted, no marker, so a later re-link starts from scratch.
+    log.clear();
+    stored = verified;
+    phone.sender.error = const NotOwnDevice();
+    expect(await phone.sync.shareWithOwnDevices(force: true), 0);
+    expect(await markers(phone), isEmpty);
+
+    // A device that left the list loses its marker.
+    phone.sender.error = null;
+    expect(await phone.sync.shareWithOwnDevices(), 2);
+    verified = [phoneId, webId];
+    expect(await phone.sync.shareWithOwnDevices(), 0);
+    expect(await markers(phone), [webId]);
+
+    // An old server has no checked relay: the key is not sent any other way.
+    phone.sender.error = const OwnDeviceRelayUnsupported();
+    expect(await phone.sync.shareWithOwnDevices(force: true), 0);
+    expect(await markers(phone), isEmpty);
+  });
+}

@@ -23,7 +23,7 @@ using CallType.Api.Models;
 namespace CallType.Api.Services;
 
 public class SpaceInviteService(AppDbContext db, SpaceService spaces, ChannelMutationService channels,
-    TimeProvider clock)
+    DeviceListService deviceLists, TimeProvider clock)
 {
     private static readonly byte[] AuthDomain = [.. Encoding.UTF8.GetBytes("CallType-SpaceInvite-v1"), 0x00];
 
@@ -60,7 +60,6 @@ public class SpaceInviteService(AppDbContext db, SpaceService spaces, ChannelMut
     public async Task<InviteDto> CreateAsync(Guid spaceId, CreateSpaceInviteRequest request, SpaceCaller caller,
         CancellationToken ct)
     {
-        SpaceService.RequirePrimary(caller);
         if (request.InviteId is not { } inviteId || inviteId == Guid.Empty || request.KeyEpoch is not { } keyEpoch)
             throw new SpaceException(400, "invalid_request");
         byte[] hash;
@@ -131,7 +130,6 @@ public class SpaceInviteService(AppDbContext db, SpaceService spaces, ChannelMut
 
     public async Task RevokeAsync(Guid spaceId, Guid inviteId, SpaceCaller caller, CancellationToken ct)
     {
-        SpaceService.RequirePrimary(caller);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         await channels.LockSpaceAsync(spaceId, ct);
         var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
@@ -148,7 +146,6 @@ public class SpaceInviteService(AppDbContext db, SpaceService spaces, ChannelMut
     public async Task<InviteDto> RewrapAsync(Guid spaceId, Guid inviteId, RewrapInviteRequest request,
         SpaceCaller caller, CancellationToken ct)
     {
-        SpaceService.RequirePrimary(caller);
         if (request.KeyEpoch is not { } keyEpoch) throw new SpaceException(400, "invalid_request");
         var wrappedKey = ParseWrappedKey(request.WrappedKey);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -224,16 +221,17 @@ public class SpaceInviteService(AppDbContext db, SpaceService spaces, ChannelMut
     public async Task<JoinSpaceResponse> JoinAsync(InviteAccessRequest request, SpaceCaller caller,
         SpaceChangeBatch batch, CancellationToken ct)
     {
-        SpaceService.RequirePrimary(caller);
         var (found, _) = await UsableAsync(request, track: false, ct);
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        // Identity lock first (see LockIdentitiesAsync). The caller was a
-        // primary when the request arrived; a link that made it a companion,
-        // or its deletion, may have committed while this request waited.
-        await channels.LockIdentitiesAsync([caller.Identity], ct);
-        if (await db.DeviceListMembers.AnyAsync(m => m.DeviceId == caller.Device, ct))
-            throw new SpaceException(403, "companion_cannot_manage_groups");
+        // Identity lock first (see LockIdentitiesAsync). The identity was
+        // resolved before the lock: a link that moved this device under
+        // another identity may have committed while this request waited, and
+        // the join would then add an identity the caller no longer speaks
+        // for. The client simply retries (it resolves again).
+        await channels.LockIdentitiesAsync([caller.Device, caller.Identity], ct);
+        if (await deviceLists.PrimaryOfAsync(caller.Device, ct) != caller.Identity)
+            throw new SpaceException(409, "identity_changed");
         if (!await db.Devices.AnyAsync(d => d.DeviceId == caller.Identity, ct))
             throw new SpaceException(401, "unauthorized");
         Space space;

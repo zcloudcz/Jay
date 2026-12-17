@@ -25,6 +25,9 @@ class FakeDevice {
   Map<String, dynamic>? bundle;
   final bool isBot;
   final String handle;
+
+  /// The profile name the device published (server `DisplayName`).
+  String? displayName;
   List<String> capabilities = const [];
 }
 
@@ -324,7 +327,7 @@ class FakeSpaceServer {
             'role': e.value,
             'joinedAt': '2026-12-09T10:00:00Z',
             'userHandle': devices[e.key]?.handle ?? '',
-            'displayName': null,
+            'displayName': devices[e.key]?.displayName,
             'isBot': isBot(e.key),
           },
       ],
@@ -375,7 +378,10 @@ class FakeSpaceApi implements SpaceApi {
   final String device;
 
   String get me => server.identityOf(device);
-  bool get companion => me != device;
+
+  // No "primary only" rule (server 1.5.0, spec
+  // 2026-12-17-any-device-management C1): every call below is authorized
+  // by [me], the identity; [device] is only recorded as signer and author.
 
   Future<T> _run<T>(String method, T Function() body) async {
     if (server.offline.contains(device)) {
@@ -385,10 +391,6 @@ class FakeSpaceApi implements SpaceApi {
     final result = body();
     server.afterCall?.call(device, method);
     return result;
-  }
-
-  void _noCompanion() {
-    if (companion) throw _err(403, 'companion_cannot_manage_groups');
   }
 
   KeyDto? _k(Map<String, dynamic>? json) => KeyDto.fromJson(json);
@@ -401,7 +403,6 @@ class FakeSpaceApi implements SpaceApi {
     required List<int> state,
     required List<int> defaultChannelState,
   }) => _run('createSpace', () {
-    _noCompanion();
     if (server.spaces.containsKey(spaceId)) throw _err(409, 'space_exists');
     final s = FakeSpace(spaceId, defaultChannelId);
     s.members[me] = 'owner';
@@ -486,7 +487,6 @@ class FakeSpaceApi implements SpaceApi {
   @override
   Future<String> addMember(String spaceId, String deviceId) =>
       _run('addMember', () {
-        _noCompanion();
         final s = server.space(spaceId, me);
         if (!server.isAdmin(s, me)) throw _err(403, 'not_allowed');
         final identity = server.identityOf(deviceId);
@@ -498,7 +498,6 @@ class FakeSpaceApi implements SpaceApi {
   @override
   Future<void> removeMember(String spaceId, String deviceId) =>
       _run('removeMember', () {
-        _noCompanion();
         final s = server.space(spaceId, me);
         final target = server.identityOf(deviceId);
         if (target != me && !server.isAdmin(s, me)) {
@@ -529,7 +528,6 @@ class FakeSpaceApi implements SpaceApi {
     KeyProofDto? key,
     int? keyEpoch,
   }) => _run('createChannel', () {
-    _noCompanion();
     final s = server.space(spaceId, me);
     if (!server.isAdmin(s, me) && !s.membersCanCreateChannels) {
       throw _err(403, 'not_allowed');
@@ -610,7 +608,6 @@ class FakeSpaceApi implements SpaceApi {
     int? maxUses,
     bool allowBots = false,
   }) => _run('createInvite', () {
-    _noCompanion();
     final s = server.space(spaceId, me);
     if (!server.isAdmin(s, me) && !s.membersCanInvite) {
       throw _err(403, 'not_allowed');
@@ -697,7 +694,6 @@ class FakeSpaceApi implements SpaceApi {
   @override
   Future<JoinSpaceDto> joinSpace(String inviteId, List<int> authToken) =>
       _run('joinSpace', () {
-        _noCompanion();
         final (s, i) = _usable(inviteId, authToken);
         if (server.isBot(me) && !i.allowBots) {
           throw _err(403, 'bots_not_allowed');
@@ -730,7 +726,6 @@ class FakeSpaceApi implements SpaceApi {
     KeyProofDto? key,
     String? targetVisibility,
   }) => _run('beginRekey', () {
-    _noCompanion();
     final s = server.space(spaceId, me);
     if (scopeId == s.id) {
       if (!server.isAdmin(s, me)) throw _err(403, 'not_allowed');
@@ -976,7 +971,6 @@ class FakeSpaceApi implements SpaceApi {
       });
 
   ({FakeSpace space, FakeChannel channel}) _managed(String groupId) {
-    _noCompanion();
     for (final s in server.spaces.values) {
       final c = s.channels[groupId];
       if (c == null) continue;
@@ -1010,7 +1004,6 @@ class FakeSpaceApi implements SpaceApi {
   @override
   Future<void> removeChannelMember(String groupId, String deviceId) =>
       _run('removeChannelMember', () {
-        _noCompanion();
         final target = server.identityOf(deviceId);
         if (target != me) _managed(groupId);
         for (final s in server.spaces.values) {

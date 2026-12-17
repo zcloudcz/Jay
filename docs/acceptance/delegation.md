@@ -28,6 +28,7 @@ rows marked "re-run at the S31 gate" ran again on the integrated branch `feat/sp
 | AC-C14 | With `BOT_OWNER_KEY` set to another fingerprint the bot refuses to start; without it the state reports `verified: false` and a list that grants `agent` to a third party ... | verified (automated, Linux, 2026-12-09) | `bots/calltype_bot/test/delegation_test.dart` |
 | AC-C15 | A state answer with no list still carries `root.ownerId` and the fingerprint, and the app offers delegation only when both match the own identity. | verified (automated, Linux, 2026-12-09) | `bots/calltype_bot/test/delegation_flow_test.dart`, `client/calltype/test/features/bots/bot_delegation_service_test.dart` |
 | AC-C16 | With two bot devices of which one is offline, the app reports `partial`, never `applied`. | verified (automated, Linux, 2026-12-09) | `client/calltype/test/features/bots/bot_delegation_service_test.dart` |
+| AC-C17 (1.5.0) | A linked device that was handed the identity signing key issues and revokes a delegation, and the bot's check with the pinned owner key accepts it; a device without the key, or with a copy that is not the identity's key, shows the list read only. | verified (automated, Linux, 2026-12-17) | `client/calltype/test/features/bots/bot_delegation_service_test.dart`, `client/calltype_core/test/devices/identity_key_sync_test.dart`, `client/calltype/test/features/spaces/companion_link_sync_test.dart` |
 
 ## Manual
 
@@ -36,4 +37,5 @@ date, this is its recorder and date, not a claim that the manual scenario was ex
 
 | Scenario | Status | Who, when, notes |
 |---|---|---|
+| Owner grants and revokes a person from a LINKED WEB app (1.5.0) against a real bot | unverified | Not run. Needs a 1.5.0 build on phone and web. |
 | Owner grants and revokes a person from the app against a real bot on this host | unverified | Not run (no beta build with S22). Listed in the release notes. |

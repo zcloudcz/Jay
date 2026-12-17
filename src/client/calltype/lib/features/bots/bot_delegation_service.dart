@@ -29,6 +29,8 @@ import 'dart:convert';
 import 'package:calltype_core/crypto/bot_delegation.dart';
 import 'package:calltype_core/crypto/key_manager.dart';
 import 'package:calltype_core/devices/device_directory.dart';
+import 'package:calltype_core/devices/identity_key_sync.dart'
+    show IdentitySigningKey;
 import 'package:calltype_core/messaging/bot_delegation.dart';
 import 'package:calltype_core/spaces/space_control_sender.dart';
 import 'package:calltype_core/storage/database.dart';
@@ -74,7 +76,11 @@ enum BotDelegationProgress {
 
 /// Why [BotDelegationService.publish] refused to sign.
 enum BotDelegationRefusal {
-  /// This is a companion: only the primary holds the signing key.
+  /// This device does not hold the identity signing key (yet). Since 1.5.0
+  /// every verified linked device is sent a copy (spec
+  /// 2026-12-17-any-device-management C2), so this is a companion that was
+  /// not served yet (linked a moment ago, or every other device of the
+  /// identity is offline or runs an older app). The name is historic.
   notPrimary,
 
   /// No state answer names this identity and key as the bot's root owner.
@@ -263,8 +269,13 @@ class BotDelegationSnapshot {
   /// The bot pinned this identity with ANOTHER key: show the warning.
   final bool keyMismatch;
 
-  /// [isMine] on the primary device.
+  /// [isMine] on a device that holds the identity signing key.
   final bool canSign;
+
+  /// This device holds the identity signing key: the primary always, a
+  /// companion once it was sent the copy (spec
+  /// 2026-12-17-any-device-management C2). The name is historic and the
+  /// screens still read it; it no longer means "is the primary device".
   final bool isPrimary;
   final String? ownFingerprint;
   final BotRootOwner? root;
@@ -374,28 +385,23 @@ class BotDelegationService {
         ),
       );
 
-  bool get _isPrimary {
+  /// The identity signing key as this device holds it: the own key on the
+  /// primary, the copy a companion was sent (spec
+  /// 2026-12-17-any-device-management C2). Built per use: the directory is
+  /// not open before onboarding.
+  IdentitySigningKey get _identityKey {
     final d = _directory();
-    return d.selfDeviceId == d.selfIdentityId;
+    return IdentitySigningKey(
+      keys: _keys,
+      identities: DriftProtocolStore(_db),
+      selfDeviceId: d.selfDeviceId,
+      selfIdentityId: () => d.selfIdentityId,
+    );
   }
 
-  /// The identity signing key of this user: the own key on the primary, the
-  /// primary's pinned key on a companion.
-  Future<List<int>?> _ownSigningKey() async {
-    final d = _directory();
-    if (_isPrimary) {
-      return (await (await _keys.getSigningKeyPair()).extractPublicKey()).bytes;
-    }
-    final pin = await DriftProtocolStore(_db).pinnedIdentity(d.selfIdentityId);
-    final parts = pin?.split('|');
-    if (parts == null || parts.length != 2) return null;
-    try {
-      final key = base64Decode(parts[1]);
-      return key.length == 32 ? key : null;
-    } on FormatException {
-      return null;
-    }
-  }
+  /// The PUBLIC identity signing key of this user: the own key on the
+  /// primary, the primary's pinned key on a companion.
+  Future<List<int>?> _ownSigningKey() => _identityKey.publicKey();
 
   /// The owner key fingerprint of this user ("your owner key", section 2.1).
   Future<String?> ownFingerprint() async {
@@ -415,6 +421,7 @@ class BotDelegationService {
     final devices = await _botDevices(id);
     final fp = await ownFingerprint();
     final self = _directory().selfIdentityId;
+    final holdsKey = await _identityKey.canSign;
     final root = r.root;
     final isMine = root != null && root.ownerId == self && root.keyFp == fp;
     final sent = r.signed == null
@@ -427,8 +434,8 @@ class BotDelegationService {
       answered: r.acks.isNotEmpty,
       isMine: isMine,
       keyMismatch: root != null && root.ownerId == self && root.keyFp != fp,
-      canSign: isMine && _isPrimary,
-      isPrimary: _isPrimary,
+      canSign: isMine && holdsKey,
+      isPrimary: holdsKey,
       ownFingerprint: fp,
       root: root,
       mode: r.mode,
@@ -826,10 +833,13 @@ class BotDelegationService {
       );
       final SignedBotDelegation payload;
       try {
-        payload = await signBotDelegation(
-          list,
-          await _keys.getSigningKeyPair(),
-        );
+        // The IDENTITY key (bots verify against the pinned owner key), on
+        // a companion its synced copy; `isPrimary` above proved it is here.
+        final signingKey = await _identityKey.keyPair();
+        if (signingKey == null) {
+          throw const BotDelegationRefused(BotDelegationRefusal.notPrimary);
+        }
+        payload = await signBotDelegation(list, signingKey);
       } on BotDelegationException catch (e) {
         throw BotDelegationRefused(
           BotDelegationRefusal.invalidList,
@@ -915,7 +925,9 @@ class BotDelegationService {
   /// Resends every list that is still `pending` or `partial` (the automatic
   /// resend of a transient send failure, run at start and reconnect).
   Future<void> resendPending() async {
-    if (!_isPrimary) return;
+    // Any device that can sign resends: the bytes are the same whichever
+    // device sends them, and the bot ignores a version it already has.
+    if (!await _identityKey.canSign) return;
     final rows = await (_db.select(
       _db.backupState,
     )..where((s) => s.key.like('$botDelegationKeyPrefix%'))).get();

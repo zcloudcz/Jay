@@ -202,15 +202,15 @@ public class SpaceInvitesTests : SpaceTestBase
         (await owner.Http.PatchAsJsonAsync($"/spaces/{space.SpaceId}", new { membersCanInvite = true }))
             .StatusCode.Should().Be(HttpStatusCode.OK);
         (await PostInviteAsync(member.Http, space.SpaceId, NewInvite())).StatusCode.Should().Be(HttpStatusCode.Created);
-        // "No expiry" is for owner and admins; bots never invite; companions never manage.
+        // "No expiry" is for owner and admins (any of their devices); bots never invite.
         await ShouldBeErrorAsync(await PostInviteAsync(member.Http, space.SpaceId, NewInvite(), noExpiry: true),
             HttpStatusCode.Forbidden, "not_allowed");
         (await PostInviteAsync(owner.Http, space.SpaceId, NewInvite(), noExpiry: true))
             .StatusCode.Should().Be(HttpStatusCode.Created);
         await ShouldBeErrorAsync(await PostInviteAsync(bot.Http, space.SpaceId, NewInvite()),
             HttpStatusCode.Forbidden, "not_allowed");
-        await ShouldBeErrorAsync(await PostInviteAsync(companion.Http, space.SpaceId, NewInvite()),
-            HttpStatusCode.Forbidden, "companion_cannot_manage_groups");
+        (await PostInviteAsync(companion.Http, space.SpaceId, NewInvite(), noExpiry: true))
+            .StatusCode.Should().Be(HttpStatusCode.Created, "the owner's companion acts for the owner identity");
         await ShouldBeErrorAsync(await PostInviteAsync(outsider.Http, space.SpaceId, NewInvite()),
             HttpStatusCode.NotFound, "space_not_found");
 
@@ -291,8 +291,6 @@ public class SpaceInvitesTests : SpaceTestBase
 
         await ShouldBeErrorAsync(await other.Http.DeleteAsync($"{url}/{membersInvite.InviteId}"),
             HttpStatusCode.NotFound, "invite_not_found");
-        await ShouldBeErrorAsync(await companion.Http.DeleteAsync($"{url}/{membersInvite.InviteId}"),
-            HttpStatusCode.Forbidden, "companion_cannot_manage_groups");
         await ShouldBeErrorAsync(await owner.Http.DeleteAsync($"{url}/{Guid.NewGuid()}"),
             HttpStatusCode.NotFound, "invite_not_found");
         (await owner.Http.DeleteAsync($"{url}/{membersInvite.InviteId}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
@@ -377,10 +375,10 @@ public class SpaceInvitesTests : SpaceTestBase
         await AddCompanionRowsAsync(big.Id, 255);
         await ShouldBeErrorAsync(await JoinByInviteAsync(big.Http, invite), HttpStatusCode.Conflict,
             "space_device_limit");
-        // A companion never joins by link (management stays on the primary).
+        // A companion joins for its IDENTITY; the owner is a member already.
         await LinkAsync(owner.Id, companion.Id);
-        await ShouldBeErrorAsync(await JoinByInviteAsync(companion.Http, invite), HttpStatusCode.Forbidden,
-            "companion_cannot_manage_groups");
+        (await JoinByInviteAsync(companion.Http, invite)).StatusCode.Should().Be(HttpStatusCode.OK,
+            "a join of a member answers the space again and counts no use");
 
         (await QueryDbAsync(db => db.SpaceMembers.AnyAsync(m => m.DeviceId == b.Id || m.DeviceId == big.Id)))
             .Should().BeFalse();

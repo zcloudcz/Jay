@@ -14,6 +14,8 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:calltype_protocol/messaging/identity_key.dart'
+    show identityKeyType;
 import 'package:calltype_protocol/messaging/space_key.dart' show spaceKeyType;
 
 import '../devices/fanout_sender.dart';
@@ -104,9 +106,15 @@ class HubSpaceControlSender implements SpaceControlSender {
     // Keys for our own devices only through the relay that checks, at
     // delivery, that the recipient still is one (section 5.4). Requests and
     // keys for other members keep the plain silent relay and its rules.
-    final own =
-        type == spaceKeyType &&
+    final toSelf =
         toIdentity.toLowerCase() == _fanout.selfIdentityId.toLowerCase();
+    // The identity signing key exists for own devices only: there is no
+    // plain-relay path for it at all (spec 2026-12-17-any-device-management
+    // C2), so a caller bug cannot send it to somebody else.
+    if (type == identityKeyType && !toSelf) {
+      throw ArgumentError.value(toIdentity, 'toIdentity', 'own devices only');
+    }
+    final own = (type == spaceKeyType || type == identityKeyType) && toSelf;
     // Known old server: fail before the ratchet moves for nothing.
     if (own && _hub.ownDeviceRelayUnsupported) {
       throw const OwnDeviceRelayUnsupported();

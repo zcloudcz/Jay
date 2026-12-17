@@ -11,6 +11,7 @@ import 'package:calltype/features/spaces/space_error.dart';
 import 'package:calltype/features/spaces/space_models.dart';
 import 'package:calltype_core/spaces/space_api.dart';
 import 'package:calltype_core/spaces/space_service.dart';
+import 'package:calltype_core/storage/database.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -93,8 +94,9 @@ void main() {
 
   test('create: the owner sees the space and its default channel, the '
       'capable companion gets the key over the inbox and shows the names, '
-      'the old companion gets no key message, management is read only on '
-      'the companion (AC-A7 at app level)', () async {
+      'the old companion gets no key message, and the companion manages '
+      'like the phone: a space it creates shows on the phone with its name '
+      '(AC-A7 at app level, any-device-management C1)', () async {
     final owner = await node(ownerId);
     final web = await node(ownerWebId, primary: ownerId);
     final oldWeb = await node(ownerOldWebId, primary: ownerId);
@@ -136,23 +138,35 @@ void main() {
     expect(web.spaces.isCompanion, isTrue);
     final webDetail = (await web.spaces.loadDetail(spaceId))!;
     expect(webDetail.channels.single.name, 'general');
-    expect(webDetail.canManage, isFalse);
-    expect(webDetail.readOnlyReason, isNotNull);
+    // By identity: the owner's companion is the owner.
+    expect(webDetail.canManage, isTrue);
+    expect(webDetail.canInvite, isTrue);
+    expect(webDetail.canCreateChannel, isTrue);
+    expect(webDetail.readOnlyReason, isNull);
     // No row, no unread, a control marker only.
     expect(await web.db.select(web.db.messages).get(), isEmpty);
     expect(
       (await web.conversation(webDetail.channels.single.groupId))!.unreadCount,
       0,
     );
-    await expectLater(
-      web.spaces.createSpace(name: 'x', defaultChannelName: 'y'),
-      throwsA(
-        isA<SpaceFailure>().having(
-          (f) => f.error,
-          'error',
-          SpaceError.companion,
-        ),
-      ),
+    // A space created on the companion belongs to the identity: the phone
+    // gets its key from the web over the own-device relay and shows it.
+    final webSpace = await web.spaces.createSpace(
+      name: 'From web',
+      defaultChannelName: 'lobby',
+    );
+    expect(server.spaceServer.spaces[webSpace]!.members, {ownerId: 'owner'});
+    await owner.settle();
+    await owner.spaces.sync();
+    final onPhone = owner.spaces.spaces.singleWhere(
+      (s) => s.spaceId == webSpace,
+    );
+    expect(onPhone.name, 'From web');
+    expect(onPhone.role, 'owner');
+    expect(onPhone.keyState, SpaceKeyState.ready);
+    expect(
+      (await owner.spaces.loadDetail(webSpace))!.channels.single.name,
+      'lobby',
     );
     // The channel is not a Home conversation.
     final channel = (await owner.conversation(detail.channels.single.groupId))!;
@@ -279,6 +293,49 @@ void main() {
     expect(bots.single.isBot, isTrue);
     expect(bots.single.userHandle, 'CT-B0T0-0001');
 
+    // Names (any-device-management C3): my own name for the contact, else
+    // the profile name, else the handle; bots follow the same rule. The
+    // bug report: bots listed as bare CT-XXXX-XXXX codes.
+    expect(bots.single.displayName, isNull, reason: 'no profile name yet');
+    server.spaceServer.devices[botId]!.displayName = 'Hermes';
+    server.spaceServer.devices[carolId]!.displayName = '   ';
+    await carol.spaces.sync();
+    final forCarol = (await carol.spaces.loadDetail(spaceId))!;
+    expect(forCarol.bots.single.displayName, 'Hermes');
+    expect(forCarol.bots.single.profileName, isNull);
+    for (final (id, handle, name) in [
+      (botId, 'CT-B0T0-0001', 'My helper'),
+      (bobId, 'CT-B000-0000', 'Bobby'),
+    ]) {
+      await owner.db
+          .into(owner.db.contacts)
+          .insert(
+            ContactsCompanion.insert(
+              deviceId: id,
+              userHandle: handle,
+              displayName: Value(name),
+              identityKey: Uint8List(0),
+              addedAt: DateTime.utc(2026, 12, 17),
+            ),
+          );
+    }
+    await owner.spaces.sync();
+    final forOwner = (await owner.spaces.loadDetail(spaceId))!;
+    expect(forOwner.bots.single.displayName, 'My helper');
+    expect(forOwner.bots.single.profileName, 'Hermes');
+    final people = {for (final p in forOwner.people) p.identityId: p};
+    expect(people[bobId]!.displayName, 'Bobby');
+    expect(people[bobId]!.profileName, isNull);
+    // A blank profile name is no name: the handle is shown.
+    expect(people[carolId]!.displayName, isNull);
+    expect(people[carolId]!.userHandle, isNotEmpty);
+    // Sorted by what is shown: Bobby before Carol's handle (both members).
+    expect(forOwner.people.map((p) => p.identityId).toList(), [
+      ownerId,
+      bobId,
+      carolId,
+    ]);
+
     final onWeb = (await web.spaces.invites(spaceId)).single;
     expect(onWeb.hasSecret, isFalse, reason: 'created on the phone');
     expect(onWeb.link, isNull);
@@ -382,8 +439,8 @@ void main() {
   // channel"): the app's actions over the real send pipeline.
   test('channel members: a bot of the space gets channel messages only after '
       'it is added to the channel; a manager adds a person and a bot to a '
-      'private channel and the person reads it at once; a companion is '
-      'read only', () async {
+      'private channel and the person reads it at once; a companion '
+      'of the owner manages the roster too', () async {
     final owner = await node(ownerId);
     final web = await node(ownerWebId, primary: ownerId);
     final bob = await node(bobId);
@@ -504,23 +561,19 @@ void main() {
       isFalse,
     );
 
-    // The companion sees the roster and may not change it.
+    // The owner's companion manages the roster like the phone (by identity).
     await web.spaces.sync();
     await web.spaces.loadDetail(spaceId);
     final onWeb = (await web.spaces.channelRoster(spaceId, boardId))!;
-    expect(onWeb.canManage, isFalse);
-    expect(onWeb.readOnlyReason, SpaceReadOnlyReason.companion);
-    await expectLater(
-      web.spaces.removeChannelMember(spaceId, boardId, botId),
-      throwsA(
-        isA<SpaceFailure>().having(
-          (f) => f.error,
-          'error',
-          SpaceError.companion,
-        ),
-      ),
-    );
+    expect(onWeb.canManage, isTrue);
+    expect(onWeb.readOnlyReason, isNull);
 
+    await web.spaces.removeChannelMember(spaceId, boardId, botId);
+    expect(server.groupMembers(boardId), isNot(contains(botId)));
+    await web.spaces.addChannelMember(spaceId, boardId, botId);
+    expect(server.groupMembers(boardId), contains(botId));
+
+    await owner.spaces.loadDetail(spaceId);
     await owner.spaces.removeChannelMember(spaceId, boardId, botId);
     expect(server.groupMembers(boardId), isNot(contains(botId)));
     // Review 2: the roster follows the removal without a manual refresh

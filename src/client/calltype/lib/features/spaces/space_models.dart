@@ -111,6 +111,7 @@ class SpaceMemberRow {
     required this.role,
     required this.userHandle,
     this.displayName,
+    this.profileName,
     this.isBot = false,
     this.joinedAt,
     this.isSelf = false,
@@ -119,7 +120,15 @@ class SpaceMemberRow {
   final String identityId;
   final String role;
   final String userHandle;
+
+  /// The name to SHOW (MemberNames rule, spec
+  /// 2026-12-17-any-device-management C3): the viewer's own name for the
+  /// contact, else the member's profile name; null = show [userHandle].
   final String? displayName;
+
+  /// The profile name the member published, only when [displayName] is the
+  /// viewer's own name and differs from it (for a subtitle); else null.
+  final String? profileName;
   final bool isBot;
   final DateTime? joinedAt;
   final bool isSelf;
@@ -174,7 +183,8 @@ class SpaceChannelRoster {
           for (final m in detail.bots)
             if (!inChannel.contains(m.identityId) && !m.isSelf) m,
       ],
-      canManage: manager && !detail.isCompanion,
+      // By identity (1.5.0): every linked device of a manager manages.
+      canManage: manager,
       membersKnown: known,
       readOnlyReason: manager ? detail.readOnlyReason : null,
     );
@@ -191,8 +201,8 @@ class SpaceChannelRoster {
   /// Space bots that are not in the channel yet (any visibility).
   final List<SpaceMemberRow> addableBots;
 
-  /// This device may add and remove: a channel manager, the owner or an
-  /// admin, on its primary device.
+  /// This identity may add and remove (from any of its devices): a channel
+  /// manager, the owner or an admin.
   final bool canManage;
 
   /// False when the member list could not be read (an owner or admin who
@@ -280,12 +290,14 @@ class SpaceDetail {
   final bool fresh;
 
   bool get isAdmin => role == 'owner' || role == 'admin';
-  SpaceReadOnlyReason? get readOnlyReason =>
-      isCompanion ? SpaceReadOnlyReason.companion : null;
-  bool get canManage => !isCompanion && isAdmin;
-  bool get canCreateChannel =>
-      !isCompanion && (isAdmin || settings.membersCanCreateChannels);
-  bool get canInvite => !isCompanion && (isAdmin || settings.membersCanInvite);
+
+  /// Always null since 1.5.0 (spec 2026-12-17-any-device-management C1):
+  /// management is decided by the identity's role on every linked device.
+  /// Kept, like [isCompanion], until the screens stop reading it.
+  SpaceReadOnlyReason? get readOnlyReason => null;
+  bool get canManage => isAdmin;
+  bool get canCreateChannel => isAdmin || settings.membersCanCreateChannels;
+  bool get canInvite => isAdmin || settings.membersCanInvite;
 }
 
 /// One invite of the invite list.

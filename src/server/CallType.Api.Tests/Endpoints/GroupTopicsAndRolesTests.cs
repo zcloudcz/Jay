@@ -218,11 +218,12 @@ public class GroupTopicsAndRolesTests : IntegrationTestBase
         var admin = await DeviceAsync();
         var member = await DeviceAsync();
         var outsider = await DeviceAsync();
-        var adminWeb = await DeviceAsync();
-        await LinkAsync(admin.Id, adminWeb.Id);
+        // A companion has its identity's role (1.5.0): a plain member's is refused.
+        var memberWeb = await DeviceAsync();
+        await LinkAsync(member.Id, memberWeb.Id);
         var group = await CreateGroupAsync(admin.Http, member.Id);
 
-        foreach (var who in new[] { member.Http, outsider.Http, adminWeb.Http })
+        foreach (var who in new[] { member.Http, outsider.Http, memberWeb.Http })
             (await SetRoleAsync(who, group, member.Id, "admin")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
         (await SetRoleAsync(admin.Http, Guid.NewGuid(), member.Id, "admin")).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await SetRoleAsync(Client, group, member.Id, "admin")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
@@ -353,11 +354,12 @@ public class GroupTopicsAndRolesTests : IntegrationTestBase
         var admin = await DeviceAsync();
         var member = await DeviceAsync();
         var outsider = await DeviceAsync();
-        var adminWeb = await DeviceAsync();
-        await LinkAsync(admin.Id, adminWeb.Id);
+        // A companion has its identity's role (1.5.0): a plain member's is refused.
+        var memberWeb = await DeviceAsync();
+        await LinkAsync(member.Id, memberWeb.Id);
         var group = await CreateGroupAsync(admin.Http, member.Id);
 
-        foreach (var who in new[] { member.Http, outsider.Http, adminWeb.Http })
+        foreach (var who in new[] { member.Http, outsider.Http, memberWeb.Http })
             (await RecordTopicAsync(who, group)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
         (await RecordTopicAsync(admin.Http, Guid.NewGuid())).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await RecordTopicAsync(Client, group)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);

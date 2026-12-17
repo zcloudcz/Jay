@@ -63,12 +63,14 @@ Group roles inside a channel are DERIVED by the server and cannot be edited thro
 - Space owner and admins who are not members of a private channel manage it (members, archive, delete) but
   cannot read it and cannot write its blobs.
 
-Companion devices (owner question Q3, rule unchanged in v1). A companion is resolved to its identity for
-every read. Writes:
-
-| Allowed from a companion | Refused with 403 `companion_cannot_manage_groups` |
-|---|---|
-| A20 capabilities (per device), A21, every GET, `PUT .../blobs/{scopeId}/canvas` (canvas edit, role of its identity), mutes (per device, existing), sending messages and thread actions (plain group messages) | A1, A4-A17 (create, settings, members, roles, channels, invites, join by link, rekey), `PUT .../blobs/{scopeId}/state`, the group endpoints on channels |
+Companion devices (owner question Q3, answered 2026-12-17, Jay 1.5.0; spec
+`../2026-12-17-any-device-management.md`). A companion is resolved to its identity for every read AND
+every write, and has exactly the role of that identity: A1, A4-A17, `PUT .../blobs/{scopeId}/state` and
+the group endpoints on channels are open to every linked device of an owner, admin or manager. The
+server records the DEVICE as signer of a key (`SignerDeviceId`) and author of a blob (`UpdatedBy`),
+because the signature is made with that device's own signing key; the role next to it is the identity's.
+Capabilities (A20) and mutes stay per device. Up to 1.4.x the writes listed here answered 403
+`companion_cannot_manage_groups`; the server no longer produces that code.
 
 Business mode: an organization group cannot be a channel (409 `business_group`). Every membership edge is
 checked against `OrgCommunicationPolicy`, section 3.5.
@@ -184,7 +186,7 @@ As built (S04), additions to the table above:
 - A12: a group that is not an open, not archived channel of the space answers 409
   `invalid_default_channel`. 200 `{spaceId, defaultChannelId}`.
 - A13: 409 `non_primary_members` carries `count`; the caller's group admin row is checked on the raw device
-  (a companion is refused anyway).
+  (a companion acts as its identity since 1.5.0).
 - A21: more than 256 ids answers 400 `invalid_request`; a known device that never published gets `[]`.
 - Promotion (section 2) moves `Groups.CreatedBy` to the promoted member: `createdBy` in the channel row is
   the current holder of the creator role. A creator that left without a promotion (an open channel, or a
@@ -205,8 +207,8 @@ As built (S05), additions for A14-A19:
   re-wrap by an owner or admin who did not create it is 403 `not_allowed`, of a revoked invite 404
   `invite_not_found`, with a bad `wrappedKey` 400 `invalid_invite`; it is also refused while `RekeyPending`.
 - A16: a malformed `authToken` is a wrong token and a deleted space is a missing invite (same 404 body).
-  `bots_not_allowed` is answered on preview too, only after the usable check. A companion may preview (a
-  read); join answers it 403 `companion_cannot_manage_groups`. A link join stores `InviteId` and no
+  `bots_not_allowed` is answered on preview too, only after the usable check. A companion may preview and,
+  since 1.5.0, join: its IDENTITY joins. A link join stores `InviteId` and no
   `AddedBy` on the member row and sets `LastUsedAt`. The invite is re-read under the space row lock, so two
   joins cannot both take the last use. A5 revokes the space's invites; A7 revokes the removed member's.
 - A17 begin: for `targetVisibility: "open"` the body's `epoch` is the current SPACE epoch (the blobs move
@@ -255,8 +257,8 @@ As built (S05), additions for A14-A19:
   spaces limit, which A8 now enforces for a transfer too (409 `space_limit`); the owner check and the
   membership snapshot of device deletion (no admission or creation can commit behind them); the 256 device
   cap for a link that races a FIRST admission. A6 re-reads the target after the lock (400
-  `device_not_found` when it was deleted or linked as a companion meanwhile); a join answers 403
-  `companion_cannot_manage_groups` in that case.
+  `device_not_found` when it was deleted or linked as a companion meanwhile); a join whose device was
+  moved under another identity while it waited answers 409 `identity_changed` (1.5.0; the caller retries).
 - Device linking: `PUT /devices/{id}/device-list` answers 409 `companion_has_spaces` when a NEW companion is
   a space member on its own (it leaves or transfers first): its space and channel rows are keyed by its id
   while its later requests resolve to the new primary. Old apps show their generic linking error.
@@ -506,8 +508,9 @@ sig        = Sign(author device SK_sig, "CallType-SpaceBlobSig-v1" 0x00 || aad |
   encoder, as `verifyDeviceList` does.
 - `pad` fills the plaintext to the next multiple of 1024 bytes. All size limits are in BYTES of the
   serialized form (section 5.2 contents, and `arch-canvas-search-ask.md` 1.1).
-- Authors: a `state` blob is written by a PRIMARY device; a `canvas` blob by any device of an allowed
-  identity (companions edit the canvas).
+- Authors: a `state` or `canvas` blob is written by any device of an allowed identity (since 1.5.0 a
+  companion writes state too; up to 1.4.x only a primary did). Readers never required a primary author:
+  they resolve the author device through its identity's signed device list.
 - Receiver, in order; any failure = keep the stored state and report `SpaceBlobError`:
   1. `version >` the locally stored version for the slot (lower = rollback, refused; equal = no-op).
   2. AEAD opens with the key of `keyKind` and `keyEpoch`. Missing key: `requestMissingKeys`, retry later.
@@ -746,7 +749,7 @@ state decrypted) -> `stale` (server epoch > newest verified key) -> `ready`; `re
 4. Remove or leave, then rotate (durable, membership-versioned). A7 sets `RekeyPending` and bumps
    `MemberVersion`. While a scope is pending the server refuses new blob writes and new invites for it
    (`rekey_pending`), so nothing new is sealed under a key the removed member holds; messages are pairwise
-   and are not affected. The first owner or admin primary device that sees the flag (hub event, refresh,
+   and are not affected. The first device of an owner or admin (any linked device since 1.5.0) that sees the flag (hub event, refresh,
    app start), or a channel manager for a private channel, runs:
 
    ```
@@ -835,8 +838,8 @@ Data (from `SpaceService` streams, drift queries): list of spaces (id, name, emo
 `isMember`, unread, thread unread, mute, managers), roster with roles and BOT flag, `joinedAt` of the own
 membership (earlier messages do not exist for a late joiner), invites (uses, max uses, expiry, `allowBots`,
 `stale`, and `hasSecret`: whether THIS device can copy the link), settings, `rekeyPending` with its start
-time, capacity (`memberCount` of 100, `deviceCount` of 256, channels of 50), `isCompanion` (management is
-read only, with the reason), join preview (space name, emoji, description, member count, inviter name),
+time, capacity (`memberCount` of 100, `deviceCount` of 256, channels of 50), `isCompanion` (information only since 1.5.0:
+management follows the role on every linked device), join preview (space name, emoji, description, member count, inviter name),
 error codes above as enum `SpaceError` (one generic value for every unusable invite).
 
 Actions: create space, rename, set emoji and description, reorder channels and categories, change the four
@@ -857,8 +860,8 @@ As built (S09, `src/client/calltype/lib/features/spaces/`):
   `invites` -> `SpaceInviteRow` (`hasSecret`, `link` only with the secret, `stale`, `usable`,
   `canShare`), `previewInvite` -> `SpaceJoinPreviewData` (inviter name from contacts, else null),
   and the actions of this section; each throws `SpaceFailure {error: SpaceError, code, retryAfter,
-  count}` (`space_error.dart`). Management is refused locally on a companion
-  (`SpaceError.companion`); preview, invite listing and Retry sync are allowed. Home =
+  count}` (`space_error.dart`). Since 1.5.0 nothing is refused locally on a companion
+  (`SpaceError.companion` is only the mapping of an old server's 403). Home =
   `conversation.spaceId == null` (`SpaceController.isHomeConversation`,
   `ChatListController.homeConversations`). `buildSpaceRuntime` is the one wiring of SpaceService
   for the app and the flow tests; its key sends run in `MessageProcessingQueue` (the ratchet is
@@ -938,8 +941,9 @@ backup round trip.
   `MigrationFailure` and leaves the old database file intact.
 - AC-A12: `PUT /groups/{id}/space` turns a standalone group into a private channel with the same members
   and the local history stays attached to the same conversation id.
-- AC-A13: A companion device gets 403 `companion_cannot_manage_groups` on every endpoint of the "refused"
-  column of section 2, may publish its capabilities and a canvas, and can read its identity's spaces.
+- AC-A13 (changed in 1.5.0): A companion device does on every management endpoint exactly what its identity's
+  role allows (owner's companion: everything; a member's companion: 403 `not_allowed`), publishes its own
+  capabilities, and reads its identity's spaces. Up to 1.4.x: 403 `companion_cannot_manage_groups`.
 - AC-A14: Wrong invite token, revoked, expired, used-up and stale invites all answer 404
   `invite_not_found`.
 - AC-A15: The join of AC-A2 also works from an empty identity store, after a key rotation, and after the

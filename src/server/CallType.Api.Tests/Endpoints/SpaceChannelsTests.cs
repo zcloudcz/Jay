@@ -112,8 +112,6 @@ public class SpaceChannelsTests : SpaceTestBase
             HttpStatusCode.BadRequest, "invalid_blob");
         await ShouldBeErrorAsync(await bot.Http.PostAsJsonAsync(url, new { groupId = Guid.NewGuid(), visibility = "open", state = SealedName("x"), botDeviceIds = new[] { bot.Id } }),
             HttpStatusCode.Forbidden, "not_allowed");
-        await ShouldBeErrorAsync(await PostChannelAsync(companion.Http, space.SpaceId, Guid.NewGuid(), "open"),
-            HttpStatusCode.Forbidden, "companion_cannot_manage_groups");
         await ShouldBeErrorAsync(await PostChannelAsync(outsider.Http, space.SpaceId, Guid.NewGuid(), "open"),
             HttpStatusCode.NotFound, "space_not_found");
 
@@ -438,8 +436,6 @@ public class SpaceChannelsTests : SpaceTestBase
 
         (await human.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = other.Id }))
             .StatusCode.Should().Be(HttpStatusCode.Forbidden, "a member of the channel is not its manager");
-        await ShouldBeErrorAsync(await companion.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = other.Id }),
-            HttpStatusCode.Forbidden, "companion_cannot_manage_groups");
         await ShouldBeErrorAsync(await creator.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = outsider.Id }),
             HttpStatusCode.Conflict, "not_a_space_member");
         await ShouldBeErrorAsync(await creator.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = human.Id }),
@@ -468,8 +464,6 @@ public class SpaceChannelsTests : SpaceTestBase
         await AddMemberAsync(owner.Http, space.SpaceId, other.Id);
         var priv = await CreateChannelAsync(creator.Http, space.SpaceId, "private", [other.Id]);
 
-        await ShouldBeErrorAsync(await companion.Http.DeleteAsync($"/groups/{priv}/members/{other.Id}"),
-            HttpStatusCode.Forbidden, "companion_cannot_manage_groups");
         (await other.Http.DeleteAsync($"/groups/{priv}/members/{creator.Id}")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
 
         (await creator.Http.DeleteAsync($"/groups/{priv}/members/{creator.Id}")).StatusCode.Should().Be(HttpStatusCode.OK);
@@ -549,8 +543,15 @@ public class SpaceChannelsTests : SpaceTestBase
         await ShouldBeErrorAsync(response, HttpStatusCode.Conflict, "members_not_in_space");
         (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("missing").GetInt32().Should().Be(1);
 
-        // A row written before spaces may name a companion (POST /groups stores ids as supplied).
-        var withCompanion = await CreateGroupAsync(owner.Http, web.Id);
+        // A row written before 1.5.0 may name a companion (POST /groups stored ids as
+        // supplied; today it stores the identity), so the old row is seeded directly.
+        var withCompanion = await CreateGroupAsync(owner.Http, a.Id);
+        await WithDbAsync(async db =>
+        {
+            db.GroupMembers.Add(new GroupMember { GroupId = withCompanion, DeviceId = web.Id, Role = "member",
+                JoinedAt = DateTimeOffset.UtcNow });
+            await db.SaveChangesAsync();
+        });
         response = await MoveAsync(owner.Http, withCompanion, space.SpaceId);
         await ShouldBeErrorAsync(response, HttpStatusCode.Conflict, "non_primary_members");
         (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("count").GetInt32().Should().Be(1);

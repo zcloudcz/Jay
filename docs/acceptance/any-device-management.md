@@ -1,0 +1,38 @@
+# Správa z každého propojeného zařízení (Jay 1.5.0) - přejímka
+
+Statusy: PASS / FAIL / BLOCKED / NOT_RUN. PASS jen pro skutečně provedený scénář.
+Spec: `docs/superpowers/specs/2026-12-17-any-device-management.md`. Větev `feat/companion-admin`.
+Bez migrace databáze. UI krok (odstranění hlášky, jména v seznamech) je zvlášť.
+
+Zařízení: P = telefon (primární), W = web propojený s P, D = počítač propojený s P později,
+A, B = další lidé, AW = web propojený s A, BOT = bot, jehož vlastníkem je P.
+
+## Automatické ověření (Linux, 2026-12-17)
+
+| Oblast | Co je ověřeno | Kde |
+|---|---|---|
+| Server, prostory | Web vlastníka projde všemi správními endpointy; web běžného člena dostane 403 `not_allowed`; řádky členství jsou identita, podpis klíče nese zařízení | `SpaceEndpointsTests`, `SpaceRekeyTests`, `SpaceInvitesTests`, `SpaceMembersTests`, `SpaceChannelsTests`, `SpaceBlobsTests` |
+| Server, skupiny | Web admina přidává, odebírá, mění role, bot talk a téma (`updatedBy` = identita); web založí skupinu pro identitu; starý řádek zařízení platí dál | `GroupEndpointsTests`, `GroupTopicsAndRolesTests`, `GroupBotTalkAndMuteEndpointsTests` |
+| Protokol | Kodek `identity-key`, druhý slot klíče v `KeyManager` | `calltype_protocol/test/messaging/identity_key_test.dart` |
+| Core | Komu se klíč pošle, kdy se nepošle nic (odebrané zařízení, neověřený seznam, starý server), co companion přijme | `calltype_core/test/devices/identity_key_sync_test.dart` |
+| Aplikace | Web dostane klíč při propojení; tablet propojený, když telefon nic nedělá, obslouží web; odebrání a nové propojení; prostor založený na webu vidí telefon; web spravuje členy kanálu; delegace z webu; jména | `companion_link_sync_test.dart`, `space_flow_test.dart`, `bot_delegation_service_test.dart`, `group_info_controller_test.dart`, `bot_talk_test.dart` |
+
+## Ruční scénáře
+
+| # | Scénář | Status |
+|---|---|---|
+| AD-1 | Na W založit prostor, přidat A, vytvořit kanál; P ho vidí se jménem, A v něm čte | NOT_RUN |
+| AD-2 | Na W vytvořit pozvánku, B se připojí odkazem; pozvánka je na P v seznamu bez možnosti sdílet | NOT_RUN |
+| AD-3 | Na W odebrat A z prostoru: klíč se otočí, B i P čtou dál, A ne | NOT_RUN |
+| AD-4 | Na W založit běžnou skupinu s A; po první zprávě je skupina na P; na P i W jde přidat B a změnit téma | NOT_RUN |
+| AD-5 | AW (web běžného člena) nevidí v prostoru ani skupině správní akce a server je odmítne | NOT_RUN |
+| AD-6 | Propojit D, když je P na pozadí a W běží: D do minuty vidí prostory se jmény | NOT_RUN |
+| AD-7 | Na W udělit A přístup k BOT (delegace) a pak ho odebrat; BOT hlásí "použito", A se k botovi dostane a pak ne | NOT_RUN |
+| AD-8 | W propojený se starým P (1.4.x): prostory spravuje, delegace je jen ke čtení | NOT_RUN |
+| AD-9 | Odebrat W na P: W se vyprázdní; po novém propojení zase spravuje i deleguje | NOT_RUN |
+| AD-10 | Starý W (1.4.x) proti novému serveru: ukazuje hlášku, nic se nerozbije | NOT_RUN |
+| AD-11 | Seznam členů prostoru, kanálu a skupiny: bot s profilovým jménem se ukáže jménem; kontakt s mou přezdívkou přezdívkou; bez obojího kódem CT-... (po UI kroku) | NOT_RUN |
+
+Známé limity (nejsou chybou přejímky): firemní konverzace jdou z companionu jen číst; tajemství pozvánky
+je jen na zařízení, které ji vytvořilo; ukradené propojené zařízení může delegovat a odebráním ze seznamu
+se mu klíč nevezme (po krádeži je nutný reset vlastníka u každého bota); klíč identity nejde vyměnit.

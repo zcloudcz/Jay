@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:calltype_core/network/group_dtos.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../shared/models/member_names.dart';
 import 'group_topic_service.dart';
 import 'group_topic_store.dart';
 
@@ -73,7 +74,8 @@ class GroupInfoController extends ChangeNotifier {
   final GroupTopicService? _topics;
   final String groupId;
 
-  /// THIS device: admin rights belong to member rows, a companion has none.
+  /// THIS device: counts next to the identity for a member row written
+  /// before rows were identities (see [isAdmin]).
   final String _self;
 
   /// "Me" in the member list (a companion's identity is its primary).
@@ -90,6 +92,22 @@ class GroupInfoController extends ChangeNotifier {
   bool busy = false;
 
   List<GroupMemberInfo> members = const [];
+
+  /// The viewer's names for the members (spec
+  /// 2026-12-17-any-device-management C3); read with [nameOf].
+  MemberNames names = MemberNames.empty;
+
+  /// The name to show for [m]: my name for the contact, else the profile
+  /// name, else the handle. Bots follow the same rule.
+  String nameOf(GroupMemberInfo m) => names.title(
+    identityId: m.deviceId,
+    profileName: m.displayName,
+    handle: m.userHandle,
+  );
+
+  /// The profile name of [m] when [nameOf] shows my own name for it.
+  String? profileNameOf(GroupMemberInfo m) =>
+      names.profileIfDifferent(m.deviceId, m.displayName);
   StoredGroupTopic? topic;
   Conversation? conversation;
 
@@ -98,9 +116,10 @@ class GroupInfoController extends ChangeNotifier {
   bool _serverBusiness = false;
   bool get business => _serverBusiness || conversation?.organizationId != null;
 
-  bool get isAdmin => members.any(
-    (m) => m.deviceId.toLowerCase() == _self && m.role == 'admin',
-  );
+  /// By IDENTITY since 1.5.0 (server: AuthorizeIdentityAsync): every
+  /// linked device of an admin is an admin. The raw device still counts
+  /// for a member row from before identity rows.
+  bool get isAdmin => members.any((m) => m.role == 'admin' && isSelf(m));
 
   /// Admin actions on topics: only for an admin, outside business groups,
   /// and only when the app can send it (the service is app-wide).
@@ -131,6 +150,8 @@ class GroupInfoController extends ChangeNotifier {
       if (_disposed) return;
       final details = results[0] as GroupDetails;
       _serverBusiness = details.raw['organizationId'] != null;
+      names = await MemberNames.load(_db);
+      if (_disposed) return;
       members = _sorted(results[1] as List<GroupMemberInfo>);
       loadFailed = false;
     } catch (_) {
@@ -150,8 +171,7 @@ class GroupInfoController extends ChangeNotifier {
         : m.isBot
         ? 2
         : 1;
-    String name(GroupMemberInfo m) =>
-        (m.displayName ?? m.userHandle ?? m.deviceId).toLowerCase();
+    String name(GroupMemberInfo m) => nameOf(m).toLowerCase();
     return [...list]..sort((a, b) {
       final r = rank(a).compareTo(rank(b));
       return r != 0 ? r : name(a).compareTo(name(b));

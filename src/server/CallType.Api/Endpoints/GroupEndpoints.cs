@@ -33,18 +33,21 @@ public static class GroupEndpoints
     private static async Task<IResult> CreateGroup(CreateGroupRequest request, ClaimsPrincipal user,
         AppDbContext db, HttpContext http, DeviceListService deviceLists, CancellationToken ct)
     {
-        var creator = Caller(user);
-        if (creator == Guid.Empty) return Results.Unauthorized();
-        // Multi-device: a companion would become a member on its own and the
-        // rest of its identity would never see the group (spec "Limits of v1").
-        // Groups are created and managed from the primary device.
-        if (await deviceLists.PrimaryOfAsync(creator, ct) != creator)
-            return Results.Json(new { error = "companion_cannot_manage_groups" }, statusCode: 403);
-        var members = (request.MemberDeviceIds ?? []).Append(creator).Distinct().ToArray();
-        if (members.Length > 100 || members.Contains(Guid.Empty))
+        if (Caller(user) == Guid.Empty) return Results.Unauthorized();
+        // Identity based (owner decision 2026-12-17, spec
+        // 2026-12-17-any-device-management C1): any device of an identity
+        // creates the group, and the member row is the IDENTITY (primary id).
+        // A row for the companion itself would hide the group from the rest
+        // of its identity, which is why companions used to be refused here.
+        var creator = await deviceLists.PrimaryOfAsync(Caller(user), ct);
+        var requested = (request.MemberDeviceIds ?? []).Append(creator).Distinct().ToArray();
+        if (requested.Length > 100 || requested.Contains(Guid.Empty))
             return Results.BadRequest(new { error = "Groups support up to 100 valid devices." });
-        if (await db.Devices.CountAsync(d => members.Contains(d.DeviceId), ct) != members.Length)
+        if (await db.Devices.CountAsync(d => requested.Contains(d.DeviceId), ct) != requested.Length)
             return Results.BadRequest(new { error = "Device not found." });
+        // Same rule for the listed members: a companion id means its identity.
+        var primaries = await deviceLists.PrimariesOfManyAsync(requested, ct);
+        var members = requested.Select(id => primaries[id]).Distinct().ToArray();
 
         // P1: this is an anonymous group — creator vs each new member.
         var communicationPolicy = http.RequestServices.GetRequiredService<OrgCommunicationPolicy>();
@@ -91,9 +94,9 @@ public static class GroupEndpoints
     }
 
     /// <summary>
-    /// [caller] is the IDENTITY for the read-only endpoints (a companion reads
-    /// the groups of its primary; it is not a member itself) and the raw
-    /// device for membership changes, which stay with the member device.
+    /// [caller] is an exact member id: the IDENTITY for the read-only
+    /// endpoints (a companion reads the groups of its primary) or the member
+    /// that leaves. Management goes through <see cref="AuthorizeIdentityAsync"/>.
     /// </summary>
     internal static async Task<IResult?> Authorize(Guid groupId, Guid caller,
         AppDbContext db, bool admin, CancellationToken ct)
@@ -102,6 +105,24 @@ public static class GroupEndpoints
         var role = await db.GroupMembers.Where(m => m.GroupId == groupId && m.DeviceId == caller)
             .Select(m => m.Role).SingleOrDefaultAsync(ct);
         return role == null || (admin && role != "admin") ? Results.Forbid() : null;
+    }
+
+    /// <summary>
+    /// The management gate (spec 2026-12-17-any-device-management C1): the
+    /// caller DEVICE acts for its identity, so every linked device of an
+    /// admin is an admin. The role check itself is unchanged. The raw device
+    /// also counts because rows written before 1.5.0 may name a device that
+    /// became a companion later; such a device keeps what it had.
+    /// </summary>
+    internal static async Task<IResult?> AuthorizeIdentityAsync(Guid groupId, Guid callerDevice,
+        AppDbContext db, DeviceListService deviceLists, bool admin, CancellationToken ct)
+    {
+        if (!await db.Groups.AnyAsync(g => g.GroupId == groupId, ct)) return Results.NotFound();
+        var identity = await deviceLists.PrimaryOfAsync(callerDevice, ct);
+        var roles = await db.GroupMembers
+            .Where(m => m.GroupId == groupId && (m.DeviceId == identity || m.DeviceId == callerDevice))
+            .Select(m => m.Role).ToListAsync(ct);
+        return roles.Count == 0 || (admin && !roles.Contains("admin")) ? Results.Forbid() : null;
     }
 
     /// <summary>
@@ -175,17 +196,18 @@ public static class GroupEndpoints
 
     /// <summary>
     /// PUT /groups/{id}/bot-talk - admin only, the exact gate AddMember and
-    /// RemoveMember use (404 unknown group, 403 non-member, non-admin or
-    /// companion device). Omitted numbers keep their current value, so a
+    /// RemoveMember use (404 unknown group, 403 non-member or non-admin;
+    /// any device of an admin identity passes). Omitted numbers keep their current value, so a
     /// client that only flips the mode cannot reset the limits by accident.
     /// </summary>
     private static async Task<IResult> PutBotTalk(Guid groupId, BotTalkRequest request, ClaimsPrincipal user,
         AppDbContext db, DeviceListService deviceLists, IHubContext<MessengerHub> hub, TimeProvider clock,
         CancellationToken ct)
     {
-        var caller = Caller(user);
-        var denial = await Authorize(groupId, caller, db, true, ct);
+        var denial = await AuthorizeIdentityAsync(groupId, Caller(user), db, deviceLists, true, ct);
         if (denial != null) return denial;
+        // UpdatedBy names the identity, like every other "who" of a group.
+        var caller = await deviceLists.PrimaryOfAsync(Caller(user), ct);
 
         if (request.Mode is null || !GroupBotTalk.Modes.Contains(request.Mode))
             return InvalidBotTalk("invalid_mode", "mode must be one of: off, all, selected.");
@@ -234,8 +256,8 @@ public static class GroupEndpoints
 
     /// <summary>
     /// PUT /groups/{id}/members/{deviceId}/role (spec 2026-11-13-group-topics
-    /// S1). Same gate as AddMember (raw caller device must be an admin, so a
-    /// companion gets 403). Bots never become admins: an admin can remove
+    /// S1). Same gate as AddMember (the caller's identity must be an admin).
+    /// Bots never become admins: an admin can remove
     /// members and change bot settings, which a bot must never do on its own.
     /// The group row is locked for the check-and-write, so two admins demoting
     /// each other at the same time cannot leave the group without an admin.
@@ -249,7 +271,7 @@ public static class GroupEndpoints
         // it.
         if (await SpaceOfAsync(groupId, db, ct) is { } channelSpace)
             return await DerivedRoleAnswerAsync(channelSpace, groupId, user, db, deviceLists, ct);
-        var denial = await Authorize(groupId, Caller(user), db, true, ct);
+        var denial = await AuthorizeIdentityAsync(groupId, Caller(user), db, deviceLists, true, ct);
         if (denial != null) return denial;
         if (request.Role is not ("admin" or "member")) return Error(400, "invalid_role");
 
@@ -260,7 +282,7 @@ public static class GroupEndpoints
         if (await SpaceOfAsync(groupId, db, ct) is { } movedSpace)
             return await DerivedRoleAnswerAsync(movedSpace, groupId, user, db, deviceLists, ct);
         // Again under the lock: the caller may have been demoted meanwhile.
-        denial = await Authorize(groupId, Caller(user), db, true, ct);
+        denial = await AuthorizeIdentityAsync(groupId, Caller(user), db, deviceLists, true, ct);
         if (denial != null) return denial;
         var member = await db.GroupMembers.Include(m => m.Device)
             .SingleOrDefaultAsync(m => m.GroupId == groupId && m.DeviceId == deviceId, ct);
@@ -341,9 +363,12 @@ public static class GroupEndpoints
     private static async Task<IResult> PutTopic(Guid groupId, ClaimsPrincipal user, AppDbContext db,
         DeviceListService deviceLists, IHubContext<MessengerHub> hub, TimeProvider clock, CancellationToken ct)
     {
-        var caller = Caller(user);
-        var denial = await Authorize(groupId, caller, db, true, ct);
+        var denial = await AuthorizeIdentityAsync(groupId, Caller(user), db, deviceLists, true, ct);
         if (denial != null) return denial;
+        // WHY the identity: receivers accept the E2E topic only when
+        // `updatedBy` equals the authenticated sender IDENTITY (spec
+        // 2026-11-13-group-topics row 6), also when a companion set it.
+        var caller = await deviceLists.PrimaryOfAsync(Caller(user), ct);
         if (await db.Groups.AnyAsync(g => g.GroupId == groupId && g.OrganizationId != null, ct))
             return Error(409, "business_group");
 
@@ -407,11 +432,14 @@ public static class GroupEndpoints
     {
         var standalone = await StandaloneLockedAsync(groupId, db, async () =>
         {
-            var denial = await Authorize(groupId, Caller(user), db, true, ct);
+            var denial = await AuthorizeIdentityAsync(groupId, Caller(user), db, deviceLists, true, ct);
             if (denial != null) return (denial, null);
             if (!await db.Devices.AnyAsync(d => d.DeviceId == request.DeviceId, ct))
                 return (Results.BadRequest(new { error = "Device not found." }), null);
-            if (await db.GroupMembers.AnyAsync(m => m.GroupId == groupId && m.DeviceId == request.DeviceId, ct))
+            // Member rows are identities: a companion id adds its primary.
+            var target = await deviceLists.PrimaryOfAsync(request.DeviceId, ct);
+            if (await db.GroupMembers.AnyAsync(m => m.GroupId == groupId
+                    && (m.DeviceId == target || m.DeviceId == request.DeviceId), ct))
                 return (Results.Conflict(new { error = "Device is already a member." }), null);
             if (await db.GroupMembers.CountAsync(m => m.GroupId == groupId, ct) >= 100)
                 return (Results.BadRequest(new { error = "Group is full." }), null);
@@ -426,7 +454,7 @@ public static class GroupEndpoints
             {
                 var auditDb = http.RequestServices.GetRequiredService<AuditDbContext>();
                 var enrolled = await auditDb.OrgEnrollments.AnyAsync(e =>
-                    e.OrganizationId == orgId && e.DeviceId == request.DeviceId && e.RevokedAt == null, ct);
+                    e.OrganizationId == orgId && e.DeviceId == target && e.RevokedAt == null, ct);
                 if (!enrolled) return (Results.Forbid(), null);
             }
             else
@@ -434,11 +462,11 @@ public static class GroupEndpoints
                 // P1: adding a member to an ANONYMOUS group is one of the paths
                 // RequireBusinessConversations covers: adder vs the new member.
                 var communicationPolicy = http.RequestServices.GetRequiredService<OrgCommunicationPolicy>();
-                if (!await communicationPolicy.IsAllowedAsync(Caller(user), request.DeviceId, ct))
+                if (!await communicationPolicy.IsAllowedAsync(Caller(user), target, ct))
                     return (Results.Json(new { error = "business_conversation_required", code = "business_conversation_required" }, statusCode: 409), null);
             }
 
-            db.GroupMembers.Add(new GroupMember { GroupId = groupId, DeviceId = request.DeviceId,
+            db.GroupMembers.Add(new GroupMember { GroupId = groupId, DeviceId = target,
                 Role = "member", JoinedAt = DateTimeOffset.UtcNow });
             await db.SaveChangesAsync(ct);
             // "All bots" includes bots added later (D2): bots must learn about
@@ -465,9 +493,13 @@ public static class GroupEndpoints
         var standalone = await StandaloneLockedAsync(groupId, db, async () =>
         {
             // A non-member "leaving" gets the same 403 as any outsider (Authorize).
+            // The row is the identity; a row from before 1.5.0 may be the
+            // named device itself, so that one is tried first.
+            if (!await db.GroupMembers.AnyAsync(m => m.GroupId == groupId && m.DeviceId == deviceId, ct))
+                deviceId = await deviceLists.PrimaryOfAsync(deviceId, ct);
             var denial = leaving
                 ? await Authorize(groupId, deviceId, db, false, ct)
-                : await Authorize(groupId, caller, db, true, ct);
+                : await AuthorizeIdentityAsync(groupId, caller, db, deviceLists, true, ct);
             if (denial != null) return (denial, null);
             var member = await db.GroupMembers.SingleOrDefaultAsync(m => m.GroupId == groupId && m.DeviceId == deviceId, ct);
             if (member == null) return (Results.NotFound(), null);
@@ -527,7 +559,6 @@ public static class GroupEndpoints
             var db = http.RequestServices.GetRequiredService<AppDbContext>();
             var deviceLists = http.RequestServices.GetRequiredService<DeviceListService>();
             var caller = await spaces.CallerAsync(user, ct);
-            SpaceService.RequirePrimary(caller);
             var target = await deviceLists.PrimaryOfAsync(requested, ct);
             var targetIsBot = await db.Devices.Where(d => d.DeviceId == target).Select(d => (bool?)d.IsBot)
                 .SingleOrDefaultAsync(ct) ?? throw new SpaceException(400, "device_not_found");
@@ -564,7 +595,6 @@ public static class GroupEndpoints
             var db = http.RequestServices.GetRequiredService<AppDbContext>();
             var deviceLists = http.RequestServices.GetRequiredService<DeviceListService>();
             var caller = await spaces.CallerAsync(user, ct);
-            SpaceService.RequirePrimary(caller);
             var target = await deviceLists.PrimaryOfAsync(deviceId, ct);
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             var space = await channels.LockSpaceAsync(spaceId, ct);

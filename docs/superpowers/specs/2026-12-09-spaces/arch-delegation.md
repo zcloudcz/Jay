@@ -79,7 +79,7 @@ re-encodes and compares bytes, like `verifyDeviceList` step 4):
 ```
 
 ```
-signature = Sign(owner primary SK_sig, UTF-8("CallType-BotDelegation-v1") || 0x00 || payload bytes)
+signature = Sign(owner identity SK_sig (the primary's key; a linked device signs with its copy since 1.5.0), UTF-8("CallType-BotDelegation-v1") || 0x00 || payload bytes)
 on the wire: {"payload": base64(payload bytes), "signature": base64(signature)}
 ```
 
@@ -297,8 +297,17 @@ and additions to 4.1 and 4.2:
 
 ## 5. App rules
 
-- Only the PRIMARY device of the root owner can sign (it holds the identity signing key,
-  `KeyManager.getSigningKeyPair`). Companions show the list read only.
+- Every device of the root owner that HOLDS the identity signing key can sign: the primary (its own key,
+  `KeyManager.getSigningKeyPair`) and, since 1.5.0, every verified linked device, which is handed a copy
+  over the checked own-device relay (owner decision 2026-12-17, option B; rules, wire shape `identity-key`
+  and the security consequence in `../2026-12-17-any-device-management.md` C2). A companion that was not
+  handed the key yet (linked a moment ago, or its primary runs an older app) shows the list read only.
+  Consequence to state wherever devices are linked: a stolen linked device (an unlocked web session) can
+  issue delegations, and removing it from the device list does not take the key back; after a theft the
+  owner key of each bot must be reset (2.1).
+- Issuing and revoking work from any such device. The version rule (`max(local, every bot device) + 1`)
+  keeps two devices from colliding: the bot applies the higher version and answers the lower one
+  `stale_version`.
 - `BotDelegationService` (app-wide): `load(botId)` (sends a request with a fresh `requestId` to every bot
   device, waits up to 10 s for `current`, falls back to the local copy), `publish(botId, policy, grants)`
   (builds version = max(local, every bot device) + 1, signs, sends to every bot device, stores the pending
@@ -340,7 +349,8 @@ As implemented in package S21 (`calltype/lib/features/bots/bot_delegation_servic
   `isolation`, `appliedAt`), `proposeFirstList`, `publish`, `revoke`, `revokeAll`, `resend`,
   `resendPending` (run at start), `ownFingerprint`, `changes` (bot ids). Status enum
   `BotDelegationProgress { pending, partial, applied, appliedDeliveryPending, rejected }`; refusals
-  `BotDelegationRefused(notPrimary | notRootOwner | invalidList)`.
+  `BotDelegationRefused(notPrimary | notRootOwner | invalidList)` (`notPrimary` since 1.5.0 = this device
+  does not hold the identity signing key yet; `isPrimary` in the snapshot = it holds the key).
 - A `rejected` answer counts against the newest sent list only when it arrived after that list was sent
   (the answer names the device's old version, not the refused one).
 - The first-list proposal leaves the privileged scopes (`actions`, `approve`, `agent`, `secrets`) out

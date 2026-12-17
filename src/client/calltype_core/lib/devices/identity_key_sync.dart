@@ -1,0 +1,331 @@
+// ---------------------------------------------------------------------------
+// identity_key_sync.dart - the identity signing key on every own device
+// ---------------------------------------------------------------------------
+// Contract: docs/superpowers/specs/2026-12-17-any-device-management.md C2
+// (owner decision "option B"), arch-delegation.md 2.6.
+//
+// The IDENTITY signing key is the primary's Ed25519 key: bots pin it as the
+// owner key and verify every delegation list against it. Until 1.5.0 only
+// the primary could therefore issue or revoke a delegation. Now every
+// verified device of the identity holds a copy:
+//
+//   holder (primary, or a companion that already has the copy)
+//     -> `identity-key` over the hub's checked own-device relay
+//     -> companion: stores the seed only when its public key equals the
+//        signing key it PINNED for its primary at linking.
+//
+// Same trust rules as space keys for own devices (arch-spaces-channels.md
+// 5.4, SpaceService.shareKeysWithOwnDevices): only devices of the own device
+// list as a refresh that succeeded in this pass returned it, the stored list
+// is read once more inside the send queue, the hub relay refuses a device
+// that is no longer in the list at delivery, a served marker per device in
+// backup_state, and only devices that published `idkey1` (an older app
+// would leave the message queued for 30 days).
+//
+// SECURITY CONSEQUENCE (stated in the spec, do not soften): the key is no
+// longer bound to one phone. Whoever controls ANY linked device, for
+// example a stolen web session, can issue delegations as the identity; and
+// removing a device from the list does not take back a key it already
+// copied. The device's own key keeps signing device lists, so a companion
+// still cannot add devices through the normal flow, but it holds the bytes
+// that could.
+// ---------------------------------------------------------------------------
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:calltype_protocol/crypto/key_manager.dart';
+import 'package:calltype_protocol/crypto/space_crypto.dart'
+    show constantTimeEquals;
+import 'package:calltype_protocol/messaging/identity_key.dart';
+import 'package:calltype_protocol/store/protocol_store.dart';
+import 'package:cryptography/cryptography.dart';
+import 'package:drift/drift.dart';
+
+import '../network/signalr_client.dart'
+    show NotOwnDevice, OwnDeviceRelayUnsupported;
+import '../spaces/capabilities.dart';
+import '../spaces/space_control_sender.dart';
+import '../storage/database.dart';
+
+/// `backup_state` key prefix: `<prefix><deviceId>` = base64 public key of
+/// the identity key that device was sent. Not exported by backups (a
+/// restored device serves from scratch), deleted with the device list.
+const identityKeyServedPrefix = 'identity-key-served:';
+
+/// The identity signing key as THIS device holds it.
+class IdentitySigningKey {
+  IdentitySigningKey({
+    required KeyManager keys,
+    required IdentityStore identities,
+    required String selfDeviceId,
+    required String Function() selfIdentityId,
+  }) : _keys = keys,
+       _identities = identities,
+       _self = selfDeviceId.toLowerCase(),
+       _selfIdentity = selfIdentityId;
+
+  final KeyManager _keys;
+  final IdentityStore _identities;
+  final String _self;
+  final String Function() _selfIdentity;
+
+  bool get isPrimary => _selfIdentity().toLowerCase() == _self;
+
+  /// The PUBLIC identity signing key: the own key on the primary, the key
+  /// pinned for the primary at linking on a companion (null when no pin).
+  Future<List<int>?> publicKey() async {
+    if (isPrimary) {
+      return (await (await _keys.getSigningKeyPair()).extractPublicKey()).bytes;
+    }
+    final pin = await _identities.pinnedIdentity(_selfIdentity().toLowerCase());
+    final parts = pin?.split('|');
+    if (parts == null || parts.length != 2) return null;
+    try {
+      final key = base64Decode(parts[1]);
+      return key.length == 32 ? key : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// The key pair that signs for the identity, or null when this device
+  /// cannot (a companion that was not sent the key yet).
+  ///
+  /// WHY the copy is compared with the pin on every use: the copy sits in
+  /// the secret store and survives things the database does not (a wipe
+  /// that crashed, a link to another primary). A copy that is not the key
+  /// of the CURRENT identity must never sign; it is deleted on sight.
+  Future<SimpleKeyPair?> keyPair() async {
+    if (isPrimary) return _keys.getSigningKeyPair();
+    final copy = await _keys.getSyncedIdentitySigningKeyPair();
+    if (copy == null) return null;
+    final expected = await publicKey();
+    // Without a pin nothing can be said: do not sign, keep the copy.
+    if (expected == null) return null;
+    if (!constantTimeEquals((await copy.extractPublicKey()).bytes, expected)) {
+      await _keys.clearSyncedIdentitySigningSeed();
+      return null;
+    }
+    return copy;
+  }
+
+  Future<bool> get canSign async => await keyPair() != null;
+
+  /// Stores [seed] as the identity key of this companion when it is the
+  /// pinned key. Null = cannot tell yet (no pin), false = refused.
+  Future<bool?> accept(List<int> seed) async {
+    if (isPrimary || seed.length != 32) return false;
+    final expected = await publicKey();
+    if (expected == null) return null;
+    final pair = await Ed25519().newKeyPairFromSeed(seed);
+    if (!constantTimeEquals((await pair.extractPublicKey()).bytes, expected)) {
+      return false;
+    }
+    await _keys.storeSyncedIdentitySigningSeed(seed);
+    return true;
+  }
+
+  /// The seed this device may hand to its own devices, or null.
+  Future<List<int>?> seedToShare() async {
+    if (isPrimary) return _keys.exportSigningSeed();
+    return (await keyPair())?.extractPrivateKeyBytes();
+  }
+}
+
+enum IdentityKeyOutcome {
+  /// Stored: this device signs for the identity from now on.
+  stored,
+
+  /// Not for this device, not from our identity, malformed, or not the
+  /// pinned key. Acknowledged and dropped.
+  dropped,
+}
+
+class IdentityKeySync {
+  IdentityKeySync({
+    required AppDatabase db,
+    required IdentitySigningKey key,
+    required SpaceControlSender sender,
+    required CapabilityDirectory capabilities,
+    required String selfDeviceId,
+    required String Function() selfIdentityId,
+    required Future<List<String>> Function() verifiedOwnDevices,
+    required Future<List<String>> Function(String identityId) devicesOf,
+  }) : _db = db,
+       _key = key,
+       _sender = sender,
+       _caps = capabilities,
+       _self = selfDeviceId.toLowerCase(),
+       _selfIdentity = selfIdentityId,
+       _verifiedOwnDevices = verifiedOwnDevices,
+       _devicesOf = devicesOf;
+
+  final AppDatabase _db;
+  final IdentitySigningKey _key;
+  final SpaceControlSender _sender;
+  final CapabilityDirectory _caps;
+  final String _self;
+  final String Function() _selfIdentity;
+  final Future<List<String>> Function() _verifiedOwnDevices;
+  final Future<List<String>> Function(String identityId) _devicesOf;
+
+  final _changes = StreamController<void>.broadcast();
+
+  /// Fires when this device received the key (it can sign now).
+  Stream<void> get changes => _changes.stream;
+
+  IdentitySigningKey get key => _key;
+
+  void dispose() => unawaited(_changes.close());
+
+  String get _identity => _selfIdentity().toLowerCase();
+
+  /// Sends the key to every own device that was not sent it yet. Called
+  /// when the own device list gained a device ([force]: forget what an
+  /// earlier link of the same device id was sent), after a link completed
+  /// and at every sync, so a device linked while this one was away is
+  /// served at the next start. Returns the number of devices served.
+  ///
+  /// Every HOLDER serves, not only the primary: a phone in the background
+  /// answers nothing, and a desktop linked then would wait for it.
+  ///
+  /// Throws when the own list could not be confirmed (nothing is sent).
+  Future<int> shareWithOwnDevices({bool force = false}) {
+    // One pass at a time: a link event and a sync may both start one.
+    final run = _tail.then((_) => _share(force));
+    _tail = run.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return run;
+  }
+
+  Future<void> _tail = Future.value();
+
+  Set<String> _others(List<String> devices) => {
+    for (final d in devices)
+      // The primary is where the key comes from; it never needs a copy.
+      if (d.toLowerCase() != _self && d.toLowerCase() != _identity)
+        d.toLowerCase(),
+  };
+
+  Future<void> _dropMarker(String device) => (_db.delete(
+    _db.backupState,
+  )..where((r) => r.key.equals('$identityKeyServedPrefix$device'))).go();
+
+  Future<int> _share(bool force) async {
+    final seed = await _key.seedToShare();
+    final public = await _key.publicKey();
+    if (seed == null || public == null) return 0;
+    if (force) {
+      await (_db.delete(
+        _db.backupState,
+      )..where((r) => r.key.like('$identityKeyServedPrefix%'))).go();
+    }
+    // Throws when the list could not be confirmed: send nothing.
+    final own = _others(await _verifiedOwnDevices());
+    final fingerprint = base64Encode(public);
+    final served = <String>{};
+    final markers = await (_db.select(
+      _db.backupState,
+    )..where((r) => r.key.like('$identityKeyServedPrefix%'))).get();
+    for (final m in markers) {
+      final device = m.key.substring(identityKeyServedPrefix.length);
+      if (!own.contains(device)) {
+        // No longer ours: a device linked again later starts unserved.
+        await _dropMarker(device);
+      } else if (m.value == fingerprint) {
+        served.add(device);
+      }
+    }
+    final missing = own.difference(served);
+    if (missing.isEmpty) return 0;
+    // The 10 minute capability cache may predate the device's first
+    // publish (it registers, then publishes at its first connect).
+    for (final d in missing) {
+      _caps.invalidate(d);
+    }
+    final targets = await _caps.withCapability(missing, capabilityIdentityKey);
+    final body = IdentityKeyPayload(identityId: _identity, seed: seed).encode();
+    var sent = 0;
+    for (final device in targets) {
+      Future<bool> stillOwn() async =>
+          _others(await _devicesOf(_identity)).contains(device);
+      bool accepted;
+      try {
+        final sender = _sender;
+        if (sender is GuardedSpaceControlSender) {
+          // Checked INSIDE the send queue: a revocation stored during the
+          // pass stops the send (see GuardedSpaceControlSender).
+          accepted = await sender.sendIf(
+            deviceId: device,
+            toIdentity: _identity,
+            type: identityKeyType,
+            body: body,
+            allowed: stillOwn,
+          );
+        } else {
+          accepted = await stillOwn();
+          if (accepted) {
+            await sender.send(
+              deviceId: device,
+              toIdentity: _identity,
+              type: identityKeyType,
+              body: body,
+            );
+          }
+        }
+      } on NotOwnDevice {
+        // The server's list is ahead of ours: revoked after our checks.
+        accepted = false;
+      } on OwnDeviceRelayUnsupported {
+        // An old server has no checked relay, and the plain relay would
+        // deliver to a device revoked a moment ago: the key stays here.
+        return sent;
+      }
+      if (!accepted) {
+        await _dropMarker(device);
+        continue;
+      }
+      // Written per accepted message: a throw at a later device (offline)
+      // keeps what arrived and leaves the rest for the next pass.
+      await _db
+          .into(_db.backupState)
+          .insertOnConflictUpdate(
+            BackupStateCompanion.insert(
+              key: '$identityKeyServedPrefix$device',
+              value: fingerprint,
+            ),
+          );
+      sent++;
+    }
+    return sent;
+  }
+
+  /// A received `identity-key`. [senderIdentityId] is the AUTHENTICATED
+  /// sender identity from the inbox, never a body field.
+  ///
+  /// WHY no fresh device-list check here although the sender does one: the
+  /// seed proves itself. It is stored only when its public key equals the
+  /// key pinned for our primary, and only somebody who already holds the
+  /// identity key can produce that seed. The identity check keeps other
+  /// people's messages of this type out of the comparison at all.
+  ///
+  /// Throws [StateError] when the pin is not there yet (the message is
+  /// kept and handled at the next drain).
+  Future<IdentityKeyOutcome> handleMessage({
+    required String senderIdentityId,
+    required String body,
+  }) async {
+    if (_key.isPrimary || senderIdentityId.toLowerCase() != _identity) {
+      return IdentityKeyOutcome.dropped;
+    }
+    final payload = IdentityKeyPayload.decode(body);
+    if (payload == null || payload.identityId != _identity) {
+      return IdentityKeyOutcome.dropped;
+    }
+    final accepted = await _key.accept(payload.seed);
+    if (accepted == null) throw StateError('identity_not_pinned');
+    if (!accepted) return IdentityKeyOutcome.dropped;
+    if (!_changes.isClosed) _changes.add(null);
+    return IdentityKeyOutcome.stored;
+  }
+}

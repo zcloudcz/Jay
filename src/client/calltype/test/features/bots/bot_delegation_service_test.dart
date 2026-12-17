@@ -409,8 +409,10 @@ void main() {
     await other.db.close();
   });
 
-  test('a companion sees the list read only and verifies with the primary '
-      'key', () async {
+  test('a companion without the identity signing key sees the list read '
+      'only and verifies with the primary key; once it was handed the key '
+      '(any-device-management C2) it issues and revokes, and the bot '
+      'verifies its lists with the pinned owner key', () async {
     const companionId = '8a1d0000-0000-4000-8000-0000000000c1';
     final companion = await TestDevice.create(companionId);
     await companion.db
@@ -445,6 +447,75 @@ void main() {
         ),
       ),
     );
+
+    // The key arrives over the own-device channel (IdentityKeySync stores
+    // it after comparing it with the pin).
+    await companion.keys.storeSyncedIdentitySigningSeed(
+      await owner.keys.exportSigningSeed(),
+    );
+    final ready = await service.snapshot(botId);
+    expect(ready.canSign, isTrue);
+    final grant = BotGrant(
+      kind: GranteeKind.identity,
+      granteeId: x,
+      scopes: {BotScope.chat},
+    );
+    final issued = await service.publish(
+      botId,
+      policy: const BotDelegationPolicy(groupMembers: false, publicDm: false),
+      grants: [grant],
+    );
+    expect(issued.sent!.version, 1);
+    expect(issued.sent!.ownerId, ownerId, reason: 'signed as the identity');
+    final ownerKey =
+        (await (await owner.keys.getSigningKeyPair()).extractPublicKey()).bytes;
+    // The bot's check: the PINNED owner key, not the companion's device key.
+    final verified = await verifyBotDelegation(
+      lastSentList(),
+      ownerSigningKey: ownerKey,
+      expectedBotId: botId,
+      expectedOwnerId: ownerId,
+      minVersion: 1,
+      nowMs: clock.millisecondsSinceEpoch,
+    );
+    expect(verified.grants, hasLength(1));
+    await expectLater(
+      verifyBotDelegation(
+        lastSentList(),
+        ownerSigningKey:
+            (await (await companion.keys.getSigningKeyPair())
+                    .extractPublicKey())
+                .bytes,
+        expectedBotId: botId,
+        expectedOwnerId: ownerId,
+        minVersion: 1,
+        nowMs: clock.millisecondsSinceEpoch,
+      ),
+      throwsA(isA<BotDelegationException>()),
+    );
+
+    // Revocation from the same companion: a higher version with no grants.
+    final revoked = await service.revoke(botId, grant);
+    expect(revoked.sent!.version, 2);
+    expect(revoked.sent!.grants, isEmpty);
+    await verifyBotDelegation(
+      lastSentList(),
+      ownerSigningKey: ownerKey,
+      expectedBotId: botId,
+      expectedOwnerId: ownerId,
+      minVersion: 2,
+      nowMs: clock.millisecondsSinceEpoch,
+    );
+
+    // A copy that is not the identity's key (left from another link) never
+    // signs: the companion is read only again and the copy is gone.
+    final stranger = await TestDevice.create(x);
+    await companion.keys.storeSyncedIdentitySigningSeed(
+      await stranger.keys.exportSigningSeed(),
+    );
+    expect((await service.snapshot(botId)).canSign, isFalse);
+    expect(await companion.keys.getSyncedIdentitySigningKeyPair(), isNull);
+    await stranger.db.close();
     await companion.db.close();
   });
 

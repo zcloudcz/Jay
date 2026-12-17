@@ -60,3 +60,9 @@ Zařízení: P = telefon (primární, Android nebo iOS), W = web (`https://jay.z
 | M-28 | W (web nebo desktop) bez chatů: Nastavení > Účet > přihlášení e-mailem: po "Účet propojen" se ukáže "Kde jsou moje chaty?" s vysvětlením E2E a tlačítkem "Propojit s telefonem", které otevře QR kód. Na P se po přihlášení nic takového neukáže; přihlášení samo chaty nepřinese (beze změny) | NOT_RUN |
 
 Známé limity v1 (nejsou chybou přejímky): historie před propojením se nepřenáší (spec 2); stav přečtení, mazání "pro mě" a přejmenování kontaktu se mezi zařízeními nesynchronizují (spec 3); konverzace na W s lidmi, kteří tam nejsou v kontaktech, mají jako název technické id; protějšek se starou verzí posílá jen na P; propojení z Windows/Linux není (chybí kamera); ztráta P = seznam už nejde měnit (spec 4); server může vynutit starou cestu i pro běžnou skupinu, companion pak tu zprávu nedostane; zrušení na novém zařízení po odeslaném souhlasu nemusí propojení zastavit; odebraný companion, který se nesmazal (např. odcizený prohlížeč), se protějšku ukáže jako samostatné zařízení od své další zprávy (nápověda serveru), už ne jako vlastník.
+
+## 1.5.0: správa z každého propojeného zařízení
+
+Spec `docs/superpowers/specs/2026-12-17-any-device-management.md`, přejímka
+`docs/acceptance/any-device-management.md`. Od 1.5.0 neplatí dřívější pravidlo "skupiny a prostory se
+spravují jen z primárního zařízení": propojený web nebo počítač smí vše, co smí jeho identita.

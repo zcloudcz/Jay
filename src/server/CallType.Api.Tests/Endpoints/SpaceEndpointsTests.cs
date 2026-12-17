@@ -127,8 +127,6 @@ public class SpaceEndpointsTests : SpaceTestBase
             HttpStatusCode.Conflict, "space_exists");
         await ShouldBeErrorAsync(await PostSpaceAsync(owner.Http, Guid.NewGuid(), space.DefaultChannelId),
             HttpStatusCode.Conflict, "channel_exists");
-        await ShouldBeErrorAsync(await PostSpaceAsync(companion.Http, Guid.NewGuid(), Guid.NewGuid()),
-            HttpStatusCode.Forbidden, "companion_cannot_manage_groups");
     }
 
     [Fact]
@@ -272,8 +270,6 @@ public class SpaceEndpointsTests : SpaceTestBase
             HttpStatusCode.BadRequest, "invalid_setting");
         await ShouldBeErrorAsync(await member.Http.PatchAsJsonAsync($"/spaces/{space.SpaceId}", new { membersCanInvite = true }),
             HttpStatusCode.Forbidden, "not_allowed");
-        await ShouldBeErrorAsync(await companion.Http.PatchAsJsonAsync($"/spaces/{space.SpaceId}", new { membersCanInvite = true }),
-            HttpStatusCode.Forbidden, "companion_cannot_manage_groups");
     }
 
     [Fact]
@@ -335,16 +331,20 @@ public class SpaceEndpointsTests : SpaceTestBase
     }
 
     // -----------------------------------------------------------------------
-    // AC-A13: companions read, publish capabilities, never manage
+    // AC-A13 (changed 2026-12-17, spec 2026-12-17-any-device-management C1):
+    // a companion does whatever its identity may; roles still decide
     // -----------------------------------------------------------------------
 
     [Fact]
-    public async Task Companion_is_refused_on_every_management_endpoint_and_reads_its_identitys_spaces()
+    public async Task Companion_manages_everything_its_identity_may_and_nothing_more()
     {
         var owner = await DeviceAsync();
         var web = await DeviceAsync();
         await LinkAsync(owner.Id, web.Id);
         var member = await DeviceAsync();
+        var memberWeb = await DeviceAsync();
+        await LinkAsync(member.Id, memberWeb.Id);
+        var added = await DeviceAsync();
         var bot = await DeviceAsync(isBot: true);
         var space = await CreateSpaceAsync(owner.Http);
         await AddMemberAsync(owner.Http, space.SpaceId, member.Id);
@@ -354,34 +354,49 @@ public class SpaceEndpointsTests : SpaceTestBase
         var groupId = (await standalone.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid();
         var s = $"/spaces/{space.SpaceId}";
 
-        var refused = new List<HttpResponseMessage>
-        {
-            await PostSpaceAsync(web.Http, Guid.NewGuid(), Guid.NewGuid()),
-            await web.Http.PatchAsJsonAsync(s, new { membersCanInvite = true }),
-            await web.Http.PutAsJsonAsync($"{s}/members", new { deviceId = Guid.NewGuid() }),
-            await web.Http.DeleteAsync($"{s}/members/{member.Id}"),
-            await web.Http.PutAsJsonAsync($"{s}/members/{member.Id}/role", new { role = "admin" }),
-            await PostChannelAsync(web.Http, space.SpaceId, Guid.NewGuid(), "open"),
-            await web.Http.PatchAsJsonAsync($"{s}/channels/{priv}", new { archived = true }),
-            await web.Http.PutAsJsonAsync($"{s}/default-channel", new { groupId = space.DefaultChannelId }),
-            await web.Http.PutAsJsonAsync($"/groups/{groupId}/space", new { spaceId = space.SpaceId, key = KeyProof(), state = SealedName("x") }),
-            await web.Http.PutAsJsonAsync($"/groups/{space.DefaultChannelId}/members", new { deviceId = bot.Id }),
-            await web.Http.DeleteAsync($"/groups/{priv}/members/{member.Id}"),
-            await web.Http.DeleteAsync($"{s}/channels/{priv}"),
-            await web.Http.DeleteAsync(s),
-        };
-        foreach (var response in refused)
-            await ShouldBeErrorAsync(response, HttpStatusCode.Forbidden, "companion_cannot_manage_groups");
+        // The roles are untouched: a plain member's companion is a plain member.
+        await ShouldBeErrorAsync(await memberWeb.Http.PatchAsJsonAsync(s, new { membersCanInvite = true }),
+            HttpStatusCode.Forbidden, "not_allowed");
+        await ShouldBeErrorAsync(await memberWeb.Http.DeleteAsync(s), HttpStatusCode.Forbidden, "not_allowed");
+        await ShouldBeErrorAsync(await memberWeb.Http.PutAsJsonAsync($"{s}/members", new { deviceId = added.Id }),
+            HttpStatusCode.Forbidden, "not_allowed");
 
-        // Reads resolve the companion to its identity; capabilities are per device.
-        (await GetSpaceAsync(web.Http, space.SpaceId)).GetProperty("role").GetString().Should().Be("owner");
-        (await web.Http.GetFromJsonAsync<JsonElement>("/spaces")).GetArrayLength().Should().Be(1);
-        (await web.Http.GetFromJsonAsync<JsonElement>($"/groups/{space.DefaultChannelId}"))
-            .GetProperty("space").GetProperty("spaceId").GetGuid().Should().Be(space.SpaceId);
+        // The owner's companion: every management endpoint, in an order that keeps each call valid.
+        var ownSpace = Guid.NewGuid();
+        var allowed = new List<(string What, HttpResponseMessage Response)>
+        {
+            ("create space", await PostSpaceAsync(web.Http, ownSpace, Guid.NewGuid())),
+            ("settings", await web.Http.PatchAsJsonAsync(s, new { membersCanInvite = true })),
+            ("add member", await web.Http.PutAsJsonAsync($"{s}/members", new { deviceId = added.Id })),
+            ("role", await web.Http.PutAsJsonAsync($"{s}/members/{member.Id}/role", new { role = "admin" })),
+            ("create channel", await PostChannelAsync(web.Http, space.SpaceId, Guid.NewGuid(), "open")),
+            ("default channel", await web.Http.PutAsJsonAsync($"{s}/default-channel", new { groupId = space.DefaultChannelId })),
+            ("move group", await web.Http.PutAsJsonAsync($"/groups/{groupId}/space", new { spaceId = space.SpaceId, key = KeyProof(), state = SealedName("x") })),
+            ("add bot to channel", await web.Http.PutAsJsonAsync($"/groups/{space.DefaultChannelId}/members", new { deviceId = bot.Id })),
+            ("remove channel member", await web.Http.DeleteAsync($"/groups/{priv}/members/{member.Id}")),
+            ("archive channel", await web.Http.PatchAsJsonAsync($"{s}/channels/{priv}", new { archived = true })),
+            ("delete channel", await web.Http.DeleteAsync($"{s}/channels/{priv}")),
+            ("remove member", await web.Http.DeleteAsync($"{s}/members/{added.Id}")),
+            ("delete space", await web.Http.DeleteAsync(s)),
+        };
+        foreach (var (what, response) in allowed)
+            response.IsSuccessStatusCode.Should().BeTrue($"{what}: {(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}");
+
+        // Rows name the IDENTITY (the space is the phone's too); the key
+        // epoch names the DEVICE that signed it with its own signing key.
+        (await QueryDbAsync(db => db.SpaceMembers.AsNoTracking().SingleAsync(m => m.SpaceId == ownSpace)))
+            .Should().Match<SpaceMember>(m => m.DeviceId == owner.Id && m.Role == "owner");
+        (await SpaceRowAsync(ownSpace)).CreatedBy.Should().Be(owner.Id);
+        (await QueryDbAsync(db => db.SpaceKeyEpochs.AsNoTracking().SingleAsync(k => k.SpaceId == ownSpace)))
+            .SignerDeviceId.Should().Be(web.Id);
+        (await owner.Http.GetFromJsonAsync<JsonElement>("/spaces")).EnumerateArray()
+            .Select(x => x.GetProperty("spaceId").GetGuid()).Should().Contain(ownSpace);
+        (await GroupRowAsync(priv)).Should().BeNull();
+        (await SpaceRowAsync(space.SpaceId)).DeletedAt.Should().NotBeNull();
+
+        // Capabilities stay per device.
         (await web.Http.PutAsJsonAsync($"/devices/{web.Id}/capabilities", new { capabilities = new[] { "spaces1" } }))
             .StatusCode.Should().Be(HttpStatusCode.NoContent);
-        (await GroupRowAsync(priv)).Should().NotBeNull();
-        (await SpaceRowAsync(space.SpaceId)).DeletedAt.Should().BeNull();
     }
 
     // -----------------------------------------------------------------------

@@ -155,16 +155,16 @@ public class GroupBotTalkAndMuteEndpointsTests : IntegrationTestBase
         var admin = await DeviceAsync();
         var member = await DeviceAsync();
         var outsider = await DeviceAsync();
-        var adminWeb = await DeviceAsync();
-        await LinkAsync(admin.Id, adminWeb.Id);
+        // A companion has its identity's role (1.5.0): a plain member's is refused.
+        var memberWeb = await DeviceAsync();
+        await LinkAsync(member.Id, memberWeb.Id);
         var group = await CreateGroupAsync(admin.Http, member.Id);
 
         // Same gate as PUT /groups/{id}/members, compared side by side.
         foreach (var (who, expected) in new[] {
                      (member.Http, HttpStatusCode.Forbidden),
                      (outsider.Http, HttpStatusCode.Forbidden),
-                     // Membership changes stay with the member device itself, so does this.
-                     (adminWeb.Http, HttpStatusCode.Forbidden) })
+                     (memberWeb.Http, HttpStatusCode.Forbidden) })
         {
             (await who.PutAsJsonAsync($"/groups/{group}/bot-talk", Setting("all"))).StatusCode.Should().Be(expected);
             (await who.PutAsJsonAsync($"/groups/{group}/members", new { deviceId = outsider.Id })).StatusCode.Should().Be(expected);

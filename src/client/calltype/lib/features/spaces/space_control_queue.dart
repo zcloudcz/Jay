@@ -22,6 +22,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:calltype_core/messaging/identity_key.dart';
 import 'package:calltype_core/messaging/space_key.dart';
 import 'package:calltype_core/spaces/space_api.dart';
 import 'package:calltype_core/storage/database.dart';
@@ -32,8 +33,11 @@ import 'package:drift/drift.dart';
 /// resetForLinking.
 const spaceControlKeyPrefix = 'spacectl:';
 
-/// The control types of the spaces epic (arch-spaces-channels.md 5.4).
-const spaceControlTypes = {spaceKeyType, spaceKeyRequestType};
+/// The control types of the spaces epic (arch-spaces-channels.md 5.4), plus
+/// `identity-key` (spec 2026-12-17-any-device-management C2): it has the
+/// same needs (durable hand-off out of the inbox transaction, no row, no
+/// notification, never exported), so it rides the same queue.
+const spaceControlTypes = {spaceKeyType, spaceKeyRequestType, identityKeyType};
 
 /// What the queue calls for one message; returns normally when the message
 /// is done (handled or dropped), throws to keep it for a later drain.

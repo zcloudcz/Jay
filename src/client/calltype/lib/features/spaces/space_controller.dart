@@ -17,6 +17,8 @@ import 'package:calltype_core/crypto/session_manager.dart';
 import 'package:calltype_core/devices/device_directory.dart';
 import 'package:calltype_core/devices/fanout_sender.dart';
 import 'package:calltype_core/messaging/space_invite.dart';
+import 'package:calltype_core/devices/identity_key_sync.dart';
+import 'package:calltype_core/messaging/identity_key.dart';
 import 'package:calltype_core/messaging/space_key.dart';
 import 'package:calltype_core/messaging/space_state.dart';
 import 'package:calltype_core/network/api_client.dart';
@@ -35,6 +37,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 
 import '../chat/message_inbox_service.dart' show MessageProcessingQueue;
+import '../../shared/models/member_names.dart';
 import '../devices/device_service.dart' show OwnLinkEvent;
 import 'space_control_queue.dart';
 import 'space_error.dart';
@@ -45,10 +48,13 @@ import 'space_models.dart';
 /// stop sending it control messages it cannot read. Later packages add
 /// theirs here.
 // `runs1`: the inbox handles `bot-run-state` (arch-steering-model.md 2.3).
+// `idkey1`: the inbox accepts `identity-key` from own devices (spec
+// 2026-12-17-any-device-management C2).
 const appCapabilities = [
   capabilitySpaces,
   capabilityDelegation,
   capabilityRuns,
+  capabilityIdentityKey,
 ];
 
 /// The objects one opened device needs for spaces.
@@ -58,6 +64,7 @@ class SpaceRuntime {
     required this.api,
     required this.capabilities,
     this.canvas,
+    this.identityKeys,
   });
 
   final SpaceService service;
@@ -67,6 +74,11 @@ class SpaceRuntime {
   /// The canvas editor over the same service (S19); null only in tests
   /// that build a runtime by hand.
   final CanvasService? canvas;
+
+  /// Copies the identity signing key between own devices (spec
+  /// 2026-12-17-any-device-management C2); null only in tests that build a
+  /// runtime by hand.
+  final IdentityKeySync? identityKeys;
 }
 
 /// Sends a space control message through the inbox's processing queue.
@@ -136,43 +148,63 @@ SpaceRuntime buildSpaceRuntime({
     selfSigningKey: () async =>
         (await (await keyManager.getSigningKeyPair()).extractPublicKey()).bytes,
   );
+  final sender = QueuedSpaceControlSender(
+    database,
+    HubSpaceControlSender(
+      fanout: FanoutSender(
+        directory: directory,
+        sessions: sessionManager,
+        apiClient: apiClient,
+      ),
+      hub: hub,
+    ),
+  );
+  // Keys go to own devices only after the own list was re-read and
+  // verified in this very pass (a revoked companion must never get one).
+  // In the inbox queue like every list refresh: it may pin the primary,
+  // which creates a session.
+  Future<List<String>> verifiedOwnDevices() =>
+      MessageProcessingQueue.forDatabase(database).run(
+        () => directory.refreshOwnDevices(
+          ensurePinned: (deviceId) async {
+            if (!await sessionManager.hasSession(deviceId)) {
+              await sessionManager.initiateSession(
+                deviceId,
+                await apiClient.getKeyBundle(deviceId),
+              );
+            }
+          },
+        ),
+      );
   final service = SpaceService(
     api: api,
     db: database,
     keyStore: DriftSpaceKeyStore(database),
     signers: signers,
     capabilities: capabilities,
-    sender: QueuedSpaceControlSender(
-      database,
-      HubSpaceControlSender(
-        fanout: FanoutSender(
-          directory: directory,
-          sessions: sessionManager,
-          apiClient: apiClient,
-        ),
-        hub: hub,
-      ),
-    ),
+    sender: sender,
     selfDeviceId: directory.selfDeviceId,
     selfIdentityId: () => directory.selfIdentityId,
     signingKey: keyManager.getSigningKeyPair,
     devicesOf: directory.devicesOf,
-    // Keys go to own devices only after the own list was re-read and
-    // verified in this very pass (a revoked companion must never get one).
-    // In the inbox queue like every list refresh: it may pin the primary,
-    // which creates a session.
-    verifiedOwnDevices: () => MessageProcessingQueue.forDatabase(database).run(
-      () => directory.refreshOwnDevices(
-        ensurePinned: (deviceId) async {
-          if (!await sessionManager.hasSession(deviceId)) {
-            await sessionManager.initiateSession(
-              deviceId,
-              await apiClient.getKeyBundle(deviceId),
-            );
-          }
-        },
-      ),
+    verifiedOwnDevices: verifiedOwnDevices,
+  );
+  // The identity signing key travels to own devices under the same rules
+  // and through the same queue and relay as the space keys above.
+  final identityKeys = IdentityKeySync(
+    db: database,
+    key: IdentitySigningKey(
+      keys: keyManager,
+      identities: DriftProtocolStore(database),
+      selfDeviceId: directory.selfDeviceId,
+      selfIdentityId: () => directory.selfIdentityId,
     ),
+    sender: sender,
+    capabilities: capabilities,
+    selfDeviceId: directory.selfDeviceId,
+    selfIdentityId: () => directory.selfIdentityId,
+    verifiedOwnDevices: verifiedOwnDevices,
+    devicesOf: directory.devicesOf,
   );
   // The editor reads through the SAME shared reader the bots use, so a
   // canvas the app accepts is exactly one a bot would accept.
@@ -194,6 +226,7 @@ SpaceRuntime buildSpaceRuntime({
     api: api,
     capabilities: capabilities,
     canvas: canvas,
+    identityKeys: identityKeys,
   );
 }
 
@@ -293,6 +326,13 @@ class SpaceController extends ChangeNotifier {
               senderIdentityId: senderIdentityId,
               body: body,
             );
+          } else if (type == identityKeyType) {
+            // Throws while the primary is not pinned yet: the row stays
+            // queued and is handled at the next drain.
+            await runtime.identityKeys?.handleMessage(
+              senderIdentityId: senderIdentityId,
+              body: body,
+            );
           }
         };
     return runtime;
@@ -363,7 +403,14 @@ class SpaceController extends ChangeNotifier {
           // wiped and linked again under the same id. What it was sent
           // before is forgotten first, so a push that fails partway is
           // completed by the next sync.
-          await _ensureRuntime()?.service.shareKeysWithOwnDevices(force: true);
+          final runtime = _ensureRuntime();
+          // Each in its own try: a failure of one push must not cost the
+          // new device the other one.
+          try {
+            await runtime?.service.shareKeysWithOwnDevices(force: true);
+          } finally {
+            await runtime?.identityKeys?.shareWithOwnDevices(force: true);
+          }
       }
     } on Object {
       // The next connect syncs and serves unserved devices again.
@@ -436,6 +483,15 @@ class SpaceController extends ChangeNotifier {
       _lastSyncError = spaceFailureOf(e);
     }
     await _controls?.drain();
+    try {
+      // After the drain: a companion that has just been handed the identity
+      // key passes it on in the same pass (a phone in the background would
+      // not). Devices served before are skipped by their marker.
+      await runtime.identityKeys?.shareWithOwnDevices();
+    } on Object {
+      // The own list could not be confirmed or the hub is away: nothing
+      // was sent, the next connect tries again.
+    }
     await load();
   }
 
@@ -644,13 +700,16 @@ class SpaceController extends ChangeNotifier {
     final members = await (_db.select(
       _db.spaceMembers,
     )..where((m) => m.spaceId.equals(row.id))).get();
+    final names = await MemberNames.load(_db);
     final rows = [
       for (final m in members)
         SpaceMemberRow(
           identityId: m.deviceId,
           role: m.role,
           userHandle: m.userHandle,
-          displayName: m.displayName,
+          // Like chats and mentions: my name for the contact first.
+          displayName: names.name(m.deviceId, m.displayName),
+          profileName: names.profileIfDifferent(m.deviceId, m.displayName),
           isBot: m.isBot,
           joinedAt: m.joinedAt,
           isSelf: m.deviceId == self,
@@ -701,16 +760,10 @@ class SpaceController extends ChangeNotifier {
 
   Future<T> _act<T>(
     Future<T> Function(SpaceRuntime runtime) action, {
-    bool manage = true,
     String? reload,
   }) async {
     final runtime = _ensureRuntime();
     if (runtime == null) throw const SpaceFailure(SpaceError.unknown);
-    // A companion's management is refused locally: the server would answer
-    // 403 anyway, and the UI shows the reason without a round trip.
-    if (manage && runtime.service.isCompanion) {
-      throw const SpaceFailure(SpaceError.companion);
-    }
     try {
       return await action(runtime);
     } on Object catch (e) {
@@ -767,7 +820,7 @@ class SpaceController extends ChangeNotifier {
       inviterName: inviter?.displayName ?? inviter?.userHandle,
       alreadyMember: local != null && !local.deleted,
     );
-  }, manage: false);
+  });
 
   /// Flow 3. Works with every other member offline; [SpaceJoinResult]
   /// lists at least the default channel.
@@ -1033,19 +1086,19 @@ class SpaceController extends ChangeNotifier {
           now: now,
         ),
     ];
-  }, manage: false);
+  });
 
   Future<void> revokeInvite(String spaceId, String inviteId) => _act((r) async {
     await r.api.revokeInvite(spaceId, inviteId);
     await (_db.delete(
       _db.spaceInvitesLocal,
     )..where((i) => i.inviteId.equals(inviteId))).go();
-  }, manage: false);
+  });
 
   /// "Retry sync" for missing keys or placeholder names: refetches and asks
   /// members for the keys this device lacks.
   Future<void> retrySync(String spaceId) =>
-      _act((r) => _refreshed(r, spaceId), manage: false, reload: spaceId);
+      _act((r) => _refreshed(r, spaceId), reload: spaceId);
 
   /// Account deletion and linking reset: forget everything in memory (the
   /// rows are deleted by the caller).

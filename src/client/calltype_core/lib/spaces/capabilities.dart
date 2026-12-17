@@ -28,6 +28,10 @@ const capabilityDelegation = 'delegation1';
 /// The bot reads the shared canvas (epic F).
 const capabilityCanvas = 'canvas1';
 
+/// The device accepts the identity signing key from its own devices
+/// (`identity-key`, spec 2026-12-17-any-device-management C2).
+const capabilityIdentityKey = 'idkey1';
+
 class CapabilityDirectory {
   CapabilityDirectory({
     required SpaceApi api,

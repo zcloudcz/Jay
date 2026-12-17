@@ -114,8 +114,8 @@ public class SpaceKeyService(AppDbContext db, SpaceService spaces, ChannelMutati
     {
         if (kind == SpaceBlob.KindState)
         {
-            // State is management: a companion never writes it (5.2 author rule).
-            SpaceService.RequirePrimary(caller);
+            // State is management: the identity's role decides, whichever of
+            // its devices writes (the device is recorded as the author).
             if (scope.IsSpace)
             {
                 SpaceService.RequireSpaceAdmin(role);
@@ -238,7 +238,6 @@ public class SpaceKeyService(AppDbContext db, SpaceService spaces, ChannelMutati
     private async Task<string> RotatorRoleAsync(Scope scope, string? targetVisibility, SpaceCaller caller,
         string role, CancellationToken ct)
     {
-        SpaceService.RequirePrimary(caller);
         if (scope.IsSpace)
         {
             SpaceService.RequireSpaceAdmin(role);

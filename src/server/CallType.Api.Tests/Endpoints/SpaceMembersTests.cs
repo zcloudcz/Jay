@@ -253,7 +253,8 @@ public class SpaceMembersTests : SpaceTestBase
         await ShouldBeErrorAsync(await admin.Http.DeleteAsync(url(admin2.Id)), HttpStatusCode.Forbidden, "not_allowed");
         await ShouldBeErrorAsync(await member.Http.DeleteAsync(url(admin.Id)), HttpStatusCode.Forbidden, "not_allowed");
         await ShouldBeErrorAsync(await owner.Http.DeleteAsync(url(owner.Id)), HttpStatusCode.Conflict, "owner_must_transfer");
-        await ShouldBeErrorAsync(await companion.Http.DeleteAsync(url(member.Id)), HttpStatusCode.Forbidden, "companion_cannot_manage_groups");
+        // A companion has exactly its identity's role: a plain member's companion removes nobody.
+        await ShouldBeErrorAsync(await companion.Http.DeleteAsync(url(admin.Id)), HttpStatusCode.Forbidden, "not_allowed");
         await ShouldBeErrorAsync(await owner.Http.DeleteAsync(url(Guid.NewGuid())), HttpStatusCode.NotFound, "not_a_member");
 
         (await admin.Http.DeleteAsync(url(member.Id))).StatusCode.Should().Be(HttpStatusCode.NoContent);

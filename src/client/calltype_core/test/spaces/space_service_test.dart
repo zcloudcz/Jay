@@ -1083,10 +1083,12 @@ void main() {
         'http_403',
         403,
       );
-      final laptop = await client(primary: owner.id);
+      // A companion has exactly its identity's rights: Bob's laptop is
+      // refused like Bob (the refusal is the role, not the device).
+      final laptop = await client(primary: bob.id);
       await refused(
         laptop.svc.addChannelMember(spaceId, priv, carol.id),
-        'companion_cannot_manage_groups',
+        'http_403',
         403,
       );
     });

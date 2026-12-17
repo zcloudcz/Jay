@@ -100,6 +100,36 @@ public class SpaceRekeyTests : SpaceTestBase
     }
 
     [Fact]
+    public async Task Companion_of_the_owner_rotates_the_space_key_and_signs_as_itself()
+    {
+        // Spec 2026-12-17-any-device-management C1: the identity's role
+        // authorizes, the DEVICE is recorded as signer (clients verify the
+        // signature with that device's key from the signed device list).
+        var owner = await DeviceAsync();
+        var web = await DeviceAsync();
+        var member = await DeviceAsync();
+        var memberWeb = await DeviceAsync();
+        await LinkAsync(owner.Id, web.Id);
+        await LinkAsync(member.Id, memberWeb.Id);
+        var space = await CreateSpaceAsync(owner.Http);
+        await AddMemberAsync(owner.Http, space.SpaceId, member.Id);
+
+        await ShouldBeErrorAsync(await BeginRekeyRawAsync(memberWeb.Http, space.SpaceId, space.SpaceId, 2),
+            HttpStatusCode.Forbidden, "not_allowed");
+        var begun = await BeginRekeyAsync(web.Http, space.SpaceId, space.SpaceId, 2);
+        await StageAllAsync(web.Http, space.SpaceId, begun);
+        var commit = await CommitRekeyAsync(web.Http, space.SpaceId, begun);
+        commit.StatusCode.Should().Be(HttpStatusCode.OK, await commit.Content.ReadAsStringAsync());
+
+        (await SpaceRowAsync(space.SpaceId)).KeyEpoch.Should().Be(2);
+        var key = (await GetSpaceAsync(member.Http, space.SpaceId)).GetProperty("key");
+        key.GetProperty("signer").GetGuid().Should().Be(web.Id);
+        key.GetProperty("signerRole").GetString().Should().Be("owner");
+        var state = await BlobRowAsync(space.SpaceId, space.SpaceId, "state");
+        (state!.UpdatedBy, state.AuthorRole, state.KeyEpoch).Should().Be((web.Id, "owner", 2));
+    }
+
+    [Fact]
     public async Task Begin_errors()
     {
         var owner = await DeviceAsync();
@@ -116,8 +146,6 @@ public class SpaceRekeyTests : SpaceTestBase
             HttpStatusCode.Conflict, "stale_key_epoch");
         await ShouldBeErrorAsync(await BeginRekeyRawAsync(member.Http, space.SpaceId, space.SpaceId, 2),
             HttpStatusCode.Forbidden, "not_allowed");
-        await ShouldBeErrorAsync(await BeginRekeyRawAsync(companion.Http, space.SpaceId, space.SpaceId, 2),
-            HttpStatusCode.Forbidden, "companion_cannot_manage_groups");
         await ShouldBeErrorAsync(await BeginRekeyRawAsync(owner.Http, space.SpaceId, space.SpaceId, 2, withKey: false),
             HttpStatusCode.BadRequest, "invalid_key");
         await ShouldBeErrorAsync(await BeginRekeyRawAsync(owner.Http, space.SpaceId, space.SpaceId, 2, "private"),

@@ -786,9 +786,10 @@ Widget _botTalk(String groupId, {bool channel = false}) =>
       create: (ctx) => BotTalkController(
         apiClient: ctx.read<ApiClient>(),
         groupId: groupId,
-        // THIS device (not the identity): admin rights belong to member rows,
-        // and a companion has none.
+        // Admin rights belong to the identity (1.5.0): a companion of an
+        // admin edits too.
         selfDeviceId: ctx.read<DeviceService>().directory.selfDeviceId,
+        selfIdentityId: ctx.read<DeviceService>().directory.selfIdentityId,
         groupChanged: ctx.read<SignalRClient>().onGroupChanged,
       ),
       child: BotTalkScreen(channel: channel),

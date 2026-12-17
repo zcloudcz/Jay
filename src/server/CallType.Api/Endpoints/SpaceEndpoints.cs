@@ -97,7 +97,6 @@ public static partial class SpaceEndpoints
         RunAsync(channels, async batch =>
         {
             var caller = await spaces.CallerAsync(user, ct);
-            SpaceService.RequirePrimary(caller);
             if (request.DeviceId is not { } requested || requested == Guid.Empty)
                 throw new SpaceException(400, "device_not_found");
             var target = await deviceLists.PrimaryOfAsync(requested, ct);
@@ -127,7 +126,6 @@ public static partial class SpaceEndpoints
         RunAsync(channels, async batch =>
         {
             var caller = await spaces.CallerAsync(user, ct);
-            SpaceService.RequirePrimary(caller);
             var target = await deviceLists.PrimaryOfAsync(deviceId, ct);
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             var space = await channels.LockSpaceAsync(spaceId, ct);
@@ -163,7 +161,6 @@ public static partial class SpaceEndpoints
         RunAsync(channels, async batch =>
         {
             var caller = await spaces.CallerAsync(user, ct);
-            SpaceService.RequirePrimary(caller);
             if (request.GroupId is not { } groupId || groupId == Guid.Empty)
                 throw new SpaceException(400, "invalid_request");
             if (request.Visibility is not (Group.VisibilityOpen or Group.VisibilityPrivate))
@@ -218,7 +215,6 @@ public static partial class SpaceEndpoints
         RunAsync(channels, async batch =>
         {
             var caller = await spaces.CallerAsync(user, ct);
-            SpaceService.RequirePrimary(caller);
             if (request.Archived is not { } archived) throw new SpaceException(400, "invalid_request");
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             var (space, group, _) = await ManagedChannelAsync(spaceId, groupId, caller, spaces, channels, db, ct);
@@ -232,7 +228,6 @@ public static partial class SpaceEndpoints
         RunAsync(channels, async batch =>
         {
             var caller = await spaces.CallerAsync(user, ct);
-            SpaceService.RequirePrimary(caller);
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             var (space, group, _) = await ManagedChannelAsync(spaceId, groupId, caller, spaces, channels, db, ct);
             await channels.DeleteChannelAsync(space, group, batch, ct);
@@ -253,14 +248,13 @@ public static partial class SpaceEndpoints
 
     /// <summary>
     /// A13: a standalone group becomes a private channel. Caller: admin of
-    /// the group (its own member row) AND owner or admin of the space.
+    /// the group (its identity's member row) AND owner or admin of the space.
     /// </summary>
     private static Task<IResult> MoveGroup(Guid groupId, MoveGroupRequest request, ClaimsPrincipal user,
         SpaceService spaces, ChannelMutationService channels, AppDbContext db, CancellationToken ct) =>
         RunAsync(channels, async batch =>
         {
             var caller = await spaces.CallerAsync(user, ct);
-            SpaceService.RequirePrimary(caller);
             if (request.SpaceId is not { } spaceId) throw new SpaceException(400, "invalid_request");
             var key = SpaceService.ParseKey(request.Key);
             var state = SpaceService.ParseBlob(request.State, SpaceBlob.KindState);
@@ -271,8 +265,11 @@ public static partial class SpaceEndpoints
                 $"SELECT 1 FROM \"Groups\" WHERE \"GroupId\" = {groupId} FOR UPDATE", ct);
             var group = await db.Groups.SingleOrDefaultAsync(g => g.GroupId == groupId, ct)
                 ?? throw new SpaceException(404, "group_not_found");
-            if (!await db.GroupMembers.AnyAsync(m => m.GroupId == groupId && m.DeviceId == caller.Device
-                    && m.Role == "admin", ct))
+            // The group admin is the IDENTITY (any of its devices asks); the
+            // device itself also counts for a row from before 1.5.0, which
+            // the move then refuses as non_primary_members anyway.
+            if (!await db.GroupMembers.AnyAsync(m => m.GroupId == groupId
+                    && (m.DeviceId == caller.Identity || m.DeviceId == caller.Device) && m.Role == "admin", ct))
                 throw new SpaceException(403, "not_allowed");
             SpaceService.RequireSpaceAdmin(role);
             await channels.MoveGroupIntoSpaceAsync(space, group, caller.Identity, role, state, key, batch, ct);

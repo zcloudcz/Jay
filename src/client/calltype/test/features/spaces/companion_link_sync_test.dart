@@ -193,11 +193,19 @@ void main() {
       reason: 'no request was read, so none was answered',
     );
     // Exactly one `space-key` per space from the phone (both keys of the
-    // second space in one message), all through the relay the server
-    // checks.
+    // second space in one message) and one `identity-key` (spec
+    // 2026-12-17-any-device-management C2), all through the relay the
+    // server checks.
     final pushed = sent(phone, webId);
-    expect(pushed, 2);
-    expect(phone.hub.ownDeviceSends.map((s) => s.$1), [webId, webId]);
+    expect(pushed, 3);
+    expect(phone.hub.ownDeviceSends.map((s) => s.$1), [webId, webId, webId]);
+    // The web holds the identity signing key now: the phone's own key.
+    final copy = await web.device.keys.getSyncedIdentitySigningKeyPair();
+    expect(
+      (await copy!.extractPublicKey()).bytes,
+      (await (await phone.device.keys.getSigningKeyPair()).extractPublicKey())
+          .bytes,
+    );
     // Served once: a later sync of the phone sends nothing again.
     await phone.spaces.sync();
     expect(sent(phone, webId), pushed);
@@ -249,7 +257,8 @@ void main() {
     await expectReady(web, ids);
     expect(web.spaces.removedSpaces, isEmpty);
     expect(phone.inbox, isNull, reason: 'the phone answered no request');
-    expect(sent(phone, webId), 2, reason: 'pushed once, nothing re-sent');
+    // Two `space-key` and the one `identity-key`.
+    expect(sent(phone, webId), 3, reason: 'pushed once, nothing re-sent');
   });
 
   test('the phone runs a build without the push and is away at the link '
@@ -408,6 +417,62 @@ void main() {
     expect(await web.directory.devicesOf(phoneId), isNot(contains(tabletId)));
   });
 
+  test('a tablet linked while the phone does nothing after the scan (the '
+      'app went to the background) is served by the WEB: space keys and '
+      'the identity signing key, so it reads the spaces and can sign as '
+      'the identity (any-device-management C1, C2)', () async {
+    final phone = await node(phoneId);
+    // The phone reacts to no link event: what it would push at a link
+    // never leaves it. It only signs the device lists.
+    phone.linkHook = false;
+    await phone.start(withInbox: false);
+    await phone.spaces.sync();
+    final ids = await phoneSpaces(phone);
+    final web = await freshWeb();
+    await link(phone, web);
+    // The phone is opened once: its sync serves the web.
+    await phone.spaces.sync();
+    await settleAll([phone, web]);
+    await expectReady(web, ids);
+    await until(
+      () async =>
+          await web.device.keys.getSyncedIdentitySigningKeyPair() != null,
+    );
+    await web.spaces.sync();
+    final phoneSends = phone.hub.directSends.length;
+
+    final tablet = await node(tabletId);
+    await tablet.start();
+    await tablet.spaces.sync();
+    await link(phone, tablet);
+    await settleAll([phone, web, tablet]);
+
+    await expectReady(tablet, ids);
+    await until(
+      () async =>
+          await tablet.device.keys.getSyncedIdentitySigningKeyPair() != null,
+    );
+    final copy = await tablet.device.keys.getSyncedIdentitySigningKeyPair();
+    expect(
+      (await copy!.extractPublicKey()).bytes,
+      (await (await phone.device.keys.getSigningKeyPair()).extractPublicKey())
+          .bytes,
+    );
+    expect(
+      phone.hub.directSends.length,
+      phoneSends,
+      reason: 'the phone sent nothing after the tablet was linked',
+    );
+    // At least two `space-key` and one `identity-key` (the web may also
+    // answer the tablet's own key requests), every one of them through
+    // the relay the server checks.
+    expect(sent(web, tabletId), greaterThanOrEqualTo(3));
+    expect(
+      web.hub.ownDeviceSends.where((s) => s.$1 == tabletId),
+      hasLength(sent(web, tabletId)),
+    );
+  });
+
   test('a companion that is removed and linked again is served again, and a '
       'device outside the own list never gets a key', () async {
     final phone = await node(phoneId);
@@ -425,9 +490,11 @@ void main() {
     await phone.devices!.removeCompanions({webId});
     await until(() => !web.devices!.isCompanion);
     await settleAll([phone, web]);
-    // The wipe took the rows and the keys with them.
+    // The wipe took the rows and the keys with them, and the identity
+    // signing key the web was handed.
     expect(await web.db.select(web.db.spaces).get(), isEmpty);
     expect(await web.db.select(web.db.spaceKeys).get(), isEmpty);
+    expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
     await phone.spaces.sync();
     final before = sent(phone, webId);
     expect(
@@ -441,7 +508,12 @@ void main() {
     await link(phone, web);
     await settleAll([phone, web]);
     await expectReady(web, ids);
-    expect(sent(phone, webId), greaterThanOrEqualTo(before + 2));
+    expect(sent(phone, webId), greaterThanOrEqualTo(before + 3));
+    expect(
+      await web.device.keys.getSyncedIdentitySigningKeyPair(),
+      isNotNull,
+      reason: 'linked again: handed the identity key again',
+    );
     // Bob is a stranger to both spaces: nothing was ever sent to him.
     expect(sent(phone, bobId), 0);
     expect(sent(web, bobId), 0);

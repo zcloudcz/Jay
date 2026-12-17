@@ -45,6 +45,42 @@ class KeyManager {
     return algorithm.newKeyPairFromSeed(base64Decode(seed));
   }
 
+  static const _syncedIdentitySeedKey = 'ct_identity_signing_seed';
+
+  /// The seed of this device's signing key, for the copy a PRIMARY hands to
+  /// its own verified devices (spec 2026-12-17-any-device-management C2).
+  /// Never leaves the device any other way.
+  Future<List<int>> exportSigningSeed() async =>
+      (await getSigningKeyPair()).extractPrivateKeyBytes();
+
+  /// The identity signing key a COMPANION received from another device of
+  /// its identity, or null when it has none. WHY a second slot instead of
+  /// replacing `ct_signing_seed`: the device's own key keeps signing its
+  /// link consent, its key bundle and its space key commitments (peers
+  /// verify those against the device list); the copy signs only what the
+  /// IDENTITY signs. The caller decides whether the copy is the right one
+  /// (IdentitySigningKey compares it with the pinned primary key).
+  Future<SimpleKeyPair?> getSyncedIdentitySigningKeyPair() async {
+    final seed = await _secureStorage.read(_syncedIdentitySeedKey);
+    if (seed == null) return null;
+    try {
+      final bytes = base64Decode(seed);
+      if (bytes.length != 32) return null;
+      return Ed25519().newKeyPairFromSeed(bytes);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Future<void> storeSyncedIdentitySigningSeed(List<int> seed) {
+    if (seed.length != 32) throw ArgumentError.value(seed.length, 'seed');
+    return _secureStorage.write(_syncedIdentitySeedKey, base64Encode(seed));
+  }
+
+  /// Unlinked, wiped or linked to another identity: the copy must go.
+  Future<void> clearSyncedIdentitySigningSeed() =>
+      _secureStorage.delete(_syncedIdentitySeedKey);
+
   Future<Map<String, String>> getSignedIdentityBundle() async {
     final signing = await getSigningKeyPair();
     final identityKey = await getPublicIdentityKey();

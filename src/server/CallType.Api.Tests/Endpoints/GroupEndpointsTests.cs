@@ -43,47 +43,108 @@ public class GroupEndpointsTests : IntegrationTestBase
         await db.SaveChangesAsync();
     }
 
+    // Spec 2026-12-17-any-device-management C1: groups are managed by
+    // IDENTITY. Every linked device of an admin is an admin; the member rows
+    // stay primary ids, so the whole identity sees the group.
+
     [Fact]
-    public async Task A_companion_reads_the_groups_of_its_identity_but_cannot_change_them()
+    public async Task A_companion_of_an_admin_manages_the_group_like_the_primary()
     {
         var phone = await RegisterAndAuthenticateAsync();
         var web = await RegisterAndAuthenticateAsync();
         var other = await RegisterAndAuthenticateAsync();
+        var otherWeb = await RegisterAndAuthenticateAsync();
         var stranger = await RegisterAndAuthenticateAsync();
+        var strangerWeb = await RegisterAndAuthenticateAsync();
         await LinkAsync(phone.DeviceId, web.DeviceId);
+        await LinkAsync(other.DeviceId, otherWeb.DeviceId);
+        await LinkAsync(stranger.DeviceId, strangerWeb.DeviceId);
         var created = await As(phone.Token).PostAsJsonAsync("/groups", new { memberDeviceIds = new[] { other.DeviceId } });
         created.StatusCode.Should().Be(HttpStatusCode.Created);
         var group = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid();
 
         var companion = As(web.Token);
         (await companion.GetAsync($"/groups/{group}")).StatusCode.Should().Be(HttpStatusCode.OK);
-        var members = await companion.GetFromJsonAsync<JsonElement>($"/groups/{group}/members");
-        members.EnumerateArray().Select(m => m.GetProperty("deviceId").GetGuid())
-            .Should().BeEquivalentTo(new[] { phone.DeviceId, other.DeviceId });
+        async Task<Guid[]> MembersAsync() => (await companion.GetFromJsonAsync<JsonElement>($"/groups/{group}/members"))
+            .EnumerateArray().Select(m => m.GetProperty("deviceId").GetGuid()).ToArray();
+        (await MembersAsync()).Should().BeEquivalentTo(new[] { phone.DeviceId, other.DeviceId });
 
-        // Membership changes stay with the member device itself (the primary).
+        // A plain member's companion is a plain member: the role check stays.
+        var memberCompanion = As(otherWeb.Token);
+        (await memberCompanion.PutAsJsonAsync($"/groups/{group}/members", new { deviceId = stranger.DeviceId }))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await memberCompanion.PutAsJsonAsync($"/groups/{group}/topic", new { }))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await memberCompanion.PutAsJsonAsync($"/groups/{group}/bot-talk", new { mode = "all" }))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        // The admin's companion adds (a companion id means its identity)...
+        (await companion.PutAsJsonAsync($"/groups/{group}/members", new { deviceId = strangerWeb.DeviceId }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await MembersAsync()).Should().BeEquivalentTo(new[] { phone.DeviceId, other.DeviceId, stranger.DeviceId });
         (await companion.PutAsJsonAsync($"/groups/{group}/members", new { deviceId = stranger.DeviceId }))
-            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+            .StatusCode.Should().Be(HttpStatusCode.Conflict, "the identity is a member already");
+        // ...changes roles, bot talk and the topic. "Who" is the identity:
+        // receivers accept a topic only from topic.updatedBy's identity.
+        (await companion.PutAsJsonAsync($"/groups/{group}/members/{other.DeviceId}/role", new { role = "admin" }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await companion.PutAsJsonAsync($"/groups/{group}/members/{other.DeviceId}/role", new { role = "member" }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await companion.PutAsJsonAsync($"/groups/{group}/bot-talk", new { mode = "all" }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        var topic = await companion.PutAsJsonAsync($"/groups/{group}/topic", new { });
+        topic.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await topic.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("updatedBy").GetGuid()
+            .Should().Be(phone.DeviceId);
+        // ...and removes, also when the member is named by one of its companions.
+        (await companion.DeleteAsync($"/groups/{group}/members/{strangerWeb.DeviceId}"))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
         (await companion.DeleteAsync($"/groups/{group}/members/{other.DeviceId}"))
-            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await MembersAsync()).Should().BeEquivalentTo(new[] { phone.DeviceId });
+
         // A device outside the group still reads nothing.
         (await As(stranger.Token).GetAsync($"/groups/{group}/members"))
             .StatusCode.Should().Be(HttpStatusCode.Forbidden);
     }
 
     [Fact]
-    public async Task A_companion_cannot_create_a_group()
+    public async Task A_companion_creates_a_group_for_its_identity()
     {
         var phone = await RegisterAndAuthenticateAsync();
         var web = await RegisterAndAuthenticateAsync();
         var other = await RegisterAndAuthenticateAsync();
+        var otherWeb = await RegisterAndAuthenticateAsync();
+        await LinkAsync(phone.DeviceId, web.DeviceId);
+        await LinkAsync(other.DeviceId, otherWeb.DeviceId);
+
+        // The other member is named by a companion too: rows are identities.
+        var response = await As(web.Token).PostAsJsonAsync("/groups", new { memberDeviceIds = new[] { otherWeb.DeviceId } });
+
+        response.StatusCode.Should().Be(HttpStatusCode.Created, await response.Content.ReadAsStringAsync());
+        var group = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid();
+        // The primary lists and manages the group its companion created.
+        var members = await As(phone.Token).GetFromJsonAsync<JsonElement>($"/groups/{group}/members");
+        members.EnumerateArray().Select(m => (m.GetProperty("deviceId").GetGuid(), m.GetProperty("role").GetString()))
+            .Should().BeEquivalentTo(new[] { (phone.DeviceId, "admin"), (other.DeviceId, "member") });
+        (await As(phone.Token).PutAsJsonAsync($"/groups/{group}/topic", new { })).StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task A_member_row_from_before_identity_rows_keeps_its_admin_rights()
+    {
+        // Until 1.5.0 POST /groups stored ids as supplied, and a device could
+        // be linked as a companion after it became a group admin.
+        var phone = await RegisterAndAuthenticateAsync();
+        var web = await RegisterAndAuthenticateAsync();
+        var other = await RegisterAndAuthenticateAsync();
+        var created = await As(web.Token).PostAsJsonAsync("/groups", new { memberDeviceIds = new[] { other.DeviceId } });
+        var group = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid();
         await LinkAsync(phone.DeviceId, web.DeviceId);
 
-        var response = await As(web.Token).PostAsJsonAsync("/groups", new { memberDeviceIds = new[] { other.DeviceId } });
-
-        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
-        (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString()
-            .Should().Be("companion_cannot_manage_groups");
+        (await As(web.Token).PutAsJsonAsync($"/groups/{group}/topic", new { })).StatusCode.Should().Be(HttpStatusCode.OK);
+        // Its primary holds no row and gains nothing from the companion's.
+        (await As(phone.Token).PutAsJsonAsync($"/groups/{group}/topic", new { })).StatusCode.Should().Be(HttpStatusCode.Forbidden);
     }
 
     [Fact]
