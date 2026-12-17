@@ -5,7 +5,8 @@
 
 import 'dart:convert';
 
-import 'package:calltype_core/network/signalr_client.dart' show NotOwnDevice;
+import 'package:calltype_core/network/signalr_client.dart'
+    show IdentityRelayUnsupported, NotIdentityDevice, NotOwnDevice;
 import 'package:calltype_core/spaces/capabilities.dart';
 import 'package:calltype_core/spaces/signer_resolver.dart';
 import 'package:calltype_core/spaces/space_control_sender.dart';
@@ -27,6 +28,9 @@ class NetMessage {
 
 class Net {
   final queue = <NetMessage>[];
+
+  /// Key messages the identity-bound relay refused (nothing was stored).
+  final refused = <NetMessage>[];
 
   /// True = the send of this message fails like a lost connection.
   bool Function(NetMessage message)? reject;
@@ -63,6 +67,21 @@ class _NetSender implements SpaceControlSender {
         server.identityOf(deviceId) != self) {
       throw const NotOwnDevice();
     }
+    // The hub's identity-bound relay (HubSpaceControlSender picks it for a
+    // `space-key` to ANOTHER identity): refused unless the SERVER has the
+    // device in that identity at this moment. An old server has no such
+    // relay: then only the primary is sent the key (plain relay).
+    if (type == spaceKeyType && toIdentity.toLowerCase() != self) {
+      if (!server.identityRelay) {
+        if (deviceId != toIdentity.toLowerCase()) {
+          throw const IdentityRelayUnsupported();
+        }
+      } else if (server.devices[deviceId] == null ||
+          server.identityOf(deviceId) != toIdentity.toLowerCase()) {
+        net.refused.add(message);
+        throw const NotIdentityDevice();
+      }
+    }
     net.queue.add(message);
   }
 }
@@ -75,6 +94,7 @@ class TestClient {
   final TestDevice device;
   final String identity;
   late SpaceService svc;
+  SpaceService? _built;
   late final keyStore = DriftSpaceKeyStore(device.db);
 
   /// The STORED own device list (what `devicesOf` answers), when it must
@@ -89,14 +109,9 @@ class TestClient {
   Object? ownListRefreshError;
 
   /// STORED device lists of OTHER identities that are behind the server's
-  /// (a device revoked since); a refresh of that identity drops the entry.
+  /// (a device revoked since). Nothing refreshes them: key sends are
+  /// checked by the server's relay, not by a list lookup.
   final storedDevices = <String, List<String>>{};
-
-  /// Makes the list refresh of these identities fail with the given error.
-  final listRefreshErrors = <String, Object>{};
-
-  /// Identities whose list was refreshed, in order.
-  final refreshedLists = <String>[];
 
   String get id => device.id;
 
@@ -128,9 +143,13 @@ class TestClient {
     void Function(String step)? onStep,
     bool autoRotate = true,
     DateTime Function()? now,
+    Duration rateLimitRetryAfter = const Duration(seconds: 61),
   }) {
     final api = server.api(id);
-    return svc = SpaceService(
+    // The service this one replaces is gone (a crash, a restart): its
+    // timers must not fire into the new one's database.
+    _built?.dispose();
+    return _built = svc = SpaceService(
       api: api,
       db: device.db,
       keyStore: keyStore,
@@ -157,13 +176,8 @@ class TestClient {
         storedOwnDevices = null;
         return server.devicesOf(identity);
       },
-      refreshDevicesOf: (identity) async {
-        refreshedLists.add(identity);
-        final error = listRefreshErrors[identity];
-        if (error != null) throw error;
-        storedDevices.remove(identity);
-      },
       now: now,
+      rateLimitRetryAfter: rateLimitRetryAfter,
       autoRotate: autoRotate,
       onStep: onStep,
     );

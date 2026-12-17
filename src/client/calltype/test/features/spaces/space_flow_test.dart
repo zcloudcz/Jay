@@ -403,6 +403,92 @@ void main() {
     expect(invites.single.usable, isTrue);
   });
 
+  test(
+    'a rotation started on a linked device hands the new key to the '
+    'devices a member has NOW: a web session the member revoked, still '
+    'in the rotator\'s stored list, gets nothing (review 3 of 1.5.0)',
+    () async {
+      const bobWebId = 'b0000000-0000-4000-8000-000000000002';
+      final owner = await node(ownerId);
+      final ownerWeb = await node(ownerWebId, primary: ownerId);
+      final bob = await node(bobId);
+      final bobWeb = await node(bobWebId, primary: bobId);
+      final carol = await node(carolId);
+      final all = [owner, ownerWeb, bob, bobWeb, carol];
+      for (final n in all) {
+        await n.start();
+      }
+      await link(owner, [ownerWeb]);
+      await link(bob, [bobWeb]);
+      // Everybody publishes `spaces1` before anybody looks: a sender caches
+      // a device's capabilities for 10 minutes.
+      for (final n in all) {
+        await n.spaces.sync();
+      }
+      final spaceId = await owner.spaces.createSpace(
+        name: 'Board',
+        defaultChannelName: 'general',
+      );
+      final invite = await owner.spaces.createInvite(spaceId);
+      await bob.spaces.joinByLink(invite);
+      await carol.spaces.joinByLink(invite);
+      await settleAll(all);
+      for (final n in all) {
+        await n.spaces.sync();
+      }
+      await settleAll(all);
+      expect(ownerWeb.spaces.spaces.single.keyState, SpaceKeyState.ready);
+      // The rotator verified Bob's list while the web session was in it ...
+      await ownerWeb.directory.refresh(
+        bobId,
+        ensurePinned: server.pinFor(ownerWeb.device),
+      );
+      expect(await ownerWeb.directory.devicesOf(bobId), [bobId, bobWebId]);
+      // ... and Bob revokes it without the rotator hearing about it.
+      await server.link(bob.device, [], version: 2);
+
+      await ownerWeb.spaces.removeMember(spaceId, carolId);
+      final s = server.spaceServer.spaces[spaceId]!;
+      expect(s.keyEpoch, 2, reason: 'the companion rotated at once');
+      expect(s.rekeyPending, isFalse);
+      expect(
+        await ownerWeb.directory.devicesOf(bobId),
+        [bobId, bobWebId],
+        reason: 'the stored list is still the old one',
+      );
+
+      final bound = ownerWeb.hub.identityBoundSends;
+      expect(
+        bound.where((b) => b.recipient == bobId && !b.refused),
+        hasLength(1),
+      );
+      expect(
+        bound.where((b) => b.recipient == bobWebId).single.refused,
+        isTrue,
+      );
+      expect(bound.map((b) => b.recipient), isNot(contains(carolId)));
+      expect(
+        [for (final m in ownerWeb.hub.directSends) m.$1],
+        isNot(contains(bobWebId)),
+        reason: 'nothing for the revoked device reached the relay queue',
+      );
+
+      // Bob reads on; the owner's phone got the key from its own web device.
+      await settleAll([bob, owner]);
+      await bob.spaces.sync();
+      await owner.spaces.sync();
+      for (final n in [bob, owner]) {
+        expect(n.spaces.spaces.single.keyState, SpaceKeyState.ready);
+        expect(
+          await (n.db.select(n.db.spaceKeys)
+                ..where((k) => k.epoch.equals(2) & k.status.equals('current')))
+              .get(),
+          hasLength(1),
+        );
+      }
+    },
+  );
+
   test('a channel message reaches every member through the channel '
       'membership and lands in the channel conversation', () async {
     final owner = await node(ownerId);

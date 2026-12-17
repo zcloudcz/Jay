@@ -69,6 +69,18 @@ public static class PrivacyEndpoints
         // along. The list is the one this primary itself uploaded; a companion
         // asking for this gets only itself (it cannot delete its primary).
         // Opt-in by query parameter, so old clients keep today's behaviour.
+        //
+        // WHY the transaction starts here, with the device-list write lock
+        // held EXCLUSIVELY: deleting a device removes its device-list rows
+        // (FK cascade), so this request changes "which identity is this
+        // device" like PUT device-list does. Group and space mutations hold
+        // the same lock shared while they decide by identity
+        // (DeviceListService.ShareListLockAsync); with it they see the list
+        // either before this deletion or after it, never half of it. Taken
+        // before the companion snapshot below, so the snapshot is the list
+        // that is deleted.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await http.RequestServices.GetRequiredService<DeviceListService>().TakeListLockAsync(ct);
         var deviceIds = new List<Guid> { deviceId };
         if (includeCompanions == true)
             deviceIds.AddRange(await db.DeviceListMembers
@@ -101,7 +113,8 @@ public static class PrivacyEndpoints
         // or delete the space first, like device_is_auditor. Checked for
         // every device of the call BEFORE anything is deleted.
         //
-        // WHY the transaction starts here and takes the identity locks first:
+        // WHY the identity locks come before the checks (the transaction
+        // was opened above, with the list lock):
         // the owner check and the membership snapshot below must stay true
         // until the device rows are deleted. Space creation, admission and
         // ownership transfer take the same lock for the identity they
@@ -110,7 +123,6 @@ public static class PrivacyEndpoints
         // space (left without an owner) behind this check.
         var spaces = http.RequestServices.GetRequiredService<SpaceService>();
         var spaceChannels = http.RequestServices.GetRequiredService<ChannelMutationService>();
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
         await spaceChannels.LockIdentitiesAsync(deviceIds, ct);
         if (await spaces.OwnsAnySpaceAsync(deviceIds, ct))
             return Results.Conflict(new { error = "owner_must_transfer", code = "owner_must_transfer" });

@@ -22,8 +22,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:calltype_protocol/crypto/device_list.dart'
-    show DeviceListException;
 import 'package:calltype_protocol/crypto/space_crypto.dart';
 import 'package:calltype_protocol/messaging/space_invite.dart';
 import 'package:calltype_protocol/messaging/space_key.dart';
@@ -32,7 +30,11 @@ import 'package:cryptography/cryptography.dart';
 import 'package:drift/drift.dart';
 
 import '../network/signalr_client.dart'
-    show NotOwnDevice, OwnDeviceRelayUnsupported;
+    show
+        IdentityRelayUnsupported,
+        NotIdentityDevice,
+        NotOwnDevice,
+        OwnDeviceRelayUnsupported;
 import '../storage/database.dart';
 import 'capabilities.dart';
 import 'signer_resolver.dart';
@@ -176,11 +178,11 @@ class SpaceService {
     required Future<SimpleKeyPair> Function() signingKey,
     required Future<List<String>> Function(String identityId) devicesOf,
     Future<List<String>> Function()? verifiedOwnDevices,
-    Future<void> Function(String identityId)? refreshDevicesOf,
     DateTime Function()? now,
     Random? random,
     this.autoRotate = true,
     this.requestRetryAfter = const Duration(seconds: 30),
+    this.rateLimitRetryAfter = const Duration(seconds: 61),
     this.onStep,
   }) : _api = api,
        _db = db,
@@ -192,7 +194,6 @@ class SpaceService {
        _signingKey = signingKey,
        _devicesOf = devicesOf,
        _verifiedOwnDevices = verifiedOwnDevices,
-       _refreshDevicesOf = refreshDevicesOf,
        _now = now ?? DateTime.now,
        _random = random ?? Random.secure() {
     keys = SpaceKeyRing(keyStore, now: _now);
@@ -215,12 +216,6 @@ class SpaceService {
   /// is ever pushed to own devices ([shareKeysWithOwnDevices]).
   final Future<List<String>> Function()? _verifiedOwnDevices;
 
-  /// Fetches and verifies the device list of [identityId] NOW, so that
-  /// [_devicesOf] answers the current one afterwards. Throws
-  /// [DeviceListException] when what the server serves does not verify,
-  /// anything else when it could not be fetched. Null = this client keeps
-  /// no lists to refresh (bots, which never rotate).
-  final Future<void> Function(String identityId)? _refreshDevicesOf;
   final DateTime Function() _now;
   final Random _random;
 
@@ -230,6 +225,11 @@ class SpaceService {
 
   /// Delay before [requestMissingKeys] asks the next 5 devices.
   final Duration requestRetryAfter;
+
+  /// Delay before the outbox is resumed after the server answered 429.
+  /// The API budget is a fixed window of one minute per device, so one
+  /// second more than the window is always inside the next one.
+  final Duration rateLimitRetryAfter;
 
   /// Test hook: called at every durable step (`create:a`, `rotate:b`, ...);
   /// a throw simulates a crash at that point.
@@ -251,6 +251,8 @@ class SpaceService {
   final _answered = <String, List<DateTime>>{};
   final _requestCursor = <String, int>{};
   final _requestTimers = <String, Timer>{};
+  Timer? _resumeTimer;
+  bool _disposed = false;
 
   String get selfIdentityId => _selfIdentity().toLowerCase();
   bool get isCompanion => selfIdentityId != selfDeviceId;
@@ -260,6 +262,9 @@ class SpaceService {
       t.cancel();
     }
     _requestTimers.clear();
+    _disposed = true;
+    _resumeTimer?.cancel();
+    _resumeTimer = null;
     _changes.close();
   }
 
@@ -569,8 +574,23 @@ class SpaceService {
     await _dropOutbox(opId);
   }
 
+  /// Whether the server refused the request for good. 408 and 429 are
+  /// "not now": a create or a rotation that is abandoned on a rate limit
+  /// would throw away a key (and with it the operation) for a condition
+  /// that ends with the request window.
   static bool _permanent(SpaceApiException e) =>
-      e.status >= 400 && e.status < 500;
+      e.status >= 400 && e.status < 500 && e.status != 408 && e.status != 429;
+
+  /// One automatic [resumeOutbox] after the rate-limit window, so an
+  /// operation the server interrupted with 429 does not wait for the next
+  /// unrelated event (reconnect, `SpaceChanged`, app start).
+  void _scheduleOutboxResume() {
+    if (_disposed || _resumeTimer != null) return;
+    _resumeTimer = Timer(rateLimitRetryAfter, () {
+      _resumeTimer = null;
+      unawaited(resumeOutbox().catchError((Object _) {}));
+    });
+  }
 
   Future<void> _abandon(
     SpaceOutboxEntry entry,
@@ -1700,11 +1720,36 @@ class SpaceService {
     return _caps.withCapability(others, capabilitySpaces);
   }
 
+  /// Sends [list] to every capable device of [identities]. This is the only
+  /// function that sends `space-key` to members; WHO may get one is decided
+  /// by the sender and the server, not here (see [HubSpaceControlSender]):
+  ///
+  /// - The devices come from the STORED device lists ([_devicesOf]). A
+  ///   stored list can be behind (the member revoked a device since), so
+  ///   every key for another member goes through the hub's identity-bound
+  ///   relay, which delivers only while the device is in that member's
+  ///   list as the server has it at that moment. A refused device
+  ///   ([NotIdentityDevice]) is skipped. On an old server only the primary
+  ///   gets the key ([IdentityRelayUnsupported] for a companion).
+  /// - Own devices go through the checked own-device relay.
+  ///
+  /// WHY there is no "refresh the lists first" step any more: it was a
+  /// second, weaker gate that every caller had to remember (it was missing
+  /// on two of three rotation paths), it treated a list the server did not
+  /// serve as confirmed, and it cost one request per member against a
+  /// budget of 100 per minute. The relay check is made by the party that
+  /// knows the current list, at the moment of delivery, for every caller.
+  ///
+  /// ONE capability query for the whole pass (the API takes 256 ids per
+  /// call), not one per member.
+  ///
+  /// [onDelivered] is called after all devices of an identity were tried,
+  /// so a rotation can record its progress ([_deliverRotationKey]).
   Future<void> _sendKeys(
     String spaceId,
     Iterable<String> identities,
     List<StoredSpaceKey> list, {
-    Set<String> primaryOnly = const {},
+    Future<void> Function(String identity)? onDelivered,
   }) async {
     if (list.isEmpty) return;
     final body = SpaceKeyPayload(
@@ -1719,14 +1764,20 @@ class SpaceService {
           ),
       ],
     ).encode();
+    final targets = <String, List<String>>{};
     for (final identity in {for (final i in identities) i.toLowerCase()}) {
-      final devices = primaryOnly.contains(identity)
-          // Only the device that IS the identity; see [_confirmDevices].
-          ? (identity == selfDeviceId
-                ? const <String>[]
-                : await _caps.withCapability([identity], capabilitySpaces))
-          : await _capableDevices(identity);
+      targets[identity] = [
+        for (final d in await _devicesOf(identity))
+          if (d.toLowerCase() != selfDeviceId) d.toLowerCase(),
+      ];
+    }
+    final all = {for (final devices in targets.values) ...devices};
+    final capable = all.isEmpty
+        ? const <String>{}
+        : (await _caps.withCapability(all, capabilitySpaces)).toSet();
+    for (final MapEntry(key: identity, value: devices) in targets.entries) {
       for (final device in devices) {
+        if (!capable.contains(device)) continue;
         try {
           await _sender.send(
             deviceId: device,
@@ -1744,39 +1795,54 @@ class SpaceService {
         } on SpaceControlUndelivered {
           // No key bundle for that own device right now: the next
           // shareKeysWithOwnDevices pass serves it (no marker is written).
+        } on NotIdentityDevice {
+          // The server no longer has this device in the member's list
+          // (revoked since our stored copy): nothing was stored for it.
+        } on IdentityRelayUnsupported {
+          // An old server cannot check a member's companion: it gets the
+          // key from its own primary, or asks for it.
         }
       }
+      await onDelivered?.call(identity);
     }
   }
 
-  /// Re-reads the device list of every identity that is about to be sent
-  /// a replacement key. Returns the identities whose list could NOT be
-  /// confirmed.
+  /// Sends the replacement key [pending] of the rotation [opId] to the
+  /// members in [identities] that were not sent it yet, and records each
+  /// served identity in the outbox payload (`delivered`).
   ///
-  /// WHY: [_devicesOf] answers the stored lists, and a stored list of
-  /// another member is refreshed only now and then. A rotation usually
-  /// runs right after a removal, often on a device that was offline or
-  /// was linked recently, and the stored list of a member may still name
-  /// a device that member has revoked. The replacement key would be
-  /// encrypted for it, and the plain relay delivers to any device.
-  ///
-  /// An identity whose list does not verify gets the key on its primary
-  /// only: the primary IS the identity (membership names it), and its
-  /// other devices are served by it through the checked own-device relay.
-  /// A list that cannot be FETCHED (offline) fails the step instead: the
-  /// rotation is resumed later, and nothing leaves on a guess.
-  Future<Set<String>> _confirmDevices(Iterable<String> identities) async {
-    final refresh = _refreshDevicesOf;
-    if (refresh == null) return const {};
-    final unconfirmed = <String>{};
-    for (final identity in {for (final i in identities) i.toLowerCase()}) {
-      try {
-        await refresh(identity);
-      } on DeviceListException {
-        unconfirmed.add(identity);
-      }
-    }
-    return unconfirmed;
+  /// WHY the progress is stored: a rotation that is interrupted (crash,
+  /// 429, lost connection) is resumed from the outbox. Without it every
+  /// resume sent the key to ALL members again; with the API budget of 100
+  /// requests per minute a retry of a large space could cost as much as
+  /// the attempt that failed and never get further. `recipients` keeps
+  /// its meaning (who MAY hold the key, only grows, checked at commit);
+  /// `delivered` is only "no need to send again". All three rotation
+  /// paths (first distribution, members added during the rotation,
+  /// recovery after a crash behind the commit) send through here.
+  Future<void> _deliverRotationKey(
+    String opId,
+    String spaceId,
+    Map<String, dynamic> p,
+    Iterable<String> identities,
+    StoredSpaceKey pending,
+  ) async {
+    final delivered = {
+      for (final d in p['delivered'] as List? ?? const []) d as String,
+    };
+    await _sendKeys(
+      spaceId,
+      [
+        for (final i in identities)
+          if (!delivered.contains(i.toLowerCase())) i,
+      ],
+      [pending],
+      onDelivered: (identity) async {
+        delivered.add(identity);
+        p['delivered'] = delivered.toList();
+        await _savePayload(opId, p);
+      },
+    );
   }
 
   /// The verified keys of [spaceId] this device holds: the space key and the
@@ -2162,23 +2228,33 @@ class SpaceService {
     }
     if (answer.isEmpty) return 0;
     recent.add(now);
-    await _sender.send(
-      deviceId: senderDeviceId.toLowerCase(),
-      toIdentity: requester,
-      type: spaceKeyType,
-      body: SpaceKeyPayload(
-        spaceId: request.spaceId,
-        keys: [
-          for (final k in answer)
-            SpaceKeyEntry(
-              scopeId: k.scopeId,
-              epoch: k.epoch,
-              key: k.key,
-              commitment: k.commitment,
-            ),
-        ],
-      ).encode(),
-    );
+    try {
+      await _sender.send(
+        deviceId: senderDeviceId.toLowerCase(),
+        toIdentity: requester,
+        type: spaceKeyType,
+        body: SpaceKeyPayload(
+          spaceId: request.spaceId,
+          keys: [
+            for (final k in answer)
+              SpaceKeyEntry(
+                scopeId: k.scopeId,
+                epoch: k.epoch,
+                key: k.key,
+                commitment: k.commitment,
+              ),
+          ],
+        ).encode(),
+      );
+    } on NotIdentityDevice {
+      // "[requester] is a member" was decided from OUR attribution of the
+      // requesting device, which can be stale: the server says the device
+      // is no longer one of that member's (revoked). It gets no key.
+      return 0;
+    } on IdentityRelayUnsupported {
+      // An old server cannot check a companion; it asks its own devices.
+      return 0;
+    }
     return answer.length;
   }
 
@@ -2251,6 +2327,14 @@ class SpaceService {
       for (final m in s.members)
         if (m.deviceId != selfIdentityId) m,
     ]..sort((a, b) => (rank[a.role] ?? 3).compareTo(rank[b.role] ?? 3));
+    // ONE capability query for the whole roster (the answers are cached,
+    // so the per-member lookups below cost nothing). Asked per member, a
+    // device that lacks the key of a 100 member space spent its whole
+    // request window (100 per minute) on this list alone.
+    await _caps.of([
+      for (final m in [...others.map((m) => m.deviceId), selfIdentityId])
+        ...await _devicesOf(m),
+    ]);
     final candidates = <(String, String)>[];
     for (final m in others) {
       for (final d in await _capableDevices(m.deviceId)) {
@@ -2502,6 +2586,21 @@ class SpaceService {
     String opId, {
     required bool resumed,
   }) async {
+    try {
+      return await _runRotationSteps(opId, resumed: resumed);
+    } on SpaceApiException catch (e) {
+      // Out of requests for this window: the outbox entry and everything
+      // already done (`delivered`, `staged`) stay, and the rotation goes
+      // on by itself in the next window.
+      if (e.status == 429) _scheduleOutboxResume();
+      rethrow;
+    }
+  }
+
+  Future<RotationResult> _runRotationSteps(
+    String opId, {
+    required bool resumed,
+  }) async {
     for (var restart = 0; restart < 5; restart++) {
       final entry = await _outbox(opId);
       if (entry == null) return RotationResult.superseded;
@@ -2593,9 +2692,7 @@ class SpaceService {
         p['recipients'] = {...previous, ...members}.toList();
         await _savePayload(opId, p);
         if (pending != null) {
-          await _sendKeys(spaceId, members, [
-            pending,
-          ], primaryOnly: await _confirmDevices(members));
+          await _deliverRotationKey(opId, spaceId, p, members, pending);
         }
         _step('rotate:c');
       }
@@ -2607,7 +2704,11 @@ class SpaceService {
           // A copy: a slot that left the scope is taken off the list
           // while it is walked.
           for (final s in [...p['slots'] as List]) {
-            await _stageOrDropSlot(opId, space, p, pending, s as Map);
+            // Staged under this rekey id before an interruption: the
+            // server still holds it. A slot that changed since is named
+            // by the commit (`version_conflict`) and staged again there.
+            if (_isStaged(p, s as Map)) continue;
+            await _stageOrDropSlot(opId, space, p, pending, s);
           }
           _step('rotate:d');
           result = await _commit(opId, space, p, pending);
@@ -2626,8 +2727,11 @@ class SpaceService {
         return result;
       } on SpaceApiException catch (e) {
         if (e.code == 'rekey_not_found') {
-          // Expired or replaced: begin again with the same key.
+          // Expired or replaced: begin again with the same key. What was
+          // staged belonged to the old rekey id and is gone with it; who
+          // was sent the key is still true (it is the same key).
           p.remove('rekeyId');
+          p.remove('staged');
           await _savePayload(opId, p);
           resumed = false;
           continue;
@@ -2696,7 +2800,14 @@ class SpaceService {
     StoredSpaceKey? pending,
     Map slot,
   ) async {
-    if (await _stageSlot(space, p, pending, slot)) return;
+    if (await _stageSlot(space, p, pending, slot)) {
+      p['staged'] = {
+        ...(p['staged'] as List? ?? const []),
+        _slotId(slot),
+      }.toList();
+      await _savePayload(opId, p);
+      return;
+    }
     p['slots'] = [
       for (final s in p['slots'] as List)
         if ((s as Map)['scopeId'] != slot['scopeId'] ||
@@ -2706,6 +2817,14 @@ class SpaceService {
     await _savePayload(opId, p);
     _step('rotate:slot-dropped');
   }
+
+  static String _slotId(Map slot) => '${slot['scopeId']}/${slot['kind']}';
+
+  /// Whether [slot] was staged under the current rekey id of [p] (progress
+  /// of an interrupted rotation, so a resume does not fetch, seal and send
+  /// every blob again: two requests per slot).
+  static bool _isStaged(Map<String, dynamic> p, Map slot) =>
+      (p['staged'] as List? ?? const []).contains(_slotId(slot));
 
   /// Re-seals one slot under the key of this rotation and stages it.
   /// Returns false when the slot no longer belongs to the rotation and
@@ -2891,14 +3010,10 @@ class SpaceService {
             p['recipients'] = {...before, ...now}.toList();
             await _savePayload(opId, p);
             if (pending != null) {
-              await _sendKeys(
-                spaceId,
-                [
-                  for (final m in now)
-                    if (!before.contains(m)) m,
-                ],
-                [pending],
-              );
+              await _deliverRotationKey(opId, spaceId, p, [
+                for (final m in now)
+                  if (!before.contains(m)) m,
+              ], pending);
             }
             _step('rotate:e-added');
             p['memberVersion'] =
@@ -2949,20 +3064,35 @@ class SpaceService {
     final pending = p['commitment'] == null
         ? null
         : await keys.pending(scopeId, epoch);
-    if (pending != null) {
-      await keys.promote(pending);
-      if (resendKeys) {
-        // A crash after the commit: devices that missed the key get it
-        // again (receivers drop a key they already hold).
-        await _sendKeys(space.spaceId, await _scopeMembers(space, scopeId), [
-          pending,
-        ]);
-      }
-      if (scopeId == space.spaceId) {
-        await (_db.update(_db.spaceInvitesLocal)
-              ..where((i) => i.spaceId.equals(space.spaceId)))
-            .write(SpaceInvitesLocalCompanion(keyEpoch: Value(epoch)));
-      }
+    // WHY also the promoted key: the key is promoted before the resend. If
+    // the resend then fails, the next resume finds no PENDING key any more;
+    // looking only there, it would drop the outbox entry and the members
+    // that were never sent the key would never be.
+    final commitment = p['commitment'] == null
+        ? null
+        : base64Decode(p['commitment'] as String);
+    final committed =
+        pending ??
+        (commitment == null ? null : await keys.verified(scopeId, epoch));
+    if (pending != null) await keys.promote(pending);
+    if (committed != null &&
+        resendKeys &&
+        constantTimeEquals(committed.commitment, commitment!)) {
+      // A crash after the commit: members that were not sent the key yet
+      // get it now (`delivered` names the others). Same sender, same
+      // server-side device check as the first distribution.
+      await _deliverRotationKey(
+        opId,
+        space.spaceId,
+        p,
+        await _scopeMembers(space, scopeId),
+        committed,
+      );
+    }
+    if (committed != null && scopeId == space.spaceId) {
+      await (_db.update(_db.spaceInvitesLocal)
+            ..where((i) => i.spaceId.equals(space.spaceId)))
+          .write(SpaceInvitesLocalCompanion(keyEpoch: Value(epoch)));
     }
     await _dropOutbox(opId);
     _step('rotate:f');
@@ -2997,7 +3127,13 @@ class SpaceService {
               _rotating.remove(scopeId);
             }
         }
-      } on SpaceApiException {
+      } on SpaceApiException catch (e) {
+        if (e.status == 429) {
+          // The window is used up: every further entry would be refused
+          // too. Stop the pass and come back after the window.
+          _scheduleOutboxResume();
+          break;
+        }
         continue;
       } on SpaceServiceException {
         continue;

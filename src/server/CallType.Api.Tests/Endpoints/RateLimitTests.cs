@@ -71,6 +71,51 @@ public class RateLimitTests : IntegrationTestBase
         Client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secondToken);
         (await Client.GetAsync(path)).StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
+
+    /// <summary>
+    /// The client's space key rotation is written against this budget (core
+    /// test "a 100 member space with 10 channels rotates inside one request
+    /// window", constant apiRequestsPerMinute in fake_space_server.dart).
+    /// This pins the server side of that pair: 100 requests per minute per
+    /// device by default, and a refused request says when the window ends.
+    /// </summary>
+    [Fact]
+    public async Task One_device_gets_100_api_requests_per_window_and_a_refusal_says_when_to_retry()
+    {
+        // One concurrent burst: sequential requests could spread over two
+        // windows on a slow runner and never be refused. A burst that
+        // straddles a window boundary is repeated with a fresh device.
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            // Registered first: the registration call itself is counted
+            // (the shared test client carries the last device's token).
+            var other = await RegisterAndAuthenticateAsync();
+            var device = await RegisterAndAuthenticateAsync();
+            var http = Factory.CreateClient();
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", device.Token);
+            var responses = await Task.WhenAll(Enumerable.Range(0, 130).Select(_ => http.GetAsync("/mutes")));
+            responses.Should().OnlyContain(r => r.StatusCode == HttpStatusCode.OK
+                || r.StatusCode == HttpStatusCode.TooManyRequests);
+            var refused = responses.Where(r => r.StatusCode == HttpStatusCode.TooManyRequests).ToList();
+            if (refused.Count == 0) continue;
+
+            responses.Count(r => r.StatusCode == HttpStatusCode.OK).Should().BeGreaterThanOrEqualTo(100,
+                "the default budget is 100 requests per minute per device");
+            foreach (var r in refused)
+            {
+                r.Headers.RetryAfter.Should().NotBeNull();
+                r.Headers.RetryAfter!.Delta.Should().NotBeNull();
+                r.Headers.RetryAfter.Delta!.Value.TotalSeconds.Should().BeInRange(1, 60);
+            }
+            // Another device has its own budget.
+            var otherHttp = Factory.CreateClient();
+            otherHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", other.Token);
+            (await otherHttp.GetAsync("/mutes")).StatusCode.Should().Be(HttpStatusCode.OK);
+            return;
+        }
+        Assert.Fail("no burst of 130 requests was refused: the api limit is not the default 100 per minute");
+    }
+
     [Fact]
     public async Task Configured_proxy_is_trusted_but_other_sources_cannot_spoof_their_budget()
     {

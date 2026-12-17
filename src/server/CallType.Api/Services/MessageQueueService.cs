@@ -22,7 +22,8 @@ public class MessageQueueService(AppDbContext db)
         => await EnqueueReliableAsync(recipientId, senderId, Guid.NewGuid(), encryptedBody);
 
     public async Task<QueuedMessage> EnqueueReliableAsync(Guid recipientId, Guid senderId,
-        Guid messageId, byte[] encryptedBody, Guid? groupId = null, CancellationToken cancellationToken = default)
+        Guid messageId, byte[] encryptedBody, Guid? groupId = null, CancellationToken cancellationToken = default,
+        Guid? boundIdentityId = null)
     {
         if (recipientId == Guid.Empty || senderId == Guid.Empty || messageId == Guid.Empty)
             throw new ArgumentException("Device and message IDs must be non-empty UUIDs");
@@ -30,8 +31,8 @@ public class MessageQueueService(AppDbContext db)
         var expiresAt = now + MessageTtl;
         // The unique key plus ON CONFLICT makes concurrent sender retries idempotent.
         await db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO "QueuedMessages" ("RecipientId", "SenderId", "MessageId", "GroupId", "EncryptedBody", "CreatedAt", "ExpiresAt")
-            VALUES ({recipientId}, {senderId}, {messageId}, {groupId}, {encryptedBody}, {now}, {expiresAt})
+            INSERT INTO "QueuedMessages" ("RecipientId", "SenderId", "MessageId", "GroupId", "EncryptedBody", "CreatedAt", "ExpiresAt", "BoundIdentityId")
+            VALUES ({recipientId}, {senderId}, {messageId}, {groupId}, {encryptedBody}, {now}, {expiresAt}, {boundIdentityId})
             ON CONFLICT ("RecipientId", "SenderId", "MessageId") DO NOTHING
             """, cancellationToken);
         return await db.QueuedMessages.AsNoTracking().SingleAsync(m =>
@@ -43,6 +44,18 @@ public class MessageQueueService(AppDbContext db)
     {
         var now = DateTimeOffset.UtcNow;
         await db.QueuedMessages.Where(m => m.RecipientId == recipientId && m.ExpiresAt <= now)
+            .ExecuteDeleteAsync(cancellationToken);
+        // Identity-bound copies (space keys for a member's device) are for a
+        // device OF THAT IDENTITY. The queue is the second delivery point:
+        // a copy accepted while the device was linked must not be collected
+        // after it was removed. PUT device-list deletes such rows in its own
+        // transaction; this covers every other way a device leaves an
+        // identity (a deleted primary) and keeps the rule in one place for
+        // the replay. One statement, so it sees one state of the lists.
+        await db.QueuedMessages
+            .Where(m => m.RecipientId == recipientId && m.BoundIdentityId != null && m.AcknowledgedAt == null
+                && m.BoundIdentityId != (db.DeviceListMembers.Where(l => l.DeviceId == recipientId)
+                    .Select(l => (Guid?)l.PrimaryDeviceId).FirstOrDefault() ?? recipientId))
             .ExecuteDeleteAsync(cancellationToken);
         return await db.QueuedMessages.AsNoTracking()
             .Where(m => m.RecipientId == recipientId && m.AcknowledgedAt == null && m.ExpiresAt > now)

@@ -632,9 +632,13 @@ refresh, A15).
 ### 5.4 Key messages (control, single-device sends, capable devices only)
 
 Sent with `SendReliableMessageSilent` to each capable device of the target identity (verified device list,
-like form responses F7), never by fan-out. Exception: a `space-key` for a device of the sender's OWN
-identity goes through the checked own-device relay `SendReliableOwnDeviceMessageSilent` (rule "Own-device
-relay" below) and through nothing else. Payload `{v:1, id, type, body:"<JSON string>", groupId:null,
+like form responses F7), never by fan-out. Exceptions, both for `space-key`: for a device of the sender's
+OWN identity it goes through the checked own-device relay `SendReliableOwnDeviceMessageSilent` (rule
+"Own-device relay" below) and through nothing else; for a device of ANOTHER member it goes through the
+identity-bound relay `SendReliableIdentityDeviceMessageSilent` (delivered only while the device is in that
+member's current device list; on a server without it only the member's primary is sent the key, through
+the plain relay). Contract and reasons: spec `2026-12-17-any-device-management.md`, "Keys for other
+members". The sender makes one capability query per key pass, not one per member. Payload `{v:1, id, type, body:"<JSON string>", groupId:null,
 to:<target identity>, createdAt}`.
 
 `type: "space-key"`:
@@ -715,8 +719,8 @@ Rules:
     group copies and other identities' messages are not touched.
   - The server cannot see the message type (E2E): the method is a relay with a stricter recipient rule.
     The app uses it for every `space-key` whose target identity is its own (the push above, the creator
-    and the link joiner to their own devices). `space-key-request` and every `space-key` for ANOTHER
-    member's devices keep `SendReliableMessageSilent` and its unchanged rules.
+    and the link joiner to their own devices). `space-key-request` keeps `SendReliableMessageSilent`;
+    a `space-key` for ANOTHER member's device uses the identity-bound relay (see the top of 5.4).
   - Client on `not_own_device`: the device gets nothing more in this pass and its bookkeeping is dropped
     (like a revocation seen locally); create and join do not fail over it.
   - Old server (the method answers "Failed to invoke"): NO fallback to the unchecked relay. No key is

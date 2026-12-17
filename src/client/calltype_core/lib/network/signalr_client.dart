@@ -385,6 +385,7 @@ class SignalRClient {
     // A reconnect may reach an upgraded server: ask again.
     _silentUnsupported = false;
     _ownDeviceRelayUnsupported = false;
+    _identityRelayUnsupported = false;
     final transport = _transportFactory(
       '$_baseUrl/hub?deviceId=$_deviceId',
       authService == null
@@ -584,6 +585,59 @@ class SignalRClient {
   }
 
   bool _ownDeviceRelayUnsupported = false;
+
+  /// A reliable silent send to ONE device of ANOTHER identity, checked by
+  /// the server (hub `SendReliableIdentityDeviceMessageSilent`, spec
+  /// 2026-12-17-any-device-management "Keys for other members"): stored
+  /// and delivered only while [recipientDeviceId] is a device of
+  /// [recipientIdentityId] in the device lists as they are at that moment.
+  ///
+  /// WHY its own method: the sender picks a member's devices from its
+  /// STORED copy of that member's list, which may still name a device the
+  /// member has revoked. Only the server knows the current list and can
+  /// order a send against a list write, so a space key for another member
+  /// goes through this call. A device then gets the key only when both
+  /// agree: this client verified it in a signed list, and the server still
+  /// has it in that identity.
+  ///
+  /// Throws [NotIdentityDevice] when the server refused the recipient and
+  /// [IdentityRelayUnsupported] on a server without the method (nothing
+  /// was queued in either case). There is NO fallback in here: the caller
+  /// decides what an old server may still get.
+  Future<void> sendIdentityDeviceMessage(
+    String recipientIdentityId,
+    String recipientDeviceId,
+    String encryptedBodyBase64, {
+    required String messageId,
+  }) async {
+    const method = 'SendReliableIdentityDeviceMessageSilent';
+    final connection = _requireConnection();
+    if (_identityRelayUnsupported) throw const IdentityRelayUnsupported();
+    try {
+      await _call(connection, method, <Object>[
+        recipientIdentityId,
+        recipientDeviceId,
+        messageId,
+        encryptedBodyBase64,
+      ]);
+    } catch (e) {
+      if (isUnknownHubMethod(e, method)) {
+        _identityRelayUnsupported = true;
+        throw const IdentityRelayUnsupported();
+      }
+      if (e.toString().contains('not_identity_device')) {
+        throw const NotIdentityDevice();
+      }
+      rethrow;
+    }
+  }
+
+  bool _identityRelayUnsupported = false;
+
+  /// Whether this connection's server is known to lack the identity-bound
+  /// relay (asked again after a reconnect). Read BEFORE encrypting, for the
+  /// same reason as [ownDeviceRelayUnsupported].
+  bool get identityRelayUnsupported => _identityRelayUnsupported;
 
   /// Whether this connection's server is known to lack the checked
   /// own-device relay (asked again after a reconnect). Senders read it
@@ -975,6 +1029,24 @@ class NotOwnDevice implements Exception {
 
   @override
   String toString() => 'NotOwnDevice';
+}
+
+/// The server refused an identity-bound send
+/// ([SignalRClient.sendIdentityDeviceMessage]): the recipient is not (or no
+/// longer) a device of the named identity. Nothing was queued.
+class NotIdentityDevice implements Exception {
+  const NotIdentityDevice();
+
+  @override
+  String toString() => 'NotIdentityDevice';
+}
+
+/// The server predates the identity-bound relay. Nothing was queued.
+class IdentityRelayUnsupported implements Exception {
+  const IdentityRelayUnsupported();
+
+  @override
+  String toString() => 'IdentityRelayUnsupported';
 }
 
 /// The server predates the checked own-device relay. Nothing was queued.

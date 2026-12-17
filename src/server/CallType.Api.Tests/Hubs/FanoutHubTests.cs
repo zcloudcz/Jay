@@ -1122,4 +1122,165 @@ public class FanoutHubTests : IntegrationTestBase
         await bobHub.InvokeAsync(OwnSend, bobPhone.DeviceId, bobsOwn, Body);
         (await QueuedForAsync(bobsOwn)).Should().Equal(bobPhone.DeviceId);
     }
+
+    // ----- identity-bound relay (spec 2026-12-17-any-device-management: keys for other members) -----
+
+    private const string BoundSend = "SendReliableIdentityDeviceMessageSilent";
+
+    private async Task<Guid?> BoundIdentityOfAsync(Guid messageId)
+    {
+        using var scope = Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        return await db.QueuedMessages.Where(m => m.MessageId == messageId).Select(m => m.BoundIdentityId).SingleAsync();
+    }
+
+    [Fact]
+    public async Task Identity_bound_send_reaches_the_identity_and_its_current_companions_and_nobody_else()
+    {
+        var alice = await RegisterAndAuthenticateAsync();
+        var bobPhone = await RegisterAndAuthenticateAsync();
+        var bobWeb = await RegisterAndAuthenticateAsync();
+        var loner = await RegisterAndAuthenticateAsync();
+        await LinkAsync(bobPhone.DeviceId, bobWeb.DeviceId);
+        await using var hub = Hub(alice.Token);
+        await hub.StartAsync();
+
+        // Queued for the companion, bound to the identity.
+        var toWeb = Guid.NewGuid();
+        await hub.InvokeAsync(BoundSend, bobPhone.DeviceId, bobWeb.DeviceId, toWeb, Body);
+        (await QueuedForAsync(toWeb)).Should().Equal(bobWeb.DeviceId);
+        (await BoundIdentityOfAsync(toWeb)).Should().Be(bobPhone.DeviceId);
+
+        // Live to the primary, with the sender's identity like any message.
+        await using var bobHub = Hub(bobPhone.Token);
+        var live = new TaskCompletionSource<JsonElement>();
+        var liveId = Guid.NewGuid();
+        bobHub.On<JsonElement>("ReceiveMessage", e =>
+        {
+            if (e.GetProperty("messageId").GetGuid() == liveId) live.TrySetResult(e);
+        });
+        await bobHub.StartAsync();
+        await hub.InvokeAsync(BoundSend, bobPhone.DeviceId, bobPhone.DeviceId, liveId, Body);
+        (await live.Task.WaitAsync(TimeSpan.FromSeconds(5))).GetProperty("senderPrimaryId").GetGuid()
+            .Should().Be(alice.DeviceId);
+        // A single-device identity is its own only device.
+        var toLoner = Guid.NewGuid();
+        await hub.InvokeAsync(BoundSend, loner.DeviceId, loner.DeviceId, toLoner, Body);
+        (await QueuedForAsync(toLoner)).Should().Equal(loner.DeviceId);
+
+        // Everything else is refused and stores nothing: a device of another
+        // identity, a companion id used as the identity, an unknown device,
+        // the sender itself.
+        var unknown = Guid.NewGuid();
+        foreach (var (identity, device) in new[]
+                 {
+                     (bobPhone.DeviceId, loner.DeviceId), (loner.DeviceId, bobWeb.DeviceId),
+                     (bobWeb.DeviceId, bobWeb.DeviceId), (bobWeb.DeviceId, bobPhone.DeviceId),
+                     (unknown, unknown), (bobPhone.DeviceId, unknown), (alice.DeviceId, alice.DeviceId)
+                 })
+        {
+            var refused = Guid.NewGuid();
+            await FluentActions.Awaiting(() => hub.InvokeAsync(BoundSend, identity, device, refused, Body))
+                .Should().ThrowAsync<HubException>().WithMessage("*not_identity_device*");
+            (await QueuedForAsync(refused)).Should().BeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task Identity_bound_send_to_a_revoked_companion_is_refused_and_its_queued_copy_is_never_collected()
+    {
+        var alice = await RegisterAndAuthenticateAsync();
+        var bobPhone = await RegisterAndAuthenticateAsync();
+        var bobWeb = await RegisterAndAuthenticateAsync();
+        var carolPhone = await RegisterAndAuthenticateAsync();
+        var carolWeb = await RegisterAndAuthenticateAsync();
+        await LinkAsync(bobPhone.DeviceId, bobWeb.DeviceId);
+        await LinkAsync(carolPhone.DeviceId, carolWeb.DeviceId);
+        await using var hub = Hub(alice.Token);
+        await hub.StartAsync();
+
+        // Accepted while the web devices were companions, never read (offline).
+        var beforeRevocation = Guid.NewGuid();
+        await hub.InvokeAsync(BoundSend, bobPhone.DeviceId, bobWeb.DeviceId, beforeRevocation, Body);
+        var forCarolWeb = Guid.NewGuid();
+        await hub.InvokeAsync(BoundSend, carolPhone.DeviceId, carolWeb.DeviceId, forCarolWeb, Body);
+        // An ordinary message to the same device is not bound to anything.
+        var plain = Guid.NewGuid();
+        await hub.InvokeAsync("SendReliableMessageSilent", bobWeb.DeviceId, plain, Body);
+
+        // Bob revokes through the API: the bound copy goes with the revocation.
+        await RevokeAllAsync(bobPhone);
+        (await QueuedForAsync(beforeRevocation)).Should().BeEmpty();
+        (await QueuedForAsync(plain)).Should().Equal(bobWeb.DeviceId);
+        // The sender's stored list still names the web device.
+        var afterRevocation = Guid.NewGuid();
+        await FluentActions.Awaiting(() => hub.InvokeAsync(BoundSend, bobPhone.DeviceId, bobWeb.DeviceId, afterRevocation, Body))
+            .Should().ThrowAsync<HubException>().WithMessage("*not_identity_device*");
+        (await QueuedForAsync(afterRevocation)).Should().BeEmpty();
+        // The primary still gets its copy.
+        var toPrimary = Guid.NewGuid();
+        await hub.InvokeAsync(BoundSend, bobPhone.DeviceId, bobPhone.DeviceId, toPrimary, Body);
+        (await QueuedForAsync(toPrimary)).Should().Equal(bobPhone.DeviceId);
+
+        // Carol's web leaves her identity WITHOUT the list endpoint (any other
+        // path, e.g. a cascade): the replay itself refuses the bound copy.
+        using (var scope = Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.DeviceListMembers.Where(m => m.DeviceId == carolWeb.DeviceId).ExecuteDeleteAsync();
+        }
+        (await QueuedForAsync(forCarolWeb)).Should().Equal(carolWeb.DeviceId);
+        foreach (var (device, kept) in new[] { (bobWeb, (Guid?)plain), (carolWeb, null) })
+        {
+            await using var revokedHub = Hub(device.Token);
+            var received = Received(revokedHub);
+            await revokedHub.StartAsync();
+            await revokedHub.InvokeAsync("RequestPendingMessages");
+            await revokedHub.InvokeAsync("RequestPendingMessages");
+            lock (received)
+            {
+                received.Should().NotContain([beforeRevocation, afterRevocation, forCarolWeb]);
+                if (kept is { } id) received.Should().Contain(id);
+            }
+        }
+        (await QueuedForAsync(forCarolWeb)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Identity_bound_send_waits_for_a_list_write_in_flight_and_is_refused_by_its_result()
+    {
+        var alice = await RegisterAndAuthenticateAsync();
+        var bobPhone = await RegisterAndAuthenticateAsync();
+        var bobWeb = await RegisterAndAuthenticateAsync();
+        await LinkAsync(bobPhone.DeviceId, bobWeb.DeviceId);
+        await using var hub = Hub(alice.Token);
+        await hub.StartAsync();
+
+        // An in-flight PUT device-list holds the write lock exclusively.
+        using var scope = Factory.Services.CreateScope();
+        var writer = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await using var tx = await writer.Database.BeginTransactionAsync();
+        await writer.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(7261014)");
+        var id = Guid.NewGuid();
+        var pending = hub.InvokeAsync(BoundSend, bobPhone.DeviceId, bobWeb.DeviceId, id, Body);
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (true)
+        {
+            using var probeScope = Factory.Services.CreateScope();
+            var probe = probeScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            if (await probe.Database.SqlQuery<int>(
+                    $"SELECT count(*)::int AS \"Value\" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                    .SingleAsync() > 0) break;
+            pending.IsCompleted.Should().BeFalse("the send must wait for the device-list write lock");
+            DateTime.UtcNow.Should().BeBefore(deadline);
+            await Task.Delay(20);
+        }
+        // The write removes the companion and commits; only then the send is checked.
+        await writer.DeviceListMembers.Where(m => m.DeviceId == bobWeb.DeviceId).ExecuteDeleteAsync();
+        await tx.CommitAsync();
+
+        await FluentActions.Awaiting(() => pending)
+            .Should().ThrowAsync<HubException>().WithMessage("*not_identity_device*");
+        (await QueuedForAsync(id)).Should().BeEmpty();
+    }
 }

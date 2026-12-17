@@ -1057,6 +1057,13 @@ class CallTypeBot {
         ),
         deliver: (device, envelope, id) =>
             _signalR.sendMessage(device, envelope, messageId: id, silent: true),
+        deliverKey: (identity, device, envelope, id) =>
+            _signalR.sendIdentityDeviceMessage(
+              identity,
+              device,
+              envelope,
+              messageId: id,
+            ),
       ),
       log: _log,
       canvasContextChars: canvasContextChars,

@@ -8,7 +8,12 @@
 // encrypts and sends. A `space-key` for a device of our OWN identity goes
 // through the hub's checked own-device relay instead: the server delivers
 // it only while both devices are in one device list (a companion revoked
-// a moment ago gets nothing).
+// a moment ago gets nothing). A `space-key` for ANOTHER member goes through
+// the identity-bound relay: delivered only while the device is in that
+// member's current list. On a server without it the key goes to the
+// member's primary only. There is NO path that hands a key for a member's
+// companion to the plain relay, whichever function asked for the send
+// (spec 2026-12-17-any-device-management, "Keys for other members").
 // ---------------------------------------------------------------------------
 
 import 'dart:convert';
@@ -104,8 +109,8 @@ class HubSpaceControlSender implements SpaceControlSender {
       createdAt: _now(),
     );
     // Keys for our own devices only through the relay that checks, at
-    // delivery, that the recipient still is one (section 5.4). Requests and
-    // keys for other members keep the plain silent relay and its rules.
+    // delivery, that the recipient still is one (section 5.4). Requests
+    // keep the plain silent relay and its rules.
     final toSelf =
         toIdentity.toLowerCase() == _fanout.selfIdentityId.toLowerCase();
     // The identity signing key exists for own devices only: there is no
@@ -115,9 +120,23 @@ class HubSpaceControlSender implements SpaceControlSender {
       throw ArgumentError.value(toIdentity, 'toIdentity', 'own devices only');
     }
     final own = (type == spaceKeyType || type == identityKeyType) && toSelf;
+    // A space key for another member. WHY decided HERE and not by the
+    // caller: seven functions send such a key (new member, channel member,
+    // channel create, request answer, three rotation paths), each from the
+    // stored copy of the member's device list. A check each of them has to
+    // remember was missed in two review rounds; the sender is the one
+    // place every one of them passes.
+    final bound = type == spaceKeyType && !toSelf;
+    // The primary IS the identity (membership names it): it needs no list
+    // to be a valid recipient, so it is the one device an old server may
+    // still be sent a key for through the plain relay.
+    final isPrimary = deviceId.toLowerCase() == toIdentity.toLowerCase();
     // Known old server: fail before the ratchet moves for nothing.
     if (own && _hub.ownDeviceRelayUnsupported) {
       throw const OwnDeviceRelayUnsupported();
+    }
+    if (bound && !isPrimary && _hub.identityRelayUnsupported) {
+      throw const IdentityRelayUnsupported();
     }
     final envelope = (await _fanout.encryptTo([
       deviceId,
@@ -133,6 +152,20 @@ class HubSpaceControlSender implements SpaceControlSender {
     }
     if (own) {
       await _hub.sendOwnDeviceMessage(deviceId, envelope, messageId: id);
+    } else if (bound) {
+      try {
+        await _hub.sendIdentityDeviceMessage(
+          toIdentity,
+          deviceId,
+          envelope,
+          messageId: id,
+        );
+      } on IdentityRelayUnsupported {
+        // An old server cannot check a companion: it gets nothing (its
+        // primary serves it over the own-device relay, or it asks).
+        if (!isPrimary) rethrow;
+        await _hub.sendMessage(deviceId, envelope, messageId: id, silent: true);
+      }
     } else {
       await _hub.sendMessage(deviceId, envelope, messageId: id, silent: true);
     }

@@ -348,8 +348,11 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
     {
         if (role is not (SpaceMember.RoleOwner or SpaceMember.RoleAdmin or SpaceMember.RoleMember))
             throw new SpaceException(400, "invalid_role");
-        target = await deviceLists.PrimaryOfAsync(target, ct);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Identity fence first: the target's identity is read once, inside
+        // the transaction that changes its role.
+        await deviceLists.ShareListLockAsync(ct);
+        target = await deviceLists.PrimaryOfAsync(target, ct);
         // A transfer changes how many spaces the target OWNS: serialized
         // with its creates and with its device deletion (identity lock
         // first, then the space row, like every other path).

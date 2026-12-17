@@ -23,6 +23,9 @@ import 'dart:convert';
 import 'package:calltype_core/crypto/key_manager.dart';
 import 'package:calltype_core/crypto/space_crypto.dart' show constantTimeEquals;
 import 'package:calltype_core/messaging/canvas.dart';
+import 'package:calltype_core/messaging/space_key.dart' show spaceKeyType;
+import 'package:calltype_core/network/signalr_client.dart'
+    show IdentityRelayUnsupported;
 import 'package:calltype_core/spaces/canvas_reader.dart';
 import 'package:calltype_core/spaces/capabilities.dart';
 import 'package:calltype_core/spaces/signer_resolver.dart';
@@ -177,9 +180,33 @@ class EncryptedCanvasCache implements CanvasCache {
 }
 
 /// [SpaceControlSender] whose encryption goes through the caller's crypto
-/// queue ([encrypt]); the hub call is the silent single-device send.
+/// queue ([encrypt]); the hub call is the silent single-device send, and
+/// for a `space-key` the identity-bound send ([deliverKey]).
+///
+/// WHY a key has its own call: a bot answers key requests, and "the
+/// requesting device belongs to a member" is decided from the bot's stored
+/// attribution, which can be behind (the member revoked that device). The
+/// hub's identity-bound relay delivers only while the device is in the
+/// member's current list. Same rule as the app's HubSpaceControlSender
+/// (spec 2026-12-17-any-device-management, "Keys for other members"): no
+/// key for a member's companion ever goes through the plain relay.
 class BotSpaceControlSender implements SpaceControlSender {
-  BotSpaceControlSender({required this.encrypt, required this.deliver});
+  BotSpaceControlSender({
+    required this.encrypt,
+    required this.deliver,
+    required this.deliverKey,
+  });
+
+  /// `SendReliableIdentityDeviceMessageSilent` of one envelope: to
+  /// [deviceId] as a device of [identity]. Throws
+  /// [IdentityRelayUnsupported] on an old server.
+  final Future<void> Function(
+    String identity,
+    String deviceId,
+    String envelope,
+    String id,
+  )
+  deliverKey;
 
   /// Envelopes for [deviceId] (inside the bot's crypto queue).
   final Future<Map<String, String>> Function(String deviceId, String payload)
@@ -206,7 +233,20 @@ class BotSpaceControlSender implements SpaceControlSender {
     );
     final envelopes = await encrypt(deviceId, payload);
     for (final e in envelopes.entries) {
-      await deliver(e.key, e.value, id);
+      // A bot is its identity's only device, so every key it sends is for
+      // another identity.
+      if (type != spaceKeyType) {
+        await deliver(e.key, e.value, id);
+        continue;
+      }
+      try {
+        await deliverKey(toIdentity, e.key, e.value, id);
+      } on IdentityRelayUnsupported {
+        // An old server cannot check a companion: only the primary, which
+        // IS the identity, may still get the key through the plain relay.
+        if (e.key.toLowerCase() != toIdentity.toLowerCase()) rethrow;
+        await deliver(e.key, e.value, id);
+      }
     }
   }
 }

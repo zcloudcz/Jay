@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using CallType.Api.Data;
 using CallType.Api.Models;
@@ -326,5 +327,143 @@ public class GroupEndpointsTests : IntegrationTestBase
         var group = Guid.NewGuid();
         (await Client.GetAsync($"/groups/{group}/members")).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await Client.PutAsJsonAsync($"/groups/{group}/members", new { deviceId = device })).StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    // ----- identity fence (review 3 of 1.5.0) -----
+    // Who a device belongs to is read ONCE per request, in a transaction
+    // that holds the device-list write lock shared, so a list write cannot
+    // commit between the authorization and the row that is changed.
+
+    /// <summary>
+    /// Holds the device-list write lock like an in-flight PUT device-list,
+    /// starts [request], waits until Postgres reports it blocked on a lock
+    /// (so the test proves the request really waits, it does not rely on
+    /// timing), changes the lists inside the lock holder's transaction,
+    /// commits and returns the answer.
+    /// </summary>
+    private async Task<HttpResponseMessage> WhileAListWriteIsInFlightAsync(
+        Func<Task<HttpResponseMessage>> request, Func<AppDbContext, Task> listWrite)
+    {
+        using var scope = Factory.Services.CreateScope();
+        var writer = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await using var tx = await writer.Database.BeginTransactionAsync();
+        await writer.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(7261014)");
+        var pending = request();
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (true)
+        {
+            using var probeScope = Factory.Services.CreateScope();
+            var probe = probeScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var waiting = await probe.Database.SqlQuery<int>(
+                $"SELECT count(*)::int AS \"Value\" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                .SingleAsync();
+            if (waiting > 0) break;
+            pending.IsCompleted.Should().BeFalse("the request must wait for the device-list write lock");
+            DateTime.UtcNow.Should().BeBefore(deadline);
+            await Task.Delay(20);
+        }
+        await listWrite(writer);
+        await writer.SaveChangesAsync();
+        await tx.CommitAsync();
+        return await pending;
+    }
+
+    private async Task<Guid[]> MemberIdsAsync(Guid group, string memberToken) =>
+        (await As(memberToken).GetFromJsonAsync<JsonElement>($"/groups/{group}/members"))
+            .EnumerateArray().Select(m => m.GetProperty("deviceId").GetGuid()).ToArray();
+
+    [Fact]
+    public async Task A_companion_that_moves_to_another_member_while_the_leave_waits_removes_nobody()
+    {
+        // Review 3: A (no admin) names its companion C to leave. Between the
+        // "is it mine" check and the row lookup C became B's companion, and
+        // B's row was removed with A's authorization.
+        var a = await RegisterAndAuthenticateAsync();
+        var b = await RegisterAndAuthenticateAsync();
+        var c = await RegisterAndAuthenticateAsync();
+        var admin = await RegisterAndAuthenticateAsync();
+        await LinkAsync(a.DeviceId, c.DeviceId);
+        var group = await CreateGroupAsync(a.DeviceId, b.DeviceId, admin.DeviceId);
+
+        var answer = await WhileAListWriteIsInFlightAsync(
+            () => As(a.Token).DeleteAsync($"/groups/{group}/members/{c.DeviceId}"),
+            async db =>
+            {
+                await db.DeviceListMembers.Where(m => m.DeviceId == c.DeviceId).ExecuteDeleteAsync();
+                db.DeviceLists.Add(new DeviceList
+                {
+                    PrimaryDeviceId = b.DeviceId, Version = 1, Payload = [1], Signature = new byte[64],
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                    Members = [new DeviceListMember { DeviceId = c.DeviceId, PrimaryDeviceId = b.DeviceId }]
+                });
+            });
+
+        // C is B's device now: A is neither leaving nor an admin.
+        answer.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await MemberIdsAsync(group, b.Token)).Should().Contain([a.DeviceId, b.DeviceId]);
+
+        // Without a list write in between, the same request is A leaving.
+        var d = await RegisterAndAuthenticateAsync();
+        using (var scope = Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.DeviceListMembers.Add(new DeviceListMember { DeviceId = d.DeviceId, PrimaryDeviceId = a.DeviceId });
+            await db.SaveChangesAsync();
+        }
+        (await As(a.Token).DeleteAsync($"/groups/{group}/members/{d.DeviceId}")).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await MemberIdsAsync(group, b.Token)).Should().NotContain(a.DeviceId).And.Contain(b.DeviceId);
+    }
+
+    [Fact]
+    public async Task A_companion_revoked_while_its_request_waits_no_longer_acts_for_the_identity()
+    {
+        var phone = await RegisterAndAuthenticateAsync();
+        var web = await RegisterAndAuthenticateAsync();
+        var member = await RegisterAndAuthenticateAsync();
+        await LinkAsync(phone.DeviceId, web.DeviceId);
+        // The phone is the admin (creator); the default client is a plain member.
+        var created = await As(phone.Token).PostAsJsonAsync("/groups",
+            new { memberDeviceIds = new[] { member.DeviceId } });
+        var group = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid();
+        Task Revoke(AppDbContext db) => db.DeviceListMembers.Where(m => m.DeviceId == web.DeviceId).ExecuteDeleteAsync();
+        async Task Relink()
+        {
+            using var scope = Factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.DeviceListMembers.Add(new DeviceListMember { DeviceId = web.DeviceId, PrimaryDeviceId = phone.DeviceId });
+            await db.SaveChangesAsync();
+        }
+        var asWeb = As(web.Token);
+
+        // Leaving for the identity.
+        (await WhileAListWriteIsInFlightAsync(
+            () => asWeb.DeleteAsync($"/groups/{group}/members/{phone.DeviceId}"), Revoke))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        // An admin action, and what it would have recorded.
+        await Relink();
+        (await WhileAListWriteIsInFlightAsync(
+            () => asWeb.PutAsJsonAsync($"/groups/{group}/topic", new { }), Revoke))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        await Relink();
+        (await WhileAListWriteIsInFlightAsync(
+            () => asWeb.DeleteAsync($"/groups/{group}/members/{member.DeviceId}"), Revoke))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        await Relink();
+        (await WhileAListWriteIsInFlightAsync(
+            () => asWeb.PutAsJsonAsync($"/groups/{group}/members/{member.DeviceId}/role", new { role = "admin" }), Revoke))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        var info = await As(phone.Token).GetFromJsonAsync<JsonElement>($"/groups/{group}");
+        (info.TryGetProperty("topic", out var noTopic) && noTopic.ValueKind != JsonValueKind.Null).Should().BeFalse();
+        var members = await As(phone.Token).GetFromJsonAsync<JsonElement>($"/groups/{group}/members");
+        members.EnumerateArray().Select(m => (m.GetProperty("deviceId").GetGuid(), m.GetProperty("role").GetString()))
+            .Should().BeEquivalentTo(new[] { (phone.DeviceId, "admin"), (member.DeviceId, "member") });
+
+        // Linked again and nothing in flight: the companion is the admin, and
+        // the topic names the IDENTITY that was authorized.
+        await Relink();
+        var topic = await asWeb.PutAsJsonAsync($"/groups/{group}/topic", new { });
+        topic.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await topic.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("updatedBy").GetGuid().Should().Be(phone.DeviceId);
     }
 }

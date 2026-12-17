@@ -336,6 +336,18 @@ builder.Services.AddRateLimiter(options =>
 
     // 429 Too Many Requests — standard HTTP status for rate limiting.
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    // Retry-After = seconds until the fixed window ends. WHY: a client that
+    // runs a long operation (a space key rotation re-seals every blob) has
+    // to continue in the next window; without the header it can only guess
+    // when that is, and a guess that is too early spends the new window on
+    // refused requests.
+    options.OnRejected = (context, _) =>
+    {
+        if (context.Lease.TryGetMetadata(System.Threading.RateLimiting.MetadataName.RetryAfter, out var retryAfter))
+            context.HttpContext.Response.Headers.RetryAfter = ((int)Math.Ceiling(retryAfter.TotalSeconds))
+                .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return ValueTask.CompletedTask;
+    };
 });
 
 // --- JWT Bearer Authentication -------------------------------------------

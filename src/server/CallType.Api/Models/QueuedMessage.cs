@@ -42,6 +42,17 @@ public class QueuedMessage
     public DateTimeOffset CreatedAt { get; set; }
 
     /// <summary>
+    /// Set by the identity-bound relay (MessengerHub.IdentityBound.cs): the
+    /// identity (primary device id) the sender addressed through
+    /// <see cref="RecipientId"/>. Such a row is handed out only while the
+    /// recipient still is a device of that identity, and it is deleted when
+    /// the device is removed from the identity's list. Null for every other
+    /// message. The server still cannot read the body; this only says "this
+    /// copy was meant for a device of identity X".
+    /// </summary>
+    public Guid? BoundIdentityId { get; set; }
+
+    /// <summary>
     /// After this timestamp the message is eligible for garbage collection.
     /// Prevents unbounded storage growth from abandoned devices.
     /// </summary>

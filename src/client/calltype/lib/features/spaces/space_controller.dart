@@ -176,13 +176,6 @@ SpaceRuntime buildSpaceRuntime({
       MessageProcessingQueue.forDatabase(
         database,
       ).run(() => directory.refreshOwnDevices(ensurePinned: ensurePinned));
-  // A replacement key goes to the devices of every member: their lists
-  // are re-read right before, so a device a member revoked since the
-  // last refresh here is not sent the new key.
-  Future<void> refreshDevicesOf(String identityId) =>
-      MessageProcessingQueue.forDatabase(
-        database,
-      ).run(() => directory.refresh(identityId, ensurePinned: ensurePinned));
   final service = SpaceService(
     api: api,
     db: database,
@@ -195,7 +188,6 @@ SpaceRuntime buildSpaceRuntime({
     signingKey: keyManager.getSigningKeyPair,
     devicesOf: directory.devicesOf,
     verifiedOwnDevices: verifiedOwnDevices,
-    refreshDevicesOf: refreshDevicesOf,
   );
   // The identity signing key travels to own devices under the same rules
   // and through the same queue and relay as the space keys above.

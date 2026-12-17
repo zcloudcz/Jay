@@ -130,6 +130,13 @@ nothing about trust.
   `device_list_member_conflict`); more than 5 companions is 422
   `device_list_too_large`. Writes are serialized by a Postgres advisory lock,
   because the one-identity-per-device rule is check-then-act.
+  Requests that decide by "which identity is this device" (group and space
+  member changes, the checked hub relays) take the same lock in SHARED mode as
+  the first statement of their transaction, so a list write commits before or
+  after such a request, never between two of its lookups; device deletion
+  takes it exclusively (spec `2026-12-17-any-device-management.md`, "Identity
+  fence"). A removed companion also loses the queued copies other identities
+  sent it through the identity-bound relay (`QueuedMessages.BoundIdentityId`).
 - A PUT that REMOVES a companion deletes, in the same transaction, the
   unacknowledged queued 1:1 messages (`GroupId` null) that devices of the
   identity had sent to the removed device: a revoked device must not collect

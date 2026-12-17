@@ -2,7 +2,12 @@ import 'dart:async';
 
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/network/signalr_client.dart'
-    show NotOwnDevice, OwnDeviceRelayUnsupported, SilentMethodUnsupported;
+    show
+        IdentityRelayUnsupported,
+        NotIdentityDevice,
+        NotOwnDevice,
+        OwnDeviceRelayUnsupported,
+        SilentMethodUnsupported;
 import 'package:calltype/core/network/signalr_client.dart';
 import 'package:calltype/features/devices/device_service.dart';
 import 'package:calltype_core/crypto/device_list.dart';
@@ -699,6 +704,46 @@ class FakeHubClient extends SignalRClient {
       throw const NotOwnDevice();
     }
     ownDeviceSends.add((recipientDeviceId, messageId));
+    await sendMessage(
+      recipientDeviceId,
+      encryptedBodyBase64,
+      messageId: messageId,
+      silent: true,
+    );
+  }
+
+  /// Sends that went through the identity-bound relay
+  /// (`SendReliableIdentityDeviceMessageSilent`): space keys for devices of
+  /// OTHER members. Accepted ones are in [directSends] too.
+  final identityBoundSends =
+      <({String identity, String recipient, bool refused})>[];
+
+  /// A server without the identity-bound relay.
+  bool noIdentityRelay = false;
+
+  @override
+  bool get identityRelayUnsupported => noIdentityRelay;
+
+  /// Mirrors MessengerHub.SendReliableIdentityDeviceMessageSilent: stored
+  /// only while the SERVER has the recipient in the named identity.
+  @override
+  Future<void> sendIdentityDeviceMessage(
+    String recipientIdentityId,
+    String recipientDeviceId,
+    String encryptedBodyBase64, {
+    required String messageId,
+  }) async {
+    if (failDirectSends) throw Exception('offline');
+    if (noIdentityRelay) throw const IdentityRelayUnsupported();
+    final refused =
+        recipientDeviceId == deviceId ||
+        server.primaryOf(recipientDeviceId) != recipientIdentityId;
+    identityBoundSends.add((
+      identity: recipientIdentityId,
+      recipient: recipientDeviceId,
+      refused: refused,
+    ));
+    if (refused) throw const NotIdentityDevice();
     await sendMessage(
       recipientDeviceId,
       encryptedBodyBase64,

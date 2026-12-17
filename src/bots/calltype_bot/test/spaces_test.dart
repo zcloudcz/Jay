@@ -199,7 +199,9 @@ void main() {
 
     test('key requests are answered only for members and only with a '
         'verified key', () async {
-      List<List<Object>> keySends() => hub.calls('SendReliableMessage');
+      // Keys leave only through the identity-bound relay.
+      const bound = 'SendReliableIdentityDeviceMessage';
+      List<List<Object>> keySends() => hub.calls(bound);
 
       // No verified key yet: nothing to answer with.
       await deliver(
@@ -218,12 +220,38 @@ void main() {
         await control(bob, spaceKeyRequestType, space.requestBody()),
       );
       final call = keySends().single;
-      expect(call[0], bob.id);
-      expect(hub.silentFlags('SendReliableMessage').single, isTrue);
-      final payload = await bob.readPayload(bot.deviceId, call[2] as String);
+      expect(call[0], bob.id, reason: 'the identity the device must be in');
+      expect(call[1], bob.id);
+      expect(hub.silentFlags(bound).single, isTrue);
+      expect(hub.calls('SendReliableMessage'), isEmpty);
+      final payload = await bob.readPayload(bot.deviceId, call[3] as String);
       expect(payload['type'], spaceKeyType);
       final answer = SpaceKeyPayload.decode(payload['body'])!;
       expect(answer.keys.single.key, space.key);
+
+      // The server says the device is no longer the member's: no key, and
+      // nothing through the plain relay either.
+      hub.failures['${bound}Silent'] = [
+        () => Exception('HubException: not_identity_device'),
+      ];
+      await deliver(
+        await control(bob, spaceKeyRequestType, space.requestBody()),
+      );
+      expect(keySends(), hasLength(2));
+      expect(hub.calls('SendReliableMessage'), isEmpty);
+
+      // An old server without the method: the primary (it IS the identity)
+      // still gets the key through the plain silent relay.
+      hub.failures['${bound}Silent'] = [
+        () => Exception(
+          "Failed to invoke '${bound}Silent' due to an error on the server.",
+        ),
+      ];
+      await deliver(
+        await control(bob, spaceKeyRequestType, space.requestBody()),
+      );
+      expect(hub.calls('SendReliableMessage').single[0], bob.id);
+      expect(hub.silentFlags('SendReliableMessage').single, isTrue);
     });
   });
 

@@ -36,6 +36,10 @@ A, B = další lidé, AW = web propojený s A, BOT = bot, jehož vlastníkem je 
 | AD-13 | Propojit D a hned potom na P odebrat A z prostoru, když D ještě nemá klíče: D rotaci nezačne, P nebo W ji dokončí; B čte dál | NOT_RUN |
 | AD-14 | Na W nechat otevřenou obrazovku přístupu k BOT hned po propojení (jen ke čtení); po doručení klíče z P jde bez zavření upravovat | NOT_RUN |
 | AD-12 | Na W rozdělat změnu delegace pro BOT, když je BOT vypnutý; mezitím na P odebrat A; po zapnutí BOT ukáže W stav z P a další změna na W přístup A nevrátí | NOT_RUN |
+| AD-15 | B má W propojený; A na P odebere člena C z prostoru (rotace klíče): B čte dál na P i na BW | NOT_RUN |
+| AD-16 | B odebere BW ze svých zařízení, když je BW vypnutý; A hned potom odebere C z prostoru; BW po zapnutí nedostane nový klíč (nové názvy a nástěnku nepřečte), B na P čte dál | NOT_RUN |
+| AD-17 | Prostor se 100 členy a 10 kanály: odebrání člena doběhne (rotace klíče se dokončí) do minuty, bez chyby "příliš mnoho požadavků" | NOT_RUN |
+| AD-18 | A (běžný člen skupiny) odejde ze skupiny z W: odejde jen A, nikdo jiný | NOT_RUN |
 
 Známé limity (nejsou chybou přejímky): firemní konverzace jdou z companionu jen číst; tajemství pozvánky
 je jen na zařízení, které ji vytvořilo; ukradené propojené zařízení může delegovat a odebráním ze seznamu

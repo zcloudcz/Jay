@@ -125,9 +125,14 @@ public static partial class SpaceEndpoints
         ChannelMutationService channels, AppDbContext db, DeviceListService deviceLists, CancellationToken ct) =>
         RunAsync(channels, async batch =>
         {
+            // Identity fence first (DeviceListService.ShareListLockAsync):
+            // the target's identity is read inside the transaction that
+            // removes it, and no device-list write can move the named
+            // device to another identity in between.
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await deviceLists.ShareListLockAsync(ct);
             var caller = await spaces.CallerAsync(user, ct);
             var target = await deviceLists.PrimaryOfAsync(deviceId, ct);
-            await using var tx = await db.Database.BeginTransactionAsync(ct);
             var space = await channels.LockSpaceAsync(spaceId, caller, ct);
             var callerRole = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
             if (target != caller.Identity)

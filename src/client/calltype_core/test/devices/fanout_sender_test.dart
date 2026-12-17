@@ -8,10 +8,13 @@ import 'package:calltype_core/network/signalr_client.dart';
 import 'package:calltype_core/spaces/space_control_sender.dart';
 import 'package:calltype_protocol/messaging/identity_key.dart'
     show identityKeyType;
-import 'package:calltype_protocol/messaging/space_key.dart' show spaceKeyType;
+import 'package:calltype_protocol/messaging/space_key.dart'
+    show spaceKeyRequestType, spaceKeyType;
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:test/test.dart';
+
+import 'package:calltype_core/network/hub_transport.dart';
 
 import '../helpers/test_device.dart';
 
@@ -267,6 +270,101 @@ void main() {
     }
   });
 
+  // Spec 2026-12-17-any-device-management "Keys for other members": the
+  // sender is the one place every key send passes, so the choice of relay
+  // is made (and tested) here.
+  group('a space key for another member', () {
+    late _Hub transport;
+    late HubSpaceControlSender control;
+    const boundMethod = 'SendReliableIdentityDeviceMessageSilent';
+    const plain = 'SendReliableMessageSilent';
+
+    setUp(() async {
+      await serveBobList(1, [bobWeb]);
+      await directory.refresh(
+        bob,
+        ensurePinned: (id) async =>
+            self.sessions.initiateSession(id, await api.getKeyBundle(id)),
+      );
+      final hub = SignalRClient(
+        baseUrl: 'http://unused',
+        deviceId: me,
+        transportFactory: (_, _) => transport = _Hub(),
+      );
+      addTearDown(hub.dispose);
+      await hub.connect();
+      control = HubSpaceControlSender(fanout: sender, hub: hub);
+    });
+
+    Future<void> sendKey(String device) => control.send(
+      deviceId: device,
+      toIdentity: bob,
+      type: spaceKeyType,
+      body: '{}',
+    );
+
+    test('goes through the identity-bound relay, for the primary and for a '
+        'companion, and a refusal sends nothing else', () async {
+      await sendKey(bob);
+      await sendKey(bobWeb);
+      expect(
+        [for (final i in transport.invocations) i.take(3).toList()],
+        [
+          [boundMethod, bob, bob],
+          [boundMethod, bob, bobWeb],
+        ],
+      );
+      // What the companion got opens with its own session.
+      final envelope = transport.invocations.last[4] as String;
+      expect(
+        jsonDecode(await open(bobWeb, {bobWeb: envelope}))['type'],
+        spaceKeyType,
+      );
+
+      // Bob revoked the web device; our stored list still has it.
+      transport.errors[boundMethod] = 'HubException: not_identity_device';
+      transport.invocations.clear();
+      await expectLater(sendKey(bobWeb), throwsA(isA<NotIdentityDevice>()));
+      expect(transport.invocations.map((i) => i.first), [boundMethod]);
+    });
+
+    test('on a server without that relay only the primary gets the key; '
+        'nothing is encrypted for a companion once that is known', () async {
+      transport.unknown.add(boundMethod);
+      // First contact: the companion's envelope is refused, nothing else
+      // is tried for it.
+      await expectLater(
+        sendKey(bobWeb),
+        throwsA(isA<IdentityRelayUnsupported>()),
+      );
+      expect(transport.invocations.map((i) => i.first), [boundMethod]);
+
+      transport.invocations.clear();
+      await sendKey(bob);
+      expect(transport.invocations.map((i) => i.first), [plain]);
+      expect(transport.invocations.single[1], bob);
+
+      // Known now: refused before the ratchet moves.
+      transport.invocations.clear();
+      api.gone.add(bobWeb);
+      await expectLater(
+        sendKey(bobWeb),
+        throwsA(isA<IdentityRelayUnsupported>()),
+      );
+      expect(transport.invocations, isEmpty);
+    });
+
+    test('a key request keeps the plain relay', () async {
+      await control.send(
+        deviceId: bobWeb,
+        toIdentity: bob,
+        type: spaceKeyRequestType,
+        body: '{}',
+      );
+      expect(transport.invocations.map((i) => i.first), [plain]);
+    });
+  });
+
   test('a 404 for a primary still fails the send', () async {
     api.gone.add(bob);
     await expectLater(sender.encrypt([bob], payload), throwsA(isA<DioException>()));
@@ -488,4 +586,45 @@ void main() {
     );
     expect(fixed.keys, [bob]);
   });
+}
+
+/// The hub as the sender sees it: records calls, can refuse one inside the
+/// hub or not know a method at all (an older server).
+class _Hub implements HubTransport {
+  final invocations = <List<Object>>[];
+  final errors = <String, String>{};
+  final unknown = <String>{};
+
+  @override
+  bool isConnected = false;
+
+  @override
+  void on(String method, void Function(List<Object?>? arguments) handler) {}
+
+  @override
+  void onClose(void Function() callback) {}
+
+  @override
+  void onReconnecting(void Function() callback) {}
+
+  @override
+  void onReconnected(void Function() callback) {}
+
+  @override
+  Future<void> start() async => isConnected = true;
+
+  @override
+  Future<void> stop() async => isConnected = false;
+
+  @override
+  Future<void> invoke(String method, [List<Object> args = const []]) async {
+    invocations.add([method, ...args]);
+    final error = errors[method];
+    if (error != null) throw Exception(error);
+    if (unknown.contains(method)) {
+      throw Exception(
+        "Failed to invoke '$method' due to an error on the server.",
+      );
+    }
+  }
 }

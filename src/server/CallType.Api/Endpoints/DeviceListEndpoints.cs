@@ -30,9 +30,12 @@ public static class DeviceListEndpoints
 
     /// <summary>
     /// Postgres advisory lock that serializes device-list writes (exclusive
-    /// in PutDeviceList). MessengerHub.SendReliableOwnDeviceMessageSilent
-    /// takes it shared, so a revocation and an own-device key send can never
-    /// interleave.
+    /// in PutDeviceList). The checked relays of the hub
+    /// (SendReliableOwnDeviceMessageSilent,
+    /// SendReliableIdentityDeviceMessageSilent) take it shared, so a
+    /// revocation and a key send can never interleave; so does every group
+    /// and space mutation that decides by identity
+    /// (DeviceListService.ShareListLockAsync).
     /// </summary>
     internal const long ListWriteLockKey = 7261014;
 
@@ -164,6 +167,14 @@ public static class DeviceListEndpoints
             await db.QueuedMessages
                 .Where(m => removed.Contains(m.RecipientId) && formerOwn.Contains(m.SenderId)
                     && m.GroupId == null && m.AcknowledgedAt == null)
+                .ExecuteDeleteAsync(ct);
+            // Same for what OTHER identities sent it through the
+            // identity-bound relay (space keys for a member's devices): the
+            // row names this identity as the one it was meant for, and the
+            // device no longer belongs to it.
+            await db.QueuedMessages
+                .Where(m => removed.Contains(m.RecipientId) && m.BoundIdentityId == primaryId
+                    && m.AcknowledgedAt == null)
                 .ExecuteDeleteAsync(ct);
         }
 

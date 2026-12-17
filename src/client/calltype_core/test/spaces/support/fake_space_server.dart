@@ -137,8 +137,57 @@ class FakeSpace {
 SpaceApiException _err(int status, String code, [Map<String, dynamic>? x]) =>
     SpaceApiException(status, code, {'code': code, ...?x});
 
+/// The server's default "api" budget: requests per fixed one-minute window
+/// per device (Program.cs `RateLimiting:ApiPermitLimit`, pinned on the
+/// server side by RateLimitTests). The rotation tests run against it.
+const apiRequestsPerMinute = 100;
+
 class FakeSpaceServer {
   final devices = <String, FakeDevice>{};
+
+  /// False = a server without the hub's identity-bound relay (older than
+  /// 1.5.0): see the test net in space_harness.dart.
+  bool identityRelay = true;
+
+  /// Requests per one-minute window per device; null = no limit (most
+  /// tests are not about the budget). Over it a request answers 429 like
+  /// the real limiter: fixed window, nothing queued.
+  int? rateLimit;
+
+  /// The limiter's clock (tests move it to the next window).
+  DateTime Function() clock = DateTime.now;
+
+  /// Every request, in order, with whether the limiter refused it.
+  final requestLog = <({String device, String method, bool refused})>[];
+  final _spent = <String, ({int window, int count})>{};
+
+  int _window() => clock().millisecondsSinceEpoch ~/ 60000;
+
+  /// Requests of [device] the limiter let through in the current window.
+  int spentBy(String device) {
+    final s = _spent[device];
+    return s == null || s.window != _window() ? 0 : s.count;
+  }
+
+  /// Uses up [count] requests of [device]'s current window (other traffic
+  /// of the same app: the budget is per device, not per feature).
+  void spend(String device, int count) =>
+      _spent[device] = (window: _window(), count: spentBy(device) + count);
+
+  void _admit(String device, String method) {
+    final limit = rateLimit;
+    final refused = limit != null && spentBy(device) >= limit;
+    requestLog.add((device: device, method: method, refused: refused));
+    if (refused) throw _err(429, 'http_429');
+    spend(device, 1);
+  }
+
+  /// Accepted requests of [device], by method name.
+  List<String> acceptedBy(String device) => [
+    for (final r in requestLog)
+      if (r.device == device && !r.refused) r.method,
+  ];
+
   final spaces = <String, FakeSpace>{};
 
   /// Signed device lists served by `GET /devices/{id}/device-list`, keyed
@@ -388,6 +437,7 @@ class FakeSpaceApi implements SpaceApi {
       throw const SpaceApiException(0, 'offline');
     }
     server.beforeCall?.call(device, method);
+    server._admit(device, method);
     final result = body();
     server.afterCall?.call(device, method);
     return result;

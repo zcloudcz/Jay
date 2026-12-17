@@ -8,10 +8,10 @@ import 'dart:typed_data';
 
 import 'package:calltype_core/spaces/capabilities.dart';
 import 'package:calltype_core/spaces/lost_channels.dart';
+import 'package:calltype_core/spaces/space_control_sender.dart'
+    show newSpaceUuid;
 import 'package:calltype_core/spaces/space_service.dart';
 import 'package:calltype_core/spaces/space_key_store.dart';
-import 'package:calltype_protocol/crypto/device_list.dart'
-    show DeviceListException;
 import 'package:calltype_protocol/crypto/space_crypto.dart';
 import 'package:calltype_protocol/messaging/canvas.dart';
 import 'package:calltype_protocol/messaging/space_key.dart';
@@ -24,6 +24,13 @@ import 'package:test/test.dart';
 
 import 'support/fake_space_server.dart';
 import 'support/space_harness.dart';
+
+/// Requests one device may spend on removing a member of a 100 member
+/// space with 11 channels: the removal, the whole key rotation and the
+/// refresh after it. Half of the server's budget ([apiRequestsPerMinute]),
+/// so the app's other traffic in the same minute still fits. Raise it only
+/// together with a look at where the requests go.
+const rotationRequestBudget = 50;
 
 void main() {
   late FakeSpaceServer server;
@@ -584,49 +591,396 @@ void main() {
       },
     );
 
-    test('the replacement key goes to the device lists as they are NOW: a '
-        'device a member revoked since the stored list gets nothing, an '
-        'unverifiable list limits the member to its primary, and a list '
-        'that cannot be fetched stops the step (review 2)', () async {
+    // Review 3 of 1.5.0. The sender picks a member's devices from its
+    // STORED list; the hub's identity-bound relay (the test net plays it
+    // against the fake server's lists) refuses a device that is no longer
+    // in that member's list. No path may get around it.
+
+    /// Bob's web device was revoked on the server; [owner]'s stored list
+    /// still names it.
+    void revokeBehindTheBack(TestClient owner, TestClient of, TestClient web) {
+      owner.storedDevices[of.id] = [of.id, web.id];
+      server.devices[web.id]!.identity = web.id;
+    }
+
+    test('the replacement key never reaches a device a member revoked since '
+        'the stored list: first distribution', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      final bobWeb = await client(primary: bob.id);
+      await deliverAll([bob, carol]);
+      revokeBehindTheBack(owner, bob, bobWeb);
+      net.queue.clear();
+
+      await owner.svc.removeMember(spaceId, carol.id);
+      expect(server.spaces[spaceId]!.keyEpoch, 2);
+      expect(bobWeb.queuedKeys(), isEmpty, reason: 'revoked');
+      expect(net.refused.map((m) => m.to), [bobWeb.id]);
+      expect(bob.queuedKeys().single.epoch, 2);
+      // No list lookup is involved any more (the API budget, finding 3).
+      expect(server.acceptedBy(owner.id), isNot(contains('deviceList')));
+    });
+
+    test('the replacement key never reaches a revoked device: a member '
+        'added during the rotation', () async {
       final (owner, bob, carol, spaceId) = await threeMembers();
       final dave = await client();
-      await owner.svc.addMember(spaceId, dave.id);
-      final bobWeb = await client(primary: bob.id);
       final daveWeb = await client(primary: dave.id);
-      await deliverAll([bob, carol, dave]);
-      // Bob revoked his web device; the owner's stored list still has it.
-      owner.storedDevices[bob.id] = [bob.id, bobWeb.id];
-      server.devices[bobWeb.id]!.identity = bobWeb.id;
-      // Dave's list does not verify right now.
-      owner.listRefreshErrors[dave.id] = const DeviceListException(
-        'bad_signature',
+      // The owner knows Dave from elsewhere, with a list that is behind.
+      revokeBehindTheBack(owner, dave, daveWeb);
+      final s = server.spaces[spaceId]!;
+      var added = false;
+      owner.build(
+        onStep: (step) {
+          if (step == 'rotate:d' && !added) {
+            added = true;
+            server.addHuman(s, dave.id, 'member');
+          }
+        },
       );
       net.queue.clear();
 
       await owner.svc.removeMember(spaceId, carol.id);
-      final s = server.spaces[spaceId]!;
       expect(s.keyEpoch, 2);
-      expect(owner.refreshedLists.toSet(), {owner.id, bob.id, dave.id});
-      expect(bobWeb.queuedKeys(), isEmpty, reason: 'revoked');
-      expect(bob.queuedKeys().single.epoch, 2);
+      expect(s.rekeyPending, isFalse);
       expect(dave.queuedKeys().single.epoch, 2);
-      expect(daveWeb.queuedKeys(), isEmpty, reason: 'list unconfirmed');
+      expect(daveWeb.queuedKeys(), isEmpty, reason: 'revoked');
+      expect(net.refused.map((m) => m.to), [daveWeb.id]);
+      expect(bob.queuedKeys().single.epoch, 2, reason: 'sent once');
+    });
 
-      // Offline for one list: nothing of the next rotation leaves.
-      owner.listRefreshErrors[bob.id] = StateError('offline');
-      net.queue.clear();
+    test('the replacement key never reaches a revoked device: recovery '
+        'after a crash behind the commit', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      final bobWeb = await client(primary: bob.id);
+      await deliverAll([bob, carol]);
+      var crash = true;
+      owner.build(
+        onStep: (s) {
+          if (s == 'rotate:e' && crash) {
+            crash = false;
+            throw StateError('killed after the commit');
+          }
+        },
+      );
       await expectLater(
-        owner.svc.removeMember(spaceId, dave.id),
+        owner.svc.removeMember(spaceId, carol.id),
         throwsStateError,
       );
-      expect(net.queue.where((m) => m.type == spaceKeyType), isEmpty);
-      expect(s.keyEpoch, 2);
-      // Resumed when the list can be read again.
-      owner.listRefreshErrors.clear();
+      final s = server.spaces[spaceId]!;
+      expect(s.keyEpoch, 2, reason: 'committed on the server');
+      // While the rotator is down Bob revokes his web device.
+      revokeBehindTheBack(owner, bob, bobWeb);
+      net.queue.clear();
+      // An outbox entry written without delivery progress (an older build,
+      // or a send that never completed): the recovery sends the key again.
+      final db = owner.device.db;
+      final row = await db.select(db.spaceOutbox).getSingle();
+      final payload = jsonDecode(row.payload) as Map<String, dynamic>
+        ..remove('delivered');
+      await db
+          .update(db.spaceOutbox)
+          .write(SpaceOutboxCompanion(payload: Value(jsonEncode(payload))));
+
+      owner.build();
+      await owner.svc.resumeOutbox();
+      expect(await db.select(db.spaceOutbox).get(), isEmpty);
+      expect((await owner.svc.keys.current(spaceId))!.epoch, 2);
+      expect(bob.queuedKeys().single.epoch, 2, reason: 'sent again');
+      expect(bobWeb.queuedKeys(), isEmpty, reason: 'revoked');
+      expect(net.refused.map((m) => m.to), [bobWeb.id]);
+      expect(carol.queuedKeys(), isEmpty, reason: 'removed');
+    });
+
+    test('recovery after a crash behind the commit sends nothing twice, and '
+        'a resend that fails is not forgotten', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      await deliverAll([bob, carol]);
+      var crash = true;
+      owner.build(
+        onStep: (s) {
+          if (s == 'rotate:e' && crash) {
+            crash = false;
+            throw StateError('killed after the commit');
+          }
+        },
+      );
+      await expectLater(
+        owner.svc.removeMember(spaceId, carol.id),
+        throwsStateError,
+      );
+      expect(bob.queuedKeys().single.epoch, 2);
+      final db = owner.device.db;
+      // Bob's delivery is not recorded, and the first resend fails.
+      final row = await db.select(db.spaceOutbox).getSingle();
+      final payload = jsonDecode(row.payload) as Map<String, dynamic>;
+      expect(payload['delivered'], containsAll([owner.id, bob.id]));
+      payload['delivered'] = [owner.id];
+      await db
+          .update(db.spaceOutbox)
+          .write(SpaceOutboxCompanion(payload: Value(jsonEncode(payload))));
+      net.queue.clear();
+      net.reject = (m) => m.to == bob.id;
+      owner.build();
+      await expectLater(owner.svc.resumeOutbox(), throwsStateError);
+      // The key is promoted by now; the entry must survive, or Bob would
+      // never be sent the key.
+      expect((await owner.svc.keys.current(spaceId))!.epoch, 2);
+      expect(await db.select(db.spaceOutbox).get(), hasLength(1));
+
+      net.reject = null;
+      owner.build();
+      await owner.svc.resumeOutbox();
+      expect(await db.select(db.spaceOutbox).get(), isEmpty);
+      expect(bob.queuedKeys().single.epoch, 2);
+      // Everybody is recorded now: another pass has nothing to send.
+      net.queue.clear();
+      await owner.svc.resumeOutbox();
+      expect(net.queue, isEmpty);
+    });
+
+    test('a key for a new member and a key-request answer are refused for a '
+        'revoked device too (the same gate for every sender)', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      final bobWeb = await client(primary: bob.id);
+      final dave = await client();
+      final daveWeb = await client(primary: dave.id);
+      await deliverAll([bob, carol]);
+      String request() => SpaceKeyRequestPayload(
+        spaceId: spaceId,
+        want: [SpaceKeyWant(scopeId: spaceId, epoch: 1)],
+      ).encode();
+      // While linked, Bob's web device is answered.
+      net.queue.clear();
+      expect(
+        await owner.svc.handleKeyRequest(
+          senderDeviceId: bobWeb.id,
+          senderIdentityId: bob.id,
+          body: request(),
+        ),
+        1,
+      );
+      expect(bobWeb.queuedKeys().single.epoch, 1);
+
+      // Revoked, but still attributed to Bob on the owner's device.
+      revokeBehindTheBack(owner, bob, bobWeb);
+      net.queue.clear();
+      expect(
+        await owner.svc.handleKeyRequest(
+          senderDeviceId: bobWeb.id,
+          senderIdentityId: bob.id,
+          body: request(),
+        ),
+        0,
+      );
+      expect(net.queue, isEmpty);
+
+      revokeBehindTheBack(owner, dave, daveWeb);
+      await owner.svc.addMember(spaceId, dave.id);
+      expect(dave.queuedKeys().single.epoch, 1);
+      expect(daveWeb.queuedKeys(), isEmpty);
+      expect(net.refused.map((m) => m.to), [bobWeb.id, daveWeb.id]);
+    });
+
+    test('a server without the identity-bound relay: a member gets the key '
+        'on the primary only, its companion from its own identity', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      final bobWeb = await client(primary: bob.id);
+      await deliverAll([bob, carol]);
+      server.identityRelay = false;
+      net.queue.clear();
+
+      await owner.svc.removeMember(spaceId, carol.id);
+      expect(server.spaces[spaceId]!.keyEpoch, 2);
+      expect(bob.queuedKeys().single.epoch, 2);
+      expect(bobWeb.queuedKeys(), isEmpty, reason: 'nobody can check it');
+      await bob.deliver();
+      await bob.svc.shareKeysWithOwnDevices();
+      expect(bobWeb.queuedKeys().map((k) => k.epoch), contains(2));
+    });
+
+    // Finding 3: the API budget is 100 requests per minute per device.
+
+    /// A space with [members] identities ([owner] and devices that exist
+    /// only on the server) and [channels] open channels besides the default.
+    Future<(TestClient, String, List<String>)> bigSpace(
+      int members,
+      int channels,
+    ) async {
+      final owner = await client();
+      final spaceId = await createSpace(owner);
+      for (var i = 0; i < channels; i++) {
+        await owner.svc.createChannel(spaceId, name: 'c$i');
+      }
+      final s = server.spaces[spaceId]!;
+      final ids = <String>[];
+      for (var i = 1; i < members; i++) {
+        final id = newSpaceUuid();
+        server.devices[id] = FakeDevice(
+          id: id,
+          identity: id,
+          bundle: server.devices[owner.id]!.bundle,
+        )..capabilities = const [capabilitySpaces];
+        server.addHuman(s, id, 'member');
+        ids.add(id);
+      }
       await owner.svc.refresh(spaceId);
-      expect(s.keyEpoch, 3);
+      return (owner, spaceId, ids);
+    }
+
+    test('a 100 member space with 10 channels rotates inside one request '
+        'window of the default API budget', () async {
+      final (owner, spaceId, ids) = await bigSpace(100, 10);
+      // Cold caches, like after an app start.
+      owner.build();
+      final t = DateTime.utc(2026, 12, 17, 12, 0, 5);
+      server.clock = () => t;
+      server.rateLimit = apiRequestsPerMinute;
+      server.requestLog.clear();
+      net.queue.clear();
+
+      await owner.svc.removeMember(spaceId, ids.removeLast());
+      final s = server.spaces[spaceId]!;
+      expect(s.keyEpoch, 2);
       expect(s.rekeyPending, isFalse);
-      expect(bob.queuedKeys().single.epoch, 3);
+      expect(server.requestLog.where((r) => r.refused), isEmpty);
+      final used = server.acceptedBy(owner.id);
+      // Removal, rotation and the refresh behind it. The budget leaves
+      // room for the app's other traffic in the same window.
+      expect(
+        used.length,
+        lessThanOrEqualTo(rotationRequestBudget),
+        reason: used.join(' '),
+      );
+      expect(used, isNot(contains('deviceList')));
+      expect(used.where((m) => m == 'queryCapabilities'), hasLength(1));
+      for (final id in ids) {
+        expect(net.to(id).where((m) => m.type == spaceKeyType), hasLength(1));
+      }
+    });
+
+    test('a device that lacks the key of a 100 member space asks for it '
+        'with one capability query', () async {
+      final (_, spaceId, _) = await bigSpace(99, 0);
+      final late = await client();
+      server.addHuman(server.spaces[spaceId]!, late.id, 'member');
+      server.rateLimit = apiRequestsPerMinute;
+      server.requestLog.clear();
+      net.queue.clear();
+
+      await late.svc.refresh(spaceId);
+      expect(await late.svc.keyState(spaceId), SpaceKeyState.listed);
+      expect(server.requestLog.where((r) => r.refused), isEmpty);
+      final used = server.acceptedBy(late.id);
+      expect(used.where((m) => m == 'queryCapabilities'), hasLength(1));
+      expect(used.length, lessThan(10), reason: used.join(' '));
+      expect(
+        net.queue.where((m) => m.type == spaceKeyRequestType),
+        hasLength(5),
+        reason: 'the next 5 capable devices are asked',
+      );
+    });
+
+    test('a rotation the server interrupts with 429 goes on by itself in '
+        'the next window and repeats nothing', () async {
+      final (owner, spaceId, ids) = await bigSpace(30, 10);
+      var t = DateTime.utc(2026, 12, 17, 12, 0, 5);
+      server.clock = () => t;
+      server.rateLimit = apiRequestsPerMinute;
+      // The window runs out in the middle of the staging step.
+      var stages = 0;
+      server.beforeCall = (device, method) {
+        if (device == owner.id && method == 'stageRekeyBlob' && ++stages == 4) {
+          server.spend(owner.id, apiRequestsPerMinute);
+        }
+      };
+      owner.build(rateLimitRetryAfter: const Duration(milliseconds: 500));
+      net.queue.clear();
+      server.requestLog.clear();
+      await expectLater(
+        owner.svc.removeMember(spaceId, ids.removeLast()),
+        throwsA(
+          isA<SpaceApiException>().having((e) => e.status, 'status', 429),
+        ),
+      );
+      final s = server.spaces[spaceId]!;
+      expect(s.keyEpoch, 1);
+      expect(s.rekeyPending, isTrue);
+      final staged = server
+          .acceptedBy(owner.id)
+          .where((m) => m == 'stageRekeyBlob')
+          .length;
+      expect(staged, 3);
+      int keysSent() => net.queue.where((m) => m.type == spaceKeyType).length;
+      final sent = keysSent();
+      expect(sent, ids.length);
+
+      // The next window. Nothing calls the service: it resumes by itself.
+      t = t.add(const Duration(seconds: 61));
+      server.beforeCall = null;
+      server.requestLog.clear();
+      final db = owner.device.db;
+      final deadline = DateTime.now().add(const Duration(seconds: 30));
+      while (s.rekeyPending ||
+          (await db.select(db.spaceOutbox).get()).isNotEmpty) {
+        expect(DateTime.now().isBefore(deadline), isTrue);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(s.keyEpoch, 2);
+      expect(server.requestLog.where((r) => r.refused), isEmpty);
+      expect(keysSent(), sent, reason: 'no key is sent twice');
+      final stagedTimes = <String, int>{};
+      for (final x in server.stageSubmissions) {
+        final slot = '${x.scopeId}/${x.kind}';
+        stagedTimes[slot] = (stagedTimes[slot] ?? 0) + 1;
+      }
+      expect(stagedTimes.values.toSet(), {
+        1,
+      }, reason: 'no slot is staged twice');
+      // The resume starts where the window ended: no second begin, no
+      // capability query, and only the slots that were still missing.
+      final resumed = server.acceptedBy(owner.id);
+      expect(resumed, isNot(contains('beginRekey')));
+      expect(resumed, isNot(contains('queryCapabilities')));
+      expect(
+        resumed.where((m) => m == 'stageRekeyBlob').length,
+        stagedTimes.length - staged,
+      );
+    });
+
+    test('a 429 abandons neither a rotation at begin nor a create', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      await deliverAll([bob, carol]);
+      var t = DateTime.utc(2026, 12, 17, 12, 0, 5);
+      server.clock = () => t;
+      server.rateLimit = apiRequestsPerMinute;
+      server.beforeCall = (device, method) {
+        if (device == owner.id && method == 'beginRekey') {
+          server.spend(owner.id, apiRequestsPerMinute);
+        }
+      };
+      final tooMany = throwsA(
+        isA<SpaceApiException>().having((e) => e.status, 'status', 429),
+      );
+      await expectLater(owner.svc.removeMember(spaceId, carol.id), tooMany);
+      final db = owner.device.db;
+      expect((await db.select(db.spaceOutbox).getSingle()).kind, 'rotate');
+      expect(await owner.svc.keys.pending(spaceId, 2), isNotNull);
+
+      server.beforeCall = null;
+      t = t.add(const Duration(seconds: 61));
+      await owner.svc.resumeOutbox();
+      final s = server.spaces[spaceId]!;
+      expect(s.keyEpoch, 2);
+      expect(s.rekeyPending, isFalse);
+
+      server.spend(owner.id, apiRequestsPerMinute);
+      await expectLater(createSpace(owner, name: 'second'), tooMany);
+      expect(server.spaces, hasLength(1));
+      expect((await db.select(db.spaceOutbox).getSingle()).kind, 'create');
+      t = t.add(const Duration(seconds: 61));
+      await owner.svc.resumeOutbox();
+      expect(server.spaces, hasLength(2));
+      expect(await db.select(db.spaceOutbox).get(), isEmpty);
     });
 
     test('AC-A16: a removal during the rotation forces a new key', () async {

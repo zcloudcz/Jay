@@ -9,6 +9,38 @@ namespace CallType.Api.Services;
 /// </summary>
 public class DeviceListService(AppDbContext db)
 {
+    /// <summary>
+    /// The identity fence: the device-list write lock in SHARED mode, as the
+    /// FIRST statement of a transaction that decides by "which identity is
+    /// this device" (spec 2026-12-17-any-device-management, "Identity fence").
+    ///
+    /// WHY: a row lock on a group or space does not stop PUT device-list,
+    /// which holds this lock exclusively. Without the fence two lookups of
+    /// one request could see two different mappings (a companion moved from
+    /// one identity to another in between), so the identity that passed the
+    /// authorization and the one whose row is changed could differ. Under
+    /// the fence every lookup of the transaction sees ONE mapping.
+    ///
+    /// Shared, so requests never wait for each other on it; only a list
+    /// write (rare, interactive) waits for the requests in flight. It must
+    /// come before any identity, space or group lock: PUT device-list takes
+    /// the list lock first and those afterwards, and a different order here
+    /// could wait in a cycle.
+    /// </summary>
+    public Task ShareListLockAsync(CancellationToken ct) =>
+        // The key is a compile-time constant, not user input.
+        db.Database.ExecuteSqlRawAsync(
+            $"SELECT pg_advisory_xact_lock_shared({Endpoints.DeviceListEndpoints.ListWriteLockKey})", ct);
+
+    /// <summary>
+    /// The same lock in EXCLUSIVE mode, for a transaction that CHANGES the
+    /// mapping outside PUT device-list (device deletion, whose FK cascade
+    /// removes list rows). First statement, same order rule as above.
+    /// </summary>
+    public Task TakeListLockAsync(CancellationToken ct) =>
+        db.Database.ExecuteSqlRawAsync(
+            $"SELECT pg_advisory_xact_lock({Endpoints.DeviceListEndpoints.ListWriteLockKey})", ct);
+
     public async Task<Guid> PrimaryOfAsync(Guid deviceId, CancellationToken ct) =>
         await db.DeviceListMembers.Where(m => m.DeviceId == deviceId)
             .Select(m => (Guid?)m.PrimaryDeviceId).FirstOrDefaultAsync(ct) ?? deviceId;

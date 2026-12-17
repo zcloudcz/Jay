@@ -315,6 +315,42 @@ void _silentTests() {
     expect(transport.invocations, hasLength(3), reason: 'm4 was not sent');
   });
 
+  // Spec 2026-12-17-any-device-management: a space key for another member
+  // goes through the relay that checks the device against the member's
+  // current list. The client method itself never falls back.
+  test('identity-bound sends name identity and device, a refusal is '
+      'NotIdentityDevice, an old server IdentityRelayUnsupported '
+      '(remembered until the next connect)', () async {
+    final (client, transport) = await _connected();
+    const method = 'SendReliableIdentityDeviceMessageSilent';
+
+    await client.sendIdentityDeviceMessage('bob', 'bob-web', 'c', messageId: 'm1');
+    expect(transport.invocations, [
+      [method, 'bob', 'bob-web', 'm1', 'c'],
+    ]);
+    expect(client.identityRelayUnsupported, isFalse);
+
+    transport.errors[method] = 'HubException: not_identity_device';
+    await expectLater(
+      client.sendIdentityDeviceMessage('bob', 'bob-web', 'c', messageId: 'm2'),
+      throwsA(isA<NotIdentityDevice>()),
+    );
+    transport.errors.clear();
+
+    transport.unknown.add(method);
+    await expectLater(
+      client.sendIdentityDeviceMessage('bob', 'bob-web', 'c', messageId: 'm3'),
+      throwsA(isA<IdentityRelayUnsupported>()),
+    );
+    expect(client.identityRelayUnsupported, isTrue);
+    await expectLater(
+      client.sendIdentityDeviceMessage('bob', 'bob-web', 'c', messageId: 'm4'),
+      throwsA(isA<IdentityRelayUnsupported>()),
+    );
+    expect(transport.invocations.map((i) => i.first).toSet(), {method});
+    expect(transport.invocations, hasLength(3), reason: 'm4 was not sent');
+  });
+
   test('an old server without Silent methods gets the plain method', () async {
     final (client, transport) = await _connected();
     transport.unknown.addAll({
