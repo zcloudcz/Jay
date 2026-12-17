@@ -412,10 +412,34 @@ void main() {
     phone.sender.error = const SpaceControlUndelivered(webId);
     expect(await phone.sync.shareWithOwnDevices(), 0);
     expect(await markers(phone), isEmpty);
+    // Review 7: the pass ended without an error, so it has to SAY that a
+    // device is still waiting, or the caller's retry never runs.
+    expect(phone.sync.incomplete, isTrue);
 
     phone.sender.error = null;
     expect(await phone.sync.shareWithOwnDevices(), 1);
     expect(await markers(phone), [webId]);
+    expect(phone.sync.incomplete, isFalse);
+  });
+
+  test('review 7: a device that has not published the capability yet '
+      '(linked a moment ago) leaves the pass incomplete; once it '
+      'published, the next pass serves it', () async {
+    final phone = await node(phoneId);
+    await node(webId, capable: false, primary: phone.device);
+    verified = stored = [phoneId, webId];
+
+    expect(await phone.sync.shareWithOwnDevices(), 0);
+    expect(log, isEmpty);
+    expect(phone.sync.incomplete, isTrue);
+
+    server.devices[webId]!.capabilities = const [capabilityIdentityKey];
+    expect(await phone.sync.shareWithOwnDevices(), 1);
+    expect(log.single.to, webId);
+    expect(phone.sync.incomplete, isFalse);
+    // Nothing left to do: complete, and stays so.
+    expect(await phone.sync.shareWithOwnDevices(), 0);
+    expect(phone.sync.incomplete, isFalse);
   });
 
   test('a device that becomes a companion during the pass never sends its '

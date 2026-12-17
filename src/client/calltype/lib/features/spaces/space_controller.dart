@@ -452,7 +452,12 @@ class SpaceController extends ChangeNotifier {
       }
     }
     try {
-      await runtime.identityKeys?.shareWithOwnDevices(force: force);
+      final identityKeys = runtime.identityKeys;
+      await identityKeys?.shareWithOwnDevices(force: force);
+      // A pass that ended normally but left a device unserved (bundle not
+      // there yet, capability not published yet) is retried like a failed
+      // one: nothing else would try while both devices stay connected.
+      if (identityKeys?.incomplete ?? false) failed = true;
     } on Object {
       // The own list could not be confirmed, the budget is used up or the
       // hub is away: nothing more was sent.

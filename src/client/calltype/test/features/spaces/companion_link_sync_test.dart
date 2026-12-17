@@ -15,6 +15,7 @@ import 'dart:convert';
 
 import 'package:calltype/features/spaces/space_control_queue.dart';
 import 'package:calltype_core/crypto/device_list.dart';
+import 'package:calltype_core/spaces/capabilities.dart';
 import 'package:calltype_core/spaces/space_api.dart';
 import 'package:calltype_core/spaces/lost_channels.dart';
 import 'package:calltype_core/spaces/space_service.dart';
@@ -501,6 +502,42 @@ void main() {
           .bytes,
       (await (await phone.device.keys.getSigningKeyPair()).extractPublicKey())
           .bytes,
+    );
+  });
+
+  test('review 7: the web publishes its identity key capability only after '
+      'the link (its publish failed): the push ends without an error, and '
+      'the phone still tries again by itself', () async {
+    final phone = await node(phoneId);
+    phone.ownDeviceRetryAfter = const Duration(milliseconds: 500);
+    await phone.start(withInbox: false);
+    await phone.spaces.sync();
+    await phoneSpaces(phone);
+    final web = await freshWeb();
+
+    // The server does not list `idkey1` for the web, and the web's next
+    // publish does not get through.
+    final listed = server.spaceServer.devices[webId]!;
+    final published = listed.capabilities;
+    listed.capabilities = [
+      for (final c in published)
+        if (c != capabilityIdentityKey) c,
+    ];
+    server.spaceServer.beforeCall = (device, method) {
+      if (device == webId && method == 'putCapabilities') {
+        throw const SpaceApiException(503, 'http_503');
+      }
+    };
+    await link(phone, web);
+    await settleAll([phone, web]);
+    expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+
+    // The capability appears; nothing else happens (no sync, no link).
+    server.spaceServer.beforeCall = null;
+    listed.capabilities = published;
+    await until(
+      () async =>
+          await web.device.keys.getSyncedIdentitySigningKeyPair() != null,
     );
   });
 

@@ -1301,8 +1301,14 @@ class SpaceService {
             for (final m in await _api.channelMembers(groupId)) m.toLowerCase(),
           };
         } on SpaceApiException catch (e) {
-          if (_rateLimited(e)) rethrow;
-          // Not readable any more: this identity left the channel.
+          // WHY only a definitive refusal counts as "left the channel": a
+          // timeout, a lost connection or a 5xx says nothing about the
+          // membership. Treating it as a loss dropped the outbox entry
+          // below, and the picked members and bots never got their first
+          // key. A transient failure keeps the entry ([resumeOutbox]).
+          if (!_permanent(e)) rethrow;
+          // Not readable any more: this identity left the channel, or the
+          // channel is gone.
         }
       }
       await _deliverKey(opId, spaceId, p, [

@@ -1803,6 +1803,63 @@ void main() {
       expect(await bot.svc.keys.current(groupId), isNotNull);
     });
 
+    // Review 7: only a definitive refusal means "left the channel".
+    test('a private channel whose roster cannot be read after the create '
+        '(503, connection lost) keeps its outbox entry: the retry sends '
+        'the first key to the picked members and bots', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      final bot = await client(bot: true);
+      await owner.svc.addMember(spaceId, bot.id);
+      await deliverAll([bot]);
+      net.queue.clear();
+
+      for (final failure in const [
+        SpaceApiException(503, 'http_503'),
+        SpaceApiException(0, 'offline'),
+      ]) {
+        late String groupId;
+        server.afterCall = (device, method) {
+          if (method == 'createChannel') {
+            groupId = server.spaces[spaceId]!.channels.keys.last;
+          }
+        };
+        server.beforeCall = (device, method) {
+          if (device == owner.id && method == 'channelMembers') throw failure;
+        };
+        await expectLater(
+          owner.svc.createChannel(
+            spaceId,
+            name: 'board ${failure.status}',
+            visibility: 'private',
+            memberIds: [bob.id, carol.id],
+            botIds: [bot.id],
+          ),
+          throwsA(failure),
+        );
+        server.afterCall = null;
+        expect(net.to(bob.id), isEmpty);
+        expect(
+          await owner.device.db.select(owner.device.db.spaceOutbox).get(),
+          hasLength(1),
+          reason: 'a transient failure is not a lost membership',
+        );
+
+        server.beforeCall = null;
+        await owner.svc.resumeOutbox();
+        for (final c in [bob, carol, bot]) {
+          expect(net.to(c.id), hasLength(1));
+        }
+        expect(
+          await owner.device.db.select(owner.device.db.spaceOutbox).get(),
+          isEmpty,
+        );
+        await deliverAll([bob, carol, bot]);
+        expect(await bob.svc.keys.current(groupId), isNotNull);
+        expect(await bot.svc.keys.current(groupId), isNotNull);
+        net.queue.clear();
+      }
+    });
+
     test('a bot is added to an open channel and removed again without a '
         'key message or a rotation', () async {
       final owner = await client();

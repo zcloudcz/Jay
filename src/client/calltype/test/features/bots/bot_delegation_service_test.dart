@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:calltype/features/backup/backup_controller.dart'
     show buildBackupData;
@@ -9,7 +10,7 @@ import 'package:calltype_core/messaging/bot_delegation.dart';
 import 'package:calltype_core/spaces/space_control_sender.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:calltype_core/storage/drift_protocol_store.dart';
-import 'package:drift/drift.dart' show StringExpressionOperators;
+import 'package:drift/drift.dart' show StringExpressionOperators, Value;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/test_device.dart';
@@ -432,7 +433,9 @@ void main() {
       ),
     );
 
-    // Offline: two edits on top of v1, neither reaches the bot.
+    // Offline: two edits on top of v1, neither reaches the bot. The
+    // second REPLACES the first at the same version (review 7): an
+    // unconfirmed draft never raises the version.
     sender.fail = true;
     var s = await service.publish(
       botId,
@@ -448,7 +451,7 @@ void main() {
       grants: [grant(x), grant(y)],
       expectedBase: v2,
     );
-    expect(s.sent?.version, 3);
+    expect(s.sent?.version, 2);
     expect(s.status, BotDelegationProgress.pending);
     sender.fail = false;
     sender.sent.clear();
@@ -464,11 +467,11 @@ void main() {
     // The bot still holds v1, the list the drafts were built on: resent.
     held = v1;
     await service.resendPending();
-    expect(parseBotDelegationPayload(lists().single.payload)!.version, 3);
+    expect(parseBotDelegationPayload(lists().single.payload)!.version, 2);
     sender.sent.clear();
 
     // Meanwhile the phone revoked x in ITS version 2, and that is what the
-    // bot holds now: lower than the draft, but not an ancestor of it.
+    // bot holds now: not an ancestor of the draft.
     final key = await owner.keys.getSigningKeyPair();
     held = await signBotDelegation(
       BotDelegationList(
@@ -483,7 +486,7 @@ void main() {
     );
     await service.resendPending();
     await service.resend(botId);
-    expect(lists(), isEmpty, reason: 'v3 would restore the revoked grant');
+    expect(lists(), isEmpty, reason: 'it would restore the revoked grant');
     s = await service.snapshot(botId);
     expect(s.trackedList?.version, 2);
     expect(s.trackedList?.grants, isEmpty);
@@ -499,11 +502,224 @@ void main() {
       throwsA(isA<BotDelegationRefused>()),
     );
 
-    // The next change starts from the phone's list and outranks both.
+    // The next change starts from the phone's list and follows it.
     s = await service.revoke(botId, grant(y));
-    expect(s.sent?.version, 4);
+    expect(s.sent?.version, 3);
     expect(s.sent?.grants, isEmpty);
     expect(s.draftSuperseded, isFalse);
+  });
+
+  test(
+    'review 7: an edit on top of an own draft the bot never confirmed '
+    'does not outrank what another device published meanwhile: the bot '
+    'is asked first, and a silent bot gets a list at the SAME version',
+    () async {
+      const y = 'c3d40000-0000-4000-8000-000000000009';
+      BotGrant grant(String id) => BotGrant(
+        kind: GranteeKind.identity,
+        granteeId: id,
+        scopes: {BotScope.chat},
+      );
+      const policy = BotDelegationPolicy(groupMembers: false, publicDm: false);
+      SignedBotDelegation? held;
+      var online = true;
+      void botAnswers() {
+        sender.onSend = (device, type, body) {
+          if (type != botDelegationRequestType || !online) return;
+          final requestId = BotDelegationRequest.decode(body)!.requestId;
+          final list = held;
+          scheduleMicrotask(
+            () => answer(
+              device,
+              stateBody(
+                device: device,
+                status: BotDelegationStatus.current,
+                requestId: requestId,
+                list: list,
+                version: list == null
+                    ? 0
+                    : parseBotDelegationPayload(list.payload)!.version,
+              ),
+            ),
+          );
+        };
+      }
+
+      await loadAnswered([botId]);
+      await service.publish(botId, policy: policy, grants: [grant(x)]);
+      final v1 = lastSentList();
+      await answer(
+        botId,
+        stateBody(
+          device: botId,
+          status: BotDelegationStatus.applied,
+          list: v1,
+          version: 1,
+        ),
+      );
+
+      // The desktop's v2 (x and y) never leaves.
+      sender.fail = true;
+      var s = await service.publish(
+        botId,
+        policy: policy,
+        grants: [grant(x), grant(y)],
+        expectedBase: (await service.snapshot(botId)).baseHash,
+      );
+      expect(s.sent?.version, 2);
+      sender.fail = false;
+      final draftBase = (await service.snapshot(botId)).baseHash;
+
+      // The phone revoked x in ITS v2; the desktop has not heard of it.
+      final key = await owner.keys.getSigningKeyPair();
+      final phoneV2 = await signBotDelegation(
+        BotDelegationList(
+          botId: botId,
+          ownerId: ownerId,
+          version: 2,
+          issuedAt: clock.millisecondsSinceEpoch + 1,
+          policy: policy,
+          grants: const [],
+        ),
+        key,
+      );
+      botAnswers();
+
+      // The bot is silent: the edit goes out, but at version 2 again. The
+      // bot (holding the phone's v2) refuses it: not higher.
+      online = false;
+      s = await service.publish(
+        botId,
+        policy: policy,
+        grants: [grant(x), grant(y)],
+        expectedBase: draftBase,
+      );
+      expect(s.sent?.version, 2, reason: 'v3 would beat the revocation');
+      final replaced = (await service.snapshot(botId)).baseHash;
+
+      // The bot answers: the edit prepared from the draft is refused before
+      // anything is signed, and the tracked list is the phone's.
+      online = true;
+      held = phoneV2;
+      final sentBefore = sender.sent
+          .where((m) => m.type == botDelegationType)
+          .length;
+      await expectLater(
+        service.publish(
+          botId,
+          policy: policy,
+          grants: [grant(x), grant(y)],
+          expectedBase: replaced,
+        ),
+        throwsA(
+          isA<BotDelegationRefused>().having(
+            (e) => e.reason,
+            'reason',
+            BotDelegationRefusal.staleBase,
+          ),
+        ),
+      );
+      expect(
+        sender.sent.where((m) => m.type == botDelegationType).length,
+        sentBefore,
+      );
+      s = await service.snapshot(botId);
+      expect(s.trackedList?.version, 2);
+      expect(s.trackedList?.grants, isEmpty);
+      expect(s.draftSuperseded, isTrue);
+      // A change made from there follows the phone's list.
+      s = await service.publish(
+        botId,
+        policy: policy,
+        grants: [grant(y)],
+        expectedBase: s.baseHash,
+      );
+      expect(s.sent?.version, 3);
+      expect(s.sent?.grants.map((g) => g.granteeId), [y]);
+    },
+  );
+
+  test('review 7: a pending draft from before 1.5.0 (no ancestry) is '
+      'unverified: it is not tracked against a different list of the bot '
+      'and never resent, whatever its version', () async {
+    BotGrant grant(String id) => BotGrant(
+      kind: GranteeKind.identity,
+      granteeId: id,
+      scopes: {BotScope.chat},
+    );
+    const policy = BotDelegationPolicy(groupMembers: false, publicDm: false);
+    await loadAnswered([botId]);
+    await service.publish(botId, policy: policy, grants: [grant(x)]);
+    final v1 = lastSentList();
+    await answer(
+      botId,
+      stateBody(
+        device: botId,
+        status: BotDelegationStatus.applied,
+        list: v1,
+        version: 1,
+      ),
+    );
+    final key = await owner.keys.getSigningKeyPair();
+    Future<SignedBotDelegation> sign(int version, List<BotGrant> grants) =>
+        signBotDelegation(
+          BotDelegationList(
+            botId: botId,
+            ownerId: ownerId,
+            version: version,
+            issuedAt: clock.millisecondsSinceEpoch + version,
+            policy: policy,
+            grants: grants,
+          ),
+          key,
+        );
+    // What the old app left: a pending v3 and no `basis`.
+    final rowKey = '$botDelegationKeyPrefix$botId';
+    final row = await (owner.db.select(
+      owner.db.backupState,
+    )..where((r) => r.key.equals(rowKey))).getSingle();
+    final json = jsonDecode(row.value) as Map<String, dynamic>;
+    json.remove('basis');
+    json['signed'] = (await sign(3, [grant(x)])).toJson();
+    json['status'] = 'pending';
+    await (owner.db.update(owner.db.backupState)
+          ..where((r) => r.key.equals(rowKey)))
+        .write(BackupStateCompanion(value: Value(jsonEncode(json))));
+
+    // A companion's v2 revoked x; the bot holds and reports it.
+    final companionV2 = await sign(2, const []);
+    sender.sent.clear();
+    sender.onSend = (device, type, body) {
+      if (type != botDelegationRequestType) return;
+      final requestId = BotDelegationRequest.decode(body)!.requestId;
+      scheduleMicrotask(
+        () => answer(
+          device,
+          stateBody(
+            device: device,
+            status: BotDelegationStatus.current,
+            requestId: requestId,
+            list: companionV2,
+            version: 2,
+          ),
+        ),
+      );
+    };
+    await service.resendPending();
+    await service.resend(botId);
+    expect(sender.sent.where((m) => m.type == botDelegationType), isEmpty);
+    // Already against the list the bot was last known to hold (v1) the
+    // draft does not count; the user is told.
+    var s = await service.snapshot(botId);
+    expect(s.trackedList?.version, 1);
+    expect(s.draftSuperseded, isTrue);
+    // Opening the screen brings the companion's list, and still no send.
+    s = await service.load(botId);
+    expect(s.trackedList?.version, 2);
+    expect(s.trackedList?.grants, isEmpty);
+    expect(s.draftSuperseded, isTrue);
+    await service.resendPending();
+    expect(sender.sent.where((m) => m.type == botDelegationType), isEmpty);
   });
 
   test('two devices signed the same version: the list the bot holds wins '
@@ -666,9 +882,10 @@ void main() {
       expectedBase: s.baseHash,
     );
     expect(s.sent?.version, 3);
-    // revoke works on whatever is tracked when it runs.
+    // revoke works on whatever is tracked when it runs. The bot has not
+    // confirmed v3, so the revocation replaces it at the same version.
     s = await service.revoke(botId, grantX);
-    expect(s.sent?.version, 4);
+    expect(s.sent?.version, 3);
     expect(s.sent?.grants, isEmpty);
   });
 
@@ -860,6 +1077,16 @@ void main() {
       nowMs: clock.millisecondsSinceEpoch,
     );
     expect(verified.grants, hasLength(1));
+    // The bot applied it (a later list follows a CONFIRMED one).
+    await answer(
+      botId,
+      stateBody(
+        device: botId,
+        status: BotDelegationStatus.applied,
+        list: lastSentList(),
+        version: 1,
+      ),
+    );
     await expectLater(
       verifyBotDelegation(
         lastSentList(),

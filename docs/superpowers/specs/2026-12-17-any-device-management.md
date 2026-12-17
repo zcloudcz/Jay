@@ -365,6 +365,24 @@ commits while the request waits is seen by the check.
 - Own-device key pushes (`SpaceController`): a push of space keys or of the identity signing key that
   fails at a link or in a sync is repeated by a timer (61 s, at most 5 times, then the next connect).
 
+### Review 7
+
+- Delegation version = the highest version a bot device is KNOWN to hold + 1 (reported list, list in
+  force, device answers). An own list the bot never confirmed does not raise it: the next edit replaces
+  such a draft at the same version. With that the bot's own rule (only a higher version is accepted) is
+  the predecessor check: a list another device got accepted since this device last heard from the bot
+  has at least that version, so the stale edit is refused and the bot's list replaces it in the app.
+  While a draft is unconfirmed, `publish` asks the bot first (up to the 10 s request timeout), so a draft
+  the bot already holds counts as confirmed and a changed base ends in `staleBase` before signing.
+- A pending draft without `basis` (signed by an app before 1.5.0) is unverified: against any different
+  list of the bot it is not tracked and never resent; the user sees the bot's list with the "draft
+  discarded" notice (`draftSuperseded`). Only a list every bot device confirmed needs no ancestry.
+- `IdentityKeySync.incomplete`: a pass that ended without an error but left an own device unserved
+  (key bundle missing, capability `idkey1` not published yet) is retried by the same timer as a failed
+  one. A companion on an older app costs those 5 passes per connect (one capability query each).
+- Private channel create: only a definitive refusal (4xx except 408/429) of the roster read counts as
+  "left the channel". A timeout, lost connection or 5xx keeps the outbox entry for `resumeOutbox`.
+
 ## Tests
 
 - Server (Testcontainers): `GroupEndpointsTests` (companion of an admin manages, creates for its identity,
@@ -436,9 +454,15 @@ commits while the request waits is seen by the check.
 - A rotation of a space with far more than 11 channels needs more than one request window (two requests
   per blob slot); it continues by itself after each window.
 - Delegation drafts: the bot cannot check what a list was built on (the list carries a version, no
-  parent hash). A draft SENT before this device heard of another device's list (both online, seconds
-  apart) still wins by its higher version; closing that needs a parent hash in the signed list (wire
-  change, both bot runtimes). The app covers what it can know: it never resends without asking first.
+  parent hash). Since review 7 a list never has a higher version than "what the bot was known to hold
+  + 1", so a stale edit loses against another device's accepted list. Left: two devices that sign the
+  SAME version from the same confirmed list at the same moment; the first to arrive wins on each bot
+  device, the other is rejected and shown as such (a bot with several devices can briefly hold both).
+  Closing that needs a parent hash in the signed list (wire change, both bot runtimes).
+- A second edit while the first is unconfirmed AND the bot is offline: both wait in the server queue at
+  the same version, the bot applies the first and rejects the second. The app shows the rejection and
+  the bot's list; the second change has to be made again. (Before review 7 the second one won, and so
+  did a stale edit over another device's revocation.)
 - A draft whose send failed is not resent while the bot does not answer; it stays `pending` until the
   next start, reconnect or manual resend finds the bot online.
 - Nothing here was run by hand on real devices; see `docs/acceptance/any-device-management.md`.

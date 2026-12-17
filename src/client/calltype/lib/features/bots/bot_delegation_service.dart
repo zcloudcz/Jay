@@ -500,7 +500,8 @@ class BotDelegationService {
       relayError: derived.relayError,
       isolation: r.isolation,
       appliedAt: r.appliedAt,
-      draftSuperseded: r.superseded && tracked != r.signed,
+      draftSuperseded:
+          (r.superseded || _unverifiedLegacyDraft(r)) && tracked != r.signed,
       baseHash: _hashOf(tracked),
     );
   }
@@ -522,6 +523,15 @@ class BotDelegationService {
   /// ([_Record.basis]). A report outside that chain means another device
   /// published in between, whatever the numbers say, and sending the
   /// draft would undo that device's change (a revocation above all).
+  ///
+  /// A draft WITHOUT a recorded ancestry (signed by an app before 1.5.0)
+  /// cannot be shown to descend from the bot's list, so it is treated as
+  /// not descending from it: unknown is unverified, never "version order
+  /// will do". Otherwise an upgraded phone resent its old pending v3 over
+  /// the v2 in which a companion had revoked a grant. The user sees the
+  /// bot's list with the "draft discarded" notice and makes the change
+  /// again. Only a list every bot device confirmed ([_Record.inForce])
+  /// needs no ancestry.
   SignedBotDelegation? _tracked(_Record r) {
     final local = r.signed ?? r.inForce;
     final reported = r.reported;
@@ -529,8 +539,8 @@ class BotDelegationService {
     if (local == reported) return local;
     final basis = r.basis;
     if (r.signed != null &&
-        basis != null &&
-        !basis.contains(_hashOf(reported))) {
+        r.signed != r.inForce &&
+        (basis == null || !basis.contains(_hashOf(reported)))) {
       return reported;
     }
     final localVersion = parseBotDelegationPayload(local.payload)?.version ?? 0;
@@ -544,6 +554,25 @@ class BotDelegationService {
       return reported;
     }
     return local;
+  }
+
+  /// An own draft from before 1.5.0 (no ancestry) that the bot's report
+  /// replaced, see [_tracked]: shown with the same notice as a draft that
+  /// lost while this app was running.
+  bool _unverifiedLegacyDraft(_Record r) =>
+      r.signed != null &&
+      r.basis == null &&
+      (r.status == BotDelegationProgress.pending ||
+          r.status == BotDelegationProgress.partial ||
+          r.status == BotDelegationProgress.rejected);
+
+  /// Whether a bot device is known to HOLD [list]: it is the list the bot
+  /// reported or the one in force, or a device answered with its hash (a
+  /// `rejected` answer names the held list too).
+  bool _confirmed(_Record r, SignedBotDelegation list) {
+    if (list == r.reported || list == r.inForce) return true;
+    final hash = botDelegationPayloadHash(list);
+    return hash != null && r.acks.values.any((a) => a.payloadHash == hash);
   }
 
   /// One value per list, also for a payload that cannot be hashed
@@ -747,6 +776,11 @@ class BotDelegationService {
     r.isolation = state.isolation ?? r.isolation;
     r.legacy = state.legacy ?? r.legacy;
     r.mode = state.mode;
+    // Recorded before the status below is overwritten with the status of
+    // the bot's list: the notice must outlive this answer.
+    if (_unverifiedLegacyDraft(r) && _tracked(r) != r.signed) {
+      r.superseded = true;
+    }
     final ownDraft =
         r.signed != null &&
         _tracked(r) == r.signed &&
@@ -897,8 +931,24 @@ class BotDelegationService {
     );
   }
 
-  /// Signs and sends a new version: max(local, every bot device) + 1.
-  /// Throws [BotDelegationRefused].
+  /// Signs and sends a new version: the highest version a bot device is
+  /// known to hold + 1. Throws [BotDelegationRefused].
+  ///
+  /// WHY an own list the bot never confirmed does not raise the version
+  /// (the next edit REPLACES such a draft at the same version instead of
+  /// following it): every linked device can publish, and the bot accepts
+  /// any correctly signed list with a higher version. A draft at v2 that
+  /// never arrived, edited again as v3, would be accepted over the v2 in
+  /// which another device revoked a grant meanwhile, and re-issue it. A
+  /// list that is always "confirmed + 1" makes the bot's own version rule
+  /// the predecessor check: whatever another device got accepted since
+  /// this device last heard from the bot has at least that version, so
+  /// ours is refused and the bot's list replaces it here ([_tracked]).
+  /// The price: when the unconfirmed draft does arrive first (bot was
+  /// offline, both lists queued), the newer edit is rejected, shown as
+  /// such, and has to be made again. To keep that rare the bot is asked
+  /// first while a draft is unconfirmed, so a draft it already holds
+  /// counts as confirmed.
   ///
   /// [expectedBase] is the [BotDelegationSnapshot.baseHash] of the
   /// snapshot [policy] and [grants] were prepared from. WHY it is compared
@@ -915,6 +965,17 @@ class BotDelegationService {
     String? expectedBase,
   }) async {
     final id = botId.toLowerCase();
+    // Outside the record queue: the answers are handled inside it.
+    final before = await _read(id);
+    final draft = before.signed;
+    if (draft != null &&
+        _tracked(before) == draft &&
+        !_confirmed(before, draft)) {
+      // No answer (bot offline) is fine: the version below then replaces
+      // the draft instead of following it. An answer that changes the
+      // tracked list ends in `staleBase` below.
+      await _ask(id);
+    }
     final signed = await _updateRecords(() async {
       final current = await snapshot(id);
       if (expectedBase != null && expectedBase != current.baseHash) {
@@ -928,9 +989,12 @@ class BotDelegationService {
       }
       final r = await _read(id);
       var version = 0;
+      final own = r.signed;
       for (final v in [
-        current.sent?.version,
+        if (own != null && _confirmed(r, own)) current.sent?.version,
         current.inForce?.version,
+        if (r.reported != null)
+          parseBotDelegationPayload(r.reported!.payload)?.version,
         ...r.acks.values.map((a) => a.version),
       ]) {
         if (v != null && v > version) version = v;
@@ -969,7 +1033,10 @@ class BotDelegationService {
           r.inForce != previous;
       if (!unconfirmedOwn) {
         r.basis = [current.baseHash];
-      } else if (r.basis case final chain?) {
+      } else {
+        // A draft without ancestry is tracked only while the bot reported
+        // nothing else, so its chain starts at what is in force.
+        final chain = r.basis ?? [_hashOf(r.inForce)];
         // Bounded: the acknowledged root and the latest own lists.
         r.basis = [
           chain.first,

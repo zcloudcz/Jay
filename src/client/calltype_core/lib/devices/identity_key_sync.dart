@@ -214,6 +214,20 @@ class IdentityKeySync {
 
   Future<void> _tail = Future.value();
 
+  /// Whether the last pass left an own device without the key for a
+  /// reason that can pass by itself: its key bundle was not there, or it
+  /// has not published the capability yet (a device linked a moment ago
+  /// registers first and publishes at its first connect).
+  ///
+  /// WHY a flag next to the count: such a pass ends without an error, so
+  /// the caller's retry (which ran only on exceptions) never fired, and
+  /// with both devices staying connected the new desktop could not sign
+  /// delegations until some later reconnect. The caller retries a bounded
+  /// number of times; a device on an older app (never the capability)
+  /// costs those few passes and is then left to the next connect.
+  bool get incomplete => _incomplete;
+  bool _incomplete = false;
+
   Set<String> _others(List<String> devices, String identity) => {
     for (final d in devices)
       // The primary is where the key comes from; it never needs a copy.
@@ -239,6 +253,7 @@ class IdentityKeySync {
   )..where((r) => r.key.equals('$identityKeyServedPrefix$device'))).go();
 
   Future<int> _share(bool force) async {
+    _incomplete = false;
     if (force) {
       // Before anything that can fail (the list refresh below, a send),
       // like SpaceService.shareKeysWithOwnDevices: what an earlier link of
@@ -298,6 +313,7 @@ class IdentityKeySync {
       _caps.invalidate(d);
     }
     final targets = await _caps.withCapability(missing, capabilityIdentityKey);
+    if (targets.length < missing.length) _incomplete = true;
     final body = IdentityKeyPayload(identityId: identity, seed: seed).encode();
     var sent = 0;
     for (final device in targets) {
@@ -338,6 +354,7 @@ class IdentityKeySync {
         // Its key bundle is gone, nothing was sent: no marker, so the next
         // pass tries again when the bundle is back.
         accepted = false;
+        _incomplete = true;
       } on OwnDeviceRelayUnsupported {
         // An old server has no checked relay, and the plain relay would
         // deliver to a device revoked a moment ago: the key stays here.
