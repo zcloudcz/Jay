@@ -7,6 +7,21 @@ import '../../shared/models/member_names.dart';
 import '../../shared/widgets/bot_badge.dart';
 import 'contacts_controller.dart';
 
+/// Called as rows come into view. Avoid fetching a profile when a nickname
+/// or a source group already supplies the name. Listen to [contacts] for updates.
+String? pickerProfile(
+  ContactsController? contacts,
+  MemberNames names,
+  String id, {
+  String? groupProfile,
+}) {
+  if (groupProfile != null && groupProfile.trim().isNotEmpty) {
+    return groupProfile;
+  }
+  if (names.nickname(id) != null) return null;
+  return contacts?.peerProfile(id)?.displayName;
+}
+
 /// Both groups and spaces add identities from the local contact list.
 Future<Contact?> pickNewMember(
   BuildContext context,
@@ -46,28 +61,20 @@ Widget _memberList(
       if (!ids.contains(contact.deviceId.toLowerCase())) contact,
   ];
   if (available.isEmpty) return Text(context.l10n.spaceNoContacts);
-  // The controller already loaded these rows from the contacts table.
-  final names = MemberNames({
-    for (final c in available) c.deviceId: c.displayName ?? '',
-  });
-  // Only request profiles as rows come into view. The controller
-  // notifies us when a cached or remote profile becomes available.
+  final names = MemberNames.fromContacts(available);
   return ListView.builder(
     shrinkWrap: true,
     itemCount: available.length,
     itemBuilder: (context, index) {
       final contact = available[index];
       final id = contact.deviceId;
-      final profile = names.nickname(id) == null
-          ? contacts.peerProfile(id)
-          : null;
       return ListTile(
         key: ValueKey(id),
         onTap: () => Navigator.pop(context, contact),
         title: NameWithBotBadge(
           name: names.title(
             identityId: id,
-            profileName: profile?.displayName,
+            profileName: pickerProfile(contacts, names, id),
             handle: contact.userHandle,
           ),
           isBot: contact.isBot,

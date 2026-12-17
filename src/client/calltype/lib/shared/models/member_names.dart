@@ -29,6 +29,10 @@ class MemberNames {
   /// The viewer's names from the local contacts (keyed by identity id).
   static Future<MemberNames> load(AppDatabase db) async {
     final contacts = await db.select(db.contacts).get();
+    return MemberNames.fromContacts(contacts);
+  }
+
+  factory MemberNames.fromContacts(Iterable<Contact> contacts) {
     return MemberNames({
       for (final c in contacts)
         if (c.displayName != null) c.deviceId: c.displayName!,

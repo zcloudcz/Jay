@@ -9,6 +9,8 @@ import '../../l10n/l10n.dart';
 import '../../shared/models/member_names.dart';
 import '../../shared/widgets/avatar.dart';
 import '../../shared/widgets/bot_badge.dart';
+import '../contacts/contacts_controller.dart';
+import '../contacts/member_picker.dart';
 import 'group_controller.dart';
 import 'group_topic_service.dart';
 import 'group_topic_widgets.dart';
@@ -138,7 +140,6 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
     final fromGroup = widget.membersFromGroupId;
     if (fromGroup != null) {
       try {
-        _names = await MemberNames.load(db);
         final self = widget.selfIdentityId?.toLowerCase();
         final byId = {
           for (final c in contacts) c.deviceId.toLowerCase(): c.deviceId,
@@ -161,6 +162,7 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
     if (mounted) {
       setState(() {
         _contacts = contacts;
+        _names = MemberNames.fromContacts(contacts);
         _enrolledDeviceIds = enrolledDeviceIds;
         _otherMembers = others;
         _selectedMembers.addAll(preselected);
@@ -224,6 +226,8 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final l10n = context.l10n;
+    final profiles = context.watch<ContactsController?>();
+    final pickable = _pickableContacts;
 
     return Scaffold(
       appBar: AppBar(
@@ -303,7 +307,7 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
 
                 // -- Contact list with checkboxes -----------------------------
                 Expanded(
-                  child: _pickableContacts.isEmpty && _otherMembers.isEmpty
+                  child: pickable.isEmpty && _otherMembers.isEmpty
                       ? Center(
                           child: Text(
                             _contacts.isEmpty
@@ -315,25 +319,33 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
                             ),
                           ),
                         )
-                      : ListView(
-                          children: [
-                            for (final contact in _pickableContacts)
-                              _memberTile(
-                                deviceId: contact.deviceId,
-                                profile:
-                                    _profiles[contact.deviceId] ??
-                                    contact.displayName,
+                      : ListView.builder(
+                          itemCount: pickable.length + _otherMembers.length,
+                          itemBuilder: (context, index) {
+                            if (index < pickable.length) {
+                              final contact = pickable[index];
+                              final id = contact.deviceId;
+                              return _memberTile(
+                                deviceId: id,
+                                profile: pickerProfile(
+                                  profiles,
+                                  _names,
+                                  id,
+                                  groupProfile: _profiles[id],
+                                ),
                                 handle: contact.userHandle,
                                 isBot: contact.isBot,
-                              ),
-                            for (final member in _otherMembers)
-                              _memberTile(
-                                deviceId: member.deviceId,
-                                profile: member.displayName,
-                                handle: member.userHandle,
-                                isBot: member.isBot,
-                              ),
-                          ],
+                              );
+                            }
+                            final member =
+                                _otherMembers[index - pickable.length];
+                            return _memberTile(
+                              deviceId: member.deviceId,
+                              profile: member.displayName,
+                              handle: member.userHandle,
+                              isBot: member.isBot,
+                            );
+                          },
                         ),
                 ),
               ],
