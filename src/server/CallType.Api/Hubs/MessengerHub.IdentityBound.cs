@@ -13,8 +13,9 @@
 //
 // SendReliableIdentityDeviceMessageSilent(recipientIdentityId,
 // recipientDeviceId, messageId, body): stored and delivered like
-// SendReliableMessageSilent (never a push; same business, bot-policy and
-// block rules), but only while recipientDeviceId is a device of
+// SendReliableMessageSilent (never a push; same business and block rules;
+// the bot inbound policy additionally admits an identity that shares a
+// space with the bot, see below), but only while recipientDeviceId is a device of
 // recipientIdentityId in the current device lists (the identity itself, or
 // one of its listed companions). Otherwise HubException
 // `not_identity_device` and nothing is stored.
@@ -72,8 +73,16 @@ public partial class MessengerHub
             throw new HubException("not_identity_device");
         }
         // Bot inbound policy and user block: not stored, not delivered, same
-        // ack as a success (no oracle), exactly like the plain relay.
-        if (await BotBlockedAsync(senderPrimary, [recipientDeviceId], null) is { Count: > 0 })
+        // ack as a success (no oracle), like the plain relay, with ONE
+        // difference: a bot in mode "owners" also takes this send from an
+        // identity it shares a space with. This relay carries space and
+        // channel keys; under the plain 1:1 rule a key from a rotating
+        // admin who is no owner of the bot was dropped here while the
+        // sender counted it as delivered (BotInboundPolicy.SharesSpaceAsync
+        // has the full reason). The bot's ordinary 1:1 restriction is
+        // untouched: every other relay keeps the strict rule, and the bot
+        // runtime reads nothing but key messages from such a peer.
+        if (await BotBlockedAsync(senderPrimary, [recipientDeviceId], null, spacePeersAdmitted: true) is { Count: > 0 })
             return;
         if (await UserBlockedAsync(senderPrimary, [recipientDeviceId]) is { Count: > 0 })
             return;

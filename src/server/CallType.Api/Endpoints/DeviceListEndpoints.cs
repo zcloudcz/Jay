@@ -61,7 +61,7 @@ public static class DeviceListEndpoints
     private static async Task<IResult> PutDeviceList(
         Guid primaryId, PutDeviceListRequest request, ClaimsPrincipal user,
         AppDbContext db, IHubContext<MessengerHub> hub, IMemoryCache cache, SpaceService spaces,
-        ChannelMutationService channels, CancellationToken ct)
+        ChannelMutationService channels, DeviceListService deviceLists, CancellationToken ct)
     {
         if (AccountEndpoints.CallerDeviceId(user) != primaryId) return Results.Forbid();
 
@@ -187,6 +187,10 @@ public static class DeviceListEndpoints
             await channels.FlagRekeyForLostSignersAsync(removed, spaceEvents, ct);
         }
 
+        // Group rows of a device that becomes a companion move to the
+        // identity, in this transaction (see the method).
+        var movedGroups = await MoveGroupRowsToIdentityAsync(db, primaryId, newCompanions, ct);
+
         if (existing is null)
         {
             existing = new DeviceList { PrimaryDeviceId = primaryId };
@@ -223,6 +227,9 @@ public static class DeviceListEndpoints
         foreach (var id in newCompanions)
             cache.Remove(ConsentKey(id, primaryId));
         await channels.PublishAsync(spaceEvents);
+        // The member list of these groups names the identity now.
+        foreach (var groupId in movedGroups)
+            await GroupEndpoints.NotifyGroupChangedAsync(groupId, [], db, deviceLists, hub);
 
         // The list is already saved: a cancelled request must not look like a failed write.
         foreach (var deviceId in notify)
@@ -231,6 +238,68 @@ public static class DeviceListEndpoints
                     new { primaryDeviceId = primaryId, version = parsed.Version }, CancellationToken.None);
 
         return Results.NoContent();
+    }
+
+    /// <summary>
+    /// A device that is linked as a companion may hold member rows of
+    /// ordinary groups from its time as an identity of its own. They become
+    /// the row of the identity it joins: the identity's row is created when
+    /// it has none (as `member`, with the device's join time), it becomes
+    /// `admin` when the device was one, and the device's row is deleted.
+    /// Returns the groups that changed.
+    ///
+    /// WHY (review 8): groups are managed by IDENTITY since 1.5.0, and a
+    /// member row of a companion was a second source of rights next to it.
+    /// While the row authorized "that device and only it", an admin device
+    /// stayed an admin whatever happened to the role of its identity, and
+    /// the member list showed one person twice. Messages already went to
+    /// the whole identity for such a row (fan-out resolves members to
+    /// identities), so the move changes who MANAGES, not who reads.
+    ///
+    /// WHY the higher role wins instead of dropping the device's: the link
+    /// is the user's own act on both sides (the primary signs the list, the
+    /// device consents), so it is one person. Dropping an admin row could
+    /// leave a group without any admin, which nothing can repair.
+    ///
+    /// Not moved: `auditor` rows (KB1, a legal invariant with its own
+    /// rules), and nothing is promoted over an auditor row or for a bot
+    /// (bot_cannot_be_admin). Channels of a space cannot occur here
+    /// (companion_has_spaces above), and are skipped anyway.
+    ///
+    /// Safe without group row locks: the caller holds the list write lock
+    /// exclusively, and every group mutation starts by taking it shared.
+    /// </summary>
+    internal static async Task<List<Guid>> MoveGroupRowsToIdentityAsync(AppDbContext db, Guid primaryId,
+        IReadOnlyCollection<Guid> newCompanions, CancellationToken ct)
+    {
+        if (newCompanions.Count == 0) return [];
+        var rows = await db.GroupMembers
+            .Where(m => newCompanions.Contains(m.DeviceId) && m.Group.SpaceId == null && m.Role != "auditor")
+            .ToListAsync(ct);
+        if (rows.Count == 0) return [];
+        var groupIds = rows.Select(r => r.GroupId).Distinct().ToList();
+        var own = await db.GroupMembers.Where(m => m.DeviceId == primaryId && groupIds.Contains(m.GroupId))
+            .ToDictionaryAsync(m => m.GroupId, ct);
+        var primaryIsBot = await db.Devices.Where(d => d.DeviceId == primaryId).Select(d => d.IsBot).SingleAsync(ct);
+        foreach (var group in rows.GroupBy(r => r.GroupId))
+        {
+            if (!own.TryGetValue(group.Key, out var mine))
+            {
+                mine = new GroupMember
+                {
+                    GroupId = group.Key, DeviceId = primaryId, Role = "member", JoinedAt = group.Min(r => r.JoinedAt),
+                };
+                db.GroupMembers.Add(mine);
+            }
+            if (mine.Role == "member" && !primaryIsBot && group.Any(r => r.Role == "admin"))
+                mine.Role = "admin";
+            db.GroupMembers.RemoveRange(group);
+            // The same statement as the removal, like RemoveMember: a bot
+            // id must not stay "allowed" in a group it has no row in.
+            foreach (var row in group)
+                await GroupBotTalkPruning.PruneAsync(db, row.DeviceId, [group.Key], ct);
+        }
+        return groupIds;
     }
 
     private static async Task<IResult> GetDeviceList(Guid id, AppDbContext db, CancellationToken ct)

@@ -157,6 +157,16 @@ void main() {
     expect(server.spaceServer.spaces[webSpace]!.members, {ownerId: 'owner'});
     await owner.settle();
     await owner.spaces.sync();
+    // WHY a wait: the phone of this test publishes `spaces1` only in the
+    // sync above, so the web could not push at the create; the phone asks
+    // and the web's answer is a message of its own. It used to land
+    // inside the sync only because that sync happened to send something
+    // itself (a key the web already had, which is no longer sent twice).
+    await until(
+      () => owner.spaces.spaces.any(
+        (s) => s.spaceId == webSpace && s.keyState == SpaceKeyState.ready,
+      ),
+    );
     final onPhone = owner.spaces.spaces.singleWhere(
       (s) => s.spaceId == webSpace,
     );

@@ -316,6 +316,12 @@ class SpaceController extends ChangeNotifier {
     _runtime = runtime;
     final svc = runtime.service;
     _serviceChanges = svc.changes.listen((_) => unawaited(load()));
+    // A pass the service ran itself (after a rotation, a create) left an
+    // own device unserved: a new event, so the retry count starts again.
+    svc.onOwnDevicesUnserved = () {
+      _ownDeviceRetries = 0;
+      _retryOwnDevicesLater();
+    };
     _controls?.handler =
         ({
           required String type,
@@ -422,7 +428,8 @@ class SpaceController extends ChangeNotifier {
     }
   }
 
-  /// Pushes the space keys ([spaceKeys]) and the identity signing key to
+  /// Pushes the space keys ([spaceKeys]) and the identity signing key
+  /// ([identityKey]) to
   /// the own devices that lack them, and tries again by itself when a
   /// push failed.
   ///
@@ -438,6 +445,7 @@ class SpaceController extends ChangeNotifier {
   Future<void> _serveOwnDevices({
     bool force = false,
     bool spaceKeys = true,
+    bool identityKey = true,
   }) async {
     final runtime = _ensureRuntime();
     if (runtime == null) return;
@@ -447,12 +455,15 @@ class SpaceController extends ChangeNotifier {
     if (spaceKeys) {
       try {
         await runtime.service.shareKeysWithOwnDevices(force: force);
+        // Like the identity key below: a device whose capability or key
+        // bundle was not there yet is tried again.
+        if (runtime.service.ownShareIncomplete) failed = true;
       } on Object {
         failed = true;
       }
     }
     try {
-      final identityKeys = runtime.identityKeys;
+      final identityKeys = identityKey ? runtime.identityKeys : null;
       await identityKeys?.shareWithOwnDevices(force: force);
       // A pass that ended normally but left a device unserved (bundle not
       // there yet, capability not published yet) is retried like a failed
@@ -463,17 +474,28 @@ class SpaceController extends ChangeNotifier {
       // hub is away: nothing more was sent.
       failed = true;
     }
-    if (!failed) {
+    if (failed) {
+      _retryOwnDevicesLater();
+    } else if (spaceKeys && identityKey) {
+      // Only a pass that covered both may say that nothing is left.
       _ownDeviceRetries = 0;
-    } else if (!_disposed &&
-        _ownDeviceRetry == null &&
-        _ownDeviceRetries < _maxOwnDeviceRetries) {
-      _ownDeviceRetries++;
-      _ownDeviceRetry = Timer(ownDeviceRetryAfter, () {
-        _ownDeviceRetry = null;
-        unawaited(_serveOwnDevices());
-      });
     }
+  }
+
+  /// One bounded retry timer for every push to own devices: the passes
+  /// of [_serveOwnDevices] and the ones the service starts itself after a
+  /// key became current (SpaceService.onOwnDevicesUnserved).
+  void _retryOwnDevicesLater() {
+    if (_disposed ||
+        _ownDeviceRetry != null ||
+        _ownDeviceRetries >= _maxOwnDeviceRetries) {
+      return;
+    }
+    _ownDeviceRetries++;
+    _ownDeviceRetry = Timer(ownDeviceRetryAfter, () {
+      _ownDeviceRetry = null;
+      unawaited(_serveOwnDevices());
+    });
   }
 
   /// A failure that outlasts these (offline for minutes) is picked up by
@@ -530,8 +552,11 @@ class SpaceController extends ChangeNotifier {
       if (e.status == 404) return _unsupported();
       // Publishing again at the next connect is enough.
     }
+    var snapshotStale = false;
     try {
-      await svc.refreshAll();
+      // The push to own devices is ours (below): the one inside
+      // refreshAll swallows its failure, and the retry never heard of it.
+      await svc.refreshAll(shareWithOwnDevices: false);
       _supported = true;
       _lastSyncError = null;
     } on SpaceApiException catch (e) {
@@ -544,15 +569,24 @@ class SpaceController extends ChangeNotifier {
       // the former identity and was dropped. Not an error to show; run
       // again even if the link event has not asked yet.
       _syncAgain = true;
+      snapshotStale = true;
     } on Object catch (e) {
       _lastSyncError = spaceFailureOf(e);
     }
+    // WHY the space keys are pushed from here and not inside refreshAll
+    // (review 8): a link made while this device was offline is first seen
+    // by this sync. Inside refreshAll a transient failure (429 right
+    // after the refetch, a capability or bundle not there yet) was
+    // swallowed, and the companion waited for the next reconnect although
+    // the retry timer exists. Same place in the order as before (after
+    // the refetch, before the drain). Not for a snapshot of the identity
+    // this device was before a link: the sync that follows does it.
+    _ownDeviceRetries = 0;
+    if (!snapshotStale) await _serveOwnDevices(identityKey: false);
     await _controls?.drain();
     // After the drain: a companion that has just been handed the identity
     // key passes it on in the same pass (a phone in the background would
-    // not). Devices served before are skipped by their marker. The space
-    // keys were pushed inside refreshAll.
-    _ownDeviceRetries = 0;
+    // not). Devices served before are skipped by their marker.
     await _serveOwnDevices(spaceKeys: false);
     await load();
   }

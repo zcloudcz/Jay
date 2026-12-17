@@ -4,7 +4,10 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
+using CallType.Api.Endpoints;
+using CallType.Api.Migrations;
 using CallType.Api.Data;
 using CallType.Api.Models;
 using CallType.Api.Tests.TestFixtures;
@@ -140,21 +143,120 @@ public class GroupEndpointsTests : IntegrationTestBase
         (await As(phone.Token).PutAsJsonAsync($"/groups/{group}/topic", new { })).StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
-    [Fact]
-    public async Task A_member_row_from_before_identity_rows_keeps_its_admin_rights()
+    private async Task<Dictionary<Guid, string>> RolesAsync(Guid group)
     {
-        // Until 1.5.0 POST /groups stored ids as supplied, and a device could
-        // be linked as a companion after it became a group admin.
+        using var scope = Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        return await db.GroupMembers.Where(m => m.GroupId == group).ToDictionaryAsync(m => m.DeviceId, m => m.Role);
+    }
+
+    // Review 8 of 1.5.0: only the row of the IDENTITY gives rights. A device
+    // that held rows of its own before it was linked hands them to the
+    // identity at the link, so there is no second source of rights.
+    [Fact]
+    public async Task Linking_a_device_moves_its_group_rows_to_the_identity_and_only_the_identity_row_counts()
+    {
         var phone = await RegisterAndAuthenticateAsync();
         var web = await RegisterAndAuthenticateAsync();
         var other = await RegisterAndAuthenticateAsync();
-        var created = await As(web.Token).PostAsJsonAsync("/groups", new { memberDeviceIds = new[] { other.DeviceId } });
-        var group = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid();
-        await LinkAsync(phone.DeviceId, web.DeviceId);
+        async Task<Guid> CreateAsWebAsync(params Guid[] members)
+        {
+            var created = await As(web.Token).PostAsJsonAsync("/groups", new { memberDeviceIds = members });
+            created.StatusCode.Should().Be(HttpStatusCode.Created);
+            return (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid();
+        }
+        // The web device is an admin on its own; the phone is in no group,
+        // or an ordinary member next to it.
+        var alone = await CreateAsWebAsync(other.DeviceId);
+        var both = await CreateAsWebAsync(phone.DeviceId, other.DeviceId);
 
+        // The real link: consent of the device, then the primary's list.
+        Factory.Services.GetRequiredService<IMemoryCache>()
+            .Set(DeviceListEndpoints.ConsentKey(web.DeviceId, phone.DeviceId), true, TimeSpan.FromMinutes(10));
+        var put = await As(phone.Token).PutAsJsonAsync($"/devices/{phone.DeviceId}/device-list", new
+        {
+            payload = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                primaryDeviceId = phone.DeviceId, version = 1, devices = new[] { new { deviceId = web.DeviceId } }
+            })),
+            signature = Convert.ToBase64String(new byte[64])
+        });
+        put.StatusCode.Should().Be(HttpStatusCode.NoContent, await put.Content.ReadAsStringAsync());
+
+        // One row per person, and the admin role went with it.
+        (await RolesAsync(alone)).Should().BeEquivalentTo(new Dictionary<Guid, string>
+            { [phone.DeviceId] = "admin", [other.DeviceId] = "member" });
+        (await RolesAsync(both)).Should().BeEquivalentTo(new Dictionary<Guid, string>
+            { [phone.DeviceId] = "admin", [other.DeviceId] = "member" });
+        foreach (var group in new[] { alone, both })
+        {
+            (await As(web.Token).PutAsJsonAsync($"/groups/{group}/topic", new { })).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await As(phone.Token).PutAsJsonAsync($"/groups/{group}/topic", new { })).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        // The finding: demoting the identity takes the rights of EVERY
+        // device of it, also of the one that used to hold the admin row.
+        (await As(phone.Token).PutAsJsonAsync($"/groups/{alone}/members/{other.DeviceId}/role", new { role = "admin" }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await As(other.Token).PutAsJsonAsync($"/groups/{alone}/members/{phone.DeviceId}/role", new { role = "member" }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await As(web.Token).PutAsJsonAsync($"/groups/{alone}/topic", new { })).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await As(phone.Token).PutAsJsonAsync($"/groups/{alone}/topic", new { })).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await As(web.Token).DeleteAsync($"/groups/{alone}/members/{other.DeviceId}")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task A_stored_companion_row_gives_no_rights_until_the_migration_moves_it_to_the_identity()
+    {
+        // Data from before 1.5.0: linked AFTER the device became an admin,
+        // by a server that left the row where it was (seeded link).
+        var phone = await RegisterAndAuthenticateAsync();
+        var web = await RegisterAndAuthenticateAsync();
+        var web2 = await RegisterAndAuthenticateAsync();
+        var other = await RegisterAndAuthenticateAsync();
+        var created = await As(web.Token).PostAsJsonAsync("/groups", new { memberDeviceIds = new[] { other.DeviceId, web2.DeviceId } });
+        var group = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid();
+        // The identity is an ordinary member of a second group where its
+        // companion is the admin, and an admin where the companion is not.
+        var created2 = await As(web.Token).PostAsJsonAsync("/groups", new { memberDeviceIds = new[] { phone.DeviceId } });
+        var mixed = (await created2.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid();
+        var created3 = await As(phone.Token).PostAsJsonAsync("/groups", new { memberDeviceIds = new[] { web.DeviceId } });
+        var mine = (await created3.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid();
+        using (var scope = Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.DeviceLists.Add(new DeviceList
+            {
+                PrimaryDeviceId = phone.DeviceId, Version = 1, Payload = [1], Signature = new byte[64],
+                UpdatedAt = DateTimeOffset.UtcNow,
+                Members =
+                [
+                    new DeviceListMember { DeviceId = web.DeviceId, PrimaryDeviceId = phone.DeviceId },
+                    new DeviceListMember { DeviceId = web2.DeviceId, PrimaryDeviceId = phone.DeviceId },
+                ]
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // The device's own row no longer authorizes it (it acts for the
+        // identity, which holds no row here).
+        (await As(web.Token).PutAsJsonAsync($"/groups/{group}/topic", new { })).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await As(web.Token).PutAsJsonAsync($"/groups/{mixed}/topic", new { })).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        using (var scope = Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Database.ExecuteSqlRawAsync(MoveCompanionGroupRowsToIdentity.MoveSql);
+            // Idempotent.
+            await db.Database.ExecuteSqlRawAsync(MoveCompanionGroupRowsToIdentity.MoveSql);
+        }
+        // Two companion rows of one identity became ONE admin row.
+        (await RolesAsync(group)).Should().BeEquivalentTo(new Dictionary<Guid, string>
+            { [phone.DeviceId] = "admin", [other.DeviceId] = "member" });
+        (await RolesAsync(mixed)).Should().BeEquivalentTo(new Dictionary<Guid, string> { [phone.DeviceId] = "admin" });
+        (await RolesAsync(mine)).Should().BeEquivalentTo(new Dictionary<Guid, string> { [phone.DeviceId] = "admin" });
         (await As(web.Token).PutAsJsonAsync($"/groups/{group}/topic", new { })).StatusCode.Should().Be(HttpStatusCode.OK);
-        // Its primary holds no row and gains nothing from the companion's.
-        (await As(phone.Token).PutAsJsonAsync($"/groups/{group}/topic", new { })).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await As(phone.Token).PutAsJsonAsync($"/groups/{mixed}/topic", new { })).StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
     [Fact]

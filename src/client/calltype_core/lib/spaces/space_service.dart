@@ -649,7 +649,12 @@ class SpaceService {
   /// removed and delete their keys. Such a pass throws
   /// [SpaceSnapshotStale] before it removes anything; the caller syncs
   /// again (SpaceController.sync does).
-  Future<void> refreshAll() async {
+  ///
+  /// [shareWithOwnDevices] false leaves the push to our own devices to
+  /// the caller. The app does that (SpaceController.sync): the pass in
+  /// here swallows its failure, which is right for a caller without a
+  /// retry (a bot), but hid a failed push from the app's retry timer.
+  Future<void> refreshAll({bool shareWithOwnDevices = true}) async {
     final identity = selfIdentityId;
     void checkSnapshot() {
       if (selfIdentityId != identity) throw const SpaceSnapshotStale();
@@ -689,11 +694,13 @@ class SpaceService {
       if (!ids.contains(row.id)) await _markRemoved(row.id);
     }
     await resumeOutbox();
-    try {
-      await shareKeysWithOwnDevices();
-    } on Object {
-      // Best effort: an unserved device is tried again at the next pass,
-      // and it asks for its keys itself (requestMissingKeys).
+    if (shareWithOwnDevices) {
+      try {
+        await shareKeysWithOwnDevices();
+      } on Object {
+        // Best effort: an unserved device is tried again at the next pass,
+        // and it asks for its keys itself (requestMissingKeys).
+      }
     }
     if (firstError != null) {
       Error.throwWithStackTrace(firstError, firstStack!);
@@ -1317,6 +1324,7 @@ class SpaceService {
       ], key);
     }
     await _dropOutbox(opId);
+    if (key != null) await _serveOwnDevicesAfter([key]);
   }
 
   /// Edits the space state (owner/admin). [edit] gets the newest verified
@@ -1836,6 +1844,19 @@ class SpaceService {
   ///
   /// [onDelivered] is called after all devices of an identity were tried,
   /// so a rotation can record its progress ([_deliverKey]).
+  ///
+  /// What "delivered" does NOT promise, and who covers it (review 8):
+  /// a device that was skipped here (capability not published yet, key
+  /// bundle missing, refused by the server) holds no key afterwards.
+  /// - Our OWN devices are tracked per device, scope and epoch by
+  ///   [shareKeysWithOwnDevices]; every operation that makes a key current
+  ///   ends with such a pass ([_serveOwnDevicesNow]), and a pass that left
+  ///   a device unserved is repeated ([ownShareIncomplete],
+  ///   [onOwnDevicesUnserved]).
+  /// - A device of ANOTHER member is served by that member's own devices
+  ///   the same way, and asks for the key itself ([requestMissingKeys]).
+  ///   This side keeps no per-device list for other identities: it has no
+  ///   verified view of their devices to retry against (plan.md, F1/F2).
   Future<void> _sendKeys(
     String spaceId,
     Iterable<String> identities,
@@ -1867,6 +1888,10 @@ class SpaceService {
         ? const <String>{}
         : (await _caps.withCapability(all, capabilitySpaces)).toSet();
     for (final MapEntry(key: identity, value: devices) in targets.entries) {
+      // An own device whose send could not even be encrypted (no key
+      // bundle right now): the identity is not recorded as delivered, so
+      // a resumed operation sends to our devices again.
+      var retry = false;
       for (final device in devices) {
         if (!capable.contains(device)) continue;
         try {
@@ -1876,6 +1901,11 @@ class SpaceService {
             type: spaceKeyType,
             body: body,
           );
+          if (identity == selfIdentityId) {
+            for (final k in list) {
+              (_ownAccepted[base64Encode(k.commitment)] ??= {}).add(device);
+            }
+          }
         } on NotOwnDevice {
           // The server no longer counts this device as ours (revoked, our
           // stored list is behind): it gets no key, and the operation that
@@ -1886,6 +1916,7 @@ class SpaceService {
         } on SpaceControlUndelivered {
           // No key bundle for that own device right now: the next
           // shareKeysWithOwnDevices pass serves it (no marker is written).
+          retry = true;
         } on NotIdentityDevice {
           // The server no longer has this device in the member's list
           // (revoked since our stored copy): nothing was stored for it.
@@ -1894,7 +1925,7 @@ class SpaceService {
           // key from its own primary, or asks for it.
         }
       }
-      await onDelivered?.call(identity);
+      if (!retry) await onDelivered?.call(identity);
     }
   }
 
@@ -1952,8 +1983,100 @@ class SpaceService {
     return list;
   }
 
-  Future<void> _sendKeysToOwnDevices(String spaceId) async =>
-      _sendKeys(spaceId, [selfIdentityId], await _heldKeys(spaceId));
+  Future<void> _sendKeysToOwnDevices(String spaceId) async {
+    final held = await _heldKeys(spaceId);
+    await _sendKeys(spaceId, [selfIdentityId], held);
+    // Then the tracked pass: the devices just served get their marker,
+    // a device that was skipped is tried again and reported.
+    await _serveOwnDevicesAfter(held);
+  }
+
+  /// True when the last [shareKeysWithOwnDevices] pass ended normally but
+  /// left an own device without a key it should have: its capability is
+  /// not published yet (it registers, then publishes at its first
+  /// connect) or its key bundle is missing. The caller repeats the pass
+  /// (SpaceController's retry timer); nothing else would while both
+  /// devices stay connected. Same meaning as IdentityKeySync.incomplete.
+  bool get ownShareIncomplete => _ownShareIncomplete;
+  bool _ownShareIncomplete = false;
+
+  /// Called when a pass this service started ITSELF (after a create, a
+  /// join, a committed rotation, a private channel's first key) failed or
+  /// ended [ownShareIncomplete]. The owner of the retry timer hooks in.
+  void Function()? onOwnDevicesUnserved;
+
+  /// The tracked pass for our own devices, right after a key became
+  /// current here. Never throws: the operation that made the key current
+  /// has succeeded, and an unserved device is the retry's business.
+  ///
+  /// WHY (review 8): the distribution of a rotation records our identity
+  /// as served after ONE try, whatever happened to each device, and the
+  /// outbox entry is dropped at the commit. A linked device that was
+  /// skipped (capability, bundle) then waited for the next sync of this
+  /// device, which may be hours away while both stay connected. The
+  /// per-device markers of [shareKeysWithOwnDevices] are the record of
+  /// what really arrived; this runs that pass at once and hands a failure
+  /// to the retry.
+  ///
+  /// [current] are the keys that just became current (or were just sent
+  /// as current). The own devices the hub accepted them for during the
+  /// distribution ([_ownAccepted]) get their
+  /// marker first, so the pass sends them only to the devices that were
+  /// skipped, not to everybody a second time.
+  Future<void> _serveOwnDevicesAfter(List<StoredSpaceKey> current) async {
+    if (_verifiedOwnDevices == null) return;
+    // device -> {scope: epoch} the hub accepted during the distribution.
+    final accepted = <String, Map<String, int>>{};
+    for (final key in current) {
+      for (final device
+          in _ownAccepted.remove(base64Encode(key.commitment)) ??
+              const <String>{}) {
+        (accepted[device] ??= {})[key.scopeId] = key.epoch;
+      }
+    }
+    if (accepted.isNotEmpty) {
+      // In the chain of the passes: a running pass must not overwrite
+      // these markers with the map it read before.
+      final run = _shareTail.then((_) async {
+        for (final MapEntry(key: device, value: got) in accepted.entries) {
+          final row =
+              await (_db.select(_db.backupState)..where(
+                    (r) => r.key.equals('$ownKeysServedKeyPrefix$device'),
+                  ))
+                  .getSingleOrNull();
+          final sentTo = row == null
+              ? <String, int>{}
+              : _decodeServed(row.value);
+          sentTo.addAll(got);
+          await _writeServed(device, sentTo);
+        }
+      });
+      _shareTail = run.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+      try {
+        await run;
+      } on Object {
+        // No marker: the pass below sends the key once more, no harm.
+      }
+    }
+    await _serveOwnDevicesNow();
+  }
+
+  /// Own devices the hub accepted a key for, by the key's commitment
+  /// (base64). Memory only: after a restart the pass sends the key again,
+  /// which the receiver drops as known. A key that is never committed
+  /// (burnt by a removal) leaves a few ids here until the process ends.
+  final _ownAccepted = <String, Set<String>>{};
+
+  Future<void> _serveOwnDevicesNow() async {
+    if (_verifiedOwnDevices == null) return;
+    try {
+      await shareKeysWithOwnDevices();
+      if (!_ownShareIncomplete) return;
+    } on Object {
+      // Offline, 429, the own list not confirmed: retried below.
+    }
+    onOwnDevicesUnserved?.call();
+  }
 
   /// Proactive key delivery to our OWN other devices (section 5.4, "Who
   /// sends"): every verified key this device holds goes to each own capable
@@ -2019,6 +2142,7 @@ class SpaceService {
   Future<int> _shareKeysWithOwnDevices(bool force) async {
     final refresh = _verifiedOwnDevices;
     if (refresh == null) return 0;
+    _ownShareIncomplete = false;
     if (force) {
       // Before anything that can fail (the list refresh, a send): what an
       // earlier link of a device id was sent says nothing about the device
@@ -2087,6 +2211,10 @@ class SpaceService {
       missing.keys.toSet(),
       capabilitySpaces,
     );
+    // A device that lacks keys but has not published the capability yet.
+    if (missing.keys.any((d) => !targets.contains(d))) {
+      _ownShareIncomplete = true;
+    }
     var sent = 0;
     for (final device in targets) {
       final sentTo = served[device]!;
@@ -2141,6 +2269,7 @@ class SpaceService {
             // Its key bundle is gone: nothing was sent, so no marker. The
             // next pass tries again; nothing else can reach it in this one.
             unreachable = true;
+            _ownShareIncomplete = true;
             accepted = false;
           }
           if (!accepted) break;
@@ -2305,15 +2434,34 @@ class SpaceService {
     if (space.member(requester) == null) return 0;
     final answer = <StoredSpaceKey>[];
     for (final want in request.want) {
+      // The key the SNAPSHOT lists for the scope: the one `space` (the
+      // roster the requester was just found in) names by epoch and
+      // commitment.
+      //
+      // WHY not simply "our current key of the requested epoch": the
+      // local key store moves on its own. A requester may ask for the
+      // NEXT epoch, be removed, and the rotation that removal caused may
+      // promote exactly that epoch here between the GET above and the
+      // lookup below. The membership check is then about the old roster
+      // and the key about the new one, and the removed member is handed
+      // the key that was made to lock them out. Bound to the snapshot,
+      // an answer can only ever be the key of the roster that was checked.
+      final KeyDto? listed;
       if (want.scopeId != request.spaceId) {
         final c = space.channel(want.scopeId);
         if (c == null || !c.isMember || !c.isPrivate) continue;
         if (!(await _api.channelMembers(c.groupId)).contains(requester)) {
           continue;
         }
+        listed = c.key;
+      } else {
+        listed = space.key;
       }
+      if (listed == null || listed.epoch != want.epoch) continue;
       for (final k in await keys.store.keysOf(want.scopeId)) {
-        if (k.epoch == want.epoch && k.status == SpaceKeyStatus.current) {
+        if (k.epoch == listed.epoch &&
+            k.status == SpaceKeyStatus.current &&
+            constantTimeEquals(k.commitment, listed.commitment)) {
           answer.add(k);
         }
       }
@@ -3179,6 +3327,9 @@ class SpaceService {
     await _dropOutbox(opId);
     _step('rotate:f');
     await refresh(space.spaceId);
+    // The new key is current now: our own devices that the distribution
+    // skipped are served, and tracked, by the marker pass.
+    if (committed != null) await _serveOwnDevicesAfter([committed]);
     return RotationResult.committed;
   }
 

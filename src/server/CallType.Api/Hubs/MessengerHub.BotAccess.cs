@@ -20,6 +20,7 @@ public partial class MessengerHub
     /// nor an open channel of an allowed space (arch-delegation.md 6).
     /// </summary>
     private Task<HashSet<Guid>> BotBlockedAsync(Guid senderPrimary, IEnumerable<Guid> recipients,
-        IReadOnlyCollection<Guid>? groupMembers, Guid? groupId = null) =>
-        botPolicy.BlockedAsync(senderPrimary, recipients.ToList(), groupMembers, Context.ConnectionAborted, groupId);
+        IReadOnlyCollection<Guid>? groupMembers, Guid? groupId = null, bool spacePeersAdmitted = false) =>
+        botPolicy.BlockedAsync(senderPrimary, recipients.ToList(), groupMembers, Context.ConnectionAborted, groupId,
+            spacePeersAdmitted);
 }

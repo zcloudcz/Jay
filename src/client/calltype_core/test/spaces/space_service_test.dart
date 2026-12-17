@@ -2125,11 +2125,15 @@ void main() {
 
       // Partial send: two spaces, the second message is lost.
       final ownerWeb = await client(primary: owner.id);
-      final second = await createSpace(owner, name: 'Family');
+      // The create itself runs the tracked pass (review 8): its failure
+      // does not fail the create, and it is reported for a retry.
       net.queue.clear();
       var seen = 0;
+      var unserved = 0;
+      owner.svc.onOwnDevicesUnserved = () => unserved++;
       net.reject = (m) => m.to == ownerWeb.id && ++seen == 2;
-      await owner.svc.refreshAll();
+      final second = await createSpace(owner, name: 'Family');
+      expect(unserved, 1);
       final got = {for (final e in ownerWeb.queuedKeys()) e.scopeId};
       expect(got, hasLength(1));
       net.reject = null;
@@ -2445,6 +2449,102 @@ void main() {
         );
       }
       expect(answered, 10);
+    });
+
+    test('a key-request answer is the key of the roster that was checked: '
+        'an epoch or commitment the fetched space does not list is never '
+        'sent, whatever the local store holds by then (review 8)', () async {
+      final owner = await client();
+      final bob = await client();
+      final spaceId = await createSpace(owner);
+      await owner.svc.addMember(spaceId, bob.id);
+      await bob.deliver();
+      Future<int> ask(int epoch) => owner.svc.handleKeyRequest(
+        senderDeviceId: bob.id,
+        senderIdentityId: bob.id,
+        body: SpaceKeyRequestPayload(
+          spaceId: spaceId,
+          want: [SpaceKeyWant(scopeId: spaceId, epoch: epoch)],
+        ).encode(),
+      );
+      expect(await ask(1), 1, reason: 'the listed key, to a listed member');
+
+      // The race, in the order it loses: the roster the handler fetches
+      // still lists bob and epoch 1, while the local store already holds
+      // the replacement key as current (the rotation that locks bob out
+      // was promoted between the GET and the lookup).
+      final current = (await owner.svc.keys.current(spaceId))!;
+      await owner.svc.keys.store.put(
+        StoredSpaceKey(
+          scopeId: spaceId,
+          epoch: 2,
+          key: Uint8List.fromList(List.filled(32, 7)),
+          commitment: Uint8List.fromList(List.filled(32, 9)),
+          status: SpaceKeyStatus.current,
+          receivedAt: DateTime.now(),
+        ),
+      );
+      net.queue.clear();
+      expect(await ask(2), 0);
+      expect(net.to(bob.id), isEmpty);
+
+      // A second row of the listed epoch with another commitment than
+      // the server lists: only the listed key is sent.
+      await owner.svc.keys.store.put(
+        StoredSpaceKey(
+          scopeId: spaceId,
+          epoch: 1,
+          key: Uint8List.fromList(List.filled(32, 7)),
+          commitment: Uint8List.fromList(List.filled(32, 9)),
+          status: SpaceKeyStatus.current,
+          receivedAt: DateTime.now(),
+        ),
+      );
+      expect(await ask(1), 1);
+      expect(
+        [for (final e in bob.queuedKeys()) e.commitment],
+        [current.commitment],
+      );
+    });
+
+    test('a rotation ends with the tracked pass for own devices: a device '
+        'the distribution skipped is reported for a retry and served by '
+        'it, a device that got the key gets it once (review 8)', () async {
+      final owner = await client();
+      final bob = await client();
+      final carol = await client();
+      final spaceId = await createSpace(owner);
+      await owner.svc.addMember(spaceId, bob.id);
+      await owner.svc.addMember(spaceId, carol.id);
+      final pad = await client(primary: owner.id);
+      // Linked a moment ago: registered, capability not published yet.
+      final web = await client(primary: owner.id, capable: false);
+      await owner.svc.refreshAll();
+      expect(owner.svc.ownShareIncomplete, isTrue, reason: 'web unserved');
+      expect(pad.queuedKeys().map((e) => e.epoch), [1]);
+
+      net.queue.clear();
+      var unserved = 0;
+      owner.svc.onOwnDevicesUnserved = () => unserved++;
+      await owner.svc.removeMember(spaceId, carol.id);
+      expect(server.spaces[spaceId]!.keyEpoch, 2);
+      expect(
+        [for (final e in pad.queuedKeys()) (e.scopeId, e.epoch)],
+        [(spaceId, 2)],
+        reason: 'sent by the distribution, not again by the pass',
+      );
+      expect(web.queuedKeys(), isEmpty);
+      expect(unserved, 1, reason: 'the retry owner is told');
+
+      // The web publishes; the retry is an ordinary pass.
+      server.devices[web.id]!.capabilities = const [capabilitySpaces];
+      net.queue.clear();
+      await owner.svc.shareKeysWithOwnDevices();
+      expect(owner.svc.ownShareIncomplete, isFalse);
+      expect({
+        for (final e in web.queuedKeys()) (e.scopeId, e.epoch),
+      }, contains((spaceId, 2)));
+      expect(net.to(pad.id), isEmpty);
     });
   });
 

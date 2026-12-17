@@ -116,23 +116,28 @@ public static class GroupEndpoints
     /// <summary>
     /// The management gate (spec 2026-12-17-any-device-management C1): the
     /// caller DEVICE acts for its identity, so every linked device of an
-    /// admin is an admin. The role check itself is unchanged. The raw device
-    /// also counts because rows written before 1.5.0 may name a device that
-    /// became a companion later; such a device keeps what it had.
+    /// admin is an admin. The role check itself is unchanged.
+    ///
+    /// WHY only the identity's row counts (review 8): a row that names the
+    /// calling device itself used to authorize too, for a device that was
+    /// a member before it was linked. That was a second source of rights
+    /// next to the identity: demoting the identity left the device an
+    /// admin. Such rows no longer exist: linking moves them to the identity
+    /// (DeviceListEndpoints.MoveGroupRowsToIdentityAsync) and the migration
+    /// MoveCompanionGroupRowsToIdentity did the same for stored data.
     ///
     /// WHY the identity is a parameter: the caller resolves it ONCE, under
     /// the identity fence (DeviceListService.ShareListLockAsync), and uses
     /// that same value for everything else it decides or records. A lookup
     /// in here would be a second answer to "who is this device".
     /// </summary>
-    internal static async Task<IResult?> AuthorizeIdentityAsync(Guid groupId, Guid callerDevice,
-        Guid identity, AppDbContext db, bool admin, CancellationToken ct)
+    internal static async Task<IResult?> AuthorizeIdentityAsync(Guid groupId, Guid identity,
+        AppDbContext db, bool admin, CancellationToken ct)
     {
         if (!await db.Groups.AnyAsync(g => g.GroupId == groupId, ct)) return Results.NotFound();
-        var roles = await db.GroupMembers
-            .Where(m => m.GroupId == groupId && (m.DeviceId == identity || m.DeviceId == callerDevice))
-            .Select(m => m.Role).ToListAsync(ct);
-        return roles.Count == 0 || (admin && !roles.Contains("admin")) ? Results.Forbid() : null;
+        var role = await db.GroupMembers.Where(m => m.GroupId == groupId && m.DeviceId == identity)
+            .Select(m => m.Role).SingleOrDefaultAsync(ct);
+        return role == null || (admin && role != "admin") ? Results.Forbid() : null;
     }
 
     /// <summary>
@@ -220,7 +225,7 @@ public static class GroupEndpoints
         // lock, so the caller is still an admin when the settings change.
         await using var tx = await BeginAdminWriteAsync(groupId, db, deviceLists, ct);
         var caller = await deviceLists.PrimaryOfAsync(Caller(user), ct);
-        var denial = await AuthorizeIdentityAsync(groupId, Caller(user), caller, db, true, ct);
+        var denial = await AuthorizeIdentityAsync(groupId, caller, db, true, ct);
         if (denial != null) return denial;
 
         if (request.Mode is null || !GroupBotTalk.Modes.Contains(request.Mode))
@@ -298,7 +303,7 @@ public static class GroupEndpoints
         // the caller cannot have been demoted, and neither device can have
         // changed its identity, between this check and the write.
         var (callerIdentity, targetIdentity) = await deviceLists.PrimariesOfAsync(Caller(user), deviceId, ct);
-        var denial = await AuthorizeIdentityAsync(groupId, Caller(user), callerIdentity, db, true, ct);
+        var denial = await AuthorizeIdentityAsync(groupId, callerIdentity, db, true, ct);
         if (denial != null) return denial;
         if (request.Role is not ("admin" or "member")) return Error(400, "invalid_role");
         // The member row is the identity: a companion id names its primary,
@@ -435,7 +440,7 @@ public static class GroupEndpoints
         // the caller is still an admin when the version is written.
         await using var tx = await BeginAdminWriteAsync(groupId, db, deviceLists, ct);
         var caller = await deviceLists.PrimaryOfAsync(Caller(user), ct);
-        var denial = await AuthorizeIdentityAsync(groupId, Caller(user), caller, db, true, ct);
+        var denial = await AuthorizeIdentityAsync(groupId, caller, db, true, ct);
         if (denial != null) return denial;
         if (await db.Groups.AnyAsync(g => g.GroupId == groupId && g.OrganizationId != null, ct))
             return Error(409, "business_group");
@@ -504,7 +509,7 @@ public static class GroupEndpoints
             // Member rows are identities: a companion id adds its primary.
             // Caller and target come from one query under the fence.
             var (callerIdentity, target) = await deviceLists.PrimariesOfAsync(Caller(user), request.DeviceId, ct);
-            var denial = await AuthorizeIdentityAsync(groupId, Caller(user), callerIdentity, db, true, ct);
+            var denial = await AuthorizeIdentityAsync(groupId, callerIdentity, db, true, ct);
             if (denial != null) return (denial, null);
             if (!await db.Devices.AnyAsync(d => d.DeviceId == request.DeviceId, ct))
                 return (Results.BadRequest(new { error = "Device not found." }), null);
@@ -574,15 +579,15 @@ public static class GroupEndpoints
             var (callerIdentity, targetIdentity) = await deviceLists.PrimariesOfAsync(caller, deviceId, ct);
             var rows = await db.GroupMembers
                 .Where(m => m.GroupId == groupId && (m.DeviceId == deviceId || m.DeviceId == targetIdentity
-                    || m.DeviceId == caller || m.DeviceId == callerIdentity))
+                    || m.DeviceId == callerIdentity))
                 .ToListAsync(ct);
             // The row is the identity; a row from before 1.5.0 may be the
             // named device itself, so that one is tried first.
             var member = rows.SingleOrDefault(m => m.DeviceId == deviceId)
                 ?? rows.SingleOrDefault(m => m.DeviceId == targetIdentity);
-            // The caller's own rows: its identity, or its raw device for a
-            // row from before 1.5.0 (same rule as AuthorizeIdentityAsync).
-            var callerIsAdmin = rows.Any(m => (m.DeviceId == callerIdentity || m.DeviceId == caller) && m.Role == "admin");
+            // Only the row of the caller's IDENTITY gives rights (same rule
+            // as AuthorizeIdentityAsync).
+            var callerIsAdmin = rows.Any(m => m.DeviceId == callerIdentity && m.Role == "admin");
             // Leaving = the named device belongs to the caller's identity.
             var leaving = callerIdentity == targetIdentity;
             // A non-member "leaving" gets the same 403 as any outsider; only

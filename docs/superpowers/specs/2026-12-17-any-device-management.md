@@ -29,7 +29,7 @@ for it and never see it again.
 | A1, A4-A17 of `arch-spaces-channels.md` (create, settings, delete, members, roles, channels, default channel, move group, invites, re-wrap, rekey begin/stage/commit), `PUT .../blobs/{scope}/state` | 403 for a companion | role of the caller's identity |
 | `POST /spaces/join` | 403 for a companion | the IDENTITY joins. The identity is resolved before the identity lock; if a link moved the device under another identity while the request waited, 409 `identity_changed` (retry). A join of an identity that is a member already answers 200 with the space and counts no use, as before for a primary. |
 | `POST /groups` | 403 for a companion | creator = the caller's identity (row role `admin`, `CreatedBy` = identity); every `memberDeviceIds` entry is resolved to its primary |
-| `PUT /groups/{id}/members`, `DELETE /groups/{id}/members/{id}`, `PUT .../members/{id}/role`, `PUT /groups/{id}/bot-talk`, `PUT /groups/{id}/topic` | raw caller device must hold the admin row | `AuthorizeIdentityAsync`: the caller's identity holds the admin row. The added member is stored as its identity; a member named by a companion id is found by its identity. |
+| `PUT /groups/{id}/members`, `DELETE /groups/{id}/members/{id}`, `PUT .../members/{id}/role`, `PUT /groups/{id}/bot-talk`, `PUT /groups/{id}/topic` | raw caller device must hold the admin row | `AuthorizeIdentityAsync`: the caller's identity holds the admin row, and ONLY that row counts (review 8). The added member is stored as its identity; a member named by a companion id is found by its identity. |
 | `PUT /groups/{id}/topic`, `PUT /groups/{id}/bot-talk` | `updatedBy` = caller device | `updatedBy` = caller IDENTITY. Required: receivers accept the encrypted topic only when `topic.updatedBy` equals the authenticated sender identity. |
 | `PUT /groups/{id}/space` (A13) | group admin row of the caller device | group admin row of the caller's identity |
 | `POST /spaces/{id}/channels` (A9), `PUT /groups/{id}/space` (A13) | state blob author and key signer = caller device (always a primary) | membership, `CreatedBy` and the role come from the IDENTITY, but `UpdatedBy` of the state blob and `SignerDeviceId` of the key are the calling DEVICE, like `PUT blob` and the rekey commit. A companion seals and signs with its own key; recording its primary would make the channel name and the private key unverifiable for every reader. |
@@ -46,9 +46,25 @@ is a stranger: 404 `space_not_found`). Ordinary groups already authorize under t
 that lock too. Old apps never see the code unless they are removed mid-request, and then show their
 generic error.
 
-Rows from before 1.5.0: `POST /groups` used to store ids as supplied, and a device could be linked as a
-companion after it joined a group. Such a row still authorizes THAT device (and only it; its primary gains
-nothing), still answers 409 `non_primary_members` on a move into a space, and can be removed by its id.
+Rows that name a companion (review 8; this replaces the first rule of 1.5.0, "such a row still
+authorizes THAT device and only it"): `POST /groups` used to store ids as supplied, and a device can be
+linked as a companion after it joined a group. A row of its own was a second source of rights next to
+the identity: the device stayed an admin whatever happened to its identity's role, and the member list
+showed one person twice. Now only the identity's row gives rights, and such rows do not exist:
+
+- `PUT /devices/{id}/device-list`, for every NEW companion, in the list transaction (exclusive list
+  lock; group mutations take it shared first): its rows of ordinary groups (`SpaceId` null) become the
+  row of the identity. The identity's row is created when it has none (`member`, the device's
+  `JoinedAt`), becomes `admin` when the device was one (never for a bot, never over an `auditor` row),
+  and the device's row is deleted (bot-talk allow list pruned like a removal). `auditor` rows are not
+  moved. The members of each changed group get `GroupChanged`.
+- WHY the higher role wins: both sides of a link are the same person (the primary signs, the device
+  consents), messages of such a group already reached the whole identity (fan-out resolves members to
+  identities), and dropping an admin row could leave a group with no admin at all.
+- Migration `MoveCompanionGroupRowsToIdentity` (data only, idempotent) applies the same rule to stored
+  rows. It needs the DB backup like every migration.
+- A row that still names a companion (an `auditor` row, or one written by hand) gives that device
+  nothing; it still answers 409 `non_primary_members` on a move into a space and can be removed by its id.
 
 Business groups are not changed by this spec: the admin endpoints follow the identity rule like every
 group, but a companion still cannot SEND in a business conversation (`companion_business`, multi-device
@@ -78,8 +94,8 @@ spec "Limits of v1"). That needs the auditor analysis and stays open.
   each from the STORED copy of the member's device list, which may still name a device its owner
   revoked. The gate is therefore not in any of them but in the sender and on the server:
   - Hub `SendReliableIdentityDeviceMessageSilent(recipientIdentityId, recipientDeviceId, messageId,
-    encryptedBodyBase64)`: like `SendReliableMessageSilent` (never a push; same business, bot-policy and
-    block rules), but stored and delivered only while `recipientDeviceId` is `recipientIdentityId`
+    encryptedBodyBase64)`: like `SendReliableMessageSilent` (never a push; same business and block
+    rules; bot inbound policy see "Review 8"), but stored and delivered only while `recipientDeviceId` is `recipientIdentityId`
     itself or one of its companions in the device lists AT THAT MOMENT; otherwise `HubException`
     `not_identity_device`, nothing stored. Check, insert and live delivery hold the device-list write
     lock shared. The stored row records the identity (`QueuedMessages.BoundIdentityId`, migration
@@ -307,8 +323,8 @@ mutation answers `identity_changed`.
 
 `DELETE /groups/{id}/members/{deviceId}` on a standalone group: caller and named device are resolved in
 one query; the row is the named device's own row (data from before 1.5.0) or else its identity's row;
-it is a leave when both resolve to one identity, otherwise the caller's identity (or its own legacy
-row) must be an admin. 403 for a non-member and for a non-admin, 404 only for an admin naming a
+it is a leave when both resolve to one identity, otherwise the caller's identity must be an admin (only
+the identity's row, review 8). 403 for a non-member and for a non-admin, 404 only for an admin naming a
 non-member. Before, the leave check and the row came from separate lookups, and a companion that moved
 to another member in between had that member removed.
 
@@ -383,10 +399,50 @@ commits while the request waits is seen by the check.
 - Private channel create: only a definitive refusal (4xx except 408/429) of the roster read counts as
   "left the channel". A timeout, lost connection or 5xx keeps the outbox entry for `resumeOutbox`.
 
+### Review 8
+
+- Key-request answer bound to the checked roster. `handleKeyRequest` answered with "the local current
+  key of the requested epoch". The local store moves on its own: a member could ask for the NEXT epoch,
+  be removed, and the rotation caused by that removal could promote exactly that epoch between the
+  handler's `GET /spaces/{id}` and its lookup. Now an answer is only the key the fetched space (or
+  private channel) lists: same epoch AND same commitment as the DTO the requester's membership was read
+  from. A request for any other epoch is not answered.
+- Space keys for a restricted bot. The identity-bound relay applied the bot's 1:1 inbound rule
+  (owners, `directSpaceIds`). A space or channel key comes from whoever rotates or admits (any owner,
+  admin, manager or linked device of one), so a bot in mode `owners` with a space grant but no direct
+  grant never got a key from anybody but its owners, while the sender recorded it as delivered; the
+  answer to the bot's own key request was dropped the same way. Rule now, in
+  `SendReliableIdentityDeviceMessageSilent` ONLY: such a bot also takes the send from an identity that
+  is a current member of a not deleted space the bot is a member of (`BotInboundPolicy.SharesSpaceAsync`,
+  membership read at send time). Every other relay keeps the strict rule, so the bot's ordinary 1:1
+  restriction is unchanged; the bot runtime already reads only key messages from a space peer it would
+  not otherwise admit (`isSpacePeer`). Membership and not the grant lists, because the bot holds the
+  space key by being a member, whatever it was granted to answer. Known rest: a `space-key-request`
+  TO a restricted bot from a non-owner still uses the plain relay and is dropped; the asker gets the
+  key from another holder.
+- Own devices after a key became current. The distribution of a rotation (and of a private channel's
+  first key) records an identity as `delivered` after one try, and the outbox entry goes at the commit.
+  An own device that was skipped (capability not published, key bundle missing) waited for this
+  device's next sync. Now: (a) a send that could not be encrypted for an own device
+  (`SpaceControlUndelivered`) does not record the own identity as delivered; (b) create, join, a
+  committed rotation and a private channel create end with the tracked pass
+  (`shareKeysWithOwnDevices`, per device, scope and epoch). Own devices the hub accepted the key for
+  during the distribution get their marker first, so nobody is sent it twice (memory only: after a
+  restart the pass repeats the send, which the receiver drops). (c) A pass that ends without an error
+  but leaves a device unserved sets `SpaceService.ownShareIncomplete`; a pass the service started
+  itself reports failure or incompleteness through `onOwnDevicesUnserved`. `SpaceController` runs ONE
+  bounded retry timer for all of it (61 s, 5 tries, restarted by a new event).
+- Reconnect sync: `SpaceController.sync` calls `refreshAll(shareWithOwnDevices: false)` and pushes
+  space keys and the identity key itself through `_serveOwnDevices`, so a link first seen by a sync
+  gets the same retry as a link event. `refreshAll()` without the argument (bots) is unchanged.
+- Devices of OTHER members stay as designed: a skipped device is served by its own identity or asks
+  (`requestMissingKeys`); the sender keeps no per-device record for identities whose lists it cannot
+  verify at retry time.
+
 ## Tests
 
 - Server (Testcontainers): `GroupEndpointsTests` (companion of an admin manages, creates for its identity,
-  legacy device row), `SpaceEndpointsTests.Companion_manages_everything_its_identity_may_and_nothing_more`,
+  group rows of a linked device, see review 8), `SpaceEndpointsTests.Companion_manages_everything_its_identity_may_and_nothing_more`,
   `SpaceRekeyTests.Companion_of_the_owner_rotates_the_space_key_and_signs_as_itself`, adjusted cases in
   `SpaceInvitesTests`, `SpaceMembersTests`, `SpaceChannelsTests`, `SpaceBlobsTests`,
   `GroupTopicsAndRolesTests`, `GroupBotTalkAndMuteEndpointsTests`.
@@ -427,6 +483,15 @@ commits while the request waits is seen by the check.
   does nothing, removed and linked again), `space_flow_test.dart` (companion creates a space and manages
   a roster, names), `bot_delegation_service_test.dart` (companion issues and revokes),
   `group_info_controller_test.dart`, `bot_talk_test.dart`.
+- Review 8: server `GroupEndpointsTests.Linking_a_device_moves_its_group_rows_to_the_identity_and_only_the_identity_row_counts`
+  (real `PUT device-list`; demoting the identity takes the rights of the device that held the admin
+  row), `A_stored_companion_row_gives_no_rights_until_the_migration_moves_it_to_the_identity` (runs the
+  migration SQL twice), `FanoutHubTests.Identity_bound_send_reaches_a_restricted_bot_from_a_space_peer_and_its_1to1_rule_stays`
+  (real hub; plain relays still drop, stranger, deleted space, removed member). Core
+  `space_service_test`: key-request answer bound to the listed epoch and commitment; rotation ends with
+  the tracked pass (skipped device reported and served by the retry, nobody twice). App
+  `companion_link_sync_test`: a link first seen by a sync whose space key pass ends unserved is retried
+  without a sync or reconnect.
 
 ## Limits
 

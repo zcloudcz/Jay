@@ -541,6 +541,51 @@ void main() {
     );
   });
 
+  test('review 8: a link the phone only sees at its next sync (it was away) '
+      'and a space key push that ends unserved there (the web has not '
+      'published spaces1 yet): the phone tries again by itself', () async {
+    final phone = await node(phoneId)
+      ..linkHook = false;
+    phone.ownDeviceRetryAfter = const Duration(milliseconds: 500);
+    // No inbox: the web's key requests stay unread, so only the push of
+    // the phone can bring the keys.
+    await phone.start(withInbox: false);
+    await phone.spaces.sync();
+    final ids = await phoneSpaces(phone);
+    final web = await freshWeb();
+
+    final listed = server.spaceServer.devices[webId]!;
+    final published = listed.capabilities;
+    listed.capabilities = [
+      for (final c in published)
+        if (c != capabilitySpaces) c,
+    ];
+    server.spaceServer.beforeCall = (device, method) {
+      if (device == webId && method == 'putCapabilities') {
+        throw const SpaceApiException(503, 'http_503');
+      }
+    };
+    await link(phone, web);
+    await settleAll([web]);
+    // The reconnect sync: the pass inside it serves nobody, without an
+    // error. The identity key push of the same sync succeeds, so nothing
+    // but the space key pass itself can ask for the retry.
+    await phone.spaces.sync();
+    expect(sent(phone, webId), 1, reason: 'the identity key only');
+    expect(
+      await web.device.keys.getSyncedIdentitySigningKeyPair(),
+      isNull,
+      reason: 'not read yet',
+    );
+
+    // The capability appears; no sync, no reconnect, no link event.
+    server.spaceServer.beforeCall = null;
+    listed.capabilities = published;
+    await until(() => sent(phone, webId) > 1);
+    await settleAll([web]);
+    await expectReady(web, ids);
+  });
+
   test('a companion that is removed and linked again is served again, and a '
       'device outside the own list never gets a key', () async {
     final phone = await node(phoneId);

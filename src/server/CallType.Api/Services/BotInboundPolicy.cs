@@ -45,7 +45,8 @@ public class BotInboundPolicy(AppDbContext db)
     /// already admit the send AND the bot has a matching grant list.
     /// </summary>
     public async Task<HashSet<Guid>> BlockedAsync(Guid senderPrimary, IReadOnlyCollection<Guid> recipients,
-        IReadOnlyCollection<Guid>? groupMembers, CancellationToken ct, Guid? groupId = null)
+        IReadOnlyCollection<Guid>? groupMembers, CancellationToken ct, Guid? groupId = null,
+        bool spacePeersAdmitted = false)
     {
         if (recipients.Count == 0) return [];
         var bots = await db.Devices.AsNoTracking()
@@ -71,6 +72,8 @@ public class BotInboundPolicy(AppDbContext db)
                 if (owners.Contains(senderPrimary)) continue;
                 if (bot.BotInboundDirectSpaceIds is { Count: > 0 } direct
                     && await SharesDirectSpaceAsync(bot.DeviceId, senderPrimary, direct, ct)) continue;
+                // The identity-bound relay (space keys): membership admits.
+                if (spacePeersAdmitted && await SharesSpaceAsync(bot.DeviceId, senderPrimary, ct)) continue;
                 blocked.Add(bot.DeviceId);
                 continue;
             }
@@ -101,6 +104,26 @@ public class BotInboundPolicy(AppDbContext db)
         }
         return blocked;
     }
+
+    /// <summary>
+    /// True when the sender and the bot are both current members of any
+    /// space that is not deleted. Used only by the identity-bound relay
+    /// (MessengerHub.IdentityBound), which carries space and channel keys.
+    ///
+    /// WHY membership and not a grant: a bot that is a member of a space
+    /// needs the space key (and the key of its private channels) from
+    /// whoever rotates or admits, and that is any owner, admin, manager or
+    /// linked device of one, usually not an owner of the BOT. The 1:1 rule
+    /// (owners, directSpaceIds) dropped those keys silently while the
+    /// sender recorded them as delivered, so a restricted bot went blind
+    /// after the first rotation by somebody else. The grant lists keep
+    /// deciding what reaches the bot as a MESSAGE: the bot runtime reads
+    /// only key messages from a space peer it would not otherwise admit.
+    /// </summary>
+    private Task<bool> SharesSpaceAsync(Guid bot, Guid senderPrimary, CancellationToken ct) =>
+        db.SpaceMembers.AsNoTracking()
+            .Where(m => m.DeviceId == senderPrimary && m.Space.DeletedAt == null)
+            .AnyAsync(m => db.SpaceMembers.Any(b => b.SpaceId == m.SpaceId && b.DeviceId == bot), ct);
 
     /// <summary>
     /// True when the sender and the bot are both current members of one of

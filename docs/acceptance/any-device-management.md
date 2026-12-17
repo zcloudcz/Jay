@@ -2,7 +2,7 @@
 
 Statusy: PASS / FAIL / BLOCKED / NOT_RUN. PASS jen pro skutečně provedený scénář.
 Spec: `docs/superpowers/specs/2026-12-17-any-device-management.md`. Větev `feat/companion-admin`.
-Bez migrace databáze.
+Dvě migrace databáze (`AddQueuedMessageBoundIdentity`, `MoveCompanionGroupRowsToIdentity`): před nasazením je nutná záloha DB.
 
 Zařízení: P = telefon (primární), W = web propojený s P, D = počítač propojený s P později,
 A, B = další lidé, AW = web propojený s A, BOT = bot, jehož vlastníkem je P.
@@ -12,7 +12,7 @@ A, B = další lidé, AW = web propojený s A, BOT = bot, jehož vlastníkem je 
 | Oblast | Co je ověřeno | Kde |
 |---|---|---|
 | Server, prostory | Web vlastníka projde všemi správními endpointy; web běžného člena dostane 403 `not_allowed`; řádky členství jsou identita, podpis klíče nese zařízení | `SpaceEndpointsTests`, `SpaceRekeyTests`, `SpaceInvitesTests`, `SpaceMembersTests`, `SpaceChannelsTests`, `SpaceBlobsTests` |
-| Server, skupiny | Web admina přidává, odebírá, mění role, bot talk a téma (`updatedBy` = identita); web založí skupinu pro identitu; starý řádek zařízení platí dál | `GroupEndpointsTests`, `GroupTopicsAndRolesTests`, `GroupBotTalkAndMuteEndpointsTests` |
+| Server, skupiny | Web admina přidává, odebírá, mění role, bot talk a téma (`updatedBy` = identita); web založí skupinu pro identitu; řádek skupiny, který měl companion z doby před propojením, přejde při propojení (a migrací) na identitu a práva dává jen řádek identity | `GroupEndpointsTests`, `GroupTopicsAndRolesTests`, `GroupBotTalkAndMuteEndpointsTests` |
 | Protokol | Kodek `identity-key`, druhý slot klíče v `KeyManager` | `calltype_protocol/test/messaging/identity_key_test.dart` |
 | Core | Komu se klíč pošle, kdy se nepošle nic (odebrané zařízení, neověřený seznam, starý server), co companion přijme | `calltype_core/test/devices/identity_key_sync_test.dart` |
 | Aplikace | Web dostane klíč při propojení; tablet propojený, když telefon nic nedělá, obslouží web; odebrání a nové propojení; prostor založený na webu vidí telefon; web spravuje členy kanálu; delegace z webu; jména | `companion_link_sync_test.dart`, `space_flow_test.dart`, `bot_delegation_service_test.dart`, `group_info_controller_test.dart`, `bot_talk_test.dart` |

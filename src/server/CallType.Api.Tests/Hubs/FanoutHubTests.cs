@@ -1186,6 +1186,68 @@ public class FanoutHubTests : IntegrationTestBase
         }
     }
 
+    // Review 8 of 1.5.0: this relay carries space keys, and a bot in mode
+    // "owners" needs them from whoever rotates, not only from its owners.
+    [Fact]
+    public async Task Identity_bound_send_reaches_a_restricted_bot_from_a_space_peer_and_its_1to1_rule_stays()
+    {
+        var owner = await RegisterAndAuthenticateAsync();
+        var admin = await RegisterAndAuthenticateAsync();
+        var adminWeb = await RegisterAndAuthenticateAsync();
+        var stranger = await RegisterAndAuthenticateAsync();
+        await LinkAsync(admin.DeviceId, adminWeb.DeviceId);
+        var bot = await RegisterBotAsync();
+        using var botHttp = bot.Http;
+        // The bot's owner is not in the space; a space grant, no direct grant.
+        var space = await SpaceAsync(admin.DeviceId, bot.Id);
+        await SetPolicyAsync(bot, new { mode = "owners", owners = new[] { owner.UserHandle }, spaceIds = new[] { space.Space } });
+        await using var webHub = Hub(adminWeb.Token);
+        await webHub.StartAsync();
+        await using var strangerHub = Hub(stranger.Token);
+        await strangerHub.StartAsync();
+
+        // A companion of a space member delivers a key message to the bot.
+        var key = Guid.NewGuid();
+        await webHub.InvokeAsync(BoundSend, bot.Id, bot.Id, key, Body);
+        (await QueuedForAsync(key)).Should().Equal(bot.Id);
+        (await BoundIdentityOfAsync(key)).Should().Be(bot.Id);
+
+        // The same peer on the ordinary relays: still dropped (same ack).
+        var plain = Guid.NewGuid();
+        await webHub.InvokeAsync("SendReliableMessageSilent", bot.Id, plain, Body);
+        (await QueuedForAsync(plain)).Should().BeEmpty();
+        var fanout = Guid.NewGuid();
+        await webHub.InvokeAsync("SendReliableDirectFanout", bot.Id, fanout,
+            new[] { bot.Id, admin.DeviceId }, Payloads(bot.Id, admin.DeviceId));
+        (await QueuedForAsync(fanout)).Should().NotContain(bot.Id);
+
+        // Somebody who shares no space with the bot gets nothing through.
+        var fromStranger = Guid.NewGuid();
+        await strangerHub.InvokeAsync(BoundSend, bot.Id, bot.Id, fromStranger, Body);
+        (await QueuedForAsync(fromStranger)).Should().BeEmpty();
+
+        // Membership is read at send time, and a deleted space admits nobody.
+        using (var scope = Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Spaces.Where(s => s.SpaceId == space.Space)
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.DeletedAt, DateTimeOffset.UtcNow));
+        }
+        var afterDelete = Guid.NewGuid();
+        await webHub.InvokeAsync(BoundSend, bot.Id, bot.Id, afterDelete, Body);
+        (await QueuedForAsync(afterDelete)).Should().BeEmpty();
+        using (var scope = Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Spaces.Where(s => s.SpaceId == space.Space)
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.DeletedAt, (DateTimeOffset?)null));
+            await db.SpaceMembers.Where(m => m.SpaceId == space.Space && m.DeviceId == admin.DeviceId).ExecuteDeleteAsync();
+        }
+        var afterRemoval = Guid.NewGuid();
+        await webHub.InvokeAsync(BoundSend, bot.Id, bot.Id, afterRemoval, Body);
+        (await QueuedForAsync(afterRemoval)).Should().BeEmpty();
+    }
+
     [Fact]
     public async Task Identity_bound_send_to_a_revoked_companion_is_refused_and_its_queued_copy_is_never_collected()
     {

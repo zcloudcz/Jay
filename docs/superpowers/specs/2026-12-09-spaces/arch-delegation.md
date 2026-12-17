@@ -415,6 +415,13 @@ out.
 These lists are new server-visible metadata: which identities may reach a bot and which spaces and groups
 it serves (`README.md` metadata table).
 
+Key delivery (1.5.0, spec `2026-12-17-any-device-management.md` review 8): the identity-bound relay
+`SendReliableIdentityDeviceMessageSilent`, which carries `space-key` messages, additionally admits a
+sender identity that is a current member of a not deleted space the bot is a member of, whatever the
+lists above say. A member bot needs the space and channel keys from whoever rotates; the lists above keep
+deciding every ordinary message (all other relays apply them unchanged), and the bot runtime reads only
+key messages from such a space peer.
+
 ## 7. State machine (one list version, as the app sees it)
 
 ```
