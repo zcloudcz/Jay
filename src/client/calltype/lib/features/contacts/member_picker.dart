@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../l10n/l10n.dart';
+import '../../shared/models/member_names.dart';
 import '../../shared/widgets/bot_badge.dart';
 import 'contacts_controller.dart';
 
@@ -17,29 +18,61 @@ Future<Contact?> pickNewMember(
     await contacts.loadContacts();
   }
   if (!context.mounted) return null;
-  final available = [
-    for (final contact in contacts?.contacts ?? const <Contact>[])
-      if (!ids.contains(contact.deviceId.toLowerCase())) contact,
-  ];
   final l = context.l10n;
   return showDialog<Contact>(
     context: context,
-    builder: (context) => SimpleDialog(
+    builder: (context) => AlertDialog(
       title: Text(l.spaceAddMember),
-      children: [
-        if (available.isEmpty)
-          SimpleDialogOption(child: Text(l.spaceNoContacts)),
-        for (final contact in available)
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(context, contact),
-            child: NameWithBotBadge(
-              name: contact.displayName?.trim().isNotEmpty == true
-                  ? contact.displayName!.trim()
-                  : contact.userHandle,
-              isBot: contact.isBot,
+      content: contacts == null
+          ? Text(l.spaceNoContacts)
+          : SizedBox(
+              width: 360,
+              child: ListenableBuilder(
+                listenable: contacts,
+                builder: (context, _) => _memberList(context, contacts, ids),
+              ),
             ),
-          ),
-      ],
     ),
+  );
+}
+
+Widget _memberList(
+  BuildContext context,
+  ContactsController contacts,
+  Set<String> ids,
+) {
+  final available = [
+    for (final contact in contacts.contacts)
+      if (!ids.contains(contact.deviceId.toLowerCase())) contact,
+  ];
+  if (available.isEmpty) return Text(context.l10n.spaceNoContacts);
+  // The controller already loaded these rows from the contacts table.
+  final names = MemberNames({
+    for (final c in available) c.deviceId: c.displayName ?? '',
+  });
+  // Only request profiles as rows come into view. The controller
+  // notifies us when a cached or remote profile becomes available.
+  return ListView.builder(
+    shrinkWrap: true,
+    itemCount: available.length,
+    itemBuilder: (context, index) {
+      final contact = available[index];
+      final id = contact.deviceId;
+      final profile = names.nickname(id) == null
+          ? contacts.peerProfile(id)
+          : null;
+      return ListTile(
+        key: ValueKey(id),
+        onTap: () => Navigator.pop(context, contact),
+        title: NameWithBotBadge(
+          name: names.title(
+            identityId: id,
+            profileName: profile?.displayName,
+            handle: contact.userHandle,
+          ),
+          isBot: contact.isBot,
+        ),
+      );
+    },
   );
 }
