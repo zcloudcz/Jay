@@ -173,6 +173,12 @@ class _Record {
   String? reason;
   String? detail;
 
+  /// A list this device signed was still waiting (or rejected) when the
+  /// bot reported another list of the same or a higher version: somebody
+  /// changed the delegation from another device meanwhile. Cleared by the
+  /// next publish.
+  bool superseded = false;
+
   bool get known => signed != null || requestId != null || root != null;
 
   Map<String, dynamic> toJson() => {
@@ -190,6 +196,7 @@ class _Record {
     'inForce': inForce?.toJson(),
     'reported': reported?.toJson(),
     'appliedAt': appliedAt,
+    if (superseded) 'superseded': true,
   };
 
   static _Record parse(String? raw) {
@@ -224,6 +231,7 @@ class _Record {
     r.status = BotDelegationProgress.values.asNameMap()[json['status']];
     r.reason = json['reason'] is String ? json['reason'] as String : null;
     r.detail = json['detail'] is String ? json['detail'] as String : null;
+    r.superseded = json['superseded'] == true;
     return r;
   }
 }
@@ -255,6 +263,7 @@ class BotDelegationSnapshot {
     this.relayError,
     this.isolation,
     this.appliedAt,
+    this.draftSuperseded = false,
   });
 
   final String botId;
@@ -313,6 +322,12 @@ class BotDelegationSnapshot {
   /// Epic D status (AC-D13); null = unknown (old runtime).
   final BotIsolationStatus? isolation;
   final int? appliedAt;
+
+  /// The change this device sent never took effect: the bot holds a list
+  /// another of the user's devices published meanwhile ([reported]). The
+  /// unsent change is NOT sent again; the next edit starts from
+  /// [reported], and the screen should say that the change was replaced.
+  final bool draftSuperseded;
 }
 
 /// The first list proposed from the operator configuration (section 5,
@@ -458,23 +473,37 @@ class BotDelegationService {
       relayError: derived.relayError,
       isolation: r.isolation,
       appliedAt: r.appliedAt,
+      draftSuperseded: r.superseded && tracked != r.signed,
     );
   }
 
+  /// The list everything else works from (status, the base of the next
+  /// edit, what may be resent).
+  ///
+  /// WHY the bot's verified report wins over an own list that is still
+  /// pending, partial or rejected: since 1.5.0 every linked device can
+  /// publish. If the phone revokes a grant while the desktop has an edit
+  /// outstanding, the desktop's copy is a stale draft. Keeping it as the
+  /// base would make the desktop's next change re-publish the revoked
+  /// grant at a higher version, silently restoring access. So the newer
+  /// authenticated list replaces the draft, and the draft is never sent
+  /// again (resend and resendPending only send the tracked list).
   SignedBotDelegation? _tracked(_Record r) {
     final local = r.signed ?? r.inForce;
     final reported = r.reported;
     if (local == null || reported == null) return local ?? reported;
-    if (r.signed != null &&
-        (r.status == BotDelegationProgress.pending ||
-            r.status == BotDelegationProgress.partial ||
-            r.status == BotDelegationProgress.rejected)) {
-      return local;
-    }
+    if (local == reported) return local;
     final localVersion = parseBotDelegationPayload(local.payload)?.version ?? 0;
     final remoteVersion =
         parseBotDelegationPayload(reported.payload)?.version ?? 0;
-    return remoteVersion > localVersion ? reported : local;
+    if (remoteVersion > localVersion) return reported;
+    // Two devices signed the same version at once: the bot holds the
+    // other one and can never accept ours (the version is not higher).
+    if (remoteVersion == localVersion &&
+        botDelegationPayloadHash(reported) != botDelegationPayloadHash(local)) {
+      return reported;
+    }
+    return local;
   }
 
   /// Section 5 table over every bot device.
@@ -683,6 +712,12 @@ class BotDelegationService {
         at: _now().millisecondsSinceEpoch,
       );
     }
+    final ownDraft =
+        r.signed != null &&
+        _tracked(r) == r.signed &&
+        (r.status == BotDelegationProgress.pending ||
+            r.status == BotDelegationProgress.partial ||
+            r.status == BotDelegationProgress.rejected);
     if (verified != null) {
       final lastReport = r.reported == null
           ? null
@@ -692,6 +727,8 @@ class BotDelegationService {
       }
     }
     final tracked = _tracked(r);
+    // An unfinished own list just lost against the bot's report.
+    if (ownDraft && tracked != r.signed) r.superseded = true;
     final derived = _derive(r, devices, tracked);
     if (verified != null &&
         devices.every((id) => r.acks[id]?.payloadHash == state.payloadHash)) {
@@ -851,6 +888,7 @@ class BotDelegationService {
       r.status = BotDelegationProgress.pending;
       r.reason = null;
       r.detail = null;
+      r.superseded = false;
       await _write(id, r);
       _changes.add(id);
       return payload;

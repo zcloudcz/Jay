@@ -200,10 +200,10 @@ class IdentityKeySync {
 
   Future<void> _tail = Future.value();
 
-  Set<String> _others(List<String> devices) => {
+  Set<String> _others(List<String> devices, String identity) => {
     for (final d in devices)
       // The primary is where the key comes from; it never needs a copy.
-      if (d.toLowerCase() != _self && d.toLowerCase() != _identity)
+      if (d.toLowerCase() != _self && d.toLowerCase() != identity)
         d.toLowerCase(),
   };
 
@@ -212,16 +212,36 @@ class IdentityKeySync {
   )..where((r) => r.key.equals('$identityKeyServedPrefix$device'))).go();
 
   Future<int> _share(bool force) async {
+    // Cheap exit before any network call: a companion without the copy has
+    // nothing to hand on. The value is NOT used below.
+    if (await _key.seedToShare() == null) return 0;
+    // Throws when the list could not be confirmed: send nothing.
+    final devices = await _verifiedOwnDevices();
+    // WHY the seed is read only AFTER the refresh and bound to one identity
+    // snapshot: the refresh can change who we are (a standalone device
+    // that was just linked becomes a companion). A seed read before it
+    // would be this device's OWN private key, sent to the devices of the
+    // new identity. Refresh result and [identity] are read with no await
+    // in between, so they describe the same directory state.
+    final identity = _identity;
     final seed = await _key.seedToShare();
     final public = await _key.publicKey();
     if (seed == null || public == null) return 0;
+    final derived = await (await Ed25519().newKeyPairFromSeed(
+      seed,
+    )).extractPublicKey();
+    // The identity moved while the key was read, or seed and public key
+    // were read on two sides of such a move: nothing leaves, the next pass
+    // starts from the new state.
+    if (_identity != identity || !constantTimeEquals(derived.bytes, public)) {
+      return 0;
+    }
     if (force) {
       await (_db.delete(
         _db.backupState,
       )..where((r) => r.key.like('$identityKeyServedPrefix%'))).go();
     }
-    // Throws when the list could not be confirmed: send nothing.
-    final own = _others(await _verifiedOwnDevices());
+    final own = _others(devices, identity);
     final fingerprint = base64Encode(public);
     final served = <String>{};
     final markers = await (_db.select(
@@ -244,11 +264,15 @@ class IdentityKeySync {
       _caps.invalidate(d);
     }
     final targets = await _caps.withCapability(missing, capabilityIdentityKey);
-    final body = IdentityKeyPayload(identityId: _identity, seed: seed).encode();
+    final body = IdentityKeyPayload(identityId: identity, seed: seed).encode();
     var sent = 0;
     for (final device in targets) {
+      // Also the identity: the seed belongs to [identity] only. Inside the
+      // send queue (where list refreshes run) it cannot change after this.
       Future<bool> stillOwn() async =>
-          _others(await _devicesOf(_identity)).contains(device);
+          _identity == identity &&
+          _others(await _devicesOf(identity), identity).contains(device) &&
+          _identity == identity;
       bool accepted;
       try {
         final sender = _sender;
@@ -257,7 +281,7 @@ class IdentityKeySync {
           // pass stops the send (see GuardedSpaceControlSender).
           accepted = await sender.sendIf(
             deviceId: device,
-            toIdentity: _identity,
+            toIdentity: identity,
             type: identityKeyType,
             body: body,
             allowed: stillOwn,
@@ -267,7 +291,7 @@ class IdentityKeySync {
           if (accepted) {
             await sender.send(
               deviceId: device,
-              toIdentity: _identity,
+              toIdentity: identity,
               type: identityKeyType,
               body: body,
             );
@@ -275,6 +299,10 @@ class IdentityKeySync {
         }
       } on NotOwnDevice {
         // The server's list is ahead of ours: revoked after our checks.
+        accepted = false;
+      } on SpaceControlUndelivered {
+        // Its key bundle is gone, nothing was sent: no marker, so the next
+        // pass tries again when the bundle is back.
         accepted = false;
       } on OwnDeviceRelayUnsupported {
         // An old server has no checked relay, and the plain relay would

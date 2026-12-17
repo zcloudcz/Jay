@@ -302,6 +302,127 @@ void main() {
     expect(refreshed.detail, 'not_a_member');
   });
 
+  test('a list published from another device meanwhile replaces an own '
+      'unfinished change: the stale change is not resent and the next edit '
+      'does not restore what the other device revoked', () async {
+    const y = 'c3d40000-0000-4000-8000-000000000009';
+    BotGrant grant(String id) => BotGrant(
+      kind: GranteeKind.identity,
+      granteeId: id,
+      scopes: {BotScope.chat},
+    );
+    const policy = BotDelegationPolicy(groupMembers: false, publicDm: false);
+    // What the user's OTHER device signs (same identity key).
+    Future<SignedBotDelegation> elsewhere(int version, List<BotGrant> grants) =>
+        owner.keys.getSigningKeyPair().then(
+          (key) => signBotDelegation(
+            BotDelegationList(
+              botId: botId,
+              ownerId: ownerId,
+              version: version,
+              issuedAt: clock.millisecondsSinceEpoch,
+              policy: policy,
+              grants: grants,
+            ),
+            key,
+          ),
+        );
+
+    await loadAnswered([botId]);
+    await service.publish(botId, policy: policy, grants: [grant(x)]);
+    final v1 = lastSentList();
+    await answer(
+      botId,
+      stateBody(
+        device: botId,
+        status: BotDelegationStatus.applied,
+        list: v1,
+        version: 1,
+      ),
+    );
+    // This device adds y; the bot is offline, the change stays pending.
+    var s = await service.publish(
+      botId,
+      policy: policy,
+      grants: [grant(x), grant(y)],
+    );
+    expect(s.sent?.version, 2);
+    expect(s.status, BotDelegationProgress.pending);
+    expect(s.draftSuperseded, isFalse);
+
+    // Meanwhile the phone revoked x (version 3) and the bot applied it.
+    final v3 = await elsewhere(3, const []);
+    await answer(
+      botId,
+      stateBody(
+        device: botId,
+        status: BotDelegationStatus.applied,
+        list: v3,
+        version: 3,
+      ),
+    );
+    s = await service.snapshot(botId);
+    expect(s.reported?.version, 3);
+    expect(s.trackedList?.grants, isEmpty);
+    expect(s.status, BotDelegationProgress.applied);
+    expect(s.draftSuperseded, isTrue);
+
+    // The stale version 2 is never sent again.
+    sender.sent.clear();
+    await service.resend(botId);
+    await service.resendPending();
+    expect(sender.sent.where((m) => m.type == botDelegationType), isEmpty);
+
+    // The next change starts from the phone's list: x stays revoked.
+    s = await service.revoke(botId, grant(y));
+    expect(s.sent?.version, 4);
+    expect(s.sent?.grants, isEmpty);
+    expect(s.draftSuperseded, isFalse);
+  });
+
+  test('two devices signed the same version: the list the bot holds wins '
+      'over the rejected own one', () async {
+    const policy = BotDelegationPolicy(groupMembers: false, publicDm: false);
+    await loadAnswered([botId]);
+    final mine = await service.publish(
+      botId,
+      policy: policy,
+      grants: [
+        BotGrant(
+          kind: GranteeKind.identity,
+          granteeId: x,
+          scopes: {BotScope.chat},
+        ),
+      ],
+    );
+    expect(mine.sent?.version, 1);
+    final theirs = await signBotDelegation(
+      BotDelegationList(
+        botId: botId,
+        ownerId: ownerId,
+        version: 1,
+        issuedAt: clock.millisecondsSinceEpoch,
+        policy: policy,
+        grants: const [],
+      ),
+      await owner.keys.getSigningKeyPair(),
+    );
+    await answer(
+      botId,
+      stateBody(
+        device: botId,
+        status: BotDelegationStatus.rejected,
+        list: theirs,
+        version: 1,
+        reason: 'stale_version',
+      ),
+    );
+    final s = await service.snapshot(botId);
+    expect(s.reported?.grants, isEmpty);
+    expect(s.trackedList?.grants, isEmpty);
+    expect(s.draftSuperseded, isTrue);
+  });
+
   test(
     'two bot devices, one lagging: partial, never applied (AC-C16)',
     () async {

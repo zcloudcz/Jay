@@ -1491,7 +1491,15 @@ class SpaceService {
     String spaceId,
     StoredSpaceKey key,
   ) async {
-    final pub = await (await _signingKey()).extractPublicKey();
+    // The grant names the IDENTITY as inviter, so it must carry the
+    // identity's signing key: the joiner pins this pair as its trust root
+    // and checks the space key signature (made by whichever device rotated
+    // last) and every companion's device list against it. On a companion
+    // that is the key pinned for its primary at linking, NOT the
+    // companion's own key: pairing that with the primary's id would make
+    // the joiner reject a primary-signed space as `key_unverified`.
+    final pub = await _signers.signingKeyOf(selfIdentityId);
+    if (pub == null) throw const SpaceServiceException('missing_key');
     return wrapInviteGrant(
       secret: secret,
       spaceId: spaceId,
@@ -1499,7 +1507,7 @@ class SpaceService {
       grant: SpaceInviteGrant(
         spaceKey: key.key,
         inviterId: selfIdentityId,
-        inviterSigningKey: Uint8List.fromList(pub.bytes),
+        inviterSigningKey: Uint8List.fromList(pub),
       ),
     );
   }
@@ -1710,6 +1718,9 @@ class SpaceService {
         } on OwnDeviceRelayUnsupported {
           // An old server: no key leaves through an unchecked relay. The
           // own devices ask for it (requestMissingKeys).
+        } on SpaceControlUndelivered {
+          // No key bundle for that own device right now: the next
+          // shareKeysWithOwnDevices pass serves it (no marker is written).
         }
       }
     }
@@ -1871,6 +1882,7 @@ class SpaceService {
       Future<bool> stillOwn() async =>
           _ownOtherDevices(await _devicesOf(selfIdentityId)).contains(device);
       var refused = false;
+      var unreachable = false;
       for (final e in missing[device]!.entries) {
         // The payload limit of 5.4 is 64 entries per message.
         for (var i = 0; i < e.value.length; i += 64) {
@@ -1914,6 +1926,11 @@ class SpaceService {
             // The server's list is ahead of ours: revoked after our checks.
             refused = true;
             accepted = false;
+          } on SpaceControlUndelivered {
+            // Its key bundle is gone: nothing was sent, so no marker. The
+            // next pass tries again; nothing else can reach it in this one.
+            unreachable = true;
+            accepted = false;
           }
           if (!accepted) break;
           sent++;
@@ -1924,6 +1941,7 @@ class SpaceService {
           }
           await _writeServed(device, sentTo);
         }
+        if (unreachable) break;
         if (refused || !await stillOwn()) {
           // Revoked during the pass: nothing more for it, and what it was
           // sent is forgotten with the device.

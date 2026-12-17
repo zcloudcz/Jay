@@ -32,6 +32,8 @@ for it and never see it again.
 | `PUT /groups/{id}/members`, `DELETE /groups/{id}/members/{id}`, `PUT .../members/{id}/role`, `PUT /groups/{id}/bot-talk`, `PUT /groups/{id}/topic` | raw caller device must hold the admin row | `AuthorizeIdentityAsync`: the caller's identity holds the admin row. The added member is stored as its identity; a member named by a companion id is found by its identity. |
 | `PUT /groups/{id}/topic`, `PUT /groups/{id}/bot-talk` | `updatedBy` = caller device | `updatedBy` = caller IDENTITY. Required: receivers accept the encrypted topic only when `topic.updatedBy` equals the authenticated sender identity. |
 | `PUT /groups/{id}/space` (A13) | group admin row of the caller device | group admin row of the caller's identity |
+| `POST /spaces/{id}/channels` (A9), `PUT /groups/{id}/space` (A13) | state blob author and key signer = caller device (always a primary) | membership, `CreatedBy` and the role come from the IDENTITY, but `UpdatedBy` of the state blob and `SignerDeviceId` of the key are the calling DEVICE, like `PUT blob` and the rekey commit. A companion seals and signs with its own key; recording its primary would make the channel name and the private key unverifiable for every reader. |
+| `PUT /groups/{id}/members/{id}/role` | target = exact member row | the target may be named by any device of the member: no exact row (a row from before 1.5.0) means the row of its identity, like add and remove |
 
 Rows from before 1.5.0: `POST /groups` used to store ids as supplied, and a device could be linked as a
 companion after it joined a group. Such a row still authorizes THAT device (and only it; its primary gains
@@ -54,6 +56,16 @@ spec "Limits of v1"). That needs the auditor analysis and stays open.
 - Invites: the link secret lives only on the device that created the invite. An invite created on the
   web can be shared and re-wrapped only from the web; the phone lists it without a secret. Unchanged
   rule, now reachable from companions.
+- Invite grant (create and re-wrap): `inviterId` is the IDENTITY, so `inviterSigningKey` is the
+  identity's signing key: the own key on the primary, on a companion the key it pinned for its primary
+  at linking (`SignerResolver`), never the companion's own key. The joiner pins that pair as its only
+  trust root and verifies the space key signature and companion device lists against it; a companion's
+  own key under the primary's id made a primary-signed space fail with `key_unverified`. No pinned key
+  = `missing_key`, no invite is created.
+- A key message for an own device whose key bundle is gone (404) is not a delivery:
+  `HubSpaceControlSender` throws `SpaceControlUndelivered`, no served marker is written (space keys and
+  the identity key), and the next pass tries again. Messages for other members keep skipping a vanished
+  device.
 - `SpaceController._act` no longer refuses management locally. `SpaceDetail.canManage`,
   `canCreateChannel`, `canInvite` and `SpaceChannelRoster.canManage` depend on the role only.
   The screens no longer read device type to decide which actions to show.
@@ -98,7 +110,11 @@ wiped), and every sync (app start, reconnect). Rules, the same as for space keys
 (`arch-spaces-channels.md` 5.4):
 
 1. Recipients are the devices of the own device list as a refresh that SUCCEEDED in this pass returned
-   it. A failed refresh throws and nothing is sent.
+   it. A failed refresh throws and nothing is sent. The seed is read only AFTER that refresh and is bound
+   to one identity snapshot (identity id, seed, and a public key that the seed derives to): a refresh can
+   turn a standalone device into a companion, and a seed read before it would be that device's own
+   private key on its way to the new identity's devices. If the identity differs at any later check,
+   including the one inside the send queue (rule 2), nothing is sent.
 2. The stored list is read once more inside the send queue, right before the message is encrypted.
 3. The hub relay delivers only while sender and recipient are in one device list at that moment
    (`not_own_device` otherwise). On an old server without the relay the key is not sent at all.
@@ -131,6 +147,15 @@ and `resendPending` work there. The version is `max(local, every bot device answ
 on the web and one issued on the phone never collide on the bot: the bot rejects the lower version
 (`stale_version`) and both devices show what the bot reports in force. `BotDelegationRefusal.notPrimary`
 now means "this device has not been handed the key yet".
+
+Two devices editing at once: a device may hold an own list that is still pending, partial or rejected
+when the bot reports another list signed with the identity key (the other device's change). The report
+wins when its version is higher, or equal with different bytes (the bot holds that one and can never
+accept ours). From then on the reported list is the base of the next edit, `revoke` and `revokeAll`; the
+own unfinished list is never sent again (`resend`, `resendPending`), and
+`BotDelegationSnapshot.draftSuperseded` is true until the next publish so the screen can say that the
+change was replaced. WHY: keeping the stale draft as the base would re-publish, at a higher version, a
+grant the other device had just revoked.
 
 ### Security consequence (accepted by the owner with option B)
 

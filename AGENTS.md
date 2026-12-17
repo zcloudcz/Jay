@@ -261,7 +261,7 @@ All timestamps are `DateTimeOffset` (UTC). Server never stores plaintext content
 | `GET /push/webpush-key` | Anonymous, `{"publicKey"}` VAPID key (base64url) for `PushManager.subscribe`; 404 when Web Push is not configured | ✅ Done |
 | `GET /push/gateway-key` | Anonymous, `{"keyId","publicKey","platforms":["fcm","apns","apns-voip","webpush"]}` of the private push gateway; 404 `gateway_not_configured` when `Push:Gateway:Url` is empty (clients register legacy) | ✅ Done |
 | `PUT /groups/{id}/bot-talk` | Bot conversation setting (admin); optional `botsReadAll` / `replyWithoutMention` (group topics T3/T4, omitted = kept) | ✅ Done |
-| `PUT /groups/{id}/members/{deviceId}/role` | Promote/demote admin (admin; `last_admin`, `bot_cannot_be_admin`, `auditor_immutable`, `not_a_member`, `invalid_role`), sends `GroupChanged` (spec 2026-11-13-group-topics S1) | ✅ Done |
+| `PUT /groups/{id}/members/{deviceId}/role` | Promote/demote admin (`deviceId` may be any device of the member, the row is its identity; admin; `last_admin`, `bot_cannot_be_admin`, `auditor_immutable`, `not_a_member`, `invalid_role`), sends `GroupChanged` (spec 2026-11-13-group-topics S1) | ✅ Done |
 | `PUT /groups/{id}/topic` | Record a new topic version (admin by identity, `updatedBy` = the identity also when a companion sets it; content stays E2E; `business_group` 409), sends `GroupChanged`; `GET /groups/{id}` returns `topic` (S2/S3) | ✅ Done |
 | `PUT /groups/{id}/mute`, `PUT /mutes/direct/{id}`, `GET /mutes` | Per-device mute (push skip) | ✅ Done |
 | `POST /backups` | Upload backup metadata | ✅ Done |

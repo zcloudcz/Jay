@@ -184,7 +184,7 @@ public static partial class SpaceEndpoints
             var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
             if (!ChannelMutationService.IsSpaceAdmin(role) && !space.MembersCanCreateChannels)
                 throw new SpaceException(403, "not_allowed");
-            var group = await channels.CreateChannelAsync(space, caller.Identity, role, groupId, request.Visibility,
+            var group = await channels.CreateChannelAsync(space, caller.Identity, caller.Device, role, groupId, request.Visibility,
                 identities, state, key, batch, ct, request.KeyEpoch);
             await tx.CommitAsync(ct);
             return Results.Created($"/groups/{group.GroupId}", new CreateSpaceChannelResponse(group.GroupId));
@@ -272,7 +272,7 @@ public static partial class SpaceEndpoints
                     && (m.DeviceId == caller.Identity || m.DeviceId == caller.Device) && m.Role == "admin", ct))
                 throw new SpaceException(403, "not_allowed");
             SpaceService.RequireSpaceAdmin(role);
-            await channels.MoveGroupIntoSpaceAsync(space, group, caller.Identity, role, state, key, batch, ct);
+            await channels.MoveGroupIntoSpaceAsync(space, group, caller.Device, role, state, key, batch, ct);
             await tx.CommitAsync(ct);
             return Results.Ok(await spaces.ChannelDtoAsync(spaceId, groupId, caller.Identity, ct));
         });

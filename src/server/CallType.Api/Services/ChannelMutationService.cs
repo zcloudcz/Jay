@@ -426,7 +426,16 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
     /// private channel) the key row in the caller's transaction, so a channel
     /// never exists without its name blob (Buzz regression, D25).
     /// </summary>
-    public async Task<Group> CreateChannelAsync(Space space, Guid creator, string? creatorSpaceRole,
+    /// <param name="creator">The creating IDENTITY (membership, roles).</param>
+    /// <param name="authorDevice">
+    /// The DEVICE that sealed the state blob and signed the key: recorded as
+    /// blob author and key signer, because clients verify both with that
+    /// device's own signing key. A companion signs with its own key, so
+    /// recording its primary here would make the channel unverifiable for
+    /// everybody (same rule as PUT blob and rekey commit).
+    /// </param>
+    public async Task<Group> CreateChannelAsync(Space space, Guid creator, Guid authorDevice,
+        string? creatorSpaceRole,
         Guid groupId, string visibility, IReadOnlyCollection<Guid> listedMembers, byte[] stateCiphertext,
         (byte[] Commitment, byte[] Signature)? key, SpaceChangeBatch batch, CancellationToken ct,
         int? expectedKeyEpoch = null)
@@ -486,14 +495,14 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
         {
             SpaceId = space.SpaceId, ScopeId = groupId, Kind = SpaceBlob.KindState, Version = 1,
             KeyKind = isOpen ? SpaceBlob.KeyKindOpen : SpaceBlob.KeyKindPrivate,
-            KeyEpoch = isOpen ? space.KeyEpoch : 1, UpdatedBy = creator, AuthorRole = authorRole,
+            KeyEpoch = isOpen ? space.KeyEpoch : 1, UpdatedBy = authorDevice, AuthorRole = authorRole,
             UpdatedAt = now, Ciphertext = stateCiphertext
         });
         if (key is { } k)
             db.SpaceKeyEpochs.Add(new SpaceKeyEpoch
             {
                 SpaceId = space.SpaceId, ScopeId = groupId, Epoch = 1, Commitment = k.Commitment,
-                Signature = k.Signature, SignerDeviceId = creator, SignerRole = authorRole, CreatedAt = now
+                Signature = k.Signature, SignerDeviceId = authorDevice, SignerRole = authorRole, CreatedAt = now
             });
         space.MemberVersion++;
         await db.SaveChangesAsync(ct);
@@ -560,7 +569,8 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
     /// re-derived: an old admin that is neither the creator nor a space
     /// owner or admin becomes a member.
     /// </summary>
-    public async Task<Group> MoveGroupIntoSpaceAsync(Space space, Group group, Guid caller, string? callerSpaceRole,
+    public async Task<Group> MoveGroupIntoSpaceAsync(Space space, Group group, Guid authorDevice,
+        string? callerSpaceRole,
         byte[] stateCiphertext, (byte[] Commitment, byte[] Signature) key, SpaceChangeBatch batch, CancellationToken ct)
     {
         if (group.OrganizationId is not null) throw new SpaceException(409, "business_group");
@@ -592,13 +602,14 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
         db.SpaceBlobs.Add(new SpaceBlob
         {
             SpaceId = space.SpaceId, ScopeId = group.GroupId, Kind = SpaceBlob.KindState, Version = 1,
-            KeyKind = SpaceBlob.KeyKindPrivate, KeyEpoch = 1, UpdatedBy = caller, AuthorRole = authorRole,
+            KeyKind = SpaceBlob.KeyKindPrivate, KeyEpoch = 1, UpdatedBy = authorDevice, AuthorRole = authorRole,
             UpdatedAt = now, Ciphertext = stateCiphertext
         });
         db.SpaceKeyEpochs.Add(new SpaceKeyEpoch
         {
             SpaceId = space.SpaceId, ScopeId = group.GroupId, Epoch = 1, Commitment = key.Commitment,
-            Signature = key.Signature, SignerDeviceId = caller, SignerRole = authorRole, CreatedAt = now
+            // The signing DEVICE, see CreateChannelAsync.
+            Signature = key.Signature, SignerDeviceId = authorDevice, SignerRole = authorRole, CreatedAt = now
         });
         space.MemberVersion++;
         await db.SaveChangesAsync(ct);

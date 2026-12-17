@@ -4,6 +4,11 @@ import 'package:calltype_core/crypto/device_list.dart';
 import 'package:calltype_core/devices/device_directory.dart';
 import 'package:calltype_core/devices/fanout_sender.dart';
 import 'package:calltype_core/network/api_client.dart';
+import 'package:calltype_core/network/signalr_client.dart';
+import 'package:calltype_core/spaces/space_control_sender.dart';
+import 'package:calltype_protocol/messaging/identity_key.dart'
+    show identityKeyType;
+import 'package:calltype_protocol/messaging/space_key.dart' show spaceKeyType;
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:test/test.dart';
@@ -227,6 +232,39 @@ void main() {
         ),
       ),
     );
+  });
+
+  test('a key for an own device whose bundle is gone is NOT reported as '
+      'sent (the caller would mark the device served)', () async {
+    await serveList(me, 1, [mySibling]);
+    await directory.refreshOwnDevices(ensurePinned: (_) async {});
+    api.gone.add(mySibling);
+    final control = HubSpaceControlSender(
+      fanout: sender,
+      // Never reached: nothing was encrypted, so nothing may be relayed.
+      hub: SignalRClient(
+        baseUrl: 'http://unused',
+        deviceId: me,
+        transportFactory: (_, _) => throw StateError('hub used'),
+      ),
+    );
+    for (final type in [spaceKeyType, identityKeyType]) {
+      await expectLater(
+        control.send(
+          deviceId: mySibling,
+          toIdentity: me,
+          type: type,
+          body: '{}',
+        ),
+        throwsA(
+          isA<SpaceControlUndelivered>().having(
+            (e) => e.deviceId,
+            'deviceId',
+            mySibling,
+          ),
+        ),
+      );
+    }
   });
 
   test('a 404 for a primary still fails the send', () async {

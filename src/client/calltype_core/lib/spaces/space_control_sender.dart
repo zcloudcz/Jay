@@ -119,15 +119,35 @@ class HubSpaceControlSender implements SpaceControlSender {
     if (own && _hub.ownDeviceRelayUnsupported) {
       throw const OwnDeviceRelayUnsupported();
     }
-    final envelopes = await _fanout.encryptTo([deviceId], payload);
-    for (final e in envelopes.entries) {
-      if (own) {
-        await _hub.sendOwnDeviceMessage(e.key, e.value, messageId: id);
-      } else {
-        await _hub.sendMessage(e.key, e.value, messageId: id, silent: true);
-      }
+    final envelope = (await _fanout.encryptTo([
+      deviceId,
+    ], payload))[deviceId.toLowerCase()];
+    if (envelope == null) {
+      // The device's key bundle is gone (404): nothing was encrypted. A key
+      // for an own device must not look delivered, or the caller writes its
+      // served marker and never tries again once the bundle is back.
+      // Messages to other members keep the old rule (a vanished device is
+      // skipped; it asks for its keys itself when it returns).
+      if (own) throw SpaceControlUndelivered(deviceId);
+      return;
+    }
+    if (own) {
+      await _hub.sendOwnDeviceMessage(deviceId, envelope, messageId: id);
+    } else {
+      await _hub.sendMessage(deviceId, envelope, messageId: id, silent: true);
     }
   }
+}
+
+/// A key message for an own device could not be encrypted (no key bundle
+/// for it), so nothing reached the hub. The caller must not record the
+/// device as served.
+class SpaceControlUndelivered implements Exception {
+  const SpaceControlUndelivered(this.deviceId);
+  final String deviceId;
+
+  @override
+  String toString() => 'SpaceControlUndelivered($deviceId)';
 }
 
 /// A random v4 UUID in canonical lower-case form (ids of spaces, channels,

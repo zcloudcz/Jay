@@ -122,6 +122,50 @@ public class SpaceChannelsTests : SpaceTestBase
         (await PostChannelAsync(owner.Http, space.SpaceId, Guid.NewGuid(), "private")).StatusCode.Should().Be(HttpStatusCode.Created);
     }
 
+    /// <summary>
+    /// Spec 2026-12-17-any-device-management C1: a companion creates and
+    /// moves with its identity's rights, but it seals the state and signs
+    /// the key with ITS OWN device key. Clients verify both against the
+    /// recorded author, so that must be the companion, never its primary.
+    /// </summary>
+    [Fact]
+    public async Task Channel_created_or_moved_by_a_companion_records_the_signing_device()
+    {
+        var owner = await DeviceAsync();
+        var web = await DeviceAsync();
+        var a = await DeviceAsync();
+        await LinkAsync(owner.Id, web.Id);
+        var space = await CreateSpaceAsync(owner.Http);
+        await AddMemberAsync(owner.Http, space.SpaceId, a.Id);
+
+        async Task ShouldBeAuthoredByWebAsync(Guid channel)
+        {
+            (await QueryDbAsync(db => db.SpaceBlobs.AsNoTracking()
+                    .SingleAsync(b => b.ScopeId == channel && b.Kind == SpaceBlob.KindState)))
+                .UpdatedBy.Should().Be(web.Id);
+            (await QueryDbAsync(db => db.SpaceKeyEpochs.AsNoTracking()
+                    .SingleAsync(k => k.ScopeId == channel && k.Epoch == 1)))
+                .SignerDeviceId.Should().Be(web.Id);
+            // Membership and "created by" stay the identity.
+            (await QueryDbAsync(db => db.GroupMembers.Where(m => m.GroupId == channel).Select(m => m.DeviceId).ToListAsync()))
+                .Should().Contain(owner.Id).And.NotContain(web.Id);
+        }
+
+        var created = Guid.NewGuid();
+        (await PostChannelAsync(web.Http, space.SpaceId, created, "private", [a.Id]))
+            .StatusCode.Should().Be(HttpStatusCode.Created);
+        await ShouldBeAuthoredByWebAsync(created);
+        (await QueryDbAsync(db => db.Groups.AsNoTracking().SingleAsync(g => g.GroupId == created)))
+            .CreatedBy.Should().Be(owner.Id);
+        // The API answers the same author to the other members.
+        var dto = await a.Http.GetFromJsonAsync<JsonElement>($"/spaces/{space.SpaceId}");
+        dto.GetRawText().Should().Contain(web.Id.ToString());
+
+        var group = await CreateGroupAsync(owner.Http, a.Id);
+        (await MoveAsync(web.Http, group, space.SpaceId)).StatusCode.Should().Be(HttpStatusCode.OK);
+        await ShouldBeAuthoredByWebAsync(group);
+    }
+
     [Fact]
     public async Task Channel_limit_is_fifty_not_archived()
     {

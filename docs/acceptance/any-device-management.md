@@ -33,6 +33,7 @@ A, B = další lidé, AW = web propojený s A, BOT = bot, jehož vlastníkem je 
 | AD-9 | Odebrat W na P: W se vyprázdní; po novém propojení zase spravuje i deleguje | NOT_RUN |
 | AD-10 | Starý W (1.4.x) proti novému serveru: ukazuje hlášku, nic se nerozbije | NOT_RUN |
 | AD-11 | Seznam členů prostoru, kanálu a skupiny: bot s profilovým jménem se ukáže jménem; kontakt s mou přezdívkou přezdívkou; bez obojího kódem CT-... | NOT_RUN |
+| AD-12 | Na W rozdělat změnu delegace pro BOT, když je BOT vypnutý; mezitím na P odebrat A; po zapnutí BOT ukáže W stav z P a další změna na W přístup A nevrátí | NOT_RUN |
 
 Známé limity (nejsou chybou přejímky): firemní konverzace jdou z companionu jen číst; tajemství pozvánky
 je jen na zařízení, které ji vytvořilo; ukradené propojené zařízení může delegovat a odebráním ze seznamu

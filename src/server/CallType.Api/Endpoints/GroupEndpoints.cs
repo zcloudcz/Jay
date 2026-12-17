@@ -284,6 +284,11 @@ public static class GroupEndpoints
         // Again under the lock: the caller may have been demoted meanwhile.
         denial = await AuthorizeIdentityAsync(groupId, Caller(user), db, deviceLists, true, ct);
         if (denial != null) return denial;
+        // The member row is the identity: a companion id names its primary,
+        // like in AddMember and RemoveMember. A row from before 1.5.0 may be
+        // the named device itself, so that one is tried first.
+        if (!await db.GroupMembers.AnyAsync(m => m.GroupId == groupId && m.DeviceId == deviceId, ct))
+            deviceId = await deviceLists.PrimaryOfAsync(deviceId, ct);
         var member = await db.GroupMembers.Include(m => m.Device)
             .SingleOrDefaultAsync(m => m.GroupId == groupId && m.DeviceId == deviceId, ct);
         if (member == null) return Error(404, "not_a_member");

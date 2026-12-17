@@ -330,4 +330,75 @@ void main() {
     expect(await phone.sync.shareWithOwnDevices(force: true), 0);
     expect(await markers(phone), isEmpty);
   });
+
+  test('a device whose key bundle is gone is not marked served: the next '
+      'pass sends the key again', () async {
+    final phone = await node(phoneId);
+    await node(webId, primary: phone.device);
+    verified = stored = [phoneId, webId];
+
+    phone.sender.error = const SpaceControlUndelivered(webId);
+    expect(await phone.sync.shareWithOwnDevices(), 0);
+    expect(await markers(phone), isEmpty);
+
+    phone.sender.error = null;
+    expect(await phone.sync.shareWithOwnDevices(), 1);
+    expect(await markers(phone), [webId]);
+  });
+
+  test('a device that becomes a companion during the pass never sends its '
+      'OWN private key to the new identity\'s devices', () async {
+    // The tablet starts standalone (its own identity, its own key).
+    const tabletId = 'c0000000-0000-4000-8000-000000000001';
+    final phone = await node(phoneId);
+    await node(webId, primary: phone.device);
+    final tablet = await TestDevice.create(tabletId);
+    addTearDown(tablet.close);
+    server.devices[tabletId] = FakeDevice(
+      id: tabletId,
+      identity: phoneId,
+      bundle: await tablet.keyBundle(includeOneTime: false),
+    )..capabilities = const [capabilityIdentityKey];
+    var identity = tabletId;
+    void Function()? onRefresh;
+    void Function()? onStoredRead;
+    final sender = _Sender(tabletId, log);
+    final sync = IdentityKeySync(
+      db: tablet.db,
+      key: IdentitySigningKey(
+        keys: tablet.keys,
+        identities: DriftProtocolStore(tablet.db),
+        selfDeviceId: tabletId,
+        selfIdentityId: () => identity,
+      ),
+      sender: sender,
+      capabilities: CapabilityDirectory(api: server.api(tabletId)),
+      selfDeviceId: tabletId,
+      selfIdentityId: () => identity,
+      verifiedOwnDevices: () async {
+        onRefresh?.call();
+        return identity == tabletId
+            ? [tabletId, webId]
+            : [phoneId, tabletId, webId];
+      },
+      devicesOf: (_) async {
+        onStoredRead?.call();
+        return [phoneId, tabletId, webId];
+      },
+    );
+
+    // The refresh of this very pass learns the link: afterwards the tablet
+    // is a companion of the phone without the identity key.
+    onRefresh = () => identity = phoneId;
+    expect(await sync.shareWithOwnDevices(), 0);
+    expect(log, isEmpty);
+
+    // The link lands later, between the checks and the send: the check
+    // inside the send queue sees another identity and stops.
+    identity = tabletId;
+    onRefresh = null;
+    onStoredRead = () => identity = phoneId;
+    expect(await sync.shareWithOwnDevices(), 0);
+    expect(log, isEmpty);
+  });
 }

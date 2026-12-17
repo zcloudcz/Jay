@@ -96,6 +96,15 @@ public class GroupEndpointsTests : IntegrationTestBase
         topic.StatusCode.Should().Be(HttpStatusCode.OK);
         (await topic.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("updatedBy").GetGuid()
             .Should().Be(phone.DeviceId);
+        // A role change may name the member by one of its companions too
+        // (the row is the identity, like add and remove).
+        (await companion.PutAsJsonAsync($"/groups/{group}/members/{strangerWeb.DeviceId}/role", new { role = "admin" }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await companion.GetFromJsonAsync<JsonElement>($"/groups/{group}/members")).EnumerateArray()
+            .Single(m => m.GetProperty("deviceId").GetGuid() == stranger.DeviceId)
+            .GetProperty("role").GetString().Should().Be("admin");
+        (await companion.PutAsJsonAsync($"/groups/{group}/members/{strangerWeb.DeviceId}/role", new { role = "member" }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
         // ...and removes, also when the member is named by one of its companions.
         (await companion.DeleteAsync($"/groups/{group}/members/{strangerWeb.DeviceId}"))
             .StatusCode.Should().Be(HttpStatusCode.OK);

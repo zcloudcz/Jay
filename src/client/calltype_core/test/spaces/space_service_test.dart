@@ -193,6 +193,27 @@ void main() {
       );
     });
 
+    test('an invite created on a linked device carries the IDENTITY key: an '
+        'independent joiner verifies the primary-signed space key', () async {
+      final owner = await client();
+      final laptop = await client(primary: owner.id);
+      final spaceId = await createSpace(owner);
+      expect((await laptop.deliver()).single.promoted, 1);
+      await laptop.svc.refresh(spaceId);
+
+      final link = await laptop.svc.createInvite(spaceId);
+      net.queue.clear(); // nobody delivers anything from here on
+
+      // Before the fix the grant paired the laptop's own key with the
+      // owner's id, and the joiner answered key_unverified.
+      final joiner = await client();
+      final preview = await joiner.svc.previewInvite(link.toUri());
+      expect(preview.state!.name, 'Jay dev');
+      final result = await joiner.svc.joinByLink(link.toUri());
+      expect(result.keyState, SpaceKeyState.ready);
+      expect(result.channels.single.name, 'general');
+    });
+
     test('AC-A15: join works after a rotation and after the state author '
         'left', () async {
       final owner = await client();
