@@ -13,7 +13,9 @@ import 'package:calltype_core/spaces/space_control_sender.dart';
 import 'package:calltype_core/spaces/space_key_store.dart';
 import 'package:calltype_core/spaces/space_service.dart';
 import 'package:calltype_core/storage/drift_protocol_store.dart';
+import 'package:calltype_core/spaces/space_api.dart' show SpaceApiException;
 import 'package:calltype_protocol/messaging/space_key.dart';
+import 'package:dio/dio.dart';
 
 import '../../helpers/test_device.dart';
 import 'fake_space_server.dart';
@@ -34,6 +36,18 @@ class Net {
 
   /// True = the send of this message fails like a lost connection.
   bool Function(NetMessage message)? reject;
+
+  /// True = sends behave like the production sender's ENCRYPTION step
+  /// (FanoutSender): the first message to a device this one has no
+  /// session with costs one key-bundle request of the sender's API budget,
+  /// and a refusal surfaces as the app's ApiClient reports it, a raw
+  /// [DioException] with status 429, not a `SpaceApiException`. Off by
+  /// default: most tests are not about the budget.
+  bool sessionBundles = false;
+
+  /// Devices each sender has a session with (kept across a rebuilt
+  /// service: sessions live in the database).
+  final sessions = <String, Set<String>>{};
 
   List<NetMessage> to(String device) => [
     for (final m in queue)
@@ -57,6 +71,23 @@ class _NetSender implements SpaceControlSender {
     final message = NetMessage(from, deviceId, type, body);
     if (net.reject?.call(message) ?? false) {
       throw StateError('send refused by the test');
+    }
+    if (net.sessionBundles &&
+        !net.sessions.putIfAbsent(from, () => {}).contains(deviceId)) {
+      try {
+        await server.api(from).keyBundle(deviceId);
+      } on SpaceApiException catch (e) {
+        final request = RequestOptions(path: '/devices/$deviceId/key-bundle');
+        throw DioException(
+          requestOptions: request,
+          response: Response<void>(
+            requestOptions: request,
+            statusCode: e.status,
+          ),
+          type: DioExceptionType.badResponse,
+        );
+      }
+      net.sessions[from]!.add(deviceId);
     }
     // The hub's checked own-device relay (HubSpaceControlSender picks it
     // for a `space-key` to the sender's own identity): refused unless the

@@ -161,6 +161,7 @@ public static class DeviceListEndpoints
         // (those senders drop the device when they read the new list).
         var removed = (existing?.Members.Select(m => m.DeviceId) ?? [])
             .Where(id => !companions.Contains(id)).ToList();
+        var spaceEvents = new SpaceChangeBatch();
         if (removed.Count > 0)
         {
             var formerOwn = existing!.Members.Select(m => m.DeviceId).Append(primaryId).ToList();
@@ -168,14 +169,22 @@ public static class DeviceListEndpoints
                 .Where(m => removed.Contains(m.RecipientId) && formerOwn.Contains(m.SenderId)
                     && m.GroupId == null && m.AcknowledgedAt == null)
                 .ExecuteDeleteAsync(ct);
-            // Same for what OTHER identities sent it through the
-            // identity-bound relay (space keys for a member's devices): the
-            // row names this identity as the one it was meant for, and the
-            // device no longer belongs to it.
+            // Everything sent through a checked relay names the identity it
+            // was meant for: space keys from OTHER identities for a member's
+            // devices (identity-bound relay) and key messages between own
+            // devices (own-device relay: space keys, the identity signing
+            // key). Matched by the binding alone, never by the sender: a
+            // companion that queued a key and was itself revoked EARLIER is
+            // no longer in `formerOwn` above, and its copy must still go
+            // when the recipient is revoked.
             await db.QueuedMessages
                 .Where(m => removed.Contains(m.RecipientId) && m.BoundIdentityId == primaryId
                     && m.AcknowledgedAt == null)
                 .ExecuteDeleteAsync(ct);
+            // What a removed companion signed can no longer be verified
+            // through this list: the scopes get a pending rotation, which
+            // a device that is still listed signs (see the method).
+            await channels.FlagRekeyForLostSignersAsync(removed, spaceEvents, ct);
         }
 
         if (existing is null)
@@ -213,6 +222,7 @@ public static class DeviceListEndpoints
 
         foreach (var id in newCompanions)
             cache.Remove(ConsentKey(id, primaryId));
+        await channels.PublishAsync(spaceEvents);
 
         // The list is already saved: a cancelled request must not look like a failed write.
         foreach (var deviceId in notify)

@@ -12,12 +12,14 @@ import 'package:calltype_core/spaces/space_control_sender.dart'
     show newSpaceUuid;
 import 'package:calltype_core/spaces/space_service.dart';
 import 'package:calltype_core/spaces/space_key_store.dart';
+import 'package:calltype_protocol/crypto/device_list.dart';
 import 'package:calltype_protocol/crypto/space_crypto.dart';
 import 'package:calltype_protocol/messaging/canvas.dart';
 import 'package:calltype_protocol/messaging/space_key.dart';
 import 'package:calltype_protocol/messaging/space_state.dart';
 import 'package:calltype_core/spaces/space_api.dart';
 import 'package:calltype_core/storage/database.dart';
+import 'package:dio/dio.dart' show DioException;
 import 'package:drift/drift.dart'
     show StringExpressionOperators, Value, driftRuntimeOptions;
 import 'package:test/test.dart';
@@ -981,6 +983,232 @@ void main() {
       await owner.svc.resumeOutbox();
       expect(server.spaces, hasLength(2));
       expect(await db.select(db.spaceOutbox).get(), isEmpty);
+    });
+
+    /// Waits until [done], moving the limiter's clock to the next window
+    /// each time it has refused a request (so the service's own resume
+    /// timer finds a fresh window). Nothing here calls the service.
+    Future<List<String>> untilDone(
+      Future<bool> Function() done,
+      DateTime Function() now,
+      void Function(DateTime) setNow,
+    ) async {
+      final refused = <String>[];
+      var seen = 0;
+      final deadline = DateTime.now().add(const Duration(seconds: 30));
+      while (!await done()) {
+        expect(DateTime.now().isBefore(deadline), isTrue, reason: '$refused');
+        final log = server.requestLog;
+        final fresh = [
+          for (final r in log.skip(seen))
+            if (r.refused) r.method,
+        ];
+        seen = log.length;
+        if (fresh.isNotEmpty) {
+          refused.addAll(fresh);
+          setNow(now().add(const Duration(seconds: 61)));
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      return refused;
+    }
+
+    test('a linked device without any session rotates a 100 member space: '
+        'the key-bundle requests of the encryption run into 429 and the '
+        'rotation still finishes by itself (review 5)', () async {
+      final (owner, spaceId, ids) = await bigSpace(100, 10);
+      final laptop = await client(primary: owner.id);
+      await owner.svc.shareKeysWithOwnDevices();
+      await laptop.deliver();
+      await laptop.svc.refresh(spaceId);
+      var t = DateTime.utc(2026, 12, 17, 12, 0, 5);
+      server.clock = () => t;
+      server.rateLimit = apiRequestsPerMinute;
+      // From here on a first message to a device costs a key bundle, and
+      // a refused one is a DioException like in the app.
+      net.sessionBundles = true;
+      laptop.build(rateLimitRetryAfter: const Duration(milliseconds: 500));
+      net.queue.clear();
+      server.requestLog.clear();
+
+      await expectLater(
+        laptop.svc.removeMember(spaceId, ids.removeLast()),
+        throwsA(
+          isA<DioException>().having(
+            (e) => e.response?.statusCode,
+            'status',
+            429,
+          ),
+        ),
+      );
+      final s = server.spaces[spaceId]!;
+      expect(s.keyEpoch, 1);
+      expect(s.rekeyPending, isTrue);
+      final sentInFirstWindow = net.queue
+          .where((m) => m.type == spaceKeyType)
+          .length;
+      expect(sentInFirstWindow, greaterThan(0));
+      expect(sentInFirstWindow, lessThan(ids.length));
+
+      final db = laptop.device.db;
+      final refused = await untilDone(
+        () async =>
+            !s.rekeyPending && (await db.select(db.spaceOutbox).get()).isEmpty,
+        () => t,
+        (next) => t = next,
+      );
+      expect(refused, contains('keyBundle'));
+      expect(s.keyEpoch, 2);
+      expect(server.keys(s, spaceId, 2)!.signer, laptop.id);
+      // Every member and the own primary got the key exactly once, each
+      // for one key bundle: a resume repeats neither.
+      for (final id in [...ids, owner.id]) {
+        expect(
+          net.to(id).where((m) => m.type == spaceKeyType),
+          hasLength(1),
+          reason: id,
+        );
+      }
+      final used = server.acceptedBy(laptop.id);
+      expect(used.where((m) => m == 'keyBundle'), hasLength(ids.length + 1));
+      expect(used.where((m) => m == 'beginRekey'), hasLength(1));
+      final stagedTimes = <String, int>{};
+      for (final x in server.stageSubmissions) {
+        final slot = '${x.scopeId}/${x.kind}';
+        stagedTimes[slot] = (stagedTimes[slot] ?? 0) + 1;
+      }
+      expect(stagedTimes.values.toSet(), {1}, reason: 'no slot staged twice');
+    });
+
+    test('a create and a channel create the server refuses with 429 are '
+        'sent again by the service itself in the next window', () async {
+      final owner = await client();
+      var t = DateTime.utc(2026, 12, 17, 12, 0, 5);
+      server.clock = () => t;
+      server.rateLimit = apiRequestsPerMinute;
+      owner.build(rateLimitRetryAfter: const Duration(milliseconds: 500));
+      final db = owner.device.db;
+      final tooMany = throwsA(
+        isA<SpaceApiException>().having((e) => e.status, 'status', 429),
+      );
+      Future<bool> outboxEmpty() async =>
+          (await db.select(db.spaceOutbox).get()).isEmpty;
+
+      server.spend(owner.id, apiRequestsPerMinute);
+      await expectLater(createSpace(owner), tooMany);
+      expect(server.spaces, isEmpty);
+      expect((await db.select(db.spaceOutbox).getSingle()).kind, 'create');
+      // No resumeOutbox() from the test: the service comes back itself.
+      await untilDone(outboxEmpty, () => t, (next) => t = next);
+      final spaceId = server.spaces.keys.single;
+      expect(await owner.svc.keyState(spaceId), SpaceKeyState.ready);
+
+      server.spend(owner.id, apiRequestsPerMinute);
+      await expectLater(
+        owner.svc.createChannel(spaceId, name: 'later'),
+        tooMany,
+      );
+      expect(server.spaces[spaceId]!.channels, hasLength(1));
+      expect(
+        (await db.select(db.spaceOutbox).getSingle()).kind,
+        'channel-create',
+      );
+      await untilDone(outboxEmpty, () => t, (next) => t = next);
+      expect(server.spaces[spaceId]!.channels, hasLength(2));
+    });
+
+    test('what a linked device signed is replaced after the device is gone: '
+        'the flagged rotation of a remaining device lets a new member '
+        'verify the space again (review 5)', () async {
+      final owner = await client();
+      final laptop = await client(primary: owner.id);
+      final bob = await client();
+      final carol = await client();
+      final spaceId = await createSpace(owner);
+      await laptop.deliver();
+      await laptop.svc.refresh(spaceId);
+      for (final m in [bob, carol]) {
+        await owner.svc.addMember(spaceId, m.id);
+      }
+      await deliverAll([bob, carol]);
+      // The owner's signed device list names the laptop: how every reader
+      // resolves the laptop's signing key.
+      final laptopSigning = await laptop.device.keys.getSigningKeyPair();
+      final signed = await signDeviceList(
+        primarySigningKey: await owner.device.keys.getSigningKeyPair(),
+        list: DeviceList(
+          primaryDeviceId: owner.id,
+          version: 1,
+          devices: [
+            DeviceListEntry(
+              deviceId: laptop.id,
+              identityKey: await laptop.device.keys.getPublicIdentityKey(),
+              signingKey: base64Encode(
+                (await laptopSigning.extractPublicKey()).bytes,
+              ),
+              consentSig: await signDeviceLinkConsent(
+                companionSigningKey: laptopSigning,
+                primaryDeviceId: owner.id,
+                companionDeviceId: laptop.id,
+              ),
+            ),
+          ],
+        ),
+      );
+      server.deviceLists[laptop.id] = {
+        'primaryDeviceId': owner.id,
+        'payload': signed.payload,
+        'signature': signed.signature,
+      };
+
+      // The laptop removes carol and rotates: the current key commitment
+      // and every re-sealed blob are signed by the laptop's own key.
+      await laptop.svc.removeMember(spaceId, carol.id);
+      final s = server.spaces[spaceId]!;
+      expect(s.keyEpoch, 2);
+      expect(server.keys(s, spaceId, 2)!.signer, laptop.id);
+      await deliverAll([owner, bob]);
+      await owner.svc.refresh(spaceId);
+      expect(await owner.svc.keyState(spaceId), SpaceKeyState.ready);
+      final link = await owner.svc.createInvite(spaceId);
+
+      // The laptop is deleted: no list names it, no key bundle is left.
+      server.devices.remove(laptop.id);
+      server.deviceLists.remove(laptop.id);
+      net.queue.clear();
+      // Without the server rule the space stays signed by a device nobody
+      // new can resolve: the join fails for as long as the epoch lives.
+      final early = await client();
+      await expectLater(
+        early.svc.joinByLink(link.toUri()),
+        throwsA(
+          isA<SpaceServiceException>().having(
+            (e) => e.code,
+            'code',
+            'key_unverified',
+          ),
+        ),
+      );
+
+      // The server flags the scopes the device signed. The owner's app,
+      // restarted (no cached companion key), rotates by itself at its next
+      // refresh and re-seals the laptop's blobs under its own signature.
+      server.flagLostSigner(laptop.id);
+      expect(s.rekeyPending, isTrue);
+      owner.build();
+      await owner.svc.refresh(spaceId);
+      expect(s.rekeyPending, isFalse);
+      expect(s.keyEpoch, 3);
+      expect(server.keys(s, spaceId, 3)!.signer, owner.id);
+      expect(s.blobs.values.map((b) => b.updatedBy).toSet(), {owner.id});
+
+      final fresh = await owner.svc.createInvite(spaceId);
+      net.queue.clear(); // nobody delivers anything from here on
+      final joiner = await client();
+      final result = await joiner.svc.joinByLink(fresh.toUri());
+      expect(result.keyState, SpaceKeyState.ready);
+      expect(result.state!.name, 'Jay dev');
+      expect(result.channels.single.name, 'general');
     });
 
     test('AC-A16: a removal during the rotation forces a new key', () async {

@@ -29,8 +29,9 @@
 // exclusively). A list write commits either before the check (refused) or
 // after the delivery. The stored row records the identity it was bound to
 // (QueuedMessage.BoundIdentityId): a revocation deletes it in its own
-// transaction, and the replay hands it out only while the binding holds
-// (MessageQueueService.DequeueAsync).
+// transaction, and the replay hands it out only while the binding holds,
+// checked under the same lock right before the copy leaves
+// (MessengerHub.SendPendingAsync).
 //
 // The server cannot see what the envelope holds (E2E) and learns no space
 // or scope from this call: it is a relay with a stricter recipient rule,

@@ -628,4 +628,59 @@ public class SpaceRekeyTests : SpaceTestBase
         await ShouldBeErrorAsync(await BeginRekeyRawAsync(owner.Http, space.SpaceId, priv, 2, "private"),
             HttpStatusCode.BadRequest, "invalid_visibility");
     }
+
+    // ----- review 5 of 1.5.0: what a companion signed outlives its place on the device list -----
+
+    [Fact]
+    public async Task Scopes_signed_or_sealed_by_a_companion_that_is_removed_or_deleted_get_a_pending_rotation()
+    {
+        var phone = await DeviceAsync();
+        var web = await DeviceAsync();
+        var desktop = await DeviceAsync();
+        await LinkAsync(phone.Id, web.Id, desktop.Id);
+        var space = await CreateSpaceAsync(phone.Http);
+        // The web signs the key and seals the name of one private channel,
+        // the desktop seals the name of an open channel (space scope).
+        var byWeb = await CreateChannelAsync(web.Http, space.SpaceId, "private");
+        var byPhone = await CreateChannelAsync(phone.Http, space.SpaceId, "private");
+        var openByDesktop = await CreateChannelAsync(desktop.Http, space.SpaceId, "open");
+        (await QueryDbAsync(db => db.SpaceKeyEpochs.AsNoTracking().SingleAsync(e => e.ScopeId == byWeb)))
+            .SignerDeviceId.Should().Be(web.Id);
+        (await BlobRowAsync(space.SpaceId, openByDesktop, "state"))!.UpdatedBy.Should().Be(desktop.Id);
+        var (hub, events) = await ListenAsync(phone.Token);
+        await using var _ = hub;
+
+        // The phone removes the web from its list.
+        var put = await phone.Http.PutAsJsonAsync($"/devices/{phone.Id}/device-list", new
+        {
+            payload = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                primaryDeviceId = phone.Id, version = 2, devices = new[] { new { deviceId = desktop.Id } }
+            })),
+            signature = Convert.ToBase64String(new byte[64])
+        });
+        put.StatusCode.Should().Be(HttpStatusCode.NoContent, await put.Content.ReadAsStringAsync());
+        (await GroupRowAsync(byWeb))!.RekeyPending.Should().BeTrue("its key and name were signed by the removed web");
+        (await GroupRowAsync(byPhone))!.RekeyPending.Should().BeFalse();
+        (await SpaceRowAsync(space.SpaceId)).RekeyPending.Should().BeFalse("nothing of the space scope is the web's");
+        (await SettleAsync(events)).Should().Contain(e => e.GetProperty("reason").GetString() == "key"
+            && e.GetProperty("scopeId").GetGuid() == byWeb);
+
+        // The desktop deletes itself: its identity stays a member.
+        (await desktop.Http.DeleteAsync($"/devices/{desktop.Id}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await SpaceRowAsync(space.SpaceId)).RekeyPending.Should().BeTrue("an open channel name was sealed by the deleted desktop");
+        (await GroupRowAsync(byPhone))!.RekeyPending.Should().BeFalse();
+
+        // The pending rotations of a device that is still listed replace
+        // everything the two signed.
+        await RotateAsync(phone.Http, space.SpaceId, space.SpaceId, 2);
+        await RotateAsync(phone.Http, space.SpaceId, byWeb, 2);
+        (await SpaceRowAsync(space.SpaceId)).RekeyPending.Should().BeFalse();
+        (await GroupRowAsync(byWeb))!.RekeyPending.Should().BeFalse();
+        var gone = new[] { web.Id, desktop.Id };
+        (await QueryDbAsync(db => db.SpaceBlobs.AsNoTracking()
+            .CountAsync(b => b.SpaceId == space.SpaceId && gone.Contains(b.UpdatedBy)))).Should().Be(0);
+        (await QueryDbAsync(db => db.SpaceKeyEpochs.AsNoTracking().SingleAsync(e => e.ScopeId == byWeb && e.Epoch == 2)))
+            .SignerDeviceId.Should().Be(phone.Id);
+    }
 }

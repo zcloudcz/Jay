@@ -88,16 +88,40 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
         var primaries = await deviceLists.PrimariesOfManyAsync(
             queued.Select(m => m.SenderId).Distinct().ToList(), Context.ConnectionAborted);
         foreach (var msg in queued)
-            await Clients.Caller.SendAsync("ReceiveMessage", new
+        {
+            if (msg.BoundIdentityId is null)
             {
-                senderId = msg.SenderId,
-                senderPrimaryId = primaries.GetValueOrDefault(msg.SenderId, msg.SenderId),
-                encryptedBody = Convert.ToBase64String(msg.EncryptedBody),
-                createdAt = msg.CreatedAt,
-                messageId = msg.MessageId,
-                groupId = msg.GroupId
-            }, Context.ConnectionAborted);
+                await ReplayAsync(msg, primaries);
+                continue;
+            }
+            // A bound copy (a key for a device OF AN IDENTITY) leaves under
+            // the same rule as its live delivery: membership check and send
+            // in one transaction that holds the device-list write lock
+            // shared. The batch above was read without it, so a revocation
+            // could commit between the fetch and this send and the removed
+            // device would still collect the key. Per message, in queue
+            // order, so the lock is never held across the whole batch (a
+            // list write of any user waits for it) and ordinary messages
+            // are not reordered around the keys.
+            await using var transaction = await db.Database.BeginTransactionAsync(Context.ConnectionAborted);
+            // First statement of the transaction (lock order, see ShareListLockAsync).
+            await deviceLists.ShareListLockAsync(Context.ConnectionAborted);
+            if (await queueService.BindingHoldsAsync(msg.Id, deviceId, Context.ConnectionAborted))
+                await ReplayAsync(msg, primaries);
+            await transaction.CommitAsync(Context.ConnectionAborted);
+        }
     }
+
+    private Task ReplayAsync(DequeuedMessage msg, Dictionary<Guid, Guid> primaries) =>
+        Clients.Caller.SendAsync("ReceiveMessage", new
+        {
+            senderId = msg.SenderId,
+            senderPrimaryId = primaries.GetValueOrDefault(msg.SenderId, msg.SenderId),
+            encryptedBody = Convert.ToBase64String(msg.EncryptedBody),
+            createdAt = msg.CreatedAt,
+            messageId = msg.MessageId,
+            groupId = msg.GroupId
+        }, Context.ConnectionAborted);
     public override Task OnDisconnectedAsync(Exception? exception)
     {
         var deviceId = GetDeviceId();

@@ -48,10 +48,21 @@ import '../spaces/capabilities.dart';
 import '../spaces/space_control_sender.dart';
 import '../storage/database.dart';
 
-/// `backup_state` key prefix: `<prefix><deviceId>` = base64 public key of
-/// the identity key that device was sent. Not exported by backups (a
-/// restored device serves from scratch), deleted with the device list.
+/// `backup_state` key prefix: `<prefix><deviceId>` = the base64 public key
+/// of the identity key that device was sent, `|`, and when it was sent (ms
+/// since epoch). Not exported by backups (a restored device serves from
+/// scratch), deleted with the device list.
 const identityKeyServedPrefix = 'identity-key-served:';
+
+/// How long a served marker counts. It records that the HUB accepted the
+/// message, not that the device stored the seed: a device that stays away
+/// longer than the server keeps a queued message (30 days) never gets that
+/// copy, and a marker that never expired made every later pass skip it for
+/// good. After this time the device is sent the key again; a device that
+/// already holds it stores the same seed once more (idempotent). No
+/// receipt message is needed for that, so an older holder and a newer
+/// recipient (or the reverse) cannot disagree about a protocol.
+const identityKeyServedTtl = Duration(days: 30);
 
 /// The identity signing key as THIS device holds it.
 class IdentitySigningKey {
@@ -152,7 +163,9 @@ class IdentityKeySync {
     required String Function() selfIdentityId,
     required Future<List<String>> Function() verifiedOwnDevices,
     required Future<List<String>> Function(String identityId) devicesOf,
+    DateTime Function()? now,
   }) : _db = db,
+       _now = now ?? DateTime.now,
        _key = key,
        _sender = sender,
        _caps = capabilities,
@@ -169,6 +182,7 @@ class IdentityKeySync {
   final String Function() _selfIdentity;
   final Future<List<String>> Function() _verifiedOwnDevices;
   final Future<List<String>> Function(String identityId) _devicesOf;
+  final DateTime Function() _now;
 
   final _changes = StreamController<void>.broadcast();
 
@@ -206,6 +220,19 @@ class IdentityKeySync {
       if (d.toLowerCase() != _self && d.toLowerCase() != identity)
         d.toLowerCase(),
   };
+
+  /// Whether a stored marker says "this device was sent THIS key recently
+  /// enough" (see [identityKeyServedTtl]). A value without a time is not
+  /// trusted: the device is served again and gets a dated marker.
+  bool _markerHolds(String value, String fingerprint) {
+    final cut = value.lastIndexOf('|');
+    if (cut < 0 || value.substring(0, cut) != fingerprint) return false;
+    final sentAt = int.tryParse(value.substring(cut + 1));
+    if (sentAt == null) return false;
+    final age = _now().millisecondsSinceEpoch - sentAt;
+    // A clock set back must not keep a marker alive for ever.
+    return age >= 0 && age < identityKeyServedTtl.inMilliseconds;
+  }
 
   Future<void> _dropMarker(String device) => (_db.delete(
     _db.backupState,
@@ -259,7 +286,7 @@ class IdentityKeySync {
       if (!own.contains(device)) {
         // No longer ours: a device linked again later starts unserved.
         await _dropMarker(device);
-      } else if (m.value == fingerprint) {
+      } else if (_markerHolds(m.value, fingerprint)) {
         served.add(device);
       }
     }
@@ -327,7 +354,7 @@ class IdentityKeySync {
           .insertOnConflictUpdate(
             BackupStateCompanion.insert(
               key: '$identityKeyServedPrefix$device',
-              value: fingerprint,
+              value: '$fingerprint|${_now().millisecondsSinceEpoch}',
             ),
           );
       sent++;

@@ -12,6 +12,8 @@ public class DequeuedMessage
     public Guid? GroupId { get; set; }
     public byte[] EncryptedBody { get; set; } = [];
     public DateTimeOffset CreatedAt { get; set; }
+    /// <summary>See <see cref="QueuedMessage.BoundIdentityId"/>.</summary>
+    public Guid? BoundIdentityId { get; set; }
 }
 
 public class MessageQueueService(AppDbContext db)
@@ -50,8 +52,11 @@ public class MessageQueueService(AppDbContext db)
         // a copy accepted while the device was linked must not be collected
         // after it was removed. PUT device-list deletes such rows in its own
         // transaction; this covers every other way a device leaves an
-        // identity (a deleted primary) and keeps the rule in one place for
-        // the replay. One statement, so it sees one state of the lists.
+        // identity (a deleted primary). One statement, so it sees one state
+        // of the lists. This is cleanup only: the batch fetched below can be
+        // overtaken by a revocation before it is sent, so the hub checks
+        // every bound row once more under the list lock right before it
+        // leaves (MessengerHub.SendPendingAsync, BindingHoldsAsync).
         await db.QueuedMessages
             .Where(m => m.RecipientId == recipientId && m.BoundIdentityId != null && m.AcknowledgedAt == null
                 && m.BoundIdentityId != (db.DeviceListMembers.Where(l => l.DeviceId == recipientId)
@@ -61,9 +66,23 @@ public class MessageQueueService(AppDbContext db)
             .Where(m => m.RecipientId == recipientId && m.AcknowledgedAt == null && m.ExpiresAt > now)
             .OrderBy(m => m.CreatedAt).ThenBy(m => m.Id)
             .Select(m => new DequeuedMessage { Id = m.Id, MessageId = m.MessageId,
-                SenderId = m.SenderId, GroupId = m.GroupId, EncryptedBody = m.EncryptedBody, CreatedAt = m.CreatedAt })
+                SenderId = m.SenderId, GroupId = m.GroupId, EncryptedBody = m.EncryptedBody, CreatedAt = m.CreatedAt,
+                BoundIdentityId = m.BoundIdentityId })
             .ToListAsync(cancellationToken);
     }
+
+    /// <summary>
+    /// Whether a bound row fetched by <see cref="DequeueAsync"/> may still be
+    /// handed to <paramref name="recipientId"/>: it exists, is unread, and
+    /// the recipient is a device of the identity the row names. The caller
+    /// holds the device-list write lock (shared) from before this check
+    /// until the message has left, so the answer cannot go stale in
+    /// between. One statement, one state of the lists.
+    /// </summary>
+    public Task<bool> BindingHoldsAsync(long id, Guid recipientId, CancellationToken cancellationToken = default) =>
+        db.QueuedMessages.AnyAsync(m => m.Id == id && m.RecipientId == recipientId && m.AcknowledgedAt == null
+            && m.BoundIdentityId == (db.DeviceListMembers.Where(l => l.DeviceId == recipientId)
+                .Select(l => (Guid?)l.PrimaryDeviceId).FirstOrDefault() ?? recipientId), cancellationToken);
 
     public Task<int> AcknowledgeAsync(Guid recipientId, Guid senderId, Guid messageId,
         CancellationToken cancellationToken = default)

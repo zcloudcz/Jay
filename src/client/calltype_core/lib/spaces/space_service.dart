@@ -27,6 +27,7 @@ import 'package:calltype_protocol/messaging/space_invite.dart';
 import 'package:calltype_protocol/messaging/space_key.dart';
 import 'package:calltype_protocol/messaging/space_state.dart';
 import 'package:cryptography/cryptography.dart';
+import 'package:dio/dio.dart' show DioException;
 import 'package:drift/drift.dart';
 
 import '../network/signalr_client.dart'
@@ -535,7 +536,10 @@ class SpaceService {
         SpaceOutboxCompanion(payload: Value(jsonEncode(payload))),
       );
 
-  Future<void> _runCreate(String opId) async {
+  Future<void> _runCreate(String opId) =>
+      _resumedAfterRateLimit(() => _runCreateSteps(opId));
+
+  Future<void> _runCreateSteps(String opId) async {
     final entry = await _outbox(opId);
     if (entry == null) return;
     final spaceId = entry.spaceId;
@@ -580,6 +584,34 @@ class SpaceService {
   /// that ends with the request window.
   static bool _permanent(SpaceApiException e) =>
       e.status >= 400 && e.status < 500 && e.status != 408 && e.status != 429;
+
+  /// Whether [e] is the server's "out of requests for this window".
+  ///
+  /// WHY two shapes: an outbox operation does not only call [SpaceApi]
+  /// (which maps every answer to [SpaceApiException]). Sending a key
+  /// encrypts for a device, and a device this one has no session with
+  /// yet costs one key-bundle request through the app's ApiClient, which
+  /// reports a 429 as a raw [DioException]. A companion linked a moment
+  /// ago has no sessions at all, so rotating a large space runs out of
+  /// requests exactly there. One test for both, used by every outbox
+  /// path, so none of them can treat that 429 as "not a rate limit".
+  static bool _rateLimited(Object e) =>
+      (e is SpaceApiException && e.status == 429) ||
+      (e is DioException && e.response?.statusCode == 429);
+
+  /// Runs one outbox operation. Out of requests for this window: the
+  /// outbox entry and everything already recorded in it stay, and the
+  /// operation goes on by itself in the next window ([resumeOutbox] is
+  /// idempotent per entry). Same rule for a create, a channel create and
+  /// a rotation, whichever request of the operation was refused.
+  Future<T> _resumedAfterRateLimit<T>(Future<T> Function() run) async {
+    try {
+      return await run();
+    } catch (e) {
+      if (_rateLimited(e)) _scheduleOutboxResume();
+      rethrow;
+    }
+  }
 
   /// One automatic [resumeOutbox] after the rate-limit window, so an
   /// operation the server interrupted with 429 does not wait for the next
@@ -1102,7 +1134,10 @@ class SpaceService {
     return groupId;
   }
 
-  Future<void> _runChannelCreate(String opId) async {
+  Future<void> _runChannelCreate(String opId) =>
+      _resumedAfterRateLimit(() => _runChannelCreateSteps(opId));
+
+  Future<void> _runChannelCreateSteps(String opId) async {
     final entry = await _outbox(opId);
     if (entry == null) return;
     final spaceId = entry.spaceId;
@@ -2582,20 +2617,10 @@ class SpaceService {
     return (done: done, superseded: !done && dto.epoch >= epoch);
   }
 
-  Future<RotationResult> _runRotation(
-    String opId, {
-    required bool resumed,
-  }) async {
-    try {
-      return await _runRotationSteps(opId, resumed: resumed);
-    } on SpaceApiException catch (e) {
-      // Out of requests for this window: the outbox entry and everything
-      // already done (`delivered`, `staged`) stay, and the rotation goes
-      // on by itself in the next window.
-      if (e.status == 429) _scheduleOutboxResume();
-      rethrow;
-    }
-  }
+  Future<RotationResult> _runRotation(String opId, {required bool resumed}) =>
+      // What is already done (`delivered`, `staged`) is in the entry: the
+      // resume sends no key and stages no slot a second time.
+      _resumedAfterRateLimit(() => _runRotationSteps(opId, resumed: resumed));
 
   Future<RotationResult> _runRotationSteps(
     String opId, {
@@ -3127,15 +3152,14 @@ class SpaceService {
               _rotating.remove(scopeId);
             }
         }
-      } on SpaceApiException catch (e) {
-        if (e.status == 429) {
-          // The window is used up: every further entry would be refused
-          // too. Stop the pass and come back after the window.
-          _scheduleOutboxResume();
-          break;
-        }
-        continue;
-      } on SpaceServiceException {
+      } on Exception catch (e) {
+        // The window is used up: every further entry would be refused
+        // too. Stop the pass; the operation that hit the limit has
+        // scheduled the next one ([_resumedAfterRateLimit]).
+        if (_rateLimited(e)) break;
+        // Anything else (offline, a refusal, a transport error while a
+        // key was encrypted) is this entry's problem: the others still
+        // get their turn.
         continue;
       }
     }

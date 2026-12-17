@@ -19,10 +19,13 @@
 // transaction that holds the device-list write lock in SHARED mode
 // (DeviceListEndpoints.ListWriteLockKey; PUT device-list takes it
 // exclusively). A list write therefore commits either before the check
-// (rejected here) or after the delivery, and a revocation deletes what is
+// (rejected here) or after the delivery. The stored row records the
+// identity (QueuedMessage.BoundIdentityId): a revocation deletes what is
 // still queued for the removed device in its own transaction
-// (DeviceListEndpoints.PutDeviceList). Shared, so own-device sends of
-// different users never wait for each other.
+// (DeviceListEndpoints.PutDeviceList), whoever of the identity sent it and
+// whether that sender is still listed, and the replay hands it out only
+// while the binding holds (MessengerHub.SendPendingAsync). Shared, so
+// own-device sends of different users never wait for each other.
 //
 // The server cannot see what the envelope holds (E2E): the method is a
 // relay with a stricter recipient rule, the app chooses it for `space-key`
@@ -58,8 +61,13 @@ public partial class MessengerHub
                     sender, recipientDeviceId);
             throw new HubException("not_own_device");
         }
+        // Bound to the identity, like the identity-bound relay: the stored
+        // copy then goes with the RECIPIENT's membership alone. Without it a
+        // revocation could only match "sent by a device still on the list",
+        // and a copy queued by companion A survived when A was revoked
+        // first and the recipient afterwards.
         var message = await queueService.EnqueueReliableAsync(recipientDeviceId, sender, messageId, body,
-            cancellationToken: ct);
+            cancellationToken: ct, boundIdentityId: senderPrimary);
         // Inside the transaction on purpose: the lock is still held, so the
         // recipient is still an own device when the message leaves. A commit
         // that fails afterwards only loses the stored copy of a message the

@@ -9,6 +9,7 @@ import 'package:calltype_core/network/signalr_client.dart'
     show NotOwnDevice, OwnDeviceRelayUnsupported;
 import 'package:calltype_core/spaces/capabilities.dart';
 import 'package:calltype_core/spaces/space_control_sender.dart';
+import 'package:calltype_core/storage/database.dart';
 import 'package:calltype_core/storage/drift_protocol_store.dart';
 import 'package:calltype_protocol/messaging/identity_key.dart';
 import 'package:cryptography/cryptography.dart';
@@ -68,6 +69,7 @@ void main() {
   late List<String> verified;
   late List<String> stored;
   Object? refreshError;
+  late DateTime clock;
 
   setUp(() {
     server = FakeSpaceServer();
@@ -75,6 +77,7 @@ void main() {
     verified = [phoneId, webId, desktopId, oldWebId];
     stored = [phoneId, webId, desktopId, oldWebId];
     refreshError = null;
+    clock = DateTime.utc(2026, 12, 17, 12);
   });
 
   Future<_Node> node(
@@ -115,6 +118,7 @@ void main() {
         return verified;
       },
       devicesOf: (_) async => stored,
+      now: () => clock,
     );
     addTearDown(device.close);
     return _Node(device, identity, sync, sender);
@@ -152,6 +156,49 @@ void main() {
     // A device wiped and linked again under the same id: forced.
     expect(await phone.sync.shareWithOwnDevices(force: true), 2);
     expect(log, hasLength(4));
+  });
+
+  test('a served marker expires with the server queue: a device that was '
+      'away longer than a queued copy lives is sent the key again', () async {
+    final phone = await node(phoneId);
+    await node(webId, primary: phone.device);
+    verified = stored = [phoneId, webId];
+
+    expect(await phone.sync.shareWithOwnDevices(), 1);
+    // The hub accepted it, the web never collected it. Inside the queue
+    // TTL the copy may still be waiting: nothing is sent twice.
+    clock = clock.add(identityKeyServedTtl - const Duration(minutes: 1));
+    expect(await phone.sync.shareWithOwnDevices(), 0);
+    // Past it the server has dropped the copy; the next ordinary pass
+    // (no force, no new link) serves the device again.
+    clock = clock.add(const Duration(minutes: 2));
+    expect(await phone.sync.shareWithOwnDevices(), 1);
+    expect(log.map((s) => s.to), [webId, webId]);
+    expect(await phone.sync.shareWithOwnDevices(), 0);
+
+    // A marker without a time (written before markers were dated) and a
+    // marker from the future (clock set back) are not trusted either.
+    final db = phone.device.db;
+    for (final value in [
+      (await (db.select(db.backupState)
+                ..where((r) => r.key.equals('$identityKeyServedPrefix$webId')))
+              .getSingle())
+          .value
+          .split('|')
+          .first,
+      '${base64Encode(await publicOf(await phone.device.keys.getSigningKeyPair()))}'
+          '|${clock.add(const Duration(days: 1)).millisecondsSinceEpoch}',
+    ]) {
+      await db
+          .into(db.backupState)
+          .insertOnConflictUpdate(
+            BackupStateCompanion.insert(
+              key: '$identityKeyServedPrefix$webId',
+              value: value,
+            ),
+          );
+      expect(await phone.sync.shareWithOwnDevices(), 1);
+    }
   });
 
   test('a companion stores the key only when it is the pinned key of its '

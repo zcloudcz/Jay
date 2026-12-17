@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using CallType.Api.Configuration;
 using CallType.Api.Data;
@@ -215,9 +216,9 @@ public static class GroupEndpoints
     {
         // One resolution under the identity fence: the identity that is
         // authorized is the one recorded as UpdatedBy (it names the
-        // identity, like every other "who" of a group).
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-        await deviceLists.ShareListLockAsync(ct);
+        // identity, like every other "who" of a group). Under the role
+        // lock, so the caller is still an admin when the settings change.
+        await using var tx = await BeginAdminWriteAsync(groupId, db, deviceLists, ct);
         var caller = await deviceLists.PrimaryOfAsync(Caller(user), ct);
         var denial = await AuthorizeIdentityAsync(groupId, Caller(user), caller, db, true, ct);
         if (denial != null) return denial;
@@ -349,6 +350,41 @@ public static class GroupEndpoints
         db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Groups\" WHERE \"GroupId\" = {groupId} FOR UPDATE", ct);
 
     /// <summary>
+    /// Opens the transaction of an admin-only settings write (bot talk,
+    /// topic): the identity fence, then the lock every change of this
+    /// group's ROLES takes, BEFORE the caller is authorized.
+    ///
+    /// WHY: the admin check and the write are two statements. Without the
+    /// lock a demotion or removal of the caller could commit between them,
+    /// and a former admin's change went through. Role and membership
+    /// writes of a standalone group hold the group row lock
+    /// (StandaloneLockedAsync, PutMemberRole); those of a channel hold the
+    /// row lock of its space (ChannelMutationService.LockSpaceAsync). The
+    /// space row comes before the group row, like A13.
+    ///
+    /// A standalone group can become a channel while this waits for the
+    /// group row (A13 holds space, then group). Taking the space lock then
+    /// would invert the order, so the transaction starts over; a group
+    /// never leaves a space, so that happens at most once.
+    /// </summary>
+    private static async Task<IDbContextTransaction> BeginAdminWriteAsync(Guid groupId, AppDbContext db,
+        DeviceListService deviceLists, CancellationToken ct)
+    {
+        while (true)
+        {
+            var tx = await db.Database.BeginTransactionAsync(ct);
+            await deviceLists.ShareListLockAsync(ct);
+            var spaceId = await SpaceOfAsync(groupId, db, ct);
+            if (spaceId is { } space)
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT 1 FROM \"Spaces\" WHERE \"SpaceId\" = {space} FOR UPDATE", ct);
+            await LockGroupRowAsync(groupId, db, ct);
+            if (await SpaceOfAsync(groupId, db, ct) == spaceId) return tx;
+            await tx.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// Runs a membership write of a STANDALONE group under the group row
     /// lock that A13 (PUT /groups/{id}/space) also takes, and re-reads
     /// SpaceId under it. Classified before any lock, a request could pass
@@ -395,9 +431,9 @@ public static class GroupEndpoints
         // `updatedBy` equals the authenticated sender IDENTITY (spec
         // 2026-11-13-group-topics row 6), also when a companion set it.
         // Resolved once under the identity fence, so the identity that is
-        // authorized is the one that is recorded.
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-        await deviceLists.ShareListLockAsync(ct);
+        // authorized is the one that is recorded. Under the role lock, so
+        // the caller is still an admin when the version is written.
+        await using var tx = await BeginAdminWriteAsync(groupId, db, deviceLists, ct);
         var caller = await deviceLists.PrimaryOfAsync(Caller(user), ct);
         var denial = await AuthorizeIdentityAsync(groupId, Caller(user), caller, db, true, ct);
         if (denial != null) return denial;

@@ -42,7 +42,8 @@ public class QueuedMessage
     public DateTimeOffset CreatedAt { get; set; }
 
     /// <summary>
-    /// Set by the identity-bound relay (MessengerHub.IdentityBound.cs): the
+    /// Set by the checked relays (MessengerHub.IdentityBound.cs for another
+    /// member's device, MessengerHub.OwnDevice.cs for an own device): the
     /// identity (primary device id) the sender addressed through
     /// <see cref="RecipientId"/>. Such a row is handed out only while the
     /// recipient still is a device of that identity, and it is deleted when

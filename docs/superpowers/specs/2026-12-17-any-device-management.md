@@ -86,6 +86,14 @@ spec "Limits of v1"). That needs the auditor analysis and stays open.
     `AddQueuedMessageBoundIdentity`): `PUT device-list` deletes the bound rows of a removed companion,
     and the replay (`RequestPendingMessages`) hands a bound row out only while the binding still holds.
     The server learns no space or scope from the call.
+  - Review 5: the own-device relay binds its rows the same way (`BoundIdentityId` = the sender's
+    identity), so a queued own-device key (a space key, the identity signing seed) goes with the
+    RECIPIENT's removal alone. Matching by "sender still on the list" missed a copy queued by companion
+    A for offline B when A was revoked first and B afterwards. And the replay re-checks every bound row
+    under the shared list lock right before it leaves (one short transaction per bound row, in queue
+    order; `MessageQueueService.BindingHoldsAsync`): the batch is fetched without the lock, so a
+    revocation that committed between the fetch and the send used to hand the key to the removed
+    device. Unbound messages are replayed as before, outside any lock.
   - `HubSpaceControlSender` (and the bot runtime's `BotSpaceControlSender`) send every `space-key` for
     another identity through that method. A refused device gets nothing. On a server without the method
     the key goes to the member's PRIMARY only (it is the identity, no list is involved) through the
@@ -103,7 +111,12 @@ spec "Limits of v1"). That needs the auditor analysis and stays open.
   already sent this key) and `staged` (slots staged under the current rekey id; cleared with it on
   `rekey_not_found`). A resume skips both, so a retry is cheaper than the attempt that failed. 408 and
   429 are never "permanent" (a create or a begin is not abandoned on them), and a 429 schedules one
-  automatic `resumeOutbox` 61 s later. A crash behind the commit resends the key only to members not in
+  automatic `resumeOutbox` 61 s later. That holds for every outbox operation (create, channel create,
+  rotation; review 5: the two creates kept their entry but nobody came back for it) and for both shapes
+  of the refusal: `SpaceApiException` 429 from the space API and a raw `DioException` 429 from the
+  key-bundle request the encryption makes for a device without a session (a companion linked a moment
+  ago has none, so a 100 member rotation needs more than one window there; `delivered` keeps each
+  window's progress). `resumeOutbox` goes on to the next entry after any other failure of one entry. A crash behind the commit resends the key only to members not in
   `delivered`, and keeps the outbox entry until that resend succeeded. Budget pinned by tests:
   `rotationRequestBudget` (50 requests for removal + rotation + refresh in a 100 member space with 11
   channels) in `space_service_test.dart`, and the server default in `RateLimitTests`.
@@ -176,8 +189,12 @@ wiped), and every sync (app start, reconnect). Rules, the same as for space keys
 3. The hub relay delivers only while sender and recipient are in one device list at that moment
    (`not_own_device` otherwise). On an old server without the relay the key is not sent at all.
 4. Served marker per device in `backup_state`: `identity-key-served:<deviceId>` = base64 of the public
-   key that was sent, written after the hub accepted the message. A device that left the list loses its
-   marker. Markers are not in backups and are deleted by wipe and `resetForLinking`.
+   key that was sent, `|`, and the time it was sent (ms), written after the hub accepted the message.
+   A device that left the list loses its marker. Markers are not in backups and are deleted by wipe and
+   `resetForLinking`. The marker records acceptance by the hub, not storage on the device, so it
+   EXPIRES after 30 days (`identityKeyServedTtl`, the server's queue TTL; review 5): a device that
+   stayed away longer than its queued copy lived is sent the key again at the next ordinary pass. A
+   device that already holds the key stores the same seed again. There is no receipt message.
 5. Never to the primary (it is the origin), never to a device outside the own identity.
 
 ### Receiver (`IdentityKeySync.handleMessage`)
@@ -302,6 +319,27 @@ to another member in between had that member removed.
 | Old bot runtime | No change: bots verify the list with the pinned owner key, whichever device signed. |
 | Mixed topics | A topic set from a companion carries `updatedBy` = identity, which is what receivers of every version compare. |
 
+## Signers that leave the list (server, review 5)
+
+A companion signs key commitments and blobs with its own key (C1), and readers resolve that key through
+the identity's signed device list. A device that is removed from the list or deleted can no longer be
+resolved that way: a new member cannot verify the current key (`key_unverified` at invite redemption)
+and sees its blobs as `unknownAuthor`. The server cannot keep the old key as a trust root, so the
+material is replaced: `PUT device-list` (for each removed companion) and device deletion call
+`ChannelMutationService.FlagRekeyForLostSignersAsync`, which sets `RekeyPending` on the space when the
+device signed its current key or sealed a blob under the space key or an open channel key, and on each
+private channel whose current key it signed or whose blob it sealed. Event `SpaceChanged` reason `key`.
+The pending rotation that the apps of an owner, admin or manager run by themselves writes a commitment
+signed by a device that is still listed and re-seals every slot (an `unknownAuthor` blob by its AEAD,
+`arch-spaces-channels.md` 5.2 step 4). Same mechanism as a member leaving: no wire change, no client
+change. Until that rotation commits the scope is in the usual pending state (no new invite, no blob
+write); invites of other creators are stale until re-wrapped, as after any rotation.
+
+Role lock of the admin settings writes (review 5): `PUT /groups/{id}/bot-talk` and `PUT
+/groups/{id}/topic` take, after the fence and BEFORE the admin check, the lock the role changes of that
+group take: the group row, and for a channel its space row first (same order as A13). A demotion that
+commits while the request waits is seen by the check.
+
 ## Tests
 
 - Server (Testcontainers): `GroupEndpointsTests` (companion of an admin manages, creates for its identity,
@@ -324,6 +362,15 @@ to another member in between had that member removed.
   the first distribution, for a member added during the rotation, in the recovery after a crash, for
   a new member and a key-request answer; old server; 100 members inside one window; 429 in the middle
   resumes by itself and repeats nothing; 429 at begin and at create). Bot: `spaces_test.dart`.
+- Review 5, server: `FanoutHubTests` (own-device copy removed with its recipient although the sender was
+  revoked first; a revocation committing while the replay waits keeps bound copies back),
+  `GroupEndpointsTests.An_admin_demoted_while_its_settings_write_waits_changes_nothing`,
+  `SpaceRekeyTests.Scopes_signed_or_sealed_by_a_companion_that_is_removed_or_deleted_get_a_pending_rotation`.
+- Review 5, core: `space_service_test.dart` (a linked device without sessions rotates 100 members over
+  several windows, the refusal is a `DioException` from the key-bundle request; create and channel
+  create come back by themselves; a deleted signer: join fails, the flagged rotation repairs it),
+  `identity_key_sync_test.dart` (marker expiry). The test net charges a key bundle per first send
+  (`Net.sessionBundles`); it does not run the real `FanoutSender`.
 - App, review 2: `bot_delegation_service_test.dart` (`staleBase`, status after a collision,
   `signingKeyChanged`).
 - Protocol: `test/messaging/identity_key_test.dart`.
@@ -339,10 +386,16 @@ to another member in between had that member removed.
 - An invite's secret is not synced between devices.
 - No rotation of the identity signing key (see the security consequence).
 - A companion linked to a primary that runs an older app cannot sign delegations.
-- Revoking a companion does not rotate space keys: the device keeps every key it was handed while it
-  was linked, also a replacement key that becomes current after the revocation. After the revocation it
-  is handed no further key (live or from the queue). A message the server already handed over cannot be
-  recalled. Whether a revocation should set `RekeyPending` is an open product decision.
+- Revoking a companion does not rotate space keys FOR SECRECY: the device keeps every key it was handed
+  while it was linked, also a replacement key that becomes current after the revocation. After the
+  revocation it is handed no further key (live or from the queue). A message the server already handed
+  over cannot be recalled. Whether every revocation should set `RekeyPending` is an open product
+  decision. (A removed companion that SIGNED something does cause a rotation of those scopes, see
+  "Signers that leave the list"; that is about verifiability, and the new key reaches the members only.)
+- The identity key's served marker has no receipt: a copy lost inside the 30 days is repeated only when
+  the marker expires, or at once by a forced pass (a new link).
+- Own copies of ordinary 1:1 messages (fan-out, not a checked relay) are still deleted at a revocation
+  only when their sender is on the list being replaced.
 - The identity-bound relay trusts the server's current device lists, like every routing decision. A
   server that keeps a revoked device in its lists (or replays the old signed list to clients) is not
   detected by a client; that needs list transparency and is not part of 1.5.0.

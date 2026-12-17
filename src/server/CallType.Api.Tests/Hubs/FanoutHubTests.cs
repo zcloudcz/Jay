@@ -1283,4 +1283,129 @@ public class FanoutHubTests : IntegrationTestBase
             .Should().ThrowAsync<HubException>().WithMessage("*not_identity_device*");
         (await QueuedForAsync(id)).Should().BeEmpty();
     }
+
+    // ----- review 5 of 1.5.0: bound copies and sequential or concurrent revocations -----
+
+    private async Task PutListAsync((Guid DeviceId, string Token, string UserHandle) primary, int version,
+        params Guid[] companions)
+    {
+        var http = Factory.CreateClient();
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", primary.Token);
+        var put = await http.PutAsJsonAsync($"/devices/{primary.DeviceId}/device-list", new
+        {
+            payload = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                primaryDeviceId = primary.DeviceId, version,
+                devices = companions.Select(c => new { deviceId = c })
+            })),
+            signature = Convert.ToBase64String(new byte[64])
+        });
+        put.StatusCode.Should().Be(HttpStatusCode.NoContent, await put.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Own_device_copy_goes_with_its_recipients_revocation_also_when_the_sender_was_revoked_first()
+    {
+        // Tablet queues a key (e.g. the identity signing seed) for the
+        // offline web. The tablet is revoked, THEN the web: the second
+        // revocation no longer finds the sender on the list.
+        var phone = await RegisterAndAuthenticateAsync();
+        var tablet = await RegisterAndAuthenticateAsync();
+        var web = await RegisterAndAuthenticateAsync();
+        var friend = await RegisterAndAuthenticateAsync();
+        await LinkAsync(phone.DeviceId, tablet.DeviceId, web.DeviceId);
+        var fromTablet = Guid.NewGuid();
+        var fromFriend = Guid.NewGuid();
+        await using (var tabletHub = Hub(tablet.Token))
+        {
+            await tabletHub.StartAsync();
+            await tabletHub.InvokeAsync(OwnSend, web.DeviceId, fromTablet, Body);
+        }
+        await using (var friendHub = Hub(friend.Token))
+        {
+            await friendHub.StartAsync();
+            await friendHub.InvokeAsync("SendReliableMessageSilent", web.DeviceId, fromFriend, Body);
+        }
+
+        await PutListAsync(phone, 2, web.DeviceId);
+        (await QueuedForAsync(fromTablet)).Should().Equal([web.DeviceId], "the web is still an own device");
+        await PutListAsync(phone, 3);
+        (await QueuedForAsync(fromTablet)).Should().BeEmpty();
+        (await QueuedForAsync(fromFriend)).Should().Equal(web.DeviceId);
+
+        await using var webHub = Hub(web.Token);
+        var received = Received(webHub);
+        await webHub.StartAsync();
+        await webHub.InvokeAsync("RequestPendingMessages");
+        await webHub.InvokeAsync("RequestPendingMessages");
+        lock (received)
+        {
+            received.Should().Contain(fromFriend);
+            received.Should().NotContain(fromTablet);
+        }
+    }
+
+    [Fact]
+    public async Task A_revocation_that_commits_while_the_replay_waits_keeps_every_bound_copy_back()
+    {
+        var alice = await RegisterAndAuthenticateAsync();
+        var bobPhone = await RegisterAndAuthenticateAsync();
+        var bobWeb = await RegisterAndAuthenticateAsync();
+        await LinkAsync(bobPhone.DeviceId, bobWeb.DeviceId);
+        var memberKey = Guid.NewGuid();
+        var ownKey = Guid.NewGuid();
+        var plain = Guid.NewGuid();
+        await using (var hub = Hub(alice.Token))
+        {
+            await hub.StartAsync();
+            await hub.InvokeAsync(BoundSend, bobPhone.DeviceId, bobWeb.DeviceId, memberKey, Body);
+        }
+        await using (var hub = Hub(bobPhone.Token))
+        {
+            await hub.StartAsync();
+            await hub.InvokeAsync(OwnSend, bobWeb.DeviceId, ownKey, Body);
+        }
+        await using (var hub = Hub(alice.Token))
+        {
+            await hub.StartAsync();
+            await hub.InvokeAsync("SendReliableMessageSilent", bobWeb.DeviceId, plain, Body);
+        }
+
+        // An in-flight list write holds the lock exclusively. The web
+        // connects: its replay has fetched the batch (the bindings still
+        // hold) and now waits for the lock before the first bound copy.
+        using var scope = Factory.Services.CreateScope();
+        var writer = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await using var tx = await writer.Database.BeginTransactionAsync();
+        await writer.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(7261014)");
+        await using var webHub = Hub(bobWeb.Token);
+        var received = Received(webHub);
+        var started = webHub.StartAsync();
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (true)
+        {
+            using var probeScope = Factory.Services.CreateScope();
+            var probe = probeScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            if (await probe.Database.SqlQuery<int>(
+                    $"SELECT count(*)::int AS \"Value\" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                    .SingleAsync() > 0) break;
+            DateTime.UtcNow.Should().BeBefore(deadline);
+            await Task.Delay(20);
+        }
+        lock (received) received.Should().BeEmpty("the first queued copy is a bound one and waits");
+        // The write removes the companion but (unlike PUT device-list)
+        // leaves the queued rows: only the check under the lock is left to
+        // keep them from the device.
+        await writer.DeviceListMembers.Where(m => m.DeviceId == bobWeb.DeviceId).ExecuteDeleteAsync();
+        await tx.CommitAsync();
+
+        await started;
+        await webHub.InvokeAsync("RequestPendingMessages");
+        await webHub.InvokeAsync("RequestPendingMessages");
+        lock (received)
+        {
+            received.Should().Contain(plain, "an ordinary message is not bound to the identity");
+            received.Should().NotContain([memberKey, ownKey]);
+        }
+    }
 }

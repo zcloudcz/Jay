@@ -330,6 +330,37 @@ class FakeSpaceServer {
     bump(s);
   }
 
+  /// The server rule for a device that stops being a verifiable signer (a
+  /// companion removed from its list, a deleted device;
+  /// ChannelMutationService.FlagRekeyForLostSignersAsync): every scope
+  /// whose current key it signed or that holds a blob it sealed gets a
+  /// pending rotation.
+  void flagLostSigner(String device) {
+    for (final s in spaces.values) {
+      if (keys(s, s.id, s.keyEpoch)?.signer == device ||
+          s.blobs.values.any(
+            (b) => b.updatedBy == device && b.keyKind != 'p',
+          )) {
+        s.rekeyPending = true;
+      }
+      for (final c in s.channels.values) {
+        if (c.visibility != 'private') continue;
+        if (keys(s, c.id, c.keyEpoch)?.signer == device ||
+            s.blobs.entries.any(
+              (e) =>
+                  e.key.startsWith('${c.id}/') &&
+                  e.value.updatedBy == device &&
+                  e.value.keyKind == 'p',
+            )) {
+          c.rekeyPending = true;
+        }
+      }
+    }
+  }
+
+  FakeKeyRow? keys(FakeSpace s, String scopeId, int epoch) =>
+      s.keys['$scopeId/$epoch'];
+
   List<Map<String, dynamic>> slots(FakeSpace s, String scopeId) {
     final scopes = scopeId == s.id
         ? [

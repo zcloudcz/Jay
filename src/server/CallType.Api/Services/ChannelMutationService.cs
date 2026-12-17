@@ -333,6 +333,85 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
         db.SpaceRekeys.Where(r => r.SpaceId == spaceId && scopeIds.Contains(r.ScopeId) && !r.MemberRemoved)
             .ExecuteUpdateAsync(u => u.SetProperty(r => r.MemberRemoved, true), ct);
 
+    /// <summary>
+    /// Devices that stop being verifiable signers (a companion removed from
+    /// its identity's device list, a deleted device): every scope whose
+    /// CURRENT key commitment one of them signed, or that holds a blob one
+    /// of them sealed, gets RekeyPending.
+    ///
+    /// WHY: since 1.5.0 a companion signs key commitments and blobs with
+    /// its own device key (SignerDeviceId, UpdatedBy), and readers resolve
+    /// that key through the identity's signed device list. Once the device
+    /// is off the list (or gone) nobody without an older pin can resolve
+    /// it: a new member cannot verify the current key (invite redemption
+    /// fails with key_unverified) and sees the device's blobs as
+    /// unknownAuthor, for as long as the epoch lives. The server cannot
+    /// keep the old key itself as a trust root (it could swap it), so the
+    /// material is replaced instead: the pending rotation that the clients
+    /// of an owner, admin or manager run by themselves writes a new
+    /// commitment signed by a device that is still listed and re-seals
+    /// every slot of the scope under that device's signature (a rotator
+    /// re-seals an unknownAuthor blob by its AEAD, arch-spaces-channels.md
+    /// 5.2 step 4). Same mechanism as a member leaving, so no new client
+    /// flow and no wire change.
+    ///
+    /// The caller holds the device-list write lock EXCLUSIVELY (PUT
+    /// device-list, device deletion), which serializes every caller of
+    /// this method and excludes every transaction under the identity
+    /// fence; the space rows are locked in id order like LeaveAllSpaces.
+    /// A removed identity's own memberships are handled by the leave rules
+    /// before this runs; this is for the identities that STAY.
+    /// </summary>
+    public async Task FlagRekeyForLostSignersAsync(IReadOnlyCollection<Guid> devices, SpaceChangeBatch batch,
+        CancellationToken ct)
+    {
+        if (devices.Count == 0) return;
+        var spaceIds = (await db.SpaceKeyEpochs.Where(e => devices.Contains(e.SignerDeviceId))
+                .Select(e => e.SpaceId).Distinct().ToListAsync(ct))
+            .Union(await db.SpaceBlobs.Where(b => devices.Contains(b.UpdatedBy))
+                .Select(b => b.SpaceId).Distinct().ToListAsync(ct))
+            .Order().ToArray();
+        if (spaceIds.Length == 0) return;
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT 1 FROM \"Spaces\" WHERE \"SpaceId\" = ANY({spaceIds}) ORDER BY \"SpaceId\" FOR UPDATE", ct);
+        // Read again under the row locks: a rotation that committed while
+        // this waited has already replaced what the device signed.
+        var spaces = await db.Spaces.Where(s => spaceIds.Contains(s.SpaceId) && s.DeletedAt == null).ToListAsync(ct);
+        foreach (var space in spaces)
+        {
+            var signed = await db.SpaceKeyEpochs
+                .Where(e => e.SpaceId == space.SpaceId && devices.Contains(e.SignerDeviceId))
+                .Select(e => new { e.ScopeId, e.Epoch }).ToListAsync(ct);
+            var sealedBlobs = await db.SpaceBlobs
+                .Where(b => b.SpaceId == space.SpaceId && devices.Contains(b.UpdatedBy))
+                .Select(b => new { b.ScopeId, b.KeyKind }).ToListAsync(ct);
+            // The space scope: its own key, and every blob under the space
+            // key or a key derived from it (open channels).
+            if (!space.RekeyPending
+                && (signed.Any(e => e.ScopeId == space.SpaceId && e.Epoch == space.KeyEpoch)
+                    || sealedBlobs.Any(b => b.KeyKind != SpaceBlob.KeyKindPrivate)))
+            {
+                MarkRekeyPending(space);
+                batch.Add(await SpaceIdentitiesAsync(space.SpaceId, ct), space.SpaceId, "key");
+            }
+            // Private channels: each has its own key and its own blobs. An
+            // epoch row of a channel that is open now is not in use.
+            var privates = await db.Groups
+                .Where(g => g.SpaceId == space.SpaceId && g.Visibility == Group.VisibilityPrivate && !g.RekeyPending)
+                .ToListAsync(ct);
+            foreach (var channel in privates)
+            {
+                if (!signed.Any(e => e.ScopeId == channel.GroupId && e.Epoch == channel.KeyEpoch)
+                    && !sealedBlobs.Any(b => b.ScopeId == channel.GroupId && b.KeyKind == SpaceBlob.KeyKindPrivate))
+                    continue;
+                MarkRekeyPending(channel);
+                batch.Add(await PrivateScopeIdentitiesAsync(channel.GroupId, space.SpaceId, ct),
+                    space.SpaceId, "key", channel.GroupId);
+            }
+        }
+        await db.SaveChangesAsync(ct);
+    }
+
     /// <summary>Runs the manager recovery below for every private channel of the space.</summary>
     public async Task EnsureManagersAsync(Guid spaceId, CancellationToken ct)
     {

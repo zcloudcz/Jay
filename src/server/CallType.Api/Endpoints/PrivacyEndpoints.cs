@@ -142,6 +142,11 @@ public static class PrivacyEndpoints
         var spaceEvents = new SpaceChangeBatch();
         try { await spaces.LeaveAllSpacesAsync(deviceIds, spaceEvents, ct); }
         catch (SpaceException ex) { return ex.ToResult(); }
+        // A deleted COMPANION leaves no space (its identity stays a
+        // member), but what it signed there can no longer be verified:
+        // those scopes get a pending rotation (see the method). Before the
+        // device rows go, in the same transaction.
+        await spaceChannels.FlagRekeyForLostSignersAsync(deviceIds, spaceEvents, ct);
 
         // The leave rules above revoked the identity's invites; the rows
         // themselves name it (CreatedBy has no FK), so they go now instead of

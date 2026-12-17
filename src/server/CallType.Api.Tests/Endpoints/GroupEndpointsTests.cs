@@ -466,4 +466,67 @@ public class GroupEndpointsTests : IntegrationTestBase
         topic.StatusCode.Should().Be(HttpStatusCode.OK);
         (await topic.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("updatedBy").GetGuid().Should().Be(phone.DeviceId);
     }
+
+    // ----- review 5 of 1.5.0: admin settings writes take the role lock before the admin check -----
+
+    [Fact]
+    public async Task An_admin_demoted_while_its_settings_write_waits_changes_nothing()
+    {
+        var second = await RegisterAndAuthenticateAsync();
+        var group = await CreateGroupAsync(second.DeviceId);
+        (await Client.PutAsJsonAsync($"/groups/{group}/members/{second.DeviceId}/role", new { role = "admin" }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        var asSecond = As(second.Token);
+
+        // A role change in flight holds the group row; it demotes the
+        // caller and commits while the caller's request waits for the row.
+        async Task<HttpResponseMessage> WhileDemotedAsync(Func<Task<HttpResponseMessage>> request)
+        {
+            using var scope = Factory.Services.CreateScope();
+            var writer = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await using var tx = await writer.Database.BeginTransactionAsync();
+            await writer.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT 1 FROM \"Groups\" WHERE \"GroupId\" = {group} FOR UPDATE");
+            var pending = request();
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (true)
+            {
+                using var probeScope = Factory.Services.CreateScope();
+                var probe = probeScope.ServiceProvider.GetRequiredService<AppDbContext>();
+                if (await probe.Database.SqlQuery<int>(
+                        $"SELECT count(*)::int AS \"Value\" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                        .SingleAsync() > 0) break;
+                pending.IsCompleted.Should().BeFalse("the request must wait for the role lock before it is authorized");
+                DateTime.UtcNow.Should().BeBefore(deadline);
+                await Task.Delay(20);
+            }
+            await writer.GroupMembers.Where(m => m.GroupId == group && m.DeviceId == second.DeviceId)
+                .ExecuteUpdateAsync(u => u.SetProperty(m => m.Role, "member"));
+            await tx.CommitAsync();
+            return await pending;
+        }
+        async Task PromoteAsync()
+        {
+            using var scope = Factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.GroupMembers.Where(m => m.GroupId == group && m.DeviceId == second.DeviceId)
+                .ExecuteUpdateAsync(u => u.SetProperty(m => m.Role, "admin"));
+        }
+
+        (await WhileDemotedAsync(() => asSecond.PutAsJsonAsync($"/groups/{group}/topic", new { })))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        await PromoteAsync();
+        (await WhileDemotedAsync(() => asSecond.PutAsJsonAsync($"/groups/{group}/bot-talk", new { mode = "all" })))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        var info = await Client.GetFromJsonAsync<JsonElement>($"/groups/{group}");
+        (info.TryGetProperty("topic", out var topic) && topic.ValueKind != JsonValueKind.Null).Should().BeFalse();
+        info.GetProperty("botTalk").GetProperty("mode").GetString().Should().Be("off");
+
+        // Still an admin and nothing in flight: both go through.
+        await PromoteAsync();
+        (await asSecond.PutAsJsonAsync($"/groups/{group}/topic", new { })).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await asSecond.PutAsJsonAsync($"/groups/{group}/bot-talk", new { mode = "all" }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+    }
 }
