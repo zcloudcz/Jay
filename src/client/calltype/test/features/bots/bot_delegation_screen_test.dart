@@ -38,6 +38,7 @@ BotDelegationList _list(int version, List<BotGrant> grants) =>
     );
 
 BotDelegationSnapshot _state({
+  String baseHash = '',
   bool mine = true,
   bool answered = true,
   bool mismatch = false,
@@ -49,6 +50,7 @@ BotDelegationSnapshot _state({
   BotIsolationStatus? isolation,
 }) => BotDelegationSnapshot(
   botId: _bot,
+  baseHash: baseHash,
   answered: answered,
   isMine: mine,
   keyMismatch: mismatch,
@@ -174,6 +176,27 @@ Future<void> _open(WidgetTester tester, _Service service) async {
 }
 
 void main() {
+  testWidgets('a policy tap before repaint cannot restore revoked grants', (
+    tester,
+  ) async {
+    final service = _Service(
+      _state(baseHash: 'original', applied: _list(1, [_grant])),
+    );
+    await _open(tester, service);
+    final toggle = tester
+        .widgetList<SwitchListTile>(find.byType(SwitchListTile))
+        .firstWhere((tile) => tile.onChanged != null);
+    service.current = _state(baseHash: 'replacement', applied: _list(2, []));
+    service.updates.add(_bot);
+    // Deliver the snapshot without drawing the replacement controls yet.
+    await tester.idle();
+    toggle.onChanged!(true);
+    await tester.pumpAndSettle();
+    expect(service.submissions, isEmpty);
+    expect(find.textContaining('newer or conflicting list'), findsOneWidget);
+    expect(find.text('Jana'), findsNothing);
+  });
+
   testWidgets('a linked owner can grant after receiving the key while away', (
     tester,
   ) async {

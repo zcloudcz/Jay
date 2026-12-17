@@ -84,10 +84,11 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
       if (mounted && generation == _readGeneration) {
         setState(() {
           // Two linked devices can sign different lists at the same version.
-          if (!listEquals(
-            _state.trackedList?.canonicalBytes(),
-            state.trackedList?.canonicalBytes(),
-          )) {
+          if (_state.baseHash != state.baseHash ||
+              !listEquals(
+                _state.trackedList?.canonicalBytes(),
+                state.trackedList?.canonicalBytes(),
+              )) {
             _listRevision++;
             _proposal = null;
             _draft = null;
@@ -309,6 +310,21 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
     final grants =
         _draft ?? proposal?.grants ?? latest?.grants ?? const <BotGrant>[];
     final canEdit = _canSign && !_busy && !_refreshing;
+    // A snapshot can change after build but before the next frame. Never
+    // pair grants captured by old controls with the new snapshot's hash.
+    final revision = _listRevision;
+    bool currentList() {
+      if (revision == _listRevision) return true;
+      _notice(Text(context.l10n.delegationStale));
+      return false;
+    }
+
+    VoidCallback? listAction(VoidCallback action) => canEdit
+        ? () {
+            if (currentList()) action();
+          }
+        : null;
+
     final showingDraft =
         _draft != null || _state.status == BotDelegationProgress.rejected;
     final editApplied =
@@ -420,17 +436,18 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
                         for (final (index, grant) in grants.indexed)
                           _grantTile(
                             grant,
-                            edit: canEdit
-                                ? () => _edit(policy, grants, index)
-                                : null,
-                            revoke: canEdit
-                                ? () => _revoke(policy, grants, index)
-                                : null,
+                            edit: listAction(
+                              () => _edit(policy, grants, index),
+                            ),
+                            revoke: listAction(
+                              () => _revoke(policy, grants, index),
+                            ),
                           ),
                       _policySwitches(
                         policy,
                         canEdit
                             ? (newPolicy) {
+                                if (!currentList()) return;
                                 if (proposal != null) {
                                   setState(() => _draftPolicy = newPolicy);
                                 } else {
@@ -445,23 +462,27 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
                           runSpacing: 8,
                           children: [
                             OutlinedButton.icon(
-                              onPressed: canEdit && grants.length < maxBotGrants
-                                  ? () => _edit(policy, grants, null)
+                              onPressed: grants.length < maxBotGrants
+                                  ? listAction(
+                                      () => _edit(policy, grants, null),
+                                    )
                                   : null,
                               icon: const Icon(Icons.add),
                               label: Text(l10n.delegationAdd),
                             ),
                             TextButton(
-                              onPressed: canEdit && grants.isNotEmpty
-                                  ? () => _revoke(policy, grants, null)
+                              onPressed: grants.isNotEmpty
+                                  ? listAction(
+                                      () => _revoke(policy, grants, null),
+                                    )
                                   : null,
                               child: Text(l10n.delegationRevokeAll),
                             ),
                             if (proposal != null || showingDraft)
                               FilledButton(
-                                onPressed: canEdit
-                                    ? () => _publish(policy, grants)
-                                    : null,
+                                onPressed: listAction(
+                                  () => _publish(policy, grants),
+                                ),
                                 child: Text(l10n.delegationSign),
                               ),
                           ],
