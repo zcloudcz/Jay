@@ -473,6 +473,37 @@ void main() {
     );
   });
 
+  test('review 6: the key push at a link fails (hub away, budget used up) '
+      'while both devices stay connected: the phone tries again by itself, '
+      'no reconnect, no second link, and the web can sign', () async {
+    final phone = await node(phoneId);
+    phone.ownDeviceRetryAfter = const Duration(milliseconds: 500);
+    await phone.start(withInbox: false);
+    await phone.spaces.sync();
+    await phoneSpaces(phone);
+    final web = await freshWeb();
+
+    phone.hub.failDirectSends = true;
+    await link(phone, web);
+    await settleAll([phone, web]);
+    expect(sent(phone, webId), 0);
+    expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+
+    // Nothing else happens: no sync, no reconnect, no link event.
+    phone.hub.failDirectSends = false;
+    await until(
+      () async =>
+          await web.device.keys.getSyncedIdentitySigningKeyPair() != null,
+    );
+    expect(
+      (await (await web.device.keys.getSyncedIdentitySigningKeyPair())!
+              .extractPublicKey())
+          .bytes,
+      (await (await phone.device.keys.getSigningKeyPair()).extractPublicKey())
+          .bytes,
+    );
+  });
+
   test('a companion that is removed and linked again is served again, and a '
       'device outside the own list never gets a key', () async {
     final phone = await node(phoneId);

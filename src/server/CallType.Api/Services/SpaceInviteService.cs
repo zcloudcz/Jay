@@ -74,6 +74,8 @@ public class SpaceInviteService(AppDbContext db, SpaceService spaces, ChannelMut
             throw new SpaceException(400, "invalid_invite");
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Identity fence first (ChannelMutationService.ShareListLockAsync).
+        await channels.ShareListLockAsync(ct);
         var space = await channels.LockSpaceAsync(spaceId, caller, ct);
         var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
         if (!MayInvite(space, role, caller)) throw new SpaceException(403, "not_allowed");
@@ -131,6 +133,8 @@ public class SpaceInviteService(AppDbContext db, SpaceService spaces, ChannelMut
     public async Task RevokeAsync(Guid spaceId, Guid inviteId, SpaceCaller caller, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Identity fence first (ChannelMutationService.ShareListLockAsync).
+        await channels.ShareListLockAsync(ct);
         await channels.LockSpaceAsync(spaceId, caller, ct);
         var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
         var invite = await VisibleInviteAsync(spaceId, inviteId, caller.Identity, role, ct);
@@ -149,6 +153,8 @@ public class SpaceInviteService(AppDbContext db, SpaceService spaces, ChannelMut
         if (request.KeyEpoch is not { } keyEpoch) throw new SpaceException(400, "invalid_request");
         var wrappedKey = ParseWrappedKey(request.WrappedKey);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Identity fence first (ChannelMutationService.ShareListLockAsync).
+        await channels.ShareListLockAsync(ct);
         var space = await channels.LockSpaceAsync(spaceId, caller, ct);
         var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
         var invite = await VisibleInviteAsync(spaceId, inviteId, caller.Identity, role, ct);
@@ -224,6 +230,8 @@ public class SpaceInviteService(AppDbContext db, SpaceService spaces, ChannelMut
         var (found, _) = await UsableAsync(request, track: false, ct);
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Identity fence first (ChannelMutationService.ShareListLockAsync).
+        await channels.ShareListLockAsync(ct);
         // Identity lock first (see LockIdentitiesAsync). The identity was
         // resolved before the lock: a link that moved this device under
         // another identity may have committed while this request waited, and

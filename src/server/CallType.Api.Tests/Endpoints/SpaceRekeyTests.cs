@@ -129,6 +129,67 @@ public class SpaceRekeyTests : SpaceTestBase
         (state!.UpdatedBy, state.AuthorRole, state.KeyEpoch).Should().Be((web.Id, "owner", 2));
     }
 
+    /// <summary>
+    /// Review 6: a rekey commit records the caller DEVICE as signer. The
+    /// identity check under the space row lock only proves the identity at
+    /// that instant: a PUT device-list could remove the companion right
+    /// after it and look for what the device signed BEFORE the commit was
+    /// visible, leaving a signer outside the list with no pending rotation.
+    /// Under the identity fence the two are ordered: either the commit is
+    /// visible to the removal (flagged, see the lost-signer test), or the
+    /// removal is visible to the commit (refused, this test). Same for a
+    /// blob write, which records the author device.
+    /// </summary>
+    [Fact]
+    public async Task A_commit_and_a_blob_write_of_a_companion_wait_for_a_device_list_write_in_flight()
+    {
+        var owner = await DeviceAsync();
+        var web = await DeviceAsync();
+        await LinkAsync(owner.Id, web.Id);
+        var space = await CreateSpaceAsync(owner.Http);
+        var begun = await BeginRekeyAsync(web.Http, space.SpaceId, space.SpaceId, 2);
+        await StageAllAsync(web.Http, space.SpaceId, begun);
+
+        // Holds the device-list write lock like PUT device-list, starts the
+        // companion's request, waits until Postgres reports it blocked,
+        // removes the companion in the lock holder's transaction, commits.
+        async Task<HttpResponseMessage> DuringListWriteAsync(Func<Task<HttpResponseMessage>> request)
+        {
+            using var scope = Factory.Services.CreateScope();
+            var writer = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await using var tx = await writer.Database.BeginTransactionAsync();
+            await scope.ServiceProvider.GetRequiredService<DeviceListService>().TakeListLockAsync(default);
+            var pending = request();
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (await QueryDbAsync(db => db.Database.SqlQuery<int>(
+                       $"SELECT count(*)::int AS \"Value\" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                       .SingleAsync()) == 0)
+            {
+                pending.IsCompleted.Should().BeFalse("the request must wait for the list write");
+                DateTime.UtcNow.Should().BeBefore(deadline);
+                await Task.Delay(20);
+            }
+            await writer.DeviceListMembers.Where(m => m.DeviceId == web.Id).ExecuteDeleteAsync();
+            await tx.CommitAsync();
+            return await pending;
+        }
+
+        await ShouldBeErrorAsync(await DuringListWriteAsync(() => CommitRekeyAsync(web.Http, space.SpaceId, begun)),
+            HttpStatusCode.Conflict, "identity_changed");
+        (await SpaceRowAsync(space.SpaceId)).KeyEpoch.Should().Be(1);
+        (await QueryDbAsync(db => db.SpaceKeyEpochs.AnyAsync(e => e.SignerDeviceId == web.Id))).Should().BeFalse();
+
+        await WithDbAsync(db =>
+        {
+            db.DeviceListMembers.Add(new CallType.Api.Models.DeviceListMember { DeviceId = web.Id, PrimaryDeviceId = owner.Id });
+            return Task.CompletedTask;
+        });
+        await ShouldBeErrorAsync(
+            await DuringListWriteAsync(() => PutBlobAsync(web.Http, space.SpaceId, space.SpaceId, "canvas", 0, 1)),
+            HttpStatusCode.Conflict, "identity_changed");
+        (await QueryDbAsync(db => db.SpaceBlobs.AnyAsync(b => b.UpdatedBy == web.Id))).Should().BeFalse();
+    }
+
     [Fact]
     public async Task Begin_errors()
     {

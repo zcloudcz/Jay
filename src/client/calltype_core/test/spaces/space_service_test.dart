@@ -1710,6 +1710,99 @@ void main() {
       );
     }
 
+    // Review 6: the same late answer for a SPACE admission. The key that
+    // is current when the add returns may already be the replacement.
+    test('a space member removed again before the add returned gets no '
+        'space key', () async {
+      final (owner, _, _, spaceId) = await threeMembers();
+      final dave = await client();
+      net.queue.clear();
+      var added = false;
+      server.beforeCall = (device, method) {
+        if (device != owner.id) return;
+        if (method == 'addMember') {
+          added = true;
+        } else if (added) {
+          // The first request after the add: another admin removed dave.
+          added = false;
+          server.spaces[spaceId]!.members.remove(dave.id);
+        }
+      };
+      await owner.svc.addMember(spaceId, dave.id);
+      server.beforeCall = null;
+      expect(net.to(dave.id), isEmpty);
+
+      // Still listed: the key of the listed epoch is sent.
+      await owner.svc.addMember(spaceId, dave.id);
+      expect(net.to(dave.id).map((m) => m.type), [spaceKeyType]);
+    });
+
+    // Review 6: the key of a new private channel is promoted before it is
+    // distributed, so a retry finds no pending key any more.
+    test('a private channel whose first key distribution was interrupted '
+        'finishes it on the retry: people and bots get the key once, a '
+        'member removed meanwhile gets none', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      final bot = await client(bot: true);
+      final dave = await client();
+      await owner.svc.addMember(spaceId, bot.id);
+      await owner.svc.addMember(spaceId, dave.id);
+      await deliverAll([bot, dave]);
+      net.queue.clear();
+
+      // The connection is lost after bob was served.
+      var down = false;
+      net.reject = (m) {
+        if (m.type != spaceKeyType) return false;
+        if (m.to == carol.id) down = true;
+        return down;
+      };
+      late String groupId;
+      server.afterCall = (device, method) {
+        if (method == 'createChannel') {
+          groupId = server.spaces[spaceId]!.channels.keys.last;
+        }
+      };
+      await expectLater(
+        owner.svc.createChannel(
+          spaceId,
+          name: 'board',
+          visibility: 'private',
+          memberIds: [bob.id, carol.id, dave.id],
+          botIds: [bot.id],
+        ),
+        throwsStateError,
+      );
+      server.afterCall = null;
+      final channel = server.spaces[spaceId]!.channels[groupId]!;
+      expect(channel.members, {owner.id, bob.id, carol.id, dave.id, bot.id});
+      expect(await owner.svc.keys.pending(groupId, 1), isNull);
+      expect(await owner.svc.keys.current(groupId), isNotNull);
+      expect(net.to(bob.id), hasLength(1));
+      expect(net.to(carol.id), isEmpty);
+      expect(
+        await owner.device.db.select(owner.device.db.spaceOutbox).get(),
+        hasLength(1),
+        reason: 'the create is not done before the key left',
+      );
+
+      // Dave leaves the channel before the retry (no rotation yet).
+      channel.members.remove(dave.id);
+      net.reject = null;
+      await owner.svc.resumeOutbox();
+      expect(net.to(bob.id), hasLength(1), reason: 'not sent twice');
+      expect(net.to(carol.id), hasLength(1));
+      expect(net.to(bot.id), hasLength(1), reason: 'bots hold the channel too');
+      expect(net.to(dave.id), isEmpty);
+      expect(
+        await owner.device.db.select(owner.device.db.spaceOutbox).get(),
+        isEmpty,
+      );
+      await deliverAll([carol, bot]);
+      expect(await carol.svc.keys.current(groupId), isNotNull);
+      expect(await bot.svc.keys.current(groupId), isNotNull);
+    });
+
     test('a bot is added to an open channel and removed again without a '
         'key message or a rotation', () async {
       final owner = await client();

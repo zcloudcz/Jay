@@ -40,6 +40,9 @@ A, B = další lidé, AW = web propojený s A, BOT = bot, jehož vlastníkem je 
 | AD-16 | B odebere BW ze svých zařízení, když je BW vypnutý; A hned potom odebere C z prostoru; BW po zapnutí nedostane nový klíč (nové názvy a nástěnku nepřečte), B na P čte dál | NOT_RUN |
 | AD-17 | Prostor se 100 členy a 10 kanály: odebrání člena doběhne (rotace klíče se dokončí) do minuty, bez chyby "příliš mnoho požadavků" | NOT_RUN |
 | AD-18 | A (běžný člen skupiny) odejde ze skupiny z W: odejde jen A, nikdo jiný | NOT_RUN |
+| AD-19 | W je offline a udělá dvě změny přístupu k BOT za sebou; mezitím P odebere přístup A; po připojení W se jeho změny neodešlou, W ukáže stav z P a přístup A se nevrátí | NOT_RUN |
+| AD-20 | A vytvoří soukromý kanál s B, C a botem a při tom vypadne spojení; po obnovení spojení (bez dalšího zásahu) čtou kanál B, C i bot | NOT_RUN |
+| AD-21 | Propojit D ve chvíli, kdy P nemá spojení se serverem zpráv; P i D zůstanou zapnuté: do pár minut jde na D upravit přístup k BOT (bez restartu) | NOT_RUN |
 
 Známé limity (nejsou chybou přejímky): firemní konverzace jdou z companionu jen číst; tajemství pozvánky
 je jen na zařízení, které ji vytvořilo; ukradené propojené zařízení může delegovat a odebráním ze seznamu

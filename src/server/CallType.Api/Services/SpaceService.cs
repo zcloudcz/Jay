@@ -105,6 +105,8 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
         var channelState = ParseBlob(request.DefaultChannelState, SpaceBlob.KindState);
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Identity fence first (ChannelMutationService.ShareListLockAsync).
+        await channels.ShareListLockAsync(ct);
         // Serializes creates of one identity so two parallel requests cannot
         // both pass the limit check (the space row lock does not exist yet).
         // The device's own lock too: a link that moves this device under
@@ -289,6 +291,8 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
         if (request is { MembersCanCreateChannels: null, MembersCanInvite: null, CanvasEdit: null, BotsEditCanvas: null })
             throw new SpaceException(400, "invalid_setting");
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Identity fence first (ChannelMutationService.ShareListLockAsync).
+        await channels.ShareListLockAsync(ct);
         var space = await channels.LockSpaceAsync(spaceId, caller, ct);
         RequireSpaceAdmin(await RoleOr404Async(spaceId, caller.Identity, ct));
         space.MembersCanCreateChannels = request.MembersCanCreateChannels ?? space.MembersCanCreateChannels;
@@ -309,6 +313,8 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
     public async Task DeleteAsync(Guid spaceId, SpaceCaller caller, SpaceChangeBatch batch, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Identity fence first (ChannelMutationService.ShareListLockAsync).
+        await channels.ShareListLockAsync(ct);
         var space = await channels.LockSpaceAsync(spaceId, caller, ct);
         if (await RoleOr404Async(spaceId, caller.Identity, ct) != SpaceMember.RoleOwner)
             throw new SpaceException(403, "not_allowed");
@@ -400,6 +406,8 @@ public class SpaceService(AppDbContext db, DeviceListService deviceLists, Channe
         CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Identity fence first (ChannelMutationService.ShareListLockAsync).
+        await channels.ShareListLockAsync(ct);
         var space = await channels.LockSpaceAsync(spaceId, caller, ct);
         RequireSpaceAdmin(await RoleOr404Async(spaceId, caller.Identity, ct));
         if (!await db.Groups.AnyAsync(g => g.GroupId == groupId && g.SpaceId == spaceId

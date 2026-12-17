@@ -49,6 +49,9 @@ class SpaceNode {
   SpaceController? _spaces;
   SpaceController get spaces => _spaces!;
 
+  /// [SpaceController.ownDeviceRetryAfter] of this node (null: default).
+  Duration? ownDeviceRetryAfter;
+
   /// Replaces the spaces API (an old server, a failing one).
   SpaceApi Function()? apiOverride;
 
@@ -149,6 +152,7 @@ class SpaceNode {
       controls: controls,
       spaceChanged: listenToEvents ? hub.onSpaceChanged : null,
       linkEvents: linkHook ? devices?.ownLinkEvents : null,
+      ownDeviceRetryAfter: ownDeviceRetryAfter ?? const Duration(seconds: 61),
     );
     await spaces.start();
   }

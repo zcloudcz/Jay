@@ -103,6 +103,8 @@ public static partial class SpaceEndpoints
             var isBot = await db.Devices.Where(d => d.DeviceId == target).Select(d => (bool?)d.IsBot)
                 .SingleOrDefaultAsync(ct) ?? throw new SpaceException(400, "device_not_found");
             await using var tx = await db.Database.BeginTransactionAsync(ct);
+            // Identity fence first (ChannelMutationService.ShareListLockAsync).
+            await channels.ShareListLockAsync(ct);
             // Identity lock first (see LockIdentitiesAsync), then the facts
             // read before it are read again: the device may have been
             // linked as a companion or deleted while this request waited.
@@ -185,6 +187,8 @@ public static partial class SpaceEndpoints
             var identities = listed.Select(id => primaries[id]).Distinct().ToList();
 
             await using var tx = await db.Database.BeginTransactionAsync(ct);
+            // Identity fence first (ChannelMutationService.ShareListLockAsync).
+            await channels.ShareListLockAsync(ct);
             var space = await channels.LockSpaceAsync(spaceId, caller, ct);
             var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
             if (!ChannelMutationService.IsSpaceAdmin(role) && !space.MembersCanCreateChannels)
@@ -222,6 +226,8 @@ public static partial class SpaceEndpoints
             var caller = await spaces.CallerAsync(user, ct);
             if (request.Archived is not { } archived) throw new SpaceException(400, "invalid_request");
             await using var tx = await db.Database.BeginTransactionAsync(ct);
+            // Identity fence first (ChannelMutationService.ShareListLockAsync).
+            await channels.ShareListLockAsync(ct);
             var (space, group, _) = await ManagedChannelAsync(spaceId, groupId, caller, spaces, channels, db, ct);
             await channels.SetArchivedAsync(space, group, archived, batch, ct);
             await tx.CommitAsync(ct);
@@ -234,6 +240,8 @@ public static partial class SpaceEndpoints
         {
             var caller = await spaces.CallerAsync(user, ct);
             await using var tx = await db.Database.BeginTransactionAsync(ct);
+            // Identity fence first (ChannelMutationService.ShareListLockAsync).
+            await channels.ShareListLockAsync(ct);
             var (space, group, _) = await ManagedChannelAsync(spaceId, groupId, caller, spaces, channels, db, ct);
             await channels.DeleteChannelAsync(space, group, batch, ct);
             await tx.CommitAsync(ct);
@@ -264,6 +272,8 @@ public static partial class SpaceEndpoints
             var key = SpaceService.ParseKey(request.Key);
             var state = SpaceService.ParseBlob(request.State, SpaceBlob.KindState);
             await using var tx = await db.Database.BeginTransactionAsync(ct);
+            // Identity fence first (ChannelMutationService.ShareListLockAsync).
+            await channels.ShareListLockAsync(ct);
             var space = await channels.LockSpaceAsync(spaceId, caller, ct);
             var role = await spaces.RoleOr404Async(spaceId, caller.Identity, ct);
             await db.Database.ExecuteSqlInterpolatedAsync(

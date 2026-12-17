@@ -969,14 +969,27 @@ class SpaceService {
 
   /// A6: adds an identity (a bot gets only the space row) and sends it the
   /// space key.
+  ///
+  /// WHY the server is read again before the key leaves (same rule as
+  /// [addChannelMember], one rule for every key granted at an admission):
+  /// the answer to the add can be late. If another admin removed the
+  /// member and finished the rotation in between, "the current key of
+  /// this device" is the REPLACEMENT key, and sending it would give the
+  /// removed identity exactly what the rotation keeps from it. So the
+  /// grant is bound to one server snapshot: the identity is in the roster
+  /// and the key is the verified one of the epoch that snapshot lists. A
+  /// member that is listed but was not sent a key here (this device does
+  /// not hold that epoch yet) asks for it (key request, section 5.4).
   Future<void> addMember(String spaceId, String identityId) async {
     identityId = identityId.toLowerCase();
     await _api.addMember(spaceId, identityId);
-    final k = await keys.current(spaceId);
-    if (k != null) {
-      await _sendKeys(spaceId, [identityId], [k]);
+    final space = await refresh(spaceId);
+    if (space == null ||
+        !space.members.any((m) => m.deviceId.toLowerCase() == identityId)) {
+      return;
     }
-    await refresh(spaceId);
+    final key = await keys.verified(spaceId, space.keyEpoch);
+    if (key != null) await _sendKeys(spaceId, [identityId], [key]);
   }
 
   /// A7 by an owner or admin; the refresh that follows starts the rotation.
@@ -1248,19 +1261,56 @@ class SpaceService {
             channelStateVersion: const Value(1),
           ),
         );
-    if (private) {
-      final pending = await keys.pending(groupId, 1);
-      if (pending != null) {
-        await keys.promote(pending);
-        await _sendKeys(
-          spaceId,
-          [selfIdentityId, for (final m in p['members'] as List) m as String],
-          [pending],
-        );
+    if (!private) {
+      await _dropOutbox(opId);
+      await refresh(spaceId);
+      return;
+    }
+    // WHY also the promoted key, and why the outbox entry stays until the
+    // key went out: the key is promoted before it is distributed. A 429
+    // or a lost connection in the middle of the distribution leaves the
+    // channel created and the key promoted; a retry that looked only for
+    // a PENDING key found none, skipped the distribution and dropped the
+    // entry, and the picked members never got the key. Same recovery as a
+    // rotation ([_finishRotation]): the key is found again by its
+    // commitment, and `delivered` in the payload names who has it.
+    final commitment = base64Decode(p['commitment'] as String);
+    final pending = await keys.pending(groupId, 1);
+    final key = pending ?? await keys.verified(groupId, 1);
+    if (pending != null) await keys.promote(pending);
+    final space = await refresh(spaceId);
+    final channel = space?.channel(groupId);
+    if (key != null &&
+        channel != null &&
+        constantTimeEquals(key.commitment, commitment)) {
+      // People and bots are two lists in the payload (the server admits
+      // them by different rules); both hold the channel and need its key.
+      final picked = {
+        for (final m in p['members'] as List? ?? const []) m as String,
+        for (final b in p['bots'] as List? ?? const []) b as String,
+      };
+      // Bound to what the server lists NOW, like every key granted at an
+      // admission ([addMember]): a retry can run long after the create,
+      // and a member removed since must not be sent the key. A channel
+      // that was rotated meanwhile got its new key from that rotation;
+      // the old one then only goes to this identity's own devices.
+      var listed = const <String>{};
+      if (channel.isPrivate && !channel.rekeyPending && channel.keyEpoch == 1) {
+        try {
+          listed = {
+            for (final m in await _api.channelMembers(groupId)) m.toLowerCase(),
+          };
+        } on SpaceApiException catch (e) {
+          if (_rateLimited(e)) rethrow;
+          // Not readable any more: this identity left the channel.
+        }
       }
+      await _deliverKey(opId, spaceId, p, [
+        selfIdentityId,
+        ...picked.where(listed.contains),
+      ], key);
     }
     await _dropOutbox(opId);
-    await refresh(spaceId);
   }
 
   /// Edits the space state (owner/admin). [edit] gets the newest verified
@@ -1779,7 +1829,7 @@ class SpaceService {
   /// call), not one per member.
   ///
   /// [onDelivered] is called after all devices of an identity were tried,
-  /// so a rotation can record its progress ([_deliverRotationKey]).
+  /// so a rotation can record its progress ([_deliverKey]).
   Future<void> _sendKeys(
     String spaceId,
     Iterable<String> identities,
@@ -1842,9 +1892,10 @@ class SpaceService {
     }
   }
 
-  /// Sends the replacement key [pending] of the rotation [opId] to the
-  /// members in [identities] that were not sent it yet, and records each
-  /// served identity in the outbox payload (`delivered`).
+  /// Sends the key [pending] of the outbox operation [opId] (a rotation,
+  /// or the first key of a private channel) to the members in
+  /// [identities] that were not sent it yet, and records each served
+  /// identity in the outbox payload (`delivered`).
   ///
   /// WHY the progress is stored: a rotation that is interrupted (crash,
   /// 429, lost connection) is resumed from the outbox. Without it every
@@ -1855,7 +1906,7 @@ class SpaceService {
   /// `delivered` is only "no need to send again". All three rotation
   /// paths (first distribution, members added during the rotation,
   /// recovery after a crash behind the commit) send through here.
-  Future<void> _deliverRotationKey(
+  Future<void> _deliverKey(
     String opId,
     String spaceId,
     Map<String, dynamic> p,
@@ -2717,7 +2768,7 @@ class SpaceService {
         p['recipients'] = {...previous, ...members}.toList();
         await _savePayload(opId, p);
         if (pending != null) {
-          await _deliverRotationKey(opId, spaceId, p, members, pending);
+          await _deliverKey(opId, spaceId, p, members, pending);
         }
         _step('rotate:c');
       }
@@ -3035,7 +3086,7 @@ class SpaceService {
             p['recipients'] = {...before, ...now}.toList();
             await _savePayload(opId, p);
             if (pending != null) {
-              await _deliverRotationKey(opId, spaceId, p, [
+              await _deliverKey(opId, spaceId, p, [
                 for (final m in now)
                   if (!before.contains(m)) m,
               ], pending);
@@ -3106,7 +3157,7 @@ class SpaceService {
       // A crash after the commit: members that were not sent the key yet
       // get it now (`delivered` names the others). Same sender, same
       // server-side device check as the first distribution.
-      await _deliverRotationKey(
+      await _deliverKey(
         opId,
         space.spaceId,
         p,

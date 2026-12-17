@@ -239,6 +239,7 @@ class SpaceController extends ChangeNotifier {
     Stream<OwnLinkEvent>? linkEvents,
     List<String> capabilities = appCapabilities,
     DateTime Function()? now,
+    this.ownDeviceRetryAfter = const Duration(seconds: 61),
   }) : _db = database,
        _runtimeFactory = runtime,
        _controls = controls,
@@ -246,6 +247,11 @@ class SpaceController extends ChangeNotifier {
        _linkEvents = linkEvents,
        _capabilities = capabilities,
        _now = now ?? DateTime.now;
+
+  /// How long after a failed key push to the own devices the controller
+  /// tries again by itself: just over the API's one minute rate window,
+  /// so a pass that ran into 429 starts with a fresh budget.
+  final Duration ownDeviceRetryAfter;
 
   /// Called when this device stored the identity signing key it was sent
   /// (it can sign delegations now). Set by the app once the delegation
@@ -408,19 +414,68 @@ class SpaceController extends ChangeNotifier {
           // wiped and linked again under the same id. What it was sent
           // before is forgotten first, so a push that fails partway is
           // completed by the next sync.
-          final runtime = _ensureRuntime();
-          // Each in its own try: a failure of one push must not cost the
-          // new device the other one.
-          try {
-            await runtime?.service.shareKeysWithOwnDevices(force: true);
-          } finally {
-            await runtime?.identityKeys?.shareWithOwnDevices(force: true);
-          }
+          _ownDeviceRetries = 0;
+          await _serveOwnDevices(force: true);
       }
     } on Object {
       // The next connect syncs and serves unserved devices again.
     }
   }
+
+  /// Pushes the space keys ([spaceKeys]) and the identity signing key to
+  /// the own devices that lack them, and tries again by itself when a
+  /// push failed.
+  ///
+  /// WHY a timer: both pushes used to be retried only by the next link
+  /// event or reconnect. A link is exactly when the API budget is used up
+  /// (the space key sync before it), so the identity key push often met a
+  /// 429 or a missing key bundle; with both devices staying connected
+  /// nothing ever tried again, and the new desktop could read the spaces
+  /// but not issue delegations, with no hint why. The identity key has no
+  /// request flow the new device could use instead. A retry is an
+  /// ordinary pass (never forced: the forced pass already forgot the
+  /// markers before it failed), bounded, and one timer at a time.
+  Future<void> _serveOwnDevices({
+    bool force = false,
+    bool spaceKeys = true,
+  }) async {
+    final runtime = _ensureRuntime();
+    if (runtime == null) return;
+    var failed = false;
+    // Each in its own try: a failure of one push must not cost the new
+    // device the other one.
+    if (spaceKeys) {
+      try {
+        await runtime.service.shareKeysWithOwnDevices(force: force);
+      } on Object {
+        failed = true;
+      }
+    }
+    try {
+      await runtime.identityKeys?.shareWithOwnDevices(force: force);
+    } on Object {
+      // The own list could not be confirmed, the budget is used up or the
+      // hub is away: nothing more was sent.
+      failed = true;
+    }
+    if (!failed) {
+      _ownDeviceRetries = 0;
+    } else if (!_disposed &&
+        _ownDeviceRetry == null &&
+        _ownDeviceRetries < _maxOwnDeviceRetries) {
+      _ownDeviceRetries++;
+      _ownDeviceRetry = Timer(ownDeviceRetryAfter, () {
+        _ownDeviceRetry = null;
+        unawaited(_serveOwnDevices());
+      });
+    }
+  }
+
+  /// A failure that outlasts these (offline for minutes) is picked up by
+  /// the sync of the next connect, which starts the count again.
+  static const _maxOwnDeviceRetries = 5;
+  Timer? _ownDeviceRetry;
+  int _ownDeviceRetries = 0;
 
   /// Flow 7 at app start and on every (re)connect: publishes the full
   /// capability list, refetches the spaces, resumes pending operations and
@@ -488,15 +543,12 @@ class SpaceController extends ChangeNotifier {
       _lastSyncError = spaceFailureOf(e);
     }
     await _controls?.drain();
-    try {
-      // After the drain: a companion that has just been handed the identity
-      // key passes it on in the same pass (a phone in the background would
-      // not). Devices served before are skipped by their marker.
-      await runtime.identityKeys?.shareWithOwnDevices();
-    } on Object {
-      // The own list could not be confirmed or the hub is away: nothing
-      // was sent, the next connect tries again.
-    }
+    // After the drain: a companion that has just been handed the identity
+    // key passes it on in the same pass (a phone in the background would
+    // not). Devices served before are skipped by their marker. The space
+    // keys were pushed inside refreshAll.
+    _ownDeviceRetries = 0;
+    await _serveOwnDevices(spaceKeys: false);
     await load();
   }
 
@@ -1109,6 +1161,9 @@ class SpaceController extends ChangeNotifier {
   void reset() {
     _serviceChanges?.cancel();
     _serviceChanges = null;
+    _ownDeviceRetry?.cancel();
+    _ownDeviceRetry = null;
+    _ownDeviceRetries = 0;
     _runtime?.service.dispose();
     _runtime?.canvas?.dispose();
     _runtime = null;
@@ -1133,6 +1188,7 @@ class SpaceController extends ChangeNotifier {
       unawaited(s.cancel());
     }
     _serviceChanges?.cancel();
+    _ownDeviceRetry?.cancel();
     _runtime?.service.dispose();
     _runtime?.canvas?.dispose();
     super.dispose();

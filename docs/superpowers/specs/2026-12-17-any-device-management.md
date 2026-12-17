@@ -295,9 +295,15 @@ so does device deletion (its cascade removes list rows; `TakeListLockAsync`, bef
 snapshot). Lock order everywhere: list lock, identity locks, space row, group row.
 
 Under the fence: every group mutation (`POST /groups`, add, remove/leave, role, bot-talk, topic), both
-channel paths of the group routes, space member removal (A7) and role change (A8), and both checked hub
-relays. The other space mutations keep the caller re-check under the space row lock of review 2
-(`identity_changed`); they resolve no target.
+channel paths of the group routes, both checked hub relays, and (review 6) EVERY space mutation: create,
+settings, delete, members, channels, default channel, move, invites, join, blob writes and the three
+rekey steps (`ChannelMutationService.ShareListLockAsync`, first statement). The caller re-check under the
+space row lock of review 2 (`identity_changed`) stays, and with the fence its answer holds until the
+commit. WHY also the mutations that resolve no target: they record the caller DEVICE (key epoch signer,
+blob `UpdatedBy`). Without the fence a `PUT device-list` could remove the companion after that check and
+run the lost-signer scan (below) before the commit was visible: a signer outside the list and no
+pending rotation. Now the list write waits for the commit and sees it, or commits first and the
+mutation answers `identity_changed`.
 
 `DELETE /groups/{id}/members/{deviceId}` on a standalone group: caller and named device are resolved in
 one query; the row is the named device's own row (data from before 1.5.0) or else its identity's row;
@@ -340,6 +346,25 @@ Role lock of the admin settings writes (review 5): `PUT /groups/{id}/bot-talk` a
 group take: the group row, and for a channel its space row first (same order as A13). A demotion that
 commits while the request waits is seen by the check.
 
+## Review 6 (client)
+
+- Key granted at an admission: `SpaceService.addMember` reads the space again after the add and sends the
+  verified key of the LISTED epoch only while the identity is in the listed roster (the rule
+  `addChannelMember` had since review 2). Before, a late answer could send the replacement key of a
+  rotation that removed the same identity meanwhile.
+- First key of a private channel: the key is promoted before it is distributed, so the outbox entry now
+  stays until the distribution ended; a retry finds the key by its commitment (pending or verified),
+  skips the identities in `delivered` and sends to the picked people AND bots (`bots` was left out) that
+  the server still lists in the channel. A channel rotated meanwhile: only the own devices get the old key.
+- Bot delegation drafts: the record keeps `basis`, the payload hashes a draft descends from (the list
+  the bot was known to hold, then every unconfirmed own list). A bot report outside that chain replaces
+  the draft whatever its version (an offline desktop at v3 against the phone's revocation in v2).
+  `resend` and `resendPending` first ask the bot and send only when every bot device answered and the
+  draft is still the tracked list; no answer = nothing sent, the next start, reconnect or manual resend
+  asks again.
+- Own-device key pushes (`SpaceController`): a push of space keys or of the identity signing key that
+  fails at a link or in a sync is repeated by a timer (61 s, at most 5 times, then the next connect).
+
 ## Tests
 
 - Server (Testcontainers): `GroupEndpointsTests` (companion of an admin manages, creates for its identity,
@@ -371,6 +396,11 @@ commits while the request waits is seen by the check.
   create come back by themselves; a deleted signer: join fails, the flagged rotation repairs it),
   `identity_key_sync_test.dart` (marker expiry). The test net charges a key bundle per first send
   (`Net.sessionBundles`); it does not run the real `FanoutSender`.
+- Review 6: server `SpaceRekeyTests.A_commit_and_a_blob_write_of_a_companion_wait_for_a_device_list_write_in_flight`;
+  core `space_service_test.dart` (space member removed before the add returned; private channel key
+  distribution interrupted and resumed, bots included, a member removed meanwhile); app
+  `bot_delegation_service_test.dart` (higher-version draft against another device's list, no blind
+  resend), `companion_link_sync_test.dart` (failed push at a link repeated without a reconnect).
 - App, review 2: `bot_delegation_service_test.dart` (`staleBase`, status after a collision,
   `signingKeyChanged`).
 - Protocol: `test/messaging/identity_key_test.dart`.
@@ -405,4 +435,10 @@ commits while the request waits is seen by the check.
   server without the relay, that device gets the key from its own identity at its next sync, not at once.
 - A rotation of a space with far more than 11 channels needs more than one request window (two requests
   per blob slot); it continues by itself after each window.
+- Delegation drafts: the bot cannot check what a list was built on (the list carries a version, no
+  parent hash). A draft SENT before this device heard of another device's list (both online, seconds
+  apart) still wins by its higher version; closing that needs a parent hash in the signed list (wire
+  change, both bot runtimes). The app covers what it can know: it never resends without asking first.
+- A draft whose send failed is not resent while the bot does not answer; it stays `pending` until the
+  next start, reconnect or manual resend finds the bot online.
 - Nothing here was run by hand on real devices; see `docs/acceptance/any-device-management.md`.

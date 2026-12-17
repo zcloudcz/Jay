@@ -61,6 +61,16 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
     /// its former primary. Read committed shows the removal once the lock is
     /// held, so the check is repeated here: 409 identity_changed, and the
     /// client's retry resolves the device as what it is now.
+    ///
+    /// The transaction must ALREADY hold the identity fence
+    /// (<see cref="ShareListLockAsync"/>, its first statement). The check
+    /// below alone only proves the identity at this instant: without the
+    /// fence a PUT device-list can remove the device right after it and
+    /// run FlagRekeyForLostSignersAsync BEFORE this transaction commits,
+    /// so the signer or author this mutation records (key epoch, blob
+    /// UpdatedBy) would be a device outside the list with no pending
+    /// rotation. Under the fence the list write waits for the commit and
+    /// then sees what was recorded.
     /// </summary>
     public async Task<Space> LockSpaceAsync(Guid spaceId, SpaceCaller caller, CancellationToken ct)
     {
@@ -68,6 +78,14 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
         await RequireSameIdentityAsync(caller, ct);
         return space;
     }
+
+    /// <summary>
+    /// The identity fence (DeviceListService.ShareListLockAsync) for space
+    /// and channel mutations: FIRST statement of the transaction, before
+    /// any identity advisory lock or row lock (PUT device-list takes the
+    /// list lock first and those afterwards).
+    /// </summary>
+    public Task ShareListLockAsync(CancellationToken ct) => deviceLists.ShareListLockAsync(ct);
 
     /// <summary>409 identity_changed unless the caller device still belongs to the identity it was resolved to.</summary>
     public async Task RequireSameIdentityAsync(SpaceCaller caller, CancellationToken ct)

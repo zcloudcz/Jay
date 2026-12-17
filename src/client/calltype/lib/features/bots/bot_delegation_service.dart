@@ -184,6 +184,17 @@ class _Record {
   /// next publish.
   bool superseded = false;
 
+  /// What [signed] was built on, as payload hashes: first the list the bot
+  /// was known to hold when the chain of own edits started ('' = no list),
+  /// then every own list signed since that the bot never confirmed. Null
+  /// in a record written before 1.5.0 (the version rule alone applies).
+  ///
+  /// WHY: a version number does not say what a list descends from. An
+  /// offline desktop can sign v2 and v3 on top of v1 while the phone
+  /// revokes a grant in ITS v2; the bot then reports v2, which is lower
+  /// than the desktop's v3 but not an ancestor of it. See [_tracked].
+  List<String>? basis;
+
   bool get known => signed != null || requestId != null || root != null;
 
   Map<String, dynamic> toJson() => {
@@ -202,6 +213,7 @@ class _Record {
     'reported': reported?.toJson(),
     'appliedAt': appliedAt,
     if (superseded) 'superseded': true,
+    'basis': ?basis,
   };
 
   static _Record parse(String? raw) {
@@ -237,6 +249,10 @@ class _Record {
     r.reason = json['reason'] is String ? json['reason'] as String : null;
     r.detail = json['detail'] is String ? json['detail'] as String : null;
     r.superseded = json['superseded'] == true;
+    final basis = json['basis'];
+    if (basis is List && basis.every((h) => h is String)) {
+      r.basis = basis.cast<String>().toList();
+    }
     return r;
   }
 }
@@ -386,7 +402,7 @@ class BotDelegationService {
 
   final _changes = StreamController<String>.broadcast();
   final _waiters = <String, Completer<void>>{};
-  final _loads = <String, Future<BotDelegationSnapshot>>{};
+  final _loads = <String, Future<bool>>{};
 
   /// Bot devices that answered a request, by requestId (for [load]).
   final _answered = <String, Set<String>>{};
@@ -485,11 +501,7 @@ class BotDelegationService {
       isolation: r.isolation,
       appliedAt: r.appliedAt,
       draftSuperseded: r.superseded && tracked != r.signed,
-      // The payload itself stands in when it cannot be hashed (malformed
-      // base64): still one value per list, never the "no list" value.
-      baseHash: tracked == null
-          ? ''
-          : botDelegationPayloadHash(tracked) ?? tracked.payload,
+      baseHash: _hashOf(tracked),
     );
   }
 
@@ -504,11 +516,23 @@ class BotDelegationService {
   /// grant at a higher version, silently restoring access. So the newer
   /// authenticated list replaces the draft, and the draft is never sent
   /// again (resend and resendPending only send the tracked list).
+  ///
+  /// The same holds for a draft with a HIGHER version than the report:
+  /// what counts is whether the bot's list is one the draft was built on
+  /// ([_Record.basis]). A report outside that chain means another device
+  /// published in between, whatever the numbers say, and sending the
+  /// draft would undo that device's change (a revocation above all).
   SignedBotDelegation? _tracked(_Record r) {
     final local = r.signed ?? r.inForce;
     final reported = r.reported;
     if (local == null || reported == null) return local ?? reported;
     if (local == reported) return local;
+    final basis = r.basis;
+    if (r.signed != null &&
+        basis != null &&
+        !basis.contains(_hashOf(reported))) {
+      return reported;
+    }
     final localVersion = parseBotDelegationPayload(local.payload)?.version ?? 0;
     final remoteVersion =
         parseBotDelegationPayload(reported.payload)?.version ?? 0;
@@ -521,6 +545,11 @@ class BotDelegationService {
     }
     return local;
   }
+
+  /// One value per list, also for a payload that cannot be hashed
+  /// (malformed base64): the payload itself, never the "no list" value.
+  static String _hashOf(SignedBotDelegation? list) =>
+      list == null ? '' : botDelegationPayloadHash(list) ?? list.payload;
 
   /// Section 5 table over every bot device.
   ({
@@ -609,19 +638,25 @@ class BotDelegationService {
   /// Asks every bot device for its state (fresh requestId), waits up to
   /// [requestTimeout] for all `current` answers, then returns what is known
   /// (the local copy when nobody answered).
-  Future<BotDelegationSnapshot> load(String botId) {
+  Future<BotDelegationSnapshot> load(String botId) async {
     final id = botId.toLowerCase();
-    return _loads.putIfAbsent(
-      id,
-      () => _load(id).whenComplete(() {
-        _loads.remove(id);
-      }),
-    );
+    await _ask(id);
+    return snapshot(id);
   }
 
-  Future<BotDelegationSnapshot> _load(String id) async {
+  /// One request round per bot at a time (a second requestId would make
+  /// the answers to the first look stale). True when EVERY bot device
+  /// answered with its current state inside [requestTimeout].
+  Future<bool> _ask(String id) => _loads.putIfAbsent(
+    id,
+    () => _request(id).whenComplete(() {
+      _loads.remove(id);
+    }),
+  );
+
+  Future<bool> _request(String id) async {
     final devices = await _botDevices(id);
-    if (devices.isEmpty) return snapshot(id);
+    if (devices.isEmpty) return false;
     final requestId = newSpaceUuid();
     final waiter = Completer<void>();
     await _updateRecords(() async {
@@ -646,13 +681,14 @@ class BotDelegationService {
     }
     try {
       await waiter.future.timeout(requestTimeout);
+      return true;
     } on TimeoutException {
       // Old runtime or offline bot: the local copy.
+      return false;
     } finally {
       _waiters.remove(requestId);
       _answered.remove(requestId);
     }
-    return snapshot(id);
   }
 
   /// A queued `bot-delegation-state` (section 5): accepted only from a
@@ -922,6 +958,25 @@ class BotDelegationService {
           e.detail ?? e.reason,
         );
       }
+      // What this list descends from (see [_Record.basis]): an own list
+      // the bot never confirmed extends its chain, anything else (the
+      // bot's report, a confirmed list, no list) starts a new one.
+      final previous = r.signed;
+      final unconfirmedOwn =
+          previous != null &&
+          _tracked(r) == previous &&
+          r.reported != previous &&
+          r.inForce != previous;
+      if (!unconfirmedOwn) {
+        r.basis = [current.baseHash];
+      } else if (r.basis case final chain?) {
+        // Bounded: the acknowledged root and the latest own lists.
+        r.basis = [
+          chain.first,
+          ...chain.skip(chain.length > 32 ? chain.length - 31 : 1),
+          current.baseHash,
+        ];
+      }
       r.signed = payload;
       r.sentAt = _now().millisecondsSinceEpoch;
       r.status = BotDelegationProgress.pending;
@@ -1010,20 +1065,44 @@ class BotDelegationService {
     }
   }
 
+  /// The own list of [id] when it may be sent again, else null.
+  ///
+  /// WHY the bot is asked first: a resend happens after this device was
+  /// away (a failed send, a reconnect, a restart), which is exactly when
+  /// another of the user's devices may have published. The local record
+  /// cannot know that; only the bot's current list can. So the draft goes
+  /// out again only when every bot device answered now and what it holds
+  /// is still a list the draft was built on ([_tracked]). No answer (bot
+  /// offline): nothing is sent, the next start, reconnect or manual
+  /// resend asks again. A draft is never pushed blind.
+  Future<SignedBotDelegation?> _resendable(String id) async {
+    var r = await _read(id);
+    if (r.signed == null || _tracked(r) != r.signed) return null;
+    if (!await _ask(id)) return null;
+    r = await _read(id);
+    final signed = r.signed;
+    if (signed == null || _tracked(r) != signed) return null;
+    // Every device already holds it: nothing to repair.
+    if (r.status == BotDelegationProgress.applied ||
+        r.status == BotDelegationProgress.appliedDeliveryPending) {
+      return null;
+    }
+    return signed;
+  }
+
   /// Sends the newest list again: same version, same bytes (idempotent on
-  /// the bot; repairs a lost answer).
+  /// the bot; repairs a lost answer). Only after the bot confirmed that it
+  /// still holds a list this one was built on, see [_resendable].
   Future<void> resend(String botId) async {
     final id = botId.toLowerCase();
-    final current = await snapshot(id);
-    if (!current.canSign || current.reported != null) return;
-    final r = await _read(id);
-    final signed = r.signed;
-    if (signed == null || _tracked(r) != signed) return;
-    await _sendList(id, signed);
+    if (!(await snapshot(id)).canSign) return;
+    final signed = await _resendable(id);
+    if (signed != null) await _sendList(id, signed);
   }
 
   /// Resends every list that is still `pending` or `partial` (the automatic
-  /// resend of a transient send failure, run at start and reconnect).
+  /// resend of a transient send failure, run at start and reconnect), each
+  /// under the rule of [_resendable].
   Future<void> resendPending() async {
     // Any device that can sign resends: the bytes are the same whichever
     // device sends them, and the bot ignores a version it already has.
@@ -1038,10 +1117,9 @@ class BotDelegationService {
           r.status != BotDelegationProgress.partial) {
         continue;
       }
-      await _sendList(
-        row.key.substring(botDelegationKeyPrefix.length),
-        r.signed!,
-      );
+      final id = row.key.substring(botDelegationKeyPrefix.length);
+      final signed = await _resendable(id);
+      if (signed != null) await _sendList(id, signed);
     }
   }
 

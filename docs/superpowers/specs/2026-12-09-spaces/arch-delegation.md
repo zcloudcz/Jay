@@ -324,7 +324,7 @@ and additions to 4.1 and 4.2:
 
 | Status | Condition |
 |---|---|
-| `pending` | No device answered for this version yet. A transient send failure is retried by the automatic resend. |
+| `pending` | No device answered for this version yet. A transient send failure is retried by the automatic resend, which first asks the bot for its current list and sends only when that list is one the draft was built on (1.5.0, spec `2026-12-17-any-device-management` review 6). |
 | `partial` | Some bot devices answered `applied`, others not yet (the data names how many). |
 | `applied` | Every bot device answered `applied` for this version and hash, and every `relay` is `published`. |
 | `applied_delivery_pending` | Every device applied, but a `relay` is `pending` or `failed`: the grants are in force on the bot, but some granted people cannot reach it yet (with the server code). |
