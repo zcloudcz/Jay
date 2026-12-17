@@ -493,6 +493,7 @@
   "devicesScanHint": "新しいデバイスに表示されたコードをスキャンしてください",
   "devicesFingerprintMismatch": "このコードはデバイスの鍵と一致しません。リンクしないでください。",
   "devicesWaitingConsent": "新しいデバイスに {handle} が表示されている必要があります。そこでリンクを確認してください。",
+  "devicesLinkLastAdmin": "リンクしようとしている端末は、あるグループの唯一の管理者です。先に別の管理者を追加してください。",
   "devicesLinkFailed": "リンクに失敗しました。もう一度お試しください。",
   "devicesLinkedTo": "このデバイスは {handle} にリンクされています。リンク済みデバイスはそちらで管理します。",
   "devicesCannotVerify": "このデバイスのリンクを確認できません。何も削除されていません。",

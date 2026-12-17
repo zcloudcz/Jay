@@ -868,6 +868,10 @@
       }
     }
   },
+  "devicesLinkLastAdmin": "The device you’re linking is the only admin of a group. Appoint another admin first.",
+  "@devicesLinkLastAdmin": {
+    "description": "Linking was refused because the incoming device would leave a group without an admin."
+  },
   "devicesLinkFailed": "Linking failed. Try again.",
   "@devicesLinkFailed": {
     "description": "Generic linking failure."

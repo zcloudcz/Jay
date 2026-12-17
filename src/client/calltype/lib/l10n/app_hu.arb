@@ -493,6 +493,7 @@
   "devicesScanHint": "Olvasd be az új eszközön látható kódot",
   "devicesFingerprintMismatch": "Ez a kód nem egyezik az eszköz kulcsaival. Ne kapcsold össze.",
   "devicesWaitingConsent": "Az új eszköznek ezt kell mutatnia: {handle}. Ott erősítsd meg az összekapcsolást.",
+  "devicesLinkLastAdmin": "A kapcsolni kívánt eszköz egy csoport egyetlen adminisztrátora. Előbb nevezz ki egy másik adminisztrátort.",
   "devicesLinkFailed": "Az összekapcsolás nem sikerült. Próbáld újra.",
   "devicesLinkedTo": "Ez az eszköz ehhez van kapcsolva: {handle}. Az összekapcsolt eszközöket ott kezelheted.",
   "devicesCannotVerify": "Az eszköz összekapcsolása nem ellenőrizhető. Semmi sem lett törölve.",

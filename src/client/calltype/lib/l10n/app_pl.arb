@@ -493,6 +493,7 @@
   "devicesScanHint": "Zeskanuj kod wyświetlony na nowym urządzeniu",
   "devicesFingerprintMismatch": "Ten kod nie pasuje do kluczy urządzenia. Nie łącz go.",
   "devicesWaitingConsent": "Nowe urządzenie musi wyświetlić {handle}. Potwierdź tam połączenie.",
+  "devicesLinkLastAdmin": "Urządzenie, które chcesz połączyć, jest jedynym administratorem grupy. Najpierw wyznacz innego administratora.",
   "devicesLinkFailed": "Nie udało się połączyć. Spróbuj ponownie.",
   "devicesLinkedTo": "To urządzenie jest połączone z {handle}. Połączonymi urządzeniami zarządza się tam.",
   "devicesCannotVerify": "Nie można zweryfikować połączenia tego urządzenia. Nic nie zostało usunięte.",

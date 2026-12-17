@@ -493,6 +493,7 @@
   "devicesScanHint": "Yeni cihazda gösterilen kodu tarayın",
   "devicesFingerprintMismatch": "Bu kod cihazın anahtarlarıyla eşleşmiyor. Bağlamayın.",
   "devicesWaitingConsent": "Yeni cihaz {handle} göstermelidir. Bağlantıyı orada onaylayın.",
+  "devicesLinkLastAdmin": "Bağlamak istediğiniz cihaz bir grubun tek yöneticisi. Önce başka bir yönetici atayın.",
   "devicesLinkFailed": "Bağlama başarısız oldu. Tekrar deneyin.",
   "devicesLinkedTo": "Bu cihaz {handle} ile bağlı. Bağlı cihazlar orada yönetilir.",
   "devicesCannotVerify": "Bu cihazın bağlantısı doğrulanamıyor. Hiçbir şey silinmedi.",

@@ -493,6 +493,7 @@
   "devicesScanHint": "Escaneie o código exibido no novo dispositivo",
   "devicesFingerprintMismatch": "Este código não corresponde às chaves do dispositivo. Não o vincule.",
   "devicesWaitingConsent": "O novo dispositivo deve mostrar {handle}. Confirme a vinculação lá.",
+  "devicesLinkLastAdmin": "O dispositivo que pretende associar é o único administrador de um grupo. Nomeie primeiro outro administrador.",
   "devicesLinkFailed": "A vinculação falhou. Tente novamente.",
   "devicesLinkedTo": "Este dispositivo está vinculado a {handle}. Os dispositivos vinculados são gerenciados lá.",
   "devicesCannotVerify": "Não é possível verificar a vinculação deste dispositivo. Nada foi apagado.",

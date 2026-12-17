@@ -493,6 +493,7 @@
   "devicesScanHint": "Naskenujte kód zobrazený na novém zařízení",
   "devicesFingerprintMismatch": "Tento kód neodpovídá klíčům zařízení. Zařízení nepropojujte.",
   "devicesWaitingConsent": "Nové zařízení musí zobrazit {handle}. Potvrďte propojení tam.",
+  "devicesLinkLastAdmin": "Zařízení, které chcete propojit, je jediným správcem skupiny. Nejprve jmenujte dalšího správce.",
   "devicesLinkFailed": "Propojení se nezdařilo. Zkuste to znovu.",
   "devicesLinkedTo": "Toto zařízení je propojené s {handle}. Propojená zařízení se spravují tam.",
   "devicesCannotVerify": "Propojení tohoto zařízení nelze ověřit. Nic nebylo smazáno.",

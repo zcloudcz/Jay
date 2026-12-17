@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:calltype_core/crypto/device_list.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 import 'package:calltype_core/crypto/key_manager.dart';
@@ -17,7 +18,15 @@ Future<bool> isEmptyDevice(AppDatabase db) async =>
     (await (db.select(db.contacts)..limit(1)).get()).isEmpty &&
     (await (db.select(db.conversations)..limit(1)).get()).isEmpty;
 
-enum PrimaryLinkState { idle, working, waitingForConsent, linked, mismatch, failed }
+enum PrimaryLinkState {
+  idle,
+  working,
+  waitingForConsent,
+  linked,
+  mismatch,
+  companionLastAdmin,
+  failed,
+}
 
 /// Primary side of spec Part A "Linking a device", steps 2, 3 and 5.
 class PrimaryLinkController extends ChangeNotifier {
@@ -119,6 +128,14 @@ class PrimaryLinkController extends ChangeNotifier {
         ),
       );
       _set(PrimaryLinkState.linked);
+    } on DioException catch (error) {
+      if (_cancelled) return;
+      final response = error.response;
+      final data = response?.data;
+      final lastAdmin = response?.statusCode == 409 &&
+          data is Map &&
+          data['code'] == 'companion_last_admin';
+      _set(lastAdmin ? PrimaryLinkState.companionLastAdmin : PrimaryLinkState.failed);
     } catch (_) {
       if (!_cancelled) _set(PrimaryLinkState.failed);
     } finally {

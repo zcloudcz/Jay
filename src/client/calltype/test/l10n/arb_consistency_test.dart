@@ -150,6 +150,7 @@ void main() {
       expect(l.spaceInviteOtherDevice, arb['spaceInviteOtherDevice']);
       expect(l.spaceRekeyHint, arb['spaceRekeyHint']);
       expect(l.linkDeviceFullAccess, arb['linkDeviceFullAccess']);
+      expect(l.devicesLinkLastAdmin, arb['devicesLinkLastAdmin']);
       expect(l.removeDeviceBotNote, arb['removeDeviceBotNote']);
       expect(l.delegationKeyNotHere, arb['delegationKeyNotHere']);
     }

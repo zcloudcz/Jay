@@ -493,6 +493,7 @@
   "devicesScanHint": "Scanne den Code, der auf dem neuen Gerät angezeigt wird",
   "devicesFingerprintMismatch": "Dieser Code passt nicht zu den Schlüsseln des Geräts. Nicht verknüpfen.",
   "devicesWaitingConsent": "Das neue Gerät muss {handle} anzeigen. Bestätige die Verknüpfung dort.",
+  "devicesLinkLastAdmin": "Das Gerät, das du verknüpfen möchtest, ist der einzige Admin einer Gruppe. Ernenne zuerst einen weiteren Admin.",
   "devicesLinkFailed": "Verknüpfen fehlgeschlagen. Versuche es erneut.",
   "devicesLinkedTo": "Dieses Gerät ist mit {handle} verknüpft. Verknüpfte Geräte werden dort verwaltet.",
   "devicesCannotVerify": "Die Verknüpfung dieses Geräts kann nicht überprüft werden. Es wurde nichts gelöscht.",
