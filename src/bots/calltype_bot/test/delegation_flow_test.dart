@@ -94,13 +94,17 @@ void main() {
     await until(() => acks() == before + 1);
   }
 
+  // Delegation state leaves only through the identity-bound relay
+  // (arguments: identity, device, message id, envelope).
+  const bound = 'SendReliableIdentityDeviceMessage';
+
   /// State answers the owner device received so far, decoded.
   Future<List<BotDelegationState>> answers(int from) async {
     final out = <BotDelegationState>[];
-    final sends = hub.calls('SendReliableMessage');
-    for (final call in sends.skip(from)) {
-      if (call[0] != owner.id) continue;
-      final payload = await owner.readPayload(bot.deviceId, call[2] as String);
+    for (final call in hub.calls(bound).skip(from)) {
+      if (call[1] != owner.id) continue;
+      expect(call[0], owner.id, reason: 'bound to the owner identity');
+      final payload = await owner.readPayload(bot.deviceId, call[3] as String);
       if (payload['type'] != botDelegationStateType) continue;
       out.add(BotDelegationState.decode(payload['body'])!);
     }
@@ -112,7 +116,7 @@ void main() {
     String type,
     String body,
   ) async {
-    final before = hub.calls('SendReliableMessage').length;
+    final before = hub.calls(bound).length;
     await deliver(
       await from.messageTo(
         bot.deviceId,
@@ -122,7 +126,7 @@ void main() {
         extra: {'type': type},
       ),
     );
-    await until(() => hub.calls('SendReliableMessage').length > before);
+    await until(() => hub.calls(bound).length > before);
     return (await answers(before)).single;
   }
 
@@ -201,7 +205,7 @@ void main() {
     expect(seen.map((m) => m.text), ['now?', 'root']);
 
     // AC-C1: a list signed by somebody else gets no answer, changes nothing.
-    final sendsBefore = hub.calls('SendReliableMessage').length;
+    final sendsBefore = hub.calls(bound).length;
     await deliver(
       await stranger.messageTo(
         bot.deviceId,
@@ -213,7 +217,8 @@ void main() {
     );
     await bot.spacesIdle;
     await Future<void>.delayed(const Duration(milliseconds: 100));
-    expect(hub.calls('SendReliableMessage').length, sendsBefore);
+    expect(hub.calls(bound).length, sendsBefore);
+    expect(hub.calls('SendReliableMessage'), isEmpty);
     expect(bot.delegation.list?.version, 1);
 
     final revoked = await exchange(
@@ -247,5 +252,82 @@ void main() {
     expect(answer.status, BotDelegationStatus.rejected);
     expect(answer.reason, 'bad_signature');
     expect(answer.mode, BotDelegationMode.legacy);
+  });
+
+  test('the state reaches the owner\'s devices only through the '
+      'identity-bound relay: a companion the server no longer lists gets '
+      'nothing, an old server serves the primary only (review 9)', () async {
+    final web = await FakeUser.create('8a1d0000-0000-4000-8000-0000000000aa');
+    addTearDown(web.close);
+    api.keyBundles[web.id] = await web.keyBundle();
+    final list = await signedDeviceList(owner, [web], version: 1);
+    api.deviceLists[owner.id] = list;
+    api.deviceLists[web.id] = list;
+    api.capabilities[web.id] = const ['delegation1'];
+    api.capabilities[owner.id] = const ['delegation1'];
+
+    Future<void> request(String id) async {
+      final before = hub.calls(bound).length;
+      await deliver(
+        await owner.messageTo(
+          bot.deviceId,
+          api.botBundle,
+          BotDelegationRequest(id).encode(),
+          to: bot.deviceId,
+          extra: {'type': botDelegationRequestType},
+        ),
+      );
+      // One call per target, refused or not.
+      await until(() => hub.calls(bound).length >= before + 2);
+      await bot.spacesIdle;
+    }
+
+    // Listed companion: both devices, each bound to the owner identity.
+    await request('11111111-1111-4111-8111-111111111111');
+    final first = hub.calls(bound);
+    expect({for (final c in first) c[1]}, {owner.id, web.id});
+    expect({for (final c in first) c[0]}, {owner.id});
+    expect(hub.silentFlags(bound), everyElement(isTrue));
+    final webCall = first.singleWhere((c) => c[1] == web.id);
+    final payload = await web.readPayload(bot.deviceId, webCall[3] as String);
+    expect(payload['type'], botDelegationStateType);
+    expect(hub.calls('SendReliableMessage'), isEmpty);
+
+    // The owner revoked the web; the bot's stored list still names it.
+    // The server refuses, and nothing takes the unchecked relay instead.
+    hub.failures['${bound}Silent'] = [
+      () => Exception('HubException: not_identity_device'),
+      () => Exception('HubException: not_identity_device'),
+    ];
+    await request('22222222-2222-4222-8222-222222222222');
+    expect(hub.calls(bound), hasLength(4));
+    expect(hub.calls('SendReliableMessage'), isEmpty);
+    expect(logs.join('\n'), contains('no longer a device of the owner'));
+
+    // An old server without the method: the primary (it IS the identity)
+    // through the plain silent relay, the companion nothing.
+    hub.failures['${bound}Silent'] = [
+      () => Exception(
+        "Failed to invoke '${bound}Silent' due to an error on the server.",
+      ),
+    ];
+    final before = acks();
+    hub.deliver(
+      await owner.messageTo(
+        bot.deviceId,
+        api.botBundle,
+        const BotDelegationRequest(
+          '33333333-3333-4333-8333-333333333333',
+        ).encode(),
+        to: bot.deviceId,
+        extra: {'type': botDelegationRequestType},
+      ),
+    );
+    await until(
+      () => acks() == before + 1 && hub.calls('SendReliableMessage').isNotEmpty,
+    );
+    await bot.spacesIdle;
+    expect(hub.calls('SendReliableMessage').single[0], owner.id);
+    expect(hub.silentFlags('SendReliableMessage').single, isTrue);
   });
 }

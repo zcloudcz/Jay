@@ -43,6 +43,8 @@ A, B = další lidé, AW = web propojený s A, BOT = bot, jehož vlastníkem je 
 | AD-19 | W je offline a udělá dvě změny přístupu k BOT za sebou; mezitím P odebere přístup A; po připojení W se jeho změny neodešlou, W ukáže stav z P a přístup A se nevrátí | NOT_RUN |
 | AD-20 | A vytvoří soukromý kanál s B, C a botem a při tom vypadne spojení; po obnovení spojení (bez dalšího zásahu) čtou kanál B, C i bot | NOT_RUN |
 | AD-21 | Propojit D ve chvíli, kdy P nemá spojení se serverem zpráv; P i D zůstanou zapnuté: do pár minut jde na D upravit přístup k BOT (bez restartu) | NOT_RUN |
+| AD-22 | P odebere W ze seznamu zařízení a hned potom změní přístup k BOT: odebraný W už nový stav přístupů nedostane (ani po opětovném připojení), P ho vidí | NOT_RUN |
+| AD-23 | Zařízení, které je jediným adminem běžné skupiny, propojit jako další zařízení bota: propojení selže, skupina má admina dál; po jmenování dalšího admina propojení projde | NOT_RUN |
 
 Známé limity (nejsou chybou přejímky): firemní konverzace jdou z companionu jen číst; tajemství pozvánky
 je jen na zařízení, které ji vytvořilo; ukradené propojené zařízení může delegovat a odebráním ze seznamu

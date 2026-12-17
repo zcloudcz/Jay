@@ -3326,10 +3326,20 @@ class SpaceService {
     }
     await _dropOutbox(opId);
     _step('rotate:f');
-    await refresh(space.spaceId);
-    // The new key is current now: our own devices that the distribution
-    // skipped are served, and tracked, by the marker pass.
-    if (committed != null) await _serveOwnDevicesAfter([committed]);
+    try {
+      await refresh(space.spaceId);
+    } finally {
+      // The new key is current now: our own devices that the distribution
+      // skipped are served, and tracked, by the marker pass.
+      //
+      // WHY in `finally` (review 9): the outbox entry is gone, so nothing
+      // resumes this operation. A refetch that fails here (429 at the end
+      // of a rotation, offline right after the commit) used to skip the
+      // pass, and a skipped own device waited for the next sync. The pass
+      // needs nothing from the refetch (the key was promoted above), never
+      // throws, and hands its own failure to the retry timer.
+      if (committed != null) await _serveOwnDevicesAfter([committed]);
+    }
     return RotationResult.committed;
   }
 

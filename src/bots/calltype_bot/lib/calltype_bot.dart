@@ -5398,6 +5398,15 @@ class CallTypeBot {
 
   /// Sends [state] to [requester] and to the root owner's other devices that
   /// published `delegation1` (an old companion is never sent a copy).
+  ///
+  /// WHY the identity-bound relay (review 9): the targets come from the
+  /// bot's STORED copy of the owner's device list, and the requester from a
+  /// session that outlives a revocation. The state carries the signed grant
+  /// list, so a device the owner has revoked would keep learning every new
+  /// grant and revocation while the bot's copy is behind. The server
+  /// delivers (and replays) only while the device is in the owner's CURRENT
+  /// list. Same rule as space keys (BotSpaceControlSender): on an old server
+  /// only the primary, which IS the identity, still gets it.
   Future<void> _sendDelegationState(
     BotDelegationState state, {
     required String? requester,
@@ -5408,16 +5417,19 @@ class CallTypeBot {
     try {
       final devices = await _directory.devicesOf(owner);
       targets.addAll(
-        await _spaces.capabilities.withCapability(
+        (await _spaces.capabilities.withCapability(
           devices,
           capabilityDelegation,
-        ),
+        )).map((d) => d.toLowerCase()),
       );
     } catch (e) {
       _log('Owner devices for the delegation state unknown: $e');
     }
     final body = state.encode();
     for (final device in targets) {
+      final isPrimary = device == owner.toLowerCase();
+      // Known old server: skip before the ratchet moves for nothing.
+      if (!isPrimary && _signalR.identityRelayUnsupported) continue;
       try {
         final id = newSpaceUuid();
         final payload = jsonEncode({
@@ -5433,13 +5445,30 @@ class CallTypeBot {
           () => _db.transaction(() => _fanout.encryptTo([device], payload)),
         );
         for (final e in envelopes.entries) {
-          await _signalR.sendMessage(
-            e.key,
-            e.value,
-            messageId: id,
-            silent: true,
-          );
+          try {
+            await _signalR.sendIdentityDeviceMessage(
+              owner,
+              e.key,
+              e.value,
+              messageId: id,
+            );
+          } on IdentityRelayUnsupported {
+            if (!isPrimary) continue;
+            await _signalR.sendMessage(
+              e.key,
+              e.value,
+              messageId: id,
+              silent: true,
+            );
+          }
         }
+      } on NotIdentityDevice {
+        // Ids only. Nothing was queued; the device is no longer the
+        // owner's, so it must not hear about the list any more.
+        _log(
+          'Delegation state not sent to $device: no longer a device of '
+          'the owner.',
+        );
       } catch (e) {
         _log('Delegation state to $device not sent: $e');
       }

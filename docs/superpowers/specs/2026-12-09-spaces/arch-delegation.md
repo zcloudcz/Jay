@@ -148,7 +148,7 @@ copy: own-device copies go only to devices with the capability `delegation1`).
 |---|---|---|
 | `bot-delegation` | owner primary to EACH bot device | `{"v":1,"list":{"payload":"...","signature":"..."}}` |
 | `bot-delegation-request` | owner device to each bot device | `{"v":1,"requestId":"<uuid>"}` |
-| `bot-delegation-state` | each bot device to the sending owner device, and to the owner's other capable devices | below |
+| `bot-delegation-state` | each bot device to the sending owner device, and to the owner's other capable devices; since 1.5.0 only through the identity-bound relay (hub `SendReliableIdentityDeviceMessageSilent`, bound to the owner identity), so a device the owner revoked gets no further state; old server: the owner's primary only | below |
 
 ```json
 {"v":1,"deviceId":"77f0...","requestId":null,"status":"applied","reason":null,"detail":null,

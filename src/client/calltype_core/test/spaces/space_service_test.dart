@@ -2546,6 +2546,47 @@ void main() {
       }, contains((spaceId, 2)));
       expect(net.to(pad.id), isEmpty);
     });
+
+    test('a rotation whose last refetch fails after the commit still runs '
+        'the tracked pass: the outbox entry is gone, so nothing else would '
+        'retry the own device that was skipped (review 9)', () async {
+      final owner = await client();
+      final bob = await client();
+      final carol = await client();
+      final spaceId = await createSpace(owner);
+      await owner.svc.addMember(spaceId, bob.id);
+      await owner.svc.addMember(spaceId, carol.id);
+      final web = await client(primary: owner.id, capable: false);
+      await owner.svc.refreshAll();
+
+      // The connection drops between the commit and the refetch.
+      owner.build(
+        onStep: (s) {
+          if (s == 'rotate:f') server.offline.add(owner.id);
+        },
+      );
+      var unserved = 0;
+      owner.svc.onOwnDevicesUnserved = () => unserved++;
+      await expectLater(
+        owner.svc.removeMember(spaceId, carol.id),
+        throwsA(isA<SpaceApiException>()),
+      );
+      expect(server.spaces[spaceId]!.keyEpoch, 2, reason: 'committed');
+      expect(
+        await owner.device.db.select(owner.device.db.spaceOutbox).get(),
+        isEmpty,
+      );
+      expect(unserved, 1, reason: 'the retry owner is told');
+
+      // Back online, the web has published: the retry serves it.
+      server.offline.clear();
+      server.devices[web.id]!.capabilities = const [capabilitySpaces];
+      net.queue.clear();
+      await owner.svc.shareKeysWithOwnDevices();
+      expect({
+        for (final e in web.queuedKeys()) (e.scopeId, e.epoch),
+      }, contains((spaceId, 2)));
+    });
   });
 
   group('blobs (AC-A5)', () {

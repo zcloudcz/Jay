@@ -189,7 +189,13 @@ public static class DeviceListEndpoints
 
         // Group rows of a device that becomes a companion move to the
         // identity, in this transaction (see the method).
-        var movedGroups = await MoveGroupRowsToIdentityAsync(db, primaryId, newCompanions, ct);
+        var (movedGroups, lastAdminGroup) = await MoveGroupRowsToIdentityAsync(db, primaryId, newCompanions, ct);
+        // Nothing was changed for this answer (the method checks first).
+        // An old app shows its generic linking error; the way out is the
+        // same as for last_admin on leaving: appoint another admin first.
+        if (lastAdminGroup is { } stuck)
+            return Results.Json(new { error = "companion_last_admin", code = "companion_last_admin", groupId = stuck },
+                statusCode: StatusCodes.Status409Conflict);
 
         if (existing is null)
         {
@@ -261,26 +267,56 @@ public static class DeviceListEndpoints
     /// device consents), so it is one person. Dropping an admin row could
     /// leave a group without any admin, which nothing can repair.
     ///
-    /// Not moved: `auditor` rows (KB1, a legal invariant with its own
-    /// rules), and nothing is promoted over an auditor row or for a bot
-    /// (bot_cannot_be_admin). Channels of a space cannot occur here
-    /// (companion_has_spaces above), and are skipped anyway.
+    /// Not moved: anything in a BUSINESS group (review 9). Membership there
+    /// is tied to the enrollment of that exact device in the organization
+    /// (GroupEndpoints checks OrgEnrollments by device id, and revoking an
+    /// enrollment looks for the rows of that device). Moving the row would
+    /// hand membership, and possibly the admin role, to an identity the
+    /// organization never enrolled, and the revocation would no longer find
+    /// it. The row stays on the device; this also covers every `auditor`
+    /// row (KB1), which exists only there, and the filter on the role stays
+    /// as a second guard. Channels of a space cannot occur here
+    /// (companion_has_spaces above), and are skipped anyway. Nothing is
+    /// promoted for a bot (bot_cannot_be_admin).
+    ///
+    /// Refused, with nothing changed: a link that would leave a group
+    /// without any admin (review 9). That happens when the device is the
+    /// only admin and its new identity cannot take the role (a bot). The
+    /// second value names such a group; the caller answers 409
+    /// `companion_last_admin`. WHY refuse instead of keeping the row: a row
+    /// of a companion authorizes nobody, so the group would have an admin
+    /// on paper and none in fact, and no request could repair it.
     ///
     /// Safe without group row locks: the caller holds the list write lock
     /// exclusively, and every group mutation starts by taking it shared.
     /// </summary>
-    internal static async Task<List<Guid>> MoveGroupRowsToIdentityAsync(AppDbContext db, Guid primaryId,
-        IReadOnlyCollection<Guid> newCompanions, CancellationToken ct)
+    internal static async Task<(List<Guid> Moved, Guid? LastAdminGroup)> MoveGroupRowsToIdentityAsync(
+        AppDbContext db, Guid primaryId, IReadOnlyCollection<Guid> newCompanions, CancellationToken ct)
     {
-        if (newCompanions.Count == 0) return [];
+        if (newCompanions.Count == 0) return ([], null);
         var rows = await db.GroupMembers
-            .Where(m => newCompanions.Contains(m.DeviceId) && m.Group.SpaceId == null && m.Role != "auditor")
+            .Where(m => newCompanions.Contains(m.DeviceId) && m.Group.SpaceId == null
+                && m.Group.OrganizationId == null && m.Role != "auditor")
             .ToListAsync(ct);
-        if (rows.Count == 0) return [];
+        if (rows.Count == 0) return ([], null);
         var groupIds = rows.Select(r => r.GroupId).Distinct().ToList();
         var own = await db.GroupMembers.Where(m => m.DeviceId == primaryId && groupIds.Contains(m.GroupId))
             .ToDictionaryAsync(m => m.GroupId, ct);
         var primaryIsBot = await db.Devices.Where(d => d.DeviceId == primaryId).Select(d => d.IsBot).SingleAsync(ct);
+
+        // First pass, read only: would a group lose its last admin?
+        var adminLost = rows.Where(r => r.Role == "admin").Select(r => r.GroupId).Distinct()
+            .Where(g => primaryIsBot && !(own.TryGetValue(g, out var mine) && mine.Role == "admin")).ToList();
+        if (adminLost.Count > 0)
+        {
+            var kept = await db.GroupMembers
+                .Where(m => adminLost.Contains(m.GroupId) && m.Role == "admin" && !newCompanions.Contains(m.DeviceId))
+                .Select(m => m.GroupId).Distinct().ToListAsync(ct);
+            // Ordered: the same request names the same group every time.
+            var stuck = adminLost.Except(kept).OrderBy(g => g).ToList();
+            if (stuck.Count > 0) return ([], stuck[0]);
+        }
+
         foreach (var group in rows.GroupBy(r => r.GroupId))
         {
             if (!own.TryGetValue(group.Key, out var mine))
@@ -299,7 +335,7 @@ public static class DeviceListEndpoints
             foreach (var row in group)
                 await GroupBotTalkPruning.PruneAsync(db, row.DeviceId, [group.Key], ct);
         }
-        return groupIds;
+        return (groupIds, null);
     }
 
     private static async Task<IResult> GetDeviceList(Guid id, AppDbContext db, CancellationToken ct)

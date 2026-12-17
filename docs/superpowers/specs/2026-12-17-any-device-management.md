@@ -53,16 +53,25 @@ the identity: the device stayed an admin whatever happened to its identity's rol
 showed one person twice. Now only the identity's row gives rights, and such rows do not exist:
 
 - `PUT /devices/{id}/device-list`, for every NEW companion, in the list transaction (exclusive list
-  lock; group mutations take it shared first): its rows of ordinary groups (`SpaceId` null) become the
-  row of the identity. The identity's row is created when it has none (`member`, the device's
+  lock; group mutations take it shared first): its rows of ordinary groups (`SpaceId` null and
+  `OrganizationId` null) become the row of the identity. The identity's row is created when it has none (`member`, the device's
   `JoinedAt`), becomes `admin` when the device was one (never for a bot, never over an `auditor` row),
   and the device's row is deleted (bot-talk allow list pruned like a removal). `auditor` rows are not
   moved. The members of each changed group get `GroupChanged`.
 - WHY the higher role wins: both sides of a link are the same person (the primary signs, the device
   consents), messages of such a group already reached the whole identity (fan-out resolves members to
   identities), and dropping an admin row could leave a group with no admin at all.
+- Business groups are never moved (review 9), at the link or by the migration: a row there belongs to
+  the device the organization enrolled (`OrgEnrollments` is per device, and so is its revocation). The
+  row stays on the device and, like every companion row, gives it nothing while it is linked.
+- A link that would leave an ordinary group without any admin is refused (review 9): 409
+  `{code: "companion_last_admin", groupId}`, nothing changed. It happens when the device is the only
+  admin and its new identity is a bot (`bot_cannot_be_admin`). The way out is the one of `last_admin`:
+  appoint another admin first. An old app shows its generic linking error.
 - Migration `MoveCompanionGroupRowsToIdentity` (data only, idempotent) applies the same rule to stored
-  rows. It needs the DB backup like every migration.
+  rows. It needs the DB backup like every migration. Where the link would now be refused (the only admin
+  is a companion of a bot identity), it keeps that admin row instead of deleting it: nobody manages such
+  a group while the device is linked (as before 1.5.0), and the row counts again once it is unlinked.
 - A row that still names a companion (an `auditor` row, or one written by hand) gives that device
   nothing; it still answers 409 `non_primary_members` on a move into a space and can be removed by its id.
 
@@ -439,6 +448,22 @@ commits while the request waits is seen by the check.
   (`requestMissingKeys`); the sender keeps no per-device record for identities whose lists it cannot
   verify at retry time.
 
+### Review 9
+
+- Bot delegation state (`bot-delegation-state`, arch-delegation.md 4.1) uses the identity-bound relay,
+  bound to the root owner identity, for the requesting device and for the owner's other capable
+  devices. The bot picks them from its stored copy of the owner's list, so the plain relay could keep
+  telling a revoked companion every new grant and revocation. Now the server delivers and replays only
+  while the device is in the owner's current list (`not_identity_device` otherwise, logged by the bot,
+  ids only). Old server: the owner's primary through the plain silent relay, companions nothing. Bot
+  images must be rebuilt for this.
+- Business group rows stay on the enrolled device, and a link never removes the last admin of a group
+  (see "Rows that name a companion").
+- A committed rotation runs the tracked own-device pass even when its final refetch fails.
+- Not built (owner): an ordinary group shows on the other devices of its creator, like on the devices
+  of every other member, with its first message or topic. A group that is still empty is not listed
+  anywhere else; that needs a group list endpoint and an end-to-end transfer of the name.
+
 ## Tests
 
 - Server (Testcontainers): `GroupEndpointsTests` (companion of an admin manages, creates for its identity,
@@ -492,6 +517,12 @@ commits while the request waits is seen by the check.
   the tracked pass (skipped device reported and served by the retry, nobody twice). App
   `companion_link_sync_test`: a link first seen by a sync whose space key pass ends unserved is retried
   without a sync or reconnect.
+- Review 9: server `GroupEndpointsTests.Linking_a_device_leaves_its_business_group_rows_on_the_device`,
+  `Linking_the_last_admin_to_a_bot_identity_is_refused_until_another_admin_exists`,
+  `The_migration_skips_business_groups_and_keeps_a_last_admin_row_of_a_bot_companion`. Bot
+  `delegation_flow_test`: the state leaves only through the identity-bound relay (a companion the
+  server refuses gets nothing, old server = primary only). Core `space_service_test`: a rotation whose
+  last refetch fails after the commit still runs the tracked own-device pass.
 
 ## Limits
 

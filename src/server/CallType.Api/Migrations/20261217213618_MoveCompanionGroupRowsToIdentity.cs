@@ -16,11 +16,27 @@ namespace CallType.Api.Migrations
     /// (never a bot, never over an auditor row), and the companion's row is
     /// deleted. Auditor rows and channels of a space are not touched.
     ///
+    /// Business groups are not touched either (review 9): a row there
+    /// belongs to the device the organization enrolled, and the enrollment
+    /// revocation looks for that device. Moving it would carry membership
+    /// and admin rights to an identity outside the organization.
+    ///
+    /// One row is kept on purpose (review 9): the admin row of a companion
+    /// whose identity is a BOT, when the group has no other admin. A bot
+    /// cannot become admin, so deleting the row would leave the group
+    /// without one. The link itself refuses that case from now on
+    /// (409 companion_last_admin); for stored data the row stays as the
+    /// record of who the admin was. It authorizes nobody while the device
+    /// is linked (as before 1.5.0, when companions could not manage at
+    /// all) and counts again once the device is unlinked. The bot identity
+    /// still gets its member row, like every other identity here.
+    ///
     /// WHY three statements and not one with data-modifying CTEs: the
     /// parts of one statement all read the snapshot from before it, so the
     /// UPDATE would not see the rows the INSERT just made.
     ///
-    /// Idempotent: a second run finds no companion row left.
+    /// Idempotent: a second run finds no companion row left to move (a
+    /// kept row is kept again, its identity row already exists).
     /// </summary>
     public partial class MoveCompanionGroupRowsToIdentity : Migration
     {
@@ -31,7 +47,7 @@ namespace CallType.Api.Migrations
             FROM "GroupMembers" m
             JOIN "DeviceListMembers" l ON l."DeviceId" = m."DeviceId"
             JOIN "Groups" g ON g."GroupId" = m."GroupId"
-            WHERE g."SpaceId" IS NULL AND m."Role" <> 'auditor'
+            WHERE g."SpaceId" IS NULL AND g."OrganizationId" IS NULL AND m."Role" <> 'auditor'
             GROUP BY m."GroupId", l."PrimaryDeviceId"
             ON CONFLICT ("GroupId", "DeviceId") DO NOTHING;
 
@@ -40,14 +56,26 @@ namespace CallType.Api.Migrations
             JOIN "DeviceListMembers" l ON l."DeviceId" = m."DeviceId"
             JOIN "Groups" g ON g."GroupId" = m."GroupId"
             JOIN "Devices" d ON d."DeviceId" = l."PrimaryDeviceId"
-            WHERE g."SpaceId" IS NULL AND m."Role" = 'admin'
+            WHERE g."SpaceId" IS NULL AND g."OrganizationId" IS NULL AND m."Role" = 'admin'
               AND p."GroupId" = m."GroupId" AND p."DeviceId" = l."PrimaryDeviceId"
               AND p."Role" = 'member' AND NOT d."IsBot";
 
+            -- An admin row survives this statement when its holder is not a
+            -- companion of a bot: identities (promoted above) and devices
+            -- in no list. Only when no such row exists are the admin rows
+            -- of bot companions kept.
             DELETE FROM "GroupMembers" m
-            USING "DeviceListMembers" l, "Groups" g
+            USING "DeviceListMembers" l, "Groups" g, "Devices" d
             WHERE l."DeviceId" = m."DeviceId" AND g."GroupId" = m."GroupId"
-              AND g."SpaceId" IS NULL AND m."Role" <> 'auditor';
+              AND d."DeviceId" = l."PrimaryDeviceId"
+              AND g."SpaceId" IS NULL AND g."OrganizationId" IS NULL AND m."Role" <> 'auditor'
+              AND NOT (m."Role" = 'admin' AND d."IsBot" AND NOT EXISTS (
+                SELECT 1 FROM "GroupMembers" a
+                WHERE a."GroupId" = m."GroupId" AND a."Role" = 'admin'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM "DeviceListMembers" la
+                    JOIN "Devices" da ON da."DeviceId" = la."PrimaryDeviceId"
+                    WHERE la."DeviceId" = a."DeviceId" AND da."IsBot")));
             """;
 
         /// <inheritdoc />
