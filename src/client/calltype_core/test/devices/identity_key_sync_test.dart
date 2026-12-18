@@ -165,6 +165,37 @@ void main() {
     expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
   });
 
+  // Review 15 of 1.5.0: the key waited in the server's queue while the
+  // companion that sent it was removed. The inbox then resolves the sender
+  // to its own id, "another identity".
+  test('the pinned key is stored although its sender is no longer in our '
+      'identity when it arrives; a wrong key from it is dropped', () async {
+    final phone = await node(phoneId);
+    final web = await node(webId, primary: phone.device);
+    expect(
+      await web.sync.handleMessage(
+        senderIdentityId: strangerId,
+        body: IdentityKeyPayload(
+          identityId: phoneId,
+          seed: List<int>.filled(32, 7),
+        ).encode(),
+      ),
+      IdentityKeyOutcome.dropped,
+    );
+    expect(await web.sync.key.canSign, isFalse);
+    expect(
+      await web.sync.handleMessage(
+        senderIdentityId: strangerId,
+        body: IdentityKeyPayload(
+          identityId: phoneId,
+          seed: await phone.device.keys.exportSigningSeed(),
+        ).encode(),
+      ),
+      IdentityKeyOutcome.stored,
+    );
+    expect(await web.sync.key.canSign, isTrue);
+  });
+
   Future<List<String>> markers(_Node n) async => [
     for (final r in await (n.device.db.select(n.device.db.backupState)).get())
       if (r.key.startsWith(identityKeyServedPrefix))
@@ -265,10 +296,16 @@ void main() {
       seed: await phone.device.keys.exportSigningSeed(),
     ).encode();
 
-    // Not from our identity; not for our identity; not the pinned key;
+    // Not for our identity; not the pinned key (whoever sends it);
     // garbage: all acknowledged and dropped.
     expect(
-      await web.sync.handleMessage(senderIdentityId: strangerId, body: good),
+      await web.sync.handleMessage(
+        senderIdentityId: strangerId,
+        body: IdentityKeyPayload(
+          identityId: phoneId,
+          seed: List<int>.filled(32, 9),
+        ).encode(),
+      ),
       IdentityKeyOutcome.dropped,
     );
     expect(

@@ -2291,6 +2291,70 @@ void main() {
       expect(net.to(ownerWeb.id), isEmpty);
     });
 
+    // Review 15 of 1.5.0: the pass awaits the network between collecting
+    // the keys and sending them.
+    test('review 15: sender and recipient move to another identity while a '
+        'pass waits for the capability lookup: no key of the previous '
+        'identity leaves', () async {
+      final owner = await client();
+      final spaceId = await createSpace(owner);
+      final web = await client(primary: owner.id);
+      await owner.svc.refreshAll();
+      await web.deliver();
+      expect(await web.svc.keyState(spaceId), SpaceKeyState.ready);
+      final tablet = await client(primary: owner.id);
+      final other = await client();
+      net.queue.clear();
+
+      server.beforeCall = (device, method) {
+        if (device != web.id || method != 'queryCapabilities') return;
+        // Both now belong to another identity, on the server and in what
+        // the web believes; the named relay would accept the pair.
+        server.devices[web.id]!.identity = other.id;
+        server.devices[tablet.id]!.identity = other.id;
+        web.identityOverride = other.id;
+        web.storedDevices[other.id] = [other.id, web.id, tablet.id];
+      };
+      expect(await web.svc.shareKeysWithOwnDevices(), 0);
+      expect(net.queue, isEmpty);
+      server.beforeCall = null;
+    });
+
+    test('review 15: a member added by the id of its LINKED device gets the '
+        'key (space and private channel); a server that does not name the '
+        'identity sends nothing for the channel', () async {
+      final owner = await client();
+      final bob = await client();
+      final bobWeb = await client(primary: bob.id);
+      final spaceId = await createSpace(owner);
+      net.queue.clear();
+      await owner.svc.addMember(spaceId, bobWeb.id.toUpperCase());
+      expect(server.spaces[spaceId]!.members.keys, contains(bob.id));
+      expect(bob.queuedKeys().map((e) => e.scopeId), [spaceId]);
+      expect(bobWeb.queuedKeys().map((e) => e.scopeId), [spaceId]);
+
+      final priv = await owner.svc.createChannel(
+        spaceId,
+        name: 'board',
+        visibility: 'private',
+      );
+      final old = await owner.svc.createChannel(
+        spaceId,
+        name: 'old',
+        visibility: 'private',
+      );
+      net.queue.clear();
+      await owner.svc.addChannelMember(spaceId, priv, bobWeb.id);
+      expect(bob.queuedKeys().map((e) => e.scopeId), [priv]);
+      expect(bobWeb.queuedKeys().map((e) => e.scopeId), [priv]);
+
+      net.queue.clear();
+      server.oldChannelAddAnswer = true;
+      await owner.svc.addChannelMember(spaceId, old, bobWeb.id);
+      expect(server.spaces[spaceId]!.channels[old]!.members, contains(bob.id));
+      expect(bob.queuedKeys(), isEmpty);
+    });
+
     test('the server refuses an own device revoked after the local checks '
         '(checked relay): nothing arrives, its bookkeeping is dropped, the '
         'pass and a create do not fail, other own devices are still '

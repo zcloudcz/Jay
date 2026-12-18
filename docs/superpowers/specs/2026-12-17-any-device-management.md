@@ -230,7 +230,10 @@ The inbox hands the message to the durable control queue (no row, no unread, no 
 `control:<id>`). It is stored only when ALL hold; otherwise it is acknowledged and dropped:
 
 1. this device is a companion (a primary never takes a key);
-2. the AUTHENTICATED sender identity is the own identity, and `identityId` in the body is too;
+2. `identityId` in the body is the own identity. The sender's identity is NOT a condition any more
+   (review 15): a key that waited in the server's queue while the companion that sent it was removed
+   arrived "from another identity" and was dropped, with every other holder's served marker still
+   valid for 30 days. Nothing is trusted from the sender, see 3;
 3. the public key derived from `seed` equals the signing key this device PINNED for its primary at
    linking (`peer_identity:<primary>`). This makes the seed self-authenticating: only somebody who already
    holds the identity key can produce it, and neither the server nor another sender can plant a different
@@ -763,6 +766,41 @@ commits while the request waits is seen by the check.
   receives the contact sync), `space_backup_test` (reset refused with a space, nothing deleted;
   allowed after leaving).
 
+### Review 15
+
+- A companion that missed its removal while its former primary joined another identity (core,
+  `DeviceDirectory`). The companion asks for "the list of my primary" and is answered with the new
+  identity's list, which does not name it (`unrelated_list`), and `_settleFormerPrimaries` skipped a
+  former primary whose stored list contains this device. The removal was never applied: the device
+  kept its companion state, the identity signing key copy and its space keys. Now, in both places
+  (`_refresh` when the served list is not the one of the identity a companion was resolved to;
+  `_settleFormerPrimaries` for a former primary that lists this device), the list the former primary
+  signed itself (`?own=true`, review 14) is fetched and applied through the NORMAL path
+  (`_applyOwnListOf` -> `_apply`): verified under the pinned key, newer than the stored one, change
+  event included, so `DeviceService` wipes exactly as for an ordinary removal. Not limited to an
+  empty list: any newer list the primary signed without this device is its removal. Old server,
+  offline, wrong signer, not newer: nothing changes (as before).
+- Own-device space keys are bound to the identity that held them (core, `SpaceService._sendOwn`).
+  `shareKeysWithOwnDevices` reads the identity together with the refreshed list (no await between),
+  `_sendKeys` and `_sendKeysToOwnDevices` read it before their first await; the in-queue check, the
+  stored-list lookup and the named relay call all use that captured value, and a pass stops when the
+  identity changed while it collected keys or waited for the capability query. Same rule as
+  `IdentityKeySync`. Before, "our identity" was read again at the send: sender and recipient that
+  moved together to another identity passed the local check and the named relay.
+- A member added by the id of one of its LINKED devices gets the key (core `SpaceService.addMember`,
+  `addChannelMember`). The server adds the identity; the client compared the refreshed roster with
+  the id it had asked with and sent nothing. `PUT /spaces/{id}/members` already answers
+  `{deviceId, role}` with the identity; `PUT /groups/{id}/members` on a channel now answers
+  `{message, deviceId}` (additive). A server before 1.5.0 does not name it: the id asked with is
+  used, as before (the member then asks for the key).
+- `identity-key` from a sender that is no longer in the identity: see C2, condition 2.
+- Tests: core `device_directory_test` (removed while offline then primary relinked, through the own
+  refresh and through the new identity's list; old server, wrong signer, not newer stay linked),
+  `space_service_test` (both devices move during the capability query: nothing sent; companion id at
+  space and channel add, old channel answer), `identity_key_sync_test` (pinned key from a sender
+  outside the identity stored, a wrong key from it dropped). Server `SpaceChannelsTests` (answer
+  names the identity for a companion id).
+
 ## Limits
 
 - "Disconnect and link" still deletes the device's messages, contacts and sessions BEFORE the server
@@ -837,6 +875,10 @@ commits while the request waits is seen by the check.
 - A known primary whose STORED list still has companions moves only after the final empty list it
   signed was fetched (`?own=true`, review 14): not on a server before 1.5.0, and not while the peer
   has no pinned keys for it.
+- A companion whose former primary joined another identity (review 15) learns its removal only from
+  a server with `?own=true` (1.5.0). There is still no request for the identity signing key: a
+  linked device whose copy was lost in the server queue (30 days) waits for the served markers of
+  the holders to expire (30 days).
 - Sessions with a moved device (review 14) are renewed by peers that knew it as a contact or stored
   a list of it, and inside its new identity. A peer that only had a session with it (no contact row,
   no stored list, e.g. a former group peer that deleted the contact) keeps sending on the old

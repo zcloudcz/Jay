@@ -392,8 +392,18 @@ class IdentityKeySync {
   /// WHY no fresh device-list check here although the sender does one: the
   /// seed proves itself. It is stored only when its public key equals the
   /// key pinned for our primary, and only somebody who already holds the
-  /// identity key can produce that seed. The identity check keeps other
-  /// people's messages of this type out of the comparison at all.
+  /// identity key can produce that seed.
+  ///
+  /// WHY the sender does not have to be in our identity NOW (review 15 of
+  /// 1.5.0): the message can wait in the server's queue. When the
+  /// companion that sent it was removed before this device came back, the
+  /// inbox resolved the sender to "another identity" and the key was
+  /// dropped, while every other holder had recorded this device as served
+  /// for 30 days ([identityKeyServedTtl]): it could not sign until then.
+  /// Nothing is trusted from the sender, so who it is now does not matter:
+  /// the payload must name our identity and the seed must be the pinned
+  /// key. A removed device that still holds the key can only hand us the
+  /// key we are entitled to (it cannot make us accept another one).
   ///
   /// Throws [StateError] when the pin is not there yet (the message is
   /// kept and handled at the next drain), and while the link to the
@@ -413,12 +423,10 @@ class IdentityKeySync {
     required String body,
   }) async {
     final sender = senderIdentityId.toLowerCase();
-    if (_key.isPrimary || sender != _identity) {
-      if (sender != _identity && (_linkExpectedFrom?.call(sender) ?? false)) {
-        throw StateError('link_pending');
-      }
-      return IdentityKeyOutcome.dropped;
+    if (sender != _identity && (_linkExpectedFrom?.call(sender) ?? false)) {
+      throw StateError('link_pending');
     }
+    if (_key.isPrimary) return IdentityKeyOutcome.dropped;
     final payload = IdentityKeyPayload.decode(body);
     if (payload == null || payload.identityId != _identity) {
       return IdentityKeyOutcome.dropped;

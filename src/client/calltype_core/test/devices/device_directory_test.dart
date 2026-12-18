@@ -529,6 +529,108 @@ void main() {
       expect(changes.first.removed, {rogue});
     });
 
+    // Review 15 of 1.5.0 (P1): THIS device is the companion that missed
+    // its removal, and its former primary has joined another identity.
+    test('review 15: a companion removed while offline, whose primary then '
+        'joined another identity, still applies its removal', () async {
+      final carolDevice = await TestDevice.create(carol);
+      addTearDown(carolDevice.close);
+      Future<void> pin(String id) async {
+        if (id == bob) return pinBob(id);
+        if (!await self.sessions.hasSession(id)) {
+          await self.sessions.initiateSession(id, await carolDevice.keyBundle());
+        }
+      }
+
+      api.served[me] = await bobList(1, [self]);
+      await directory.refresh(me, ensurePinned: pin);
+      expect(directory.selfIdentityId, bob);
+
+      // Bob removed us (version 2, empty) and was linked to Carol. The
+      // server answers "the list of Bob" with Carol's list from now on.
+      final carolList = await listBy(carolDevice, carol, 1, [(bob, bobPhone)]);
+      api.served.remove(me);
+      api.served[bob] = carolList;
+      api.served[carol] = carolList;
+
+      Future<void> stillLinked(Future<Object?> refresh, String reason) async {
+        await expectLater(refresh, refusedWith(reason));
+        expect(directory.selfIdentityId, bob);
+      }
+
+      // Nothing served; a server before 1.5.0; a list Bob did not sign; a
+      // list that is not newer: we stay a companion, as before.
+      await stillLinked(
+        directory.refresh(me, ensurePinned: pin),
+        'unrelated_list',
+      );
+      api.oldServer = true;
+      await stillLinked(
+        directory.refresh(me, ensurePinned: pin),
+        'unrelated_list',
+      );
+      api.oldServer = false;
+      api.ownServed[bob] = await listBy(mal, bob, 2, []);
+      await stillLinked(
+        directory.refresh(me, ensurePinned: pin),
+        'unrelated_list',
+      );
+      api.ownServed[bob] = await bobList(1, [self]);
+      await stillLinked(
+        directory.refreshOwnDevices(ensurePinned: pin),
+        'unrelated_list',
+      );
+      // The other way in: Carol's list is refreshed for its own sake.
+      await stillLinked(
+        directory.refresh(carol, ensurePinned: pin),
+        'device_claimed_by_other_identity',
+      );
+
+      final changes = <DeviceListChange>[];
+      final sub = directory.changes.listen(changes.add);
+      addTearDown(sub.cancel);
+      api.ownServed[bob] = await bobList(2, []);
+      final change = await directory.refresh(me, ensurePinned: pin);
+      // What DeviceService wipes on.
+      expect(change!.identityId, bob);
+      expect(change.removed, {me});
+      expect(directory.isCompanion, isFalse);
+      await pumpEventQueue();
+      expect(changes.single.removed, {me});
+      // Bob himself moves by the ordinary rule afterwards.
+      await directory.refresh(bob, ensurePinned: pin);
+      expect(await directory.identityOf(bob), carol);
+    });
+
+    test('review 15: the same removal is applied when the new identity\'s '
+        'list is what gets refreshed', () async {
+      final carolDevice = await TestDevice.create(carol);
+      addTearDown(carolDevice.close);
+      Future<void> pin(String id) async {
+        if (id == bob) return pinBob(id);
+        if (!await self.sessions.hasSession(id)) {
+          await self.sessions.initiateSession(id, await carolDevice.keyBundle());
+        }
+      }
+
+      api.served[me] = await bobList(1, [self]);
+      await directory.refresh(me, ensurePinned: pin);
+      api.served.remove(me);
+      api.served[carol] = await listBy(carolDevice, carol, 1, [
+        (bob, bobPhone),
+      ]);
+      api.ownServed[bob] = await bobList(2, []);
+      final changes = <DeviceListChange>[];
+      final sub = directory.changes.listen(changes.add);
+      addTearDown(sub.cancel);
+      await directory.refresh(carol, ensurePinned: pin);
+      expect(directory.isCompanion, isFalse);
+      expect(await directory.identityOf(bob), carol);
+      await pumpEventQueue();
+      expect(changes.first.identityId, bob);
+      expect(changes.first.removed, {me});
+    });
+
     // Review 11 of 1.5.0: a saved contact has no pin until the first
     // handshake. The refresh takes it through the session start.
     test('review 11: a saved, never messaged contact is pinned by the '

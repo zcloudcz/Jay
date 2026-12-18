@@ -580,8 +580,12 @@ abstract interface class SpaceApi {
   /// A5.
   Future<void> deleteSpace(String spaceId);
 
-  /// A6. Returns the member's role.
-  Future<String> addMember(String spaceId, String deviceId);
+  /// A6. Returns the identity the server added ([deviceId] may be a
+  /// companion: the server resolves it to its primary) and its role.
+  Future<({String identityId, String role})> addMember(
+    String spaceId,
+    String deviceId,
+  );
 
   /// A7 (also leaving, with the own identity).
   Future<void> removeMember(String spaceId, String deviceId);
@@ -715,7 +719,10 @@ abstract interface class SpaceApi {
   /// adds a SPACE member; a person only to a private channel (409
   /// `open_channel`), a bot to any channel. 409 `not_a_space_member`,
   /// `already_member`, `space_full`, `space_device_limit`.
-  Future<void> addChannelMember(String groupId, String deviceId);
+  ///
+  /// Returns the identity the server added ([deviceId] may be a companion),
+  /// or null when the server does not say (before 1.5.0).
+  Future<String?> addChannelMember(String groupId, String deviceId);
 
   /// `DELETE /groups/{id}/members/{deviceId}` on a channel: a bot from any
   /// channel, a person from a private one (409 `open_channel` otherwise).
@@ -824,11 +831,18 @@ class DioSpaceApi implements SpaceApi {
       _send('DELETE', '/spaces/$spaceId');
 
   @override
-  Future<String> addMember(String spaceId, String deviceId) async {
+  Future<({String identityId, String role})> addMember(
+    String spaceId,
+    String deviceId,
+  ) async {
     final r =
         await _send('PUT', '/spaces/$spaceId/members', {'deviceId': deviceId})
             as Map;
-    return r['role'] as String;
+    return (
+      // Always present (SpaceRoleResponse); the fallback is for a fake.
+      identityId: (r['deviceId'] as String? ?? deviceId).toLowerCase(),
+      role: r['role'] as String,
+    );
   }
 
   @override
@@ -1064,8 +1078,13 @@ class DioSpaceApi implements SpaceApi {
   ).then((ids) => [for (final id in ids) id.toLowerCase()]);
 
   @override
-  Future<void> addChannelMember(String groupId, String deviceId) =>
-      _send('PUT', '/groups/$groupId/members', {'deviceId': deviceId});
+  Future<String?> addChannelMember(String groupId, String deviceId) async {
+    final r = await _send('PUT', '/groups/$groupId/members', {
+      'deviceId': deviceId,
+    });
+    final added = r is Map ? r['deviceId'] : null;
+    return added is String ? added.toLowerCase() : null;
+  }
 
   @override
   Future<void> removeChannelMember(String groupId, String deviceId) =>

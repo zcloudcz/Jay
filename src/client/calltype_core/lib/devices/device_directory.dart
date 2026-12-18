@@ -210,6 +210,56 @@ class DeviceDirectory {
       }
       return null;
     }
+    final served = (raw['primaryDeviceId'] as String).toLowerCase();
+    if (served != fetchId && deviceId != fetchId) {
+      // We asked for the identity a COMPANION is attributed to and got
+      // another identity's list: that primary has become a companion
+      // itself. The list it signed last decides what became of the device
+      // we asked about.
+      //
+      // WHY (review 15 of 1.5.0): for THIS device as the companion, the
+      // served list is "unrelated" (it does not name us), so a companion
+      // that was offline while its primary removed it and then joined
+      // another identity never applied its removal. It kept its companion
+      // state, and with it the identity signing key (C2) and space keys.
+      final change = await _applyOwnListOf(fetchId, ensurePinned);
+      if (await identityOf(deviceId) != fetchId) return change;
+    }
+    return _apply(raw, deviceId, fetchId, ensurePinned);
+  }
+
+  /// Fetches the list [identity] signed itself (`?own=true`) and applies it
+  /// through the normal path of [_apply]: verified under the pinned key,
+  /// newer than the stored one, with the change event (and so the wipe of
+  /// this device when it is no longer listed). Returns null when nothing
+  /// was applied.
+  ///
+  /// Never an error of its own (old server, offline, a lie): the stored
+  /// list stays and the caller goes on as if nothing had been asked.
+  Future<DeviceListChange?> _applyOwnListOf(
+    String identity,
+    Future<void> Function(String primaryDeviceId) ensurePinned,
+  ) async {
+    try {
+      final raw = await _api.getOwnSignedDeviceList(identity);
+      if (raw == null ||
+          (raw['primaryDeviceId'] as String).toLowerCase() != identity) {
+        return null;
+      }
+      return await _apply(raw, identity, identity, ensurePinned);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Verifies the served list [raw] and stores it. [deviceId] is the device
+  /// the caller asked about, [fetchId] the identity it was resolved to.
+  Future<DeviceListChange?> _apply(
+    Map<String, dynamic> raw,
+    String deviceId,
+    String fetchId,
+    Future<void> Function(String primaryDeviceId) ensurePinned,
+  ) async {
     final primary = (raw['primaryDeviceId'] as String).toLowerCase();
     final signed = SignedDeviceList(
       raw['payload'] as String,
@@ -249,7 +299,7 @@ class DeviceDirectory {
       throw const DeviceListException('unrelated_list');
     }
     final pinnedNow = await _pinKnownStandalones(list, primary, ensurePinned);
-    await _settleFormerPrimaries(list, primary);
+    await _settleFormerPrimaries(list, primary, ensurePinned);
     await _db.transaction(() async {
       final current = await (_db.select(
         _db.knownDeviceLists,
@@ -383,13 +433,21 @@ class DeviceDirectory {
   /// refresh of that primary (its pinned signing key, a version above the
   /// stored one), so only the device itself can have said "I have no
   /// companions". A list that still has companions is not applied here,
-  /// and neither is one that would unlink THIS device (the own list has
-  /// its own path with the wipe). Without a pin there is nothing to verify
-  /// against and nothing is asked.
+  /// Without a pin there is nothing to verify against and nothing is asked.
+  ///
+  /// A former primary that has THIS device in its stored list goes through
+  /// [_applyOwnListOf] instead (review 15 of 1.5.0): whatever newer list it
+  /// signed is applied by the normal path, which wipes this device when the
+  /// list no longer names it. Skipping it here left a removed companion
+  /// linked for good.
   ///
   /// Never an error of its own (old server, offline, a lie): the stored
   /// rows stay and the transaction refuses the list as before.
-  Future<void> _settleFormerPrimaries(DeviceList list, String primary) async {
+  Future<void> _settleFormerPrimaries(
+    DeviceList list,
+    String primary,
+    Future<void> Function(String primaryDeviceId) ensurePinned,
+  ) async {
     for (final entry in list.devices) {
       final device = entry.deviceId;
       if (device == selfDeviceId || device == primary) continue;
@@ -399,7 +457,11 @@ class DeviceDirectory {
         )..where((m) => m.primaryDeviceId.equals(device))).get())
           m.deviceId,
       };
-      if (before.isEmpty || before.contains(selfDeviceId)) continue;
+      if (before.isEmpty) continue;
+      if (before.contains(selfDeviceId)) {
+        await _applyOwnListOf(device, ensurePinned);
+        continue;
+      }
       final pinned = await _pinOf(device);
       if (pinned == null) continue;
       try {

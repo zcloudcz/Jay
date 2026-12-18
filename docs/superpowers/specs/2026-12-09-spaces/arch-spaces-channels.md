@@ -151,7 +151,7 @@ Existing group endpoints on a channel (all through `ChannelMutationService`):
 
 | Endpoint | On a channel |
 |---|---|
-| `PUT /groups/{id}/members` | Target must be a space member (409 `not_a_space_member`); refused for humans on an open channel (409 `open_channel`: membership is derived); private channel: channel manager, owner or admin; a bot caller (also a bot channel creator) gets 403 `not_allowed` (section 2); admission and capacity checks; bumps `MemberVersion`. |
+| `PUT /groups/{id}/members` | Target must be a space member (409 `not_a_space_member`); refused for humans on an open channel (409 `open_channel`: membership is derived); private channel: channel manager, owner or admin; a bot caller (also a bot channel creator) gets 403 `not_allowed` (section 2); admission and capacity checks; bumps `MemberVersion`. Answers 200 `{message, deviceId}`: `deviceId` is the IDENTITY that was added (the request may name a companion; additive, 1.5.0). |
 | `DELETE /groups/{id}/members/{id}` | Human on an open channel: 409 `open_channel` (leaving happens at space level). Private channel (leave, or removal by a manager, owner or admin): same effects as A7 for that one channel: manager promotion, `Groups.RekeyPending`, `MemberVersion`. A bot can be removed from any channel; no rekey for an open channel (see 5.1 note). |
 | `PUT /groups/{id}/members/{id}/role` | 409 `derived_role`: roles in a channel come only from section 2. An existing group admin therefore cannot create authority outside the space role model. A private channel the caller may not list answers 404 like an unknown group; a non-member of the space gets 403. |
 | `PUT /groups/{id}/topic`, `/bot-talk`, `/mute` | Unchanged. |

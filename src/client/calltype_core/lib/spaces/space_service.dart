@@ -1005,8 +1005,13 @@ class SpaceService {
   /// member that is listed but was not sent a key here (this device does
   /// not hold that epoch yet) asks for it (key request, section 5.4).
   Future<void> addMember(String spaceId, String identityId) async {
-    identityId = identityId.toLowerCase();
-    await _api.addMember(spaceId, identityId);
+    // WHY the identity is taken from the answer (review 15 of 1.5.0): the
+    // caller may pass a COMPANION id (a contact saved by its linked
+    // device). The server adds the identity that device belongs to, so
+    // the roster never lists the id we asked with, and the key was
+    // silently not sent.
+    final added = await _api.addMember(spaceId, identityId.toLowerCase());
+    identityId = added.identityId.toLowerCase();
     final space = await refresh(spaceId);
     if (space == null ||
         !space.members.any((m) => m.deviceId.toLowerCase() == identityId)) {
@@ -1050,8 +1055,14 @@ class SpaceService {
     String groupId,
     String identityId,
   ) async {
-    identityId = identityId.toLowerCase();
-    await _api.addChannelMember(groupId, identityId);
+    // The identity the server added, like [addMember]. A server before
+    // 1.5.0 does not say: the id asked with is used, as before.
+    identityId =
+        (await _api.addChannelMember(
+          groupId,
+          identityId.toLowerCase(),
+        ))?.toLowerCase() ??
+        identityId.toLowerCase();
     final space = await refresh(spaceId);
     final channel = space?.channel(groupId);
     if (channel == null || !channel.isPrivate || channel.rekeyPending) {
@@ -1984,6 +1995,9 @@ class SpaceService {
     Future<void> Function(String identity)? onDelivered,
   }) async {
     if (list.isEmpty) return;
+    // Who "we" are for this pass, read before the first await: the keys in
+    // [list] were collected under this identity (see [_sendOwn]).
+    final self = selfIdentityId;
     final body = SpaceKeyPayload(
       spaceId: spaceId,
       keys: [
@@ -2015,16 +2029,20 @@ class SpaceService {
       for (final device in devices) {
         if (!capable.contains(device)) continue;
         try {
-          await _sender.send(
-            deviceId: device,
-            toIdentity: identity,
-            type: spaceKeyType,
-            body: body,
-          );
-          if (identity == selfIdentityId) {
+          if (identity == self) {
+            // Not accepted: no longer our device, or we are no longer
+            // that identity. No marker, nothing to retry for it.
+            if (!await _sendOwn(device, self, body)) continue;
             for (final k in list) {
               (_ownAccepted[base64Encode(k.commitment)] ??= {}).add(device);
             }
+          } else {
+            await _sender.send(
+              deviceId: device,
+              toIdentity: identity,
+              type: spaceKeyType,
+              body: body,
+            );
           }
         } on NotOwnDevice {
           // The server no longer counts this device as ours (revoked, our
@@ -2103,9 +2121,53 @@ class SpaceService {
     return list;
   }
 
+  /// Sends a `space-key` [body] to our own [device] as a key of
+  /// [identity], the identity this device had when it COLLECTED the keys
+  /// in the body. Returns whether the message was sent.
+  ///
+  /// WHY the identity is a parameter and never read at the send (review
+  /// 15 of 1.5.0): a pass awaits the network (list refresh, capability
+  /// query) between collecting the keys and sending them. If this device
+  /// and the recipient both moved to another identity meanwhile, "our
+  /// identity now" names the new one, the hub's named relay (both devices
+  /// in the named identity) agrees, and keys of the previous identity's
+  /// spaces arrive on a device of the new one. With the captured identity
+  /// the check here fails first, and the relay would refuse it too. The
+  /// check runs inside the send queue, where list changes are applied, so
+  /// nothing moves between it and the encryption (same rule as
+  /// IdentityKeySync).
+  Future<bool> _sendOwn(String device, String identity, String body) async {
+    Future<bool> stillOwn() async =>
+        selfIdentityId == identity &&
+        _ownOtherDevices(await _devicesOf(identity)).contains(device) &&
+        selfIdentityId == identity;
+    final sender = _sender;
+    if (sender is GuardedSpaceControlSender) {
+      return sender.sendIf(
+        deviceId: device,
+        toIdentity: identity,
+        type: spaceKeyType,
+        body: body,
+        allowed: stillOwn,
+      );
+    }
+    // No queue of its own: the check and the send are adjacent.
+    if (!await stillOwn()) return false;
+    await sender.send(
+      deviceId: device,
+      toIdentity: identity,
+      type: spaceKeyType,
+      body: body,
+    );
+    return true;
+  }
+
   Future<void> _sendKeysToOwnDevices(String spaceId) async {
+    // Before the keys are read, see [_sendOwn].
+    final identity = selfIdentityId;
     final held = await _heldKeys(spaceId);
-    await _sendKeys(spaceId, [selfIdentityId], held);
+    if (selfIdentityId != identity) return;
+    await _sendKeys(spaceId, [identity], held);
     // Then the tracked pass: the devices just served get their marker,
     // a device that was skipped is tried again and reported.
     await _serveOwnDevicesAfter(held);
@@ -2273,7 +2335,13 @@ class SpaceService {
       )..where((r) => r.key.like('$ownKeysServedKeyPrefix%'))).go();
     }
     // Throws when the list could not be confirmed: send nothing.
-    final own = _ownOtherDevices(await refresh());
+    final devices = await refresh();
+    // Refresh result and identity are read with no await in between, so
+    // they describe one directory state. Everything below (the keys that
+    // are collected, the checks, the relay call) is bound to THIS
+    // identity, see [_sendOwn].
+    final identity = selfIdentityId;
+    final own = _ownOtherDevices(devices);
     final served = <String, Map<String, int>>{};
     final markers = await (_db.select(
       _db.backupState,
@@ -2335,11 +2403,15 @@ class SpaceService {
     if (missing.keys.any((d) => !targets.contains(d))) {
       _ownShareIncomplete = true;
     }
+    // Moved to another identity while the keys were collected: nothing
+    // leaves, the next pass starts from the new state.
+    if (selfIdentityId != identity) return 0;
     var sent = 0;
     for (final device in targets) {
       final sentTo = served[device]!;
       Future<bool> stillOwn() async =>
-          _ownOtherDevices(await _devicesOf(selfIdentityId)).contains(device);
+          selfIdentityId == identity &&
+          _ownOtherDevices(await _devicesOf(identity)).contains(device);
       var refused = false;
       var unreachable = false;
       for (final e in missing[device]!.entries) {
@@ -2358,29 +2430,9 @@ class SpaceService {
                 ),
             ],
           ).encode();
-          final sender = _sender;
           bool accepted;
           try {
-            if (sender is GuardedSpaceControlSender) {
-              accepted = await sender.sendIf(
-                deviceId: device,
-                toIdentity: selfIdentityId,
-                type: spaceKeyType,
-                body: body,
-                allowed: stillOwn,
-              );
-            } else {
-              // No queue of its own: the check and the send are adjacent.
-              accepted = await stillOwn();
-              if (accepted) {
-                await sender.send(
-                  deviceId: device,
-                  toIdentity: selfIdentityId,
-                  type: spaceKeyType,
-                  body: body,
-                );
-              }
-            }
+            accepted = await _sendOwn(device, identity, body);
           } on NotOwnDevice {
             // The server's list is ahead of ours: revoked after our checks.
             refused = true;

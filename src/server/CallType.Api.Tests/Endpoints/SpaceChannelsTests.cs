@@ -459,13 +459,18 @@ public class SpaceChannelsTests : SpaceTestBase
         var outsider = await DeviceAsync();
         var companion = await DeviceAsync();
         await LinkAsync(creator.Id, companion.Id);
+        var humanWeb = await DeviceAsync();
+        await LinkAsync(human.Id, humanWeb.Id);
         var space = await CreateSpaceAsync(owner.Http);
         foreach (var d in new[] { creator, human, other, bot }) await AddMemberAsync(owner.Http, space.SpaceId, d.Id);
         var priv = await CreateChannelAsync(creator.Http, space.SpaceId, "private");
         var version = (await SpaceRowAsync(space.SpaceId)).MemberVersion;
 
-        (await creator.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = human.Id }))
-            .StatusCode.Should().Be(HttpStatusCode.OK);
+        // Named by a linked device: the identity is added, and the answer
+        // says which (the caller sends the channel key to that identity).
+        var added = await creator.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = humanWeb.Id });
+        added.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await added.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("deviceId").GetGuid().Should().Be(human.Id);
         (await creator.Http.PutAsJsonAsync($"/groups/{priv}/members", new { deviceId = bot.Id }))
             .StatusCode.Should().Be(HttpStatusCode.OK);
         (await ChannelMembersAsync(priv)).Select(m => m.DeviceId)

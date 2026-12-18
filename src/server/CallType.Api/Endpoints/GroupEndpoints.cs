@@ -798,7 +798,10 @@ public static class GroupEndpoints
                 throw new SpaceException(409, "already_member");
             await channels.AddChannelMembersAsync(space, group, caller.Identity, [target], batch, ct);
             await tx.CommitAsync(ct);
-            return Results.Ok(new { message = "Member added." });
+            // deviceId: the IDENTITY that was added. The request may name a
+            // companion, and the caller sends the channel key to the
+            // identity the roster lists (review 15 of 1.5.0); additive.
+            return Results.Ok(new { message = "Member added.", deviceId = target });
         });
 
     /// <summary>

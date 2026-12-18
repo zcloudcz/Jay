@@ -195,6 +195,10 @@ class FakeSpaceServer {
   final deviceLists = <String, Map<String, dynamic>>{};
   int _ids = 0;
 
+  /// True = `PUT /groups/{id}/members` on a channel answers without the
+  /// added identity, like a server before 1.5.0.
+  bool oldChannelAddAnswer = false;
+
   /// When set, every request of these devices fails as offline.
   final offline = <String>{};
 
@@ -566,15 +570,17 @@ class FakeSpaceApi implements SpaceApi {
   });
 
   @override
-  Future<String> addMember(String spaceId, String deviceId) =>
-      _run('addMember', () {
-        final s = server.space(spaceId, me);
-        if (!server.isAdmin(s, me)) throw _err(403, 'not_allowed');
-        final identity = server.identityOf(deviceId);
-        if (s.members.containsKey(identity)) throw _err(409, 'already_member');
-        server.addHuman(s, identity, 'member');
-        return 'member';
-      });
+  Future<({String identityId, String role})> addMember(
+    String spaceId,
+    String deviceId,
+  ) => _run('addMember', () {
+    final s = server.space(spaceId, me);
+    if (!server.isAdmin(s, me)) throw _err(403, 'not_allowed');
+    final identity = server.identityOf(deviceId);
+    if (s.members.containsKey(identity)) throw _err(409, 'already_member');
+    server.addHuman(s, identity, 'member');
+    return (identityId: identity, role: 'member');
+  });
 
   @override
   Future<void> removeMember(String spaceId, String deviceId) =>
@@ -1067,7 +1073,7 @@ class FakeSpaceApi implements SpaceApi {
   }
 
   @override
-  Future<void> addChannelMember(String groupId, String deviceId) =>
+  Future<String?> addChannelMember(String groupId, String deviceId) =>
       _run('addChannelMember', () {
         final (:space, :channel) = _managed(groupId);
         if (server.isBot(me)) throw _err(403, 'not_allowed');
@@ -1080,6 +1086,7 @@ class FakeSpaceApi implements SpaceApi {
         }
         if (!channel.members.add(target)) throw _err(409, 'already_member');
         server.bump(space);
+        return server.oldChannelAddAnswer ? null : target;
       });
 
   @override

@@ -531,8 +531,10 @@ class _EventingSpaceApi extends FakeSpaceApi {
       _emit(spaceId, () => super.deleteSpace(spaceId));
 
   @override
-  Future<String> addMember(String spaceId, String deviceId) =>
-      _emit(spaceId, () => super.addMember(spaceId, deviceId));
+  Future<({String identityId, String role})> addMember(
+    String spaceId,
+    String deviceId,
+  ) => _emit(spaceId, () => super.addMember(spaceId, deviceId));
 
   @override
   Future<void> removeMember(String spaceId, String deviceId) =>
