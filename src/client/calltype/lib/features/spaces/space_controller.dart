@@ -48,14 +48,16 @@ import 'space_models.dart';
 /// theirs here.
 // `runs1`: the inbox handles `bot-run-state` (arch-steering-model.md 2.3).
 // `idkey1`: the inbox accepts `identity-key` from own devices (spec
-// 2026-12-17-any-device-management C2).
+// 2026-12-17-any-device-management C2). Not published while C2 is off
+// (1.5.0): the full list is sent at every start, so a pre-release build
+// that published it withdraws it here.
 // `idmove1`: DeviceDirectory verifies a known identity that became a
 // companion, so the hub requires every device from this app (review 11).
 const appCapabilities = [
   capabilitySpaces,
   capabilityDelegation,
   capabilityRuns,
-  capabilityIdentityKey,
+  if (identityKeyCopyEnabled) capabilityIdentityKey,
   capabilityIdentityMove,
 ];
 
@@ -142,6 +144,8 @@ SpaceRuntime buildSpaceRuntime({
   required SessionManager sessionManager,
   required core.SignalRClient hub,
   bool Function(String identityId)? linkExpectedFrom,
+  // Only tests of the kept C2 code pass true (see identityKeyCopyEnabled).
+  bool identityKeyCopy = identityKeyCopyEnabled,
 }) {
   final capabilities = CapabilityDirectory(api: api);
   final signers = SignerResolver(
@@ -184,6 +188,7 @@ SpaceRuntime buildSpaceRuntime({
     identities: DriftProtocolStore(database),
     selfDeviceId: directory.selfDeviceId,
     selfIdentityId: () => directory.selfIdentityId,
+    copyEnabled: identityKeyCopy,
   );
   final service = SpaceService(
     api: api,
@@ -199,11 +204,14 @@ SpaceRuntime buildSpaceRuntime({
     verifiedOwnDevices: verifiedOwnDevices,
     // Invite secrets follow from the identity key (review 12): the copy
     // this device holds, checked against the pin on every read, or null
-    // on a companion that was not sent it yet.
+    // on a companion that was not sent it yet. While C2 is off (1.5.0)
+    // only the primary has it: a companion makes invites with a random
+    // secret, as before, and shows the primary's as "on another device".
     identitySeed: identityKey.seedToShare,
   );
   // The identity signing key travels to own devices under the same rules
-  // and through the same queue and relay as the space keys above.
+  // and through the same queue and relay as the space keys above. Built
+  // also while C2 is off: it then sends nothing and drops what arrives.
   final identityKeys = IdentityKeySync(
     db: database,
     key: identityKey,

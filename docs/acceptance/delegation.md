@@ -28,7 +28,8 @@ rows marked "re-run at the S31 gate" ran again on the integrated branch `feat/sp
 | AC-C14 | With `BOT_OWNER_KEY` set to another fingerprint the bot refuses to start; without it the state reports `verified: false` and a list that grants `agent` to a third party ... | verified (automated, Linux, 2026-12-09) | `bots/calltype_bot/test/delegation_test.dart` |
 | AC-C15 | A state answer with no list still carries `root.ownerId` and the fingerprint, and the app offers delegation only when both match the own identity. | verified (automated, Linux, 2026-12-09) | `bots/calltype_bot/test/delegation_flow_test.dart`, `client/calltype/test/features/bots/bot_delegation_service_test.dart` |
 | AC-C16 | With two bot devices of which one is offline, the app reports `partial`, never `applied`. | verified (automated, Linux, 2026-12-09) | `client/calltype/test/features/bots/bot_delegation_service_test.dart` |
-| AC-C17 (1.5.0) | A linked device that was handed the identity signing key issues and revokes a delegation, and the bot's check with the pinned owner key accepts it; a device without the key, or with a copy that is not the identity's key, shows the list read only. | verified (automated, Linux, 2026-12-17) | `client/calltype/test/features/bots/bot_delegation_service_test.dart`, `client/calltype_core/test/devices/identity_key_sync_test.dart`, `client/calltype/test/features/spaces/companion_link_sync_test.dart` |
+| AC-C17 (DEFERRED to 1.6.0, owner decision 2026-12-18; kept code, tested with the switch `identityKeyCopyEnabled` on) | A linked device that was handed the identity signing key issues and revokes a delegation, and the bot's check with the pinned owner key accepts it; a device without the key, or with a copy that is not the identity's key, shows the list read only. | verified (automated, Linux, 2026-12-17; not part of 1.5.0) | `client/calltype/test/features/bots/bot_delegation_service_test.dart`, `client/calltype_core/test/devices/identity_key_sync_test.dart`, `client/calltype/test/features/spaces/companion_link_sync_test.dart` |
+| AC-C18 (1.5.0) | As shipped (the switch off): a linked device shows the list read only and every signing call is refused (`notPrimary`), also when a pre-release build left it a copy of the identity key; no device sends or accepts `identity-key`, the app does not publish `idkey1`, and the copy and its served markers are deleted at start. | verified (automated, Linux, 2026-12-18) | `client/calltype/test/features/bots/bot_delegation_service_test.dart`, `client/calltype_core/test/devices/identity_key_sync_test.dart`, `client/calltype/test/features/spaces/companion_link_sync_test.dart` |
 
 ## Manual
 
@@ -37,5 +38,6 @@ date, this is its recorder and date, not a claim that the manual scenario was ex
 
 | Scenario | Status | Who, when, notes |
 |---|---|---|
-| Owner grants and revokes a person from a LINKED WEB app (1.5.0) against a real bot | unverified | Not run. Needs a 1.5.0 build on phone and web. |
+| Owner grants and revokes a person from a LINKED WEB app against a real bot | deferred | Not in 1.5.0 (C2 deferred to 1.6.0, spec `2026-12-17-any-device-management.md`, "Status of C2"). |
+| 1.5.0: a LINKED WEB app shows the owner's delegation list read only while the phone grants and revokes | unverified | Not run. Needs a 1.5.0 build on phone and web. |
 | Owner grants and revokes a person from the app against a real bot on this host | unverified | Not run (no beta build with S22). Listed in the release notes. |

@@ -346,11 +346,18 @@ void main() {
     ]);
 
     final onWeb = (await web.spaces.invites(spaceId)).single;
-    // Created on the phone; the web holds the identity key, and the link
-    // secret follows from it (review 12 of 1.5.0).
-    expect(onWeb.hasSecret, isTrue);
-    expect(onWeb.link, link1);
-    expect(onWeb.canShare, isTrue);
+    // Created on the phone. With the identity key on the web (C2) the
+    // link secret follows from it (review 12 of 1.5.0); as 1.5.0 ships
+    // (C2 off) the web lists the invite without its link.
+    if (web.identityKeyCopy) {
+      expect(onWeb.hasSecret, isTrue);
+      expect(onWeb.link, link1);
+      expect(onWeb.canShare, isTrue);
+    } else {
+      expect(onWeb.hasSecret, isFalse);
+      expect(onWeb.link, isNull);
+      expect(onWeb.canShare, isFalse);
+    }
   });
 
   test('removal and rotation: the removed member keeps read-only history '

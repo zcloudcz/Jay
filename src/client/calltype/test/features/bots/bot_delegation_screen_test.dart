@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:calltype_core/devices/identity_key_sync.dart'
+    show identityKeyCopyEnabled;
 import 'package:calltype/features/bots/bot_delegation_directory.dart';
 import 'package:calltype/features/bots/bot_delegation_labels.dart';
 import 'package:calltype/features/bots/bot_delegation_screen.dart';
@@ -343,9 +345,11 @@ void main() {
       _Service(_state(hasKey: false, applied: _list(1, [_grant]))),
     );
     expect(find.text('Jana'), findsOneWidget);
+    // "Not yet" is shown only while the key is copied to linked devices
+    // (C2); as 1.5.0 ships the list is simply read only.
     expect(
       find.textContaining('has not received your signing key yet'),
-      findsOneWidget,
+      identityKeyCopyEnabled ? findsOneWidget : findsNothing,
     );
     for (final action in [
       'Add grant',

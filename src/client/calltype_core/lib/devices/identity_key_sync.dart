@@ -4,6 +4,13 @@
 // Contract: docs/superpowers/specs/2026-12-17-any-device-management.md C2
 // (owner decision "option B"), arch-delegation.md 2.6.
 //
+// STATUS: OFF in 1.5.0. Owner decision 2026-12-18: 1.5.0 ships without C2,
+// it moves to 1.6.0. Everything below is kept and tested, behind the one
+// switch [identityKeyCopyEnabled]. While it is off no device sends the
+// seed, no device stores or uses a copy, and a copy left by a pre-release
+// build is deleted at start ([purgeIdentityKeyCopy]). The text below
+// describes the feature as it works with the switch on.
+//
 // The IDENTITY signing key is the primary's Ed25519 key: bots pin it as the
 // owner key and verify every delegation list against it. Until 1.5.0 only
 // the primary could therefore issue or revoke a delegation. Now every
@@ -48,6 +55,41 @@ import '../spaces/capabilities.dart';
 import '../spaces/space_control_sender.dart';
 import '../storage/database.dart';
 
+/// The ONE switch of C2 (the identity signing key copied to linked
+/// devices). Off: only the primary holds and uses the identity key, so
+/// only the primary issues and revokes bot delegations; companions show
+/// the list read only (arch-delegation.md 3.1).
+///
+/// WHY a constant and not a setting: the copy changes who can sign for the
+/// identity. That must be decided by a release, never by stored state a
+/// server or a restored backup could influence. Tests of the kept code
+/// pass `copyEnabled: true` to [IdentitySigningKey]; the app never does.
+///
+/// Turning it on for 1.6.0: set it to true and nothing else. It brings
+/// back `idkey1` in the app's capability list, the push to own devices,
+/// the receiving side and the link and removal warnings in the UI.
+const identityKeyCopyEnabled = false;
+
+/// Removes what a build with C2 left on this device, when C2 is off: the
+/// copied seed in the secret store and the served markers. Idempotent;
+/// the app calls it at every start before anything reads the key.
+///
+/// WHY the markers go too: they say "this device was sent the key" for 30
+/// days. The devices they name delete their copy in this same step, so a
+/// marker that survived until C2 is switched on would make the holder
+/// skip a device that has nothing.
+Future<void> purgeIdentityKeyCopy({
+  required KeyManager keys,
+  required AppDatabase db,
+  bool copyEnabled = identityKeyCopyEnabled,
+}) async {
+  if (copyEnabled) return;
+  await keys.clearSyncedIdentitySigningSeed();
+  await (db.delete(
+    db.backupState,
+  )..where((r) => r.key.like('$identityKeyServedPrefix%'))).go();
+}
+
 /// `backup_state` key prefix: `<prefix><deviceId>` = the base64 public key
 /// of the identity key that device was sent, `|`, and when it was sent (ms
 /// since epoch). Not exported by backups (a restored device serves from
@@ -71,6 +113,7 @@ class IdentitySigningKey {
     required IdentityStore identities,
     required String selfDeviceId,
     required String Function() selfIdentityId,
+    this.copyEnabled = identityKeyCopyEnabled,
   }) : _keys = keys,
        _identities = identities,
        _self = selfDeviceId.toLowerCase(),
@@ -80,6 +123,10 @@ class IdentitySigningKey {
   final IdentityStore _identities;
   final String _self;
   final String Function() _selfIdentity;
+
+  /// Whether companions hold a copy ([identityKeyCopyEnabled]). Only tests
+  /// of the kept C2 code pass true.
+  final bool copyEnabled;
 
   bool get isPrimary => _selfIdentity().toLowerCase() == _self;
 
@@ -109,6 +156,9 @@ class IdentitySigningKey {
   /// of the CURRENT identity must never sign; it is deleted on sight.
   Future<SimpleKeyPair?> keyPair() async {
     if (isPrimary) return _keys.getSigningKeyPair();
+    // C2 off: a companion never signs for the identity, also not with a
+    // copy a pre-release build stored (the app deletes that at start).
+    if (!copyEnabled) return null;
     final copy = await _keys.getSyncedIdentitySigningKeyPair();
     if (copy == null) return null;
     final expected = await publicKey();
@@ -126,7 +176,7 @@ class IdentitySigningKey {
   /// Stores [seed] as the identity key of this companion when it is the
   /// pinned key. Null = cannot tell yet (no pin), false = refused.
   Future<bool?> accept(List<int> seed) async {
-    if (isPrimary || seed.length != 32) return false;
+    if (!copyEnabled || isPrimary || seed.length != 32) return false;
     final expected = await publicKey();
     if (expected == null) return null;
     final pair = await Ed25519().newKeyPairFromSeed(seed);
@@ -137,7 +187,10 @@ class IdentitySigningKey {
     return true;
   }
 
-  /// The seed this device may hand to its own devices, or null.
+  /// The seed of the identity key as this device holds it, or null: what
+  /// a holder hands to its own devices, and what invite secrets are
+  /// derived from (SpaceService). With C2 off only the primary has one and
+  /// it never leaves the device: [IdentityKeySync] sends nothing.
   Future<List<int>?> seedToShare() async {
     if (isPrimary) return _keys.exportSigningSeed();
     return (await keyPair())?.extractPrivateKeyBytes();
@@ -213,6 +266,12 @@ class IdentityKeySync {
   ///
   /// Throws when the own list could not be confirmed (nothing is sent).
   Future<int> shareWithOwnDevices({bool force = false}) {
+    // C2 off: the seed stays on the primary. Checked before anything is
+    // read or queued, so no later step can send it.
+    if (!_key.copyEnabled) {
+      _incomplete = false;
+      return Future.value(0);
+    }
     // One pass at a time: a link event and a sync may both start one.
     final run = _tail.then((_) => _share(force));
     _tail = run.then<void>((_) {}, onError: (Object _, StackTrace _) {});
@@ -422,6 +481,9 @@ class IdentityKeySync {
     required String senderIdentityId,
     required String body,
   }) async {
+    // C2 off: a key some pre-release build still sent is acknowledged and
+    // dropped, never kept for later.
+    if (!_key.copyEnabled) return IdentityKeyOutcome.dropped;
     final sender = senderIdentityId.toLowerCase();
     if (sender != _identity && (_linkExpectedFrom?.call(sender) ?? false)) {
       throw StateError('link_pending');

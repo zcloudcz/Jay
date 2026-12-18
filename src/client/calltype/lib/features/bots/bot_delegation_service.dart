@@ -6,8 +6,11 @@
 // sections 3.2, 5, 7 and 8.
 //
 // Rules, and why:
-// - Only the PRIMARY device of the root owner signs (it holds the identity
-//   signing key). Companions read the same data and get `canSign: false`.
+// - Only a device that holds the identity signing key signs. In 1.5.0 that
+//   is the PRIMARY device of the root owner alone: copying the key to
+//   linked devices (any-device-management C2) is kept in the code but
+//   switched off (identityKeyCopyEnabled), it moves to 1.6.0. Companions
+//   read the same data and get `canSign: false`.
 // - The state of a version is derived from the acks of EVERY bot device in
 //   the bot's verified device list (D29): one device acking does not make a
 //   list applied while another still honours the old one.
@@ -30,7 +33,7 @@ import 'package:calltype_core/crypto/bot_delegation.dart';
 import 'package:calltype_core/crypto/key_manager.dart';
 import 'package:calltype_core/devices/device_directory.dart';
 import 'package:calltype_core/devices/identity_key_sync.dart'
-    show IdentitySigningKey;
+    show IdentitySigningKey, identityKeyCopyEnabled;
 import 'package:calltype_core/messaging/bot_delegation.dart';
 import 'package:calltype_core/spaces/space_control_sender.dart';
 import 'package:calltype_core/storage/database.dart';
@@ -305,8 +308,8 @@ class BotDelegationSnapshot {
 
   /// This device holds the identity signing key: the primary always, a
   /// companion once it was sent the copy (spec
-  /// 2026-12-17-any-device-management C2). The name is historic and the
-  /// screens still read it; it no longer means "is the primary device".
+  /// 2026-12-17-any-device-management C2; never in 1.5.0, where the copy
+  /// is switched off, so there it does mean "is the primary device").
   final bool isPrimary;
   final String? ownFingerprint;
   final BotRootOwner? root;
@@ -383,7 +386,9 @@ class BotDelegationService {
     Future<String?> Function(String handle)? resolveHandle,
     DateTime Function()? now,
     this.requestTimeout = const Duration(seconds: 10),
+    bool identityKeyCopy = identityKeyCopyEnabled,
   }) : _db = database,
+       _identityKeyCopy = identityKeyCopy,
        _directory = directory,
        _keys = keyManager,
        _sender = sender,
@@ -396,6 +401,10 @@ class BotDelegationService {
   final SpaceControlSender Function() _sender;
   final Future<String?> Function(String handle)? _resolveHandle;
   final DateTime Function() _now;
+
+  /// Whether a companion may sign with a copy of the identity key. Only
+  /// tests of the kept C2 code pass true (see [identityKeyCopyEnabled]).
+  final bool _identityKeyCopy;
 
   /// How long [load] waits for the bot's `current` answers.
   final Duration requestTimeout;
@@ -438,6 +447,7 @@ class BotDelegationService {
       identities: DriftProtocolStore(_db),
       selfDeviceId: d.selfDeviceId,
       selfIdentityId: () => d.selfIdentityId,
+      copyEnabled: _identityKeyCopy,
     );
   }
 

@@ -14,6 +14,8 @@ import 'core/auth/app_lock.dart';
 import 'package:calltype_core/auth/auth_service.dart';
 import 'package:calltype_core/crypto/key_manager.dart';
 import 'package:calltype_core/crypto/session_manager.dart';
+import 'package:calltype_core/devices/identity_key_sync.dart'
+    show purgeIdentityKeyCopy;
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/spaces/space_api.dart' show SpaceApiClient;
 import 'package:calltype_core/storage/drift_protocol_store.dart';
@@ -137,6 +139,9 @@ Future<void> _start() async {
   // storage (identity + pre-keys), SessionManager owns Double Ratchet session
   // state in the local DB. Both are needed by every chat screen.
   final keyManager = KeyManager(secureStorage: secureStorage);
+  // 1.5.0 ships without the identity key on linked devices (C2 is off):
+  // a copy a pre-release build stored goes before any service can read it.
+  await purgeIdentityKeyCopy(keys: keyManager, db: db);
   final sessionManager = SessionManager(
     store: DriftProtocolStore(db),
     keyManager: keyManager,

@@ -1,3 +1,5 @@
+import 'package:calltype_core/devices/identity_key_sync.dart'
+    show identityKeyCopyEnabled;
 import 'package:calltype_core/crypto/key_manager.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype/core/storage/secure_storage.dart';
@@ -108,7 +110,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text(l10n.linkDeviceFullAccess), findsOneWidget);
+      // Shown only with the identity key on linked devices (C2).
+      expect(
+        find.text(l10n.linkDeviceFullAccess),
+        identityKeyCopyEnabled ? findsOneWidget : findsNothing,
+      );
       expect(tester.takeException(), isNull);
     });
 

@@ -1,6 +1,10 @@
 // The identity signing key on every own device (spec
 // 2026-12-17-any-device-management C2): who is sent the key, when nothing
 // is sent, and what a companion accepts.
+//
+// C2 is OFF in 1.5.0 (identityKeyCopyEnabled, owner decision 2026-12-18).
+// The tests of the kept code switch it on per key (`copyEnabled: true`);
+// the group at the end pins what the shipped default does.
 
 import 'dart:convert';
 
@@ -13,6 +17,7 @@ import 'package:calltype_core/storage/database.dart';
 import 'package:calltype_core/storage/drift_protocol_store.dart';
 import 'package:calltype_protocol/messaging/identity_key.dart';
 import 'package:cryptography/cryptography.dart';
+import 'package:drift/drift.dart' show StringExpressionOperators;
 import 'package:test/test.dart';
 
 import '../helpers/test_device.dart';
@@ -86,6 +91,7 @@ void main() {
     bool capable = true,
     TestDevice? primary,
     bool Function(String identityId)? linkExpectedFrom,
+    bool? copyEnabled = true,
   }) async {
     final device = await TestDevice.create(id);
     server.devices[id] = FakeDevice(
@@ -102,14 +108,28 @@ void main() {
       );
     }
     final sender = _Sender(id, log);
+    IdentitySigningKey key() {
+      final identities = DriftProtocolStore(device.db);
+      // Null: the constructor default, which is what the app uses.
+      return copyEnabled == null
+          ? IdentitySigningKey(
+              keys: device.keys,
+              identities: identities,
+              selfDeviceId: id,
+              selfIdentityId: () => identity,
+            )
+          : IdentitySigningKey(
+              keys: device.keys,
+              identities: identities,
+              selfDeviceId: id,
+              selfIdentityId: () => identity,
+              copyEnabled: copyEnabled,
+            );
+    }
+
     final sync = IdentityKeySync(
       db: device.db,
-      key: IdentitySigningKey(
-        keys: device.keys,
-        identities: DriftProtocolStore(device.db),
-        selfDeviceId: id,
-        selfIdentityId: () => identity,
-      ),
+      key: key(),
       sender: sender,
       capabilities: CapabilityDirectory(api: server.api(id)),
       selfDeviceId: id,
@@ -544,6 +564,7 @@ void main() {
         identities: DriftProtocolStore(tablet.db),
         selfDeviceId: tabletId,
         selfIdentityId: () => identity,
+        copyEnabled: true,
       ),
       sender: sender,
       capabilities: CapabilityDirectory(api: server.api(tabletId)),
@@ -574,5 +595,119 @@ void main() {
     onStoredRead = () => identity = phoneId;
     expect(await sync.shareWithOwnDevices(), 0);
     expect(log, isEmpty);
+  });
+
+  group('C2 off, the default of 1.5.0', () {
+    test('the switch is off', () {
+      expect(identityKeyCopyEnabled, isFalse);
+    });
+
+    test('the primary sends its seed to nobody, forced or not, and writes '
+        'no served marker', () async {
+      final phone = await node(phoneId, copyEnabled: null);
+      await node(webId, primary: phone.device, copyEnabled: null);
+      await node(desktopId, primary: phone.device, copyEnabled: null);
+
+      expect(await phone.sync.shareWithOwnDevices(), 0);
+      expect(await phone.sync.shareWithOwnDevices(force: true), 0);
+      expect(log, isEmpty);
+      expect(phone.sync.incomplete, isFalse);
+      final markers = await (phone.device.db.select(
+        phone.device.db.backupState,
+      )..where((r) => r.key.like('$identityKeyServedPrefix%'))).get();
+      expect(markers, isEmpty);
+      // The primary itself keeps signing for the identity.
+      expect(await phone.sync.key.canSign, isTrue);
+    });
+
+    test('a companion drops the pinned key a pre-release build sends it, '
+        'also while a link is pending, and cannot sign', () async {
+      final phone = await node(phoneId);
+      final web = await node(
+        webId,
+        primary: phone.device,
+        copyEnabled: null,
+        linkExpectedFrom: (_) => true,
+      );
+      final body = IdentityKeyPayload(
+        identityId: phoneId,
+        seed: await phone.device.keys.exportSigningSeed(),
+      ).encode();
+
+      expect(
+        await web.sync.handleMessage(senderIdentityId: phoneId, body: body),
+        IdentityKeyOutcome.dropped,
+      );
+      // Dropped at once, not kept for a pending link.
+      expect(
+        await web.sync.handleMessage(senderIdentityId: strangerId, body: body),
+        IdentityKeyOutcome.dropped,
+      );
+      expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+      expect(await web.sync.key.canSign, isFalse);
+      expect(await web.sync.key.seedToShare(), isNull);
+    });
+
+    test('a copy a pre-release build stored never signs and is not handed '
+        'on; the purge at start deletes it and the served markers, and '
+        'can run again', () async {
+      final phone = await node(phoneId, copyEnabled: null);
+      final web = await node(webId, primary: phone.device, copyEnabled: null);
+      await node(desktopId, primary: phone.device, copyEnabled: null);
+      // What a 1.5.0 pre-release build left: the right key, on the web.
+      await web.device.keys.storeSyncedIdentitySigningSeed(
+        await phone.device.keys.exportSigningSeed(),
+      );
+      await phone.device.db
+          .into(phone.device.db.backupState)
+          .insert(
+            BackupStateCompanion.insert(
+              key: '$identityKeyServedPrefix$webId',
+              value: 'x|${clock.millisecondsSinceEpoch}',
+            ),
+          );
+      await phone.device.db
+          .into(phone.device.db.backupState)
+          .insert(BackupStateCompanion.insert(key: 'other:key', value: 'kept'));
+
+      // Before the purge already: no signature, nothing to share.
+      expect(await web.sync.key.keyPair(), isNull);
+      expect(await web.sync.key.canSign, isFalse);
+      expect(await web.sync.shareWithOwnDevices(), 0);
+      expect(log, isEmpty);
+
+      for (var i = 0; i < 2; i++) {
+        await purgeIdentityKeyCopy(keys: web.device.keys, db: web.device.db);
+        await purgeIdentityKeyCopy(
+          keys: phone.device.keys,
+          db: phone.device.db,
+        );
+      }
+      expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+      final left = await phone.device.db
+          .select(phone.device.db.backupState)
+          .get();
+      expect(left.map((r) => r.key), ['other:key']);
+      // The primary's own key is untouched.
+      expect(await phone.sync.key.canSign, isTrue);
+    });
+
+    test('with the switch on the purge leaves the copy alone', () async {
+      final phone = await node(phoneId);
+      final web = await node(webId, primary: phone.device);
+      await web.device.keys.storeSyncedIdentitySigningSeed(
+        await phone.device.keys.exportSigningSeed(),
+      );
+      await purgeIdentityKeyCopy(
+        keys: web.device.keys,
+        db: web.device.db,
+        copyEnabled: true,
+      );
+      expect(
+        await web.device.keys.getSyncedIdentitySigningKeyPair(),
+        isNotNull,
+      );
+      expect(await web.sync.key.canSign, isTrue);
+    });
   });
 }

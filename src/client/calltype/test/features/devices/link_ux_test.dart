@@ -1,3 +1,5 @@
+import 'package:calltype_core/devices/identity_key_sync.dart'
+    show identityKeyCopyEnabled;
 import 'package:calltype_core/crypto/key_manager.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype/core/network/signalr_client.dart';
@@ -207,7 +209,10 @@ void main() {
       await waitFor(tester, find.text(l10nEn.disconnectAndLinkConfirm));
       // ...but the warning that says what is lost.
       expect(find.text(l10nEn.disconnectAndLinkWarning), findsOneWidget);
-      expect(find.text(l10nEn.linkDeviceFullAccess), findsWidgets);
+      expect(
+        find.text(l10nEn.linkDeviceFullAccess),
+        identityKeyCopyEnabled ? findsWidgets : findsNothing,
+      );
       expect(find.text(l10nEn.disconnectAndLinkBackup), findsOneWidget);
 
       await tester.tap(find.text(l10nEn.commonCancel));

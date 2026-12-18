@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:calltype_core/crypto/bot_delegation.dart';
+import 'package:calltype_core/devices/identity_key_sync.dart'
+    show identityKeyCopyEnabled;
 import 'package:calltype_core/messaging/bot_delegation.dart';
 import 'package:calltype_core/network/bot_dtos.dart';
 import 'package:flutter/foundation.dart' show listEquals;
@@ -155,7 +157,9 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
       final l10n = context.l10n;
       _notice(switch (error.reason) {
         BotDelegationRefusal.notPrimary => Text(
-          _state.isMine && !_state.isPrimary
+          // "Not received yet" is true only while the key is copied to
+          // linked devices (C2, off in 1.5.0).
+          identityKeyCopyEnabled && _state.isMine && !_state.isPrimary
               ? l10n.delegationKeyNotHere
               : l10n.delegationUnavailable,
         ),
@@ -388,7 +392,10 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
                         liveRegion: true,
                         child: Text(l10n.delegationDraftSuperseded),
                       ),
-                    if (!_state.isPrimary) Text(l10n.delegationKeyNotHere),
+                    // C2 off (1.5.0): a linked device shows the list read
+                    // only; no key is on its way, so no "not yet" notice.
+                    if (identityKeyCopyEnabled && !_state.isPrimary)
+                      Text(l10n.delegationKeyNotHere),
                     if (_state.root case final root?) ...[
                       Text(
                         l10n.delegationRoot(

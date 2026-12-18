@@ -1,3 +1,5 @@
+import 'package:calltype_core/devices/identity_key_sync.dart'
+    show identityKeyCopyEnabled;
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -106,8 +108,12 @@ class _LinkCodeViewState extends State<LinkCodeView> {
           ),
           const SizedBox(height: 12),
           Text(l10n.linkDeviceConfirmBody(handle), textAlign: TextAlign.center),
-          const SizedBox(height: 12),
-          Text(l10n.linkDeviceFullAccess, textAlign: TextAlign.center),
+          // This text also promises bot access. A linked device has that
+          // only with the identity key (C2), which is off in 1.5.0.
+          if (identityKeyCopyEnabled) ...[
+            const SizedBox(height: 12),
+            Text(l10n.linkDeviceFullAccess, textAlign: TextAlign.center),
+          ],
           const SizedBox(height: 24),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -185,8 +191,10 @@ class LinkSteps extends StatelessWidget {
                 ],
               ),
             ),
-          const SizedBox(height: 12),
-          Text(l10n.linkDeviceFullAccess),
+          if (identityKeyCopyEnabled) ...[
+            const SizedBox(height: 12),
+            Text(l10n.linkDeviceFullAccess),
+          ],
         ],
       ),
     );

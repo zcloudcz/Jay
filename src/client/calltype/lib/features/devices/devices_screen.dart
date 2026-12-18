@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:calltype_core/crypto/device_list.dart';
+import 'package:calltype_core/devices/identity_key_sync.dart'
+    show identityKeyCopyEnabled;
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -102,7 +104,11 @@ class DevicesScreen extends StatelessWidget {
                       ListTile(
                         leading: const Icon(Icons.qr_code_scanner_rounded),
                         title: Text(l10n.devicesAdd),
-                        subtitle: Text(l10n.linkDeviceFullAccess),
+                        // This text also promises bot access. A linked device has that
+                        // only with the identity key (C2), which is off in 1.5.0.
+                        subtitle: identityKeyCopyEnabled
+                            ? Text(l10n.linkDeviceFullAccess)
+                            : null,
                         onTap: () => linkNewDevice(context),
                       ),
                     // Decision 3: only an empty device may become a companion,
@@ -228,8 +234,12 @@ class DevicesScreen extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(l10n.devicesRemoveConfirm),
-            const SizedBox(height: 12),
-            Text(l10n.removeDeviceBotNote),
+            // Only a device that was handed the identity key can keep
+            // it; with C2 off (1.5.0) no linked device has it.
+            if (identityKeyCopyEnabled) ...[
+              const SizedBox(height: 12),
+              Text(l10n.removeDeviceBotNote),
+            ],
           ],
         ),
         actions: [
@@ -304,7 +314,8 @@ class PrimaryLinkDialog extends StatelessWidget {
                 textAlign: TextAlign.center,
               ),
             ],
-            if (state == PrimaryLinkState.waitingForConsent)
+            if (identityKeyCopyEnabled &&
+                state == PrimaryLinkState.waitingForConsent)
               Text(l10n.linkDeviceFullAccess, textAlign: TextAlign.center),
           ],
         ],

@@ -1,3 +1,5 @@
+import 'package:calltype_core/devices/identity_key_sync.dart'
+    show identityKeyCopyEnabled;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -108,8 +110,12 @@ Future<bool> confirmDisconnectAndLink(BuildContext context) async {
             Text(l10n.disconnectAndLinkGroups),
             const SizedBox(height: 12),
             Text(l10n.disconnectAndLinkBackupHint),
-            const SizedBox(height: 12),
-            Text(l10n.linkDeviceFullAccess),
+            // This text also promises bot access. A linked device has that
+            // only with the identity key (C2), which is off in 1.5.0.
+            if (identityKeyCopyEnabled) ...[
+              const SizedBox(height: 12),
+              Text(l10n.linkDeviceFullAccess),
+            ],
           ],
         ),
         actions: [

@@ -16,8 +16,13 @@ import 'package:calltype/features/spaces/space_controller.dart';
 import 'package:calltype/features/threads/thread_roster.dart';
 import 'package:calltype/features/threads/thread_service.dart';
 import 'package:calltype_core/devices/device_directory.dart';
+import 'package:calltype_core/devices/identity_key_sync.dart'
+    show identityKeyCopyEnabled;
+import 'package:calltype_core/spaces/capabilities.dart'
+    show capabilityIdentityKey;
 import 'package:calltype_core/spaces/space_api.dart';
 import 'package:calltype_core/storage/database.dart';
+import 'package:flutter_test/flutter_test.dart' show addTearDown;
 
 import '../../helpers/fake_multi_device_server.dart';
 import '../../helpers/test_device.dart';
@@ -51,6 +56,20 @@ class SpaceNode {
 
   /// [SpaceController.ownDeviceRetryAfter] of this node (null: default).
   Duration? ownDeviceRetryAfter;
+
+  /// C2 (the identity signing key copied to linked devices) for this
+  /// node. Off like the app ships it (identityKeyCopyEnabled); tests of
+  /// the kept code switch it on for every node of the identity.
+  bool identityKeyCopy = identityKeyCopyDefault;
+
+  /// What new nodes start with. A test of the kept C2 code calls
+  /// [enableIdentityKeyCopy] first; it is reset when that test ends.
+  static bool identityKeyCopyDefault = identityKeyCopyEnabled;
+
+  static void enableIdentityKeyCopy() {
+    identityKeyCopyDefault = true;
+    addTearDown(() => identityKeyCopyDefault = identityKeyCopyEnabled);
+  }
 
   /// Replaces the spaces API (an old server, a failing one).
   SpaceApi Function()? apiOverride;
@@ -149,7 +168,13 @@ class SpaceNode {
         sessionManager: device.sessions,
         hub: hub,
         linkExpectedFrom: (id) => devices?.expectsLinkTo(id) ?? false,
+        identityKeyCopy: identityKeyCopy,
       ),
+      capabilities: [
+        ...appCapabilities,
+        if (identityKeyCopy && !appCapabilities.contains(capabilityIdentityKey))
+          capabilityIdentityKey,
+      ],
       controls: controls,
       spaceChanged: listenToEvents ? hub.onSpaceChanged : null,
       linkEvents: linkHook ? devices?.ownLinkEvents : null,

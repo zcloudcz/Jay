@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:calltype_core/devices/identity_key_sync.dart'
+    show identityKeyCopyEnabled;
 import 'package:calltype/features/backup/backup_controller.dart'
     show buildBackupData;
 import 'package:calltype/features/backup/backup_import.dart';
@@ -49,7 +51,13 @@ void main() {
   late String fp;
   var clock = DateTime.fromMillisecondsSinceEpoch(1765270800000);
 
-  BotDelegationService build(TestDevice device) => BotDelegationService(
+  // [identityKeyCopy]: C2 (the identity key on linked devices), off as
+  // 1.5.0 ships; the test of the kept code switches it on.
+  BotDelegationService build(
+    TestDevice device, {
+    bool identityKeyCopy = identityKeyCopyEnabled,
+  }) => BotDelegationService(
+    identityKeyCopy: identityKeyCopy,
     database: device.db,
     directory: () => device.directory,
     keyManager: device.keys,
@@ -1007,10 +1015,9 @@ void main() {
     await other.db.close();
   });
 
-  test('a companion without the identity signing key sees the list read '
-      'only and verifies with the primary key; once it was handed the key '
-      '(any-device-management C2) it issues and revokes, and the bot '
-      'verifies its lists with the pinned owner key', () async {
+  /// A linked device of the owner as linking leaves it: in the owner's
+  /// device list, with the owner's identity pinned.
+  Future<TestDevice> linkedCompanion() async {
     const companionId = '8a1d0000-0000-4000-8000-0000000000c1';
     final companion = await TestDevice.create(companionId);
     await companion.db
@@ -1026,7 +1033,81 @@ void main() {
       companion.db,
     ).pinIdentity(ownerId, '${bundle['identityKey']}|${bundle['signingKey']}');
     await companion.directory.load();
+    return companion;
+  }
+
+  test('as 1.5.0 ships (C2 off) a companion shows the list read only and '
+      'can neither issue nor revoke, also when a pre-release build left '
+      'it a copy of the identity key; nothing is signed or sent', () async {
+    expect(identityKeyCopyEnabled, isFalse);
+    // The primary issued a grant; the bot applied it.
+    final grant = BotGrant(
+      kind: GranteeKind.identity,
+      granteeId: x,
+      scopes: {BotScope.chat},
+    );
+    await loadAnswered([botId]);
+    await service.publish(
+      botId,
+      policy: const BotDelegationPolicy(groupMembers: false, publicDm: false),
+      grants: [grant],
+    );
+    final applied = lastSentList();
+
+    final companion = await linkedCompanion();
+    // The right key, as a build with C2 stored it.
+    await companion.keys.storeSyncedIdentitySigningSeed(
+      await owner.keys.exportSigningSeed(),
+    );
     service = build(companion);
+    await answer(
+      botId,
+      stateBody(
+        device: botId,
+        status: BotDelegationStatus.applied,
+        list: applied,
+        version: 1,
+      ),
+    );
+    final s = await loadAnswered([botId]);
+    expect(s.isMine, isTrue);
+    expect(s.ownFingerprint, fp);
+    expect(s.canSign, isFalse);
+    expect(s.isPrimary, isFalse);
+
+    final before = sender.sent.where((m) => m.type == botDelegationType).length;
+    Matcher refused() => throwsA(
+      isA<BotDelegationRefused>().having(
+        (e) => e.reason,
+        'reason',
+        BotDelegationRefusal.notPrimary,
+      ),
+    );
+    await expectLater(
+      service.publish(
+        botId,
+        policy: const BotDelegationPolicy(groupMembers: false, publicDm: false),
+        grants: const [],
+      ),
+      refused(),
+    );
+    await expectLater(service.revoke(botId, grant), refused());
+    await expectLater(service.revokeAll(botId), refused());
+    await service.resend(botId);
+    await service.resendPending();
+    expect(
+      sender.sent.where((m) => m.type == botDelegationType).length,
+      before,
+    );
+    await companion.db.close();
+  });
+
+  test('a companion without the identity signing key sees the list read '
+      'only and verifies with the primary key; once it was handed the key '
+      '(any-device-management C2, switched on here) it issues and revokes, '
+      'and the bot verifies its lists with the pinned owner key', () async {
+    final companion = await linkedCompanion();
+    service = build(companion, identityKeyCopy: true);
     final s = await loadAnswered([botId]);
     expect(s.isMine, isTrue);
     expect(s.canSign, isFalse);

@@ -453,9 +453,11 @@ primary. What changed, with the reasons and the security consequence, is in
 
 - management of spaces, channels, invites, key rotation and ordinary groups
   from every linked device (server: authorization by identity);
-- the identity signing key (the primary's key) is copied to every verified
-  linked device through the checked own-device relay, so bot delegations can
-  be issued and revoked anywhere;
+- DEFERRED to 1.6.0 (owner decision 2026-12-18, code kept and switched
+  off): the identity signing key (the primary's key) is copied to every
+  verified linked device through the checked own-device relay, so bot
+  delegations can be issued and revoked anywhere. In 1.5.0 the key stays on
+  the primary and delegations are issued and revoked there;
 - every device that holds keys serves a newly linked device
   (`OwnLinkEvent.companionsAdded` fires on companions too).
 

@@ -29,7 +29,7 @@ itself: the export compliance answer and the console forms are the owner's.
   Privacy policy: https://app.jaychat.app/legal/privacy-en.html
 - What's new (1.5.0)
 
-  Manage spaces, groups and bot access from any linked device. Member lists show names.
+  Manage spaces and groups from any linked device. Member lists show names.
 
 ### Česky
 
@@ -53,7 +53,7 @@ itself: the export compliance answer and the console forms are the owner's.
   Zásady ochrany osobních údajů: https://app.jaychat.app/legal/privacy-cs.html
 - Co je nového (1.5.0)
 
-  Spravujte prostory, skupiny a přístup k botům z kteréhokoli propojeného zařízení. V seznamech členů uvidíte jména.
+  Spravujte prostory a skupiny z kteréhokoli propojeného zařízení. V seznamech členů uvidíte jména.
 
 ### URLs
 

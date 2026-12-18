@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:calltype_core/devices/identity_key_sync.dart'
+    show identityKeyCopyEnabled;
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype/core/network/signalr_client.dart';
 import 'package:calltype_core/storage/database.dart';
@@ -74,10 +76,18 @@ void main() {
     expect(find.text(l10nEn.devicesDeviceLabel(webId.substring(0, 8))), findsOneWidget);
     expect(find.text(l10nEn.devicesRemove), findsOneWidget);
     expect(find.text(l10nEn.devicesAdd), findsOneWidget);
-    expect(find.text(l10nEn.linkDeviceFullAccess), findsOneWidget);
+    // The two warnings describe the identity key on linked devices (C2).
+    expect(
+      find.text(l10nEn.linkDeviceFullAccess),
+      identityKeyCopyEnabled ? findsOneWidget : findsNothing,
+    );
     await tester.tap(find.text(l10nEn.devicesRemove));
     await tester.pumpAndSettle();
-    expect(find.textContaining(l10nEn.removeDeviceBotNote), findsOneWidget);
+    expect(find.text(l10nEn.devicesRemoveConfirm), findsOneWidget);
+    expect(
+      find.textContaining(l10nEn.removeDeviceBotNote),
+      identityKeyCopyEnabled ? findsOneWidget : findsNothing,
+    );
     await tester.tap(find.text(l10nEn.commonCancel));
     await tester.pumpAndSettle();
     // A primary with a companion is not an empty device.

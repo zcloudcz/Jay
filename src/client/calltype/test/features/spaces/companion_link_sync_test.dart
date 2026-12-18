@@ -9,6 +9,11 @@
 //
 // arch-spaces-channels.md 5.4 ("Who sends", own devices) and section 6
 // flow 7 ("after linking").
+//
+// 1.5.0 ships without the identity signing key on linked devices (C2,
+// identityKeyCopyEnabled is off). Tests that also assert that copy switch
+// it on for their nodes (SpaceNode.enableIdentityKeyCopy); every other
+// test, and the group at the end, runs as the app ships.
 
 import 'dart:async';
 import 'dart:convert';
@@ -172,6 +177,8 @@ void main() {
       'their names at once: the web refetches when it becomes a companion '
       'and the phone pushes its keys at the link; the phone never reads a '
       'key request', () async {
+    // Asserts the identity key copy too (C2, off in 1.5.0).
+    SpaceNode.enableIdentityKeyCopy();
     final phone = await node(phoneId);
     // No inbox: the web's key requests stay queued on the server, unread.
     // The web can become ready ONLY through the push of the link event
@@ -226,6 +233,8 @@ void main() {
   test('the identity key reaches a web linked AGAIN before the web applied '
       'its link: it waits in the control queue and is stored once the link '
       'is applied, without a second send', () async {
+    // Asserts the identity key copy too (C2, off in 1.5.0).
+    SpaceNode.enableIdentityKeyCopy();
     final phone = await node(phoneId);
     await phone.start();
     await phone.spaces.sync();
@@ -290,6 +299,8 @@ void main() {
   test('an invite made on the phone, THEN a web app linked, phone quiet: '
       'the web shows the same link, and a rotation on the web keeps the '
       'invite usable', () async {
+    // Asserts the identity key copy too (C2, off in 1.5.0).
+    SpaceNode.enableIdentityKeyCopy();
     final phone = await node(phoneId);
     await phone.start(withInbox: false);
     await phone.spaces.sync();
@@ -327,6 +338,8 @@ void main() {
       'standalone identity, empty) and finishes after the link and the '
       'push were applied does not wipe them: syncs run one at a time and '
       'the link is followed by a fresh one', () async {
+    // Asserts the identity key copy too (C2, off in 1.5.0).
+    SpaceNode.enableIdentityKeyCopy();
     final phone = await node(phoneId);
     await phone.start(withInbox: false);
     await phone.spaces.sync();
@@ -529,6 +542,8 @@ void main() {
       'app went to the background) is served by the WEB: space keys and '
       'the identity signing key, so it reads the spaces and can sign as '
       'the identity (any-device-management C1, C2)', () async {
+    // Asserts the identity key copy too (C2, off in 1.5.0).
+    SpaceNode.enableIdentityKeyCopy();
     final phone = await node(phoneId);
     // The phone reacts to no link event: what it would push at a link
     // never leaves it. It only signs the device lists.
@@ -584,6 +599,8 @@ void main() {
   test('review 6: the key push at a link fails (hub away, budget used up) '
       'while both devices stay connected: the phone tries again by itself, '
       'no reconnect, no second link, and the web can sign', () async {
+    // Asserts the identity key copy too (C2, off in 1.5.0).
+    SpaceNode.enableIdentityKeyCopy();
     final phone = await node(phoneId);
     phone.ownDeviceRetryAfter = const Duration(milliseconds: 500);
     await phone.start(withInbox: false);
@@ -615,6 +632,8 @@ void main() {
   test('review 7: the web publishes its identity key capability only after '
       'the link (its publish failed): the push ends without an error, and '
       'the phone still tries again by itself', () async {
+    // Asserts the identity key copy too (C2, off in 1.5.0).
+    SpaceNode.enableIdentityKeyCopy();
     final phone = await node(phoneId);
     phone.ownDeviceRetryAfter = const Duration(milliseconds: 500);
     await phone.start(withInbox: false);
@@ -652,6 +671,8 @@ void main() {
       'meets a busy server; it publishes again by itself, with no '
       'reconnect, and the phone\'s retry then hands it the identity '
       'key', () async {
+    // Asserts the identity key copy too (C2, off in 1.5.0).
+    SpaceNode.enableIdentityKeyCopy();
     final phone = await node(phoneId);
     phone.ownDeviceRetryAfter = const Duration(milliseconds: 500);
     await phone.start(withInbox: false);
@@ -690,6 +711,8 @@ void main() {
   test('review 8: a link the phone only sees at its next sync (it was away) '
       'and a space key push that ends unserved there (the web has not '
       'published spaces1 yet): the phone tries again by itself', () async {
+    // Asserts the identity key copy too (C2, off in 1.5.0).
+    SpaceNode.enableIdentityKeyCopy();
     final phone = await node(phoneId)
       ..linkHook = false;
     phone.ownDeviceRetryAfter = const Duration(milliseconds: 500);
@@ -776,6 +799,8 @@ void main() {
 
   test('a companion that is removed and linked again is served again, and a '
       'device outside the own list never gets a key', () async {
+    // Asserts the identity key copy too (C2, off in 1.5.0).
+    SpaceNode.enableIdentityKeyCopy();
     final phone = await node(phoneId);
     await phone.start();
     await phone.spaces.sync();
@@ -818,5 +843,73 @@ void main() {
     // Bob is a stranger to both spaces: nothing was ever sent to him.
     expect(sent(phone, bobId), 0);
     expect(sent(web, bobId), 0);
+  });
+
+  group('as 1.5.0 ships (C2 off)', () {
+    test('a web app linked after the spaces existed gets the space keys '
+        'and nothing else: no identity key is sent, the web holds no copy '
+        'and does not announce that it takes one', () async {
+      final phone = await node(phoneId);
+      // No inbox: only the push of the link event can bring the keys.
+      await phone.start(withInbox: false);
+      await phone.spaces.sync();
+      final ids = await phoneSpaces(phone);
+      final web = await freshWeb();
+
+      await link(phone, web);
+      await settleAll([phone, web]);
+
+      await expectReady(web, ids);
+      // One `space-key` per space, no `identity-key`.
+      expect(sent(phone, webId), 2);
+      expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+      for (final id in [phoneId, webId]) {
+        expect(
+          server.spaceServer.devices[id]!.capabilities,
+          isNot(contains(capabilityIdentityKey)),
+        );
+      }
+      expect(
+        await (phone.db.select(
+          phone.db.backupState,
+        )..where((s) => s.key.like('identity-key-served:%'))).get(),
+        isEmpty,
+      );
+      // Later syncs of either device send nothing more.
+      await phone.spaces.sync();
+      await web.spaces.sync();
+      await settleAll([phone, web]);
+      expect(sent(phone, webId), 2);
+      expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+    });
+
+    test('a web that a pre-release build handed the identity key: the copy '
+        'is not used for invites, and the web still manages the space '
+        '(C1): its own invite works', () async {
+      final phone = await node(phoneId);
+      await phone.start(withInbox: false);
+      await phone.spaces.sync();
+      final ids = await phoneSpaces(phone);
+      final invite = await phone.spaces.createInvite(ids.$1);
+      final web = await freshWeb();
+      await link(phone, web);
+      await settleAll([phone, web]);
+      await expectReady(web, ids);
+      await web.device.keys.storeSyncedIdentitySigningSeed(
+        await phone.device.keys.exportSigningSeed(),
+      );
+
+      // The phone's invite: listed, but its link is not rebuilt here.
+      final onWeb = (await web.spaces.invites(ids.$1)).single;
+      expect(onWeb.hasSecret, isFalse);
+      expect(onWeb.link, isNull);
+
+      // The web makes its own (random secret, stored on the web).
+      final own = await web.spaces.createInvite(ids.$1);
+      expect(own, isNot(invite));
+      expect(await web.db.select(web.db.spaceInvitesLocal).get(), hasLength(1));
+      final preview = await web.spaces.service!.previewInvite(own);
+      expect(preview.state!.name, 'Jay dev');
+    });
   });
 }

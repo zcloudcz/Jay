@@ -2,6 +2,48 @@
 
 Implemented on branch `feat/companion-admin`, including Flutter UI. Not released.
 
+## Status of C2: deferred to 1.6.0
+
+Owner decision (Martin, 2026-12-18): Jay 1.5.0 ships WITHOUT C2 (the identity signing key copied to
+linked devices). C1, C3, C4 and every review fix ship. C2 moves to 1.6.0.
+
+Reason: C2 is the one part of this spec that widens who can sign for the identity (a stolen linked
+device could issue bot delegations, and removing it does not take the key back, see "Security
+consequence"). The 1.5.0 review was still not clean after 17 rounds, and the owner took this part out of
+the release instead of shipping it on that footing; it gets its own review in 1.6.0.
+
+What 1.5.0 does:
+
+- One switch: `identityKeyCopyEnabled` in `calltype_core/lib/devices/identity_key_sync.dart`, `false`.
+  The C2 code stays in the tree and its tests run with the switch on per object
+  (`IdentitySigningKey(copyEnabled: true)`); the app never passes it. 1.6.0 flips the constant.
+- No device sends the seed: `IdentityKeySync.shareWithOwnDevices` returns before it reads anything.
+- No device takes it: the app does not publish `idkey1` (the full capability list is sent at every
+  start, so a pre-release build's token is withdrawn), and a received `identity-key` is acknowledged and
+  dropped.
+- A companion never signs for the identity: `IdentitySigningKey.keyPair()` is null on it, also when a
+  copy from a pre-release build is still in the secret store.
+- That copy is deleted at every start, before any service is built: `purgeIdentityKeyCopy` in
+  `main.dart` removes `ct_identity_signing_seed` and the `identity-key-served:*` markers (idempotent).
+  WHY the markers too: the device they name has just deleted its copy; a marker that survived until 1.6.0
+  would make the holder skip it for up to 30 days.
+- Delegation: issued, changed and revoked only on the device that holds the identity key, which is the
+  primary. A companion shows the list read only (`canSign` and `isPrimary` false,
+  `BotDelegationRefusal.notPrimary` from every signing call), as before 1.5.0. The fixes for two devices
+  editing one list (drafts, `staleBase`, `draftSuperseded`) stay; with one signer they cannot trigger.
+- UI: no new string. The texts that describe C2 (`delegationKeyNotHere`, `linkDeviceFullAccess`,
+  `removeDeviceBotNote`) stay in the ARB files and are shown only with the switch on. A companion's
+  delegation screen has no notice; the removed `spaceCompanion` text is not brought back. Open point
+  for the owner: whether that screen should say where delegations are edited.
+- Invites: the primary still derives the link secret of its invites from the identity key ("Review 12");
+  the seed is only used locally. A companion has no seed, so it makes invites with a random secret and
+  shows an invite of the primary as "created on another of your devices". An invite is re-wrapped after
+  a rotation by the device that can rebuild its secret, as before 1.5.0.
+
+Sections below that describe the copy ("C2 Identity signing key on every linked device", the delegation
+rules for several signing devices, the review notes about the identity key push) describe the kept code,
+that is 1.6.0 with the switch on.
+
 Owner decision (Martin, 2026-12-17): "Obecne nechci u propojenych zarizenich resit ktere zarizeni je
 primarni." A user does not have to know which of the linked devices is the primary one. This answers
 question Q3 of `2026-12-09-spaces/README.md` and replaces the "management stays on the primary" rule of
@@ -14,7 +56,7 @@ question Q3 of `2026-12-09-spaces/README.md` and replaces the "management stays 
 | C1 | Who may manage | The server authorizes by IDENTITY. A companion is resolved to its primary and has exactly the role of that identity (owner, admin, manager, member). There is no "is primary" check left on spaces, channels, invites, key rotation, state blobs, bot talk, topics, roles or ordinary groups. Every role check stays as it was. |
 | C1 | Member rows | `SpaceMember` and `GroupMember` rows are identities (primary ids). `POST /groups` and `PUT /groups/{id}/members` now resolve every supplied id to its primary, the creator included, so a group created on the web is the phone's group too. |
 | C1 | Author of signed things | Key commitments and sealed blobs are signed by the DEVICE that made them, with its own signing key, and the server records that device (`SignerDeviceId`, `UpdatedBy`) next to the identity's role (`SignerRole`, `AuthorRole`). Readers already resolve a companion author through the primary's signed device list (`SignerResolver`), so no wire change. |
-| C2 | Identity signing key | Option B: the identity signing key (the primary's Ed25519 key, the bot "owner key") is copied to every verified linked device over the end-to-end encrypted own-device channel. A device that holds it issues and revokes delegations. |
+| C2 | Identity signing key | DEFERRED to 1.6.0 (owner decision 2026-12-18, see "Status of C2"); in 1.5.0 only the primary holds the key and signs delegations. Kept design, option B: the identity signing key (the primary's Ed25519 key, the bot "owner key") is copied to every verified linked device over the end-to-end encrypted own-device channel. A device that holds it issues and revokes delegations. |
 | C3 | Names in member lists | One rule everywhere: the viewer's own name for the contact, else the member's profile name, else the handle. Bots follow the same rule. |
 | C4 | Companion notice | Removed from the app and all 19 translations. |
 
@@ -172,6 +214,9 @@ spec "Limits of v1"). That needs the auditor analysis and stays open.
   header, see "Review 12"); before, they learned it from its first message.
 
 ## C2 Identity signing key on every linked device
+
+NOT IN 1.5.0: switched off by `identityKeyCopyEnabled` (see "Status of C2" at the top). This section is
+the contract of the kept code for 1.6.0.
 
 ### What is copied
 
@@ -348,7 +393,8 @@ to another member in between had that member removed.
 |---|---|
 | Old companion app (up to 1.4.x), new server | Still shows its notice and refuses locally. Nothing breaks. |
 | Old primary app, new server | Works as before. It receives keys from a 1.5.0 companion that rotated (`space-key` from an own device was always accepted) and reads state blobs authored by a companion (the author is resolved through its own signed device list). |
-| Old primary app, new companion app | Spaces and groups: full management on the companion. Delegation: the old primary never sends the identity key, so the companion shows the list read only until the phone is updated. |
+| Old primary app, new companion app | Spaces and groups: full management on the companion. Delegation: read only on the companion (in 1.5.0 on every companion, C2 is off; with C2 on, until the phone is updated, because an old primary never sends the identity key). |
+| Pre-release 1.5.0 build with C2 on, next to the released 1.5.0 | The released app does not publish `idkey1`, so the pre-release holder sends it nothing; a key already queued is dropped; a copy already stored is deleted at the next start of the released app. A device that stays on the pre-release build keeps its copy: such builds were never distributed outside testing. |
 | New app, old server | Management from a companion answers 403 `companion_cannot_manage_groups`; the app maps it to `SpaceError.companion` (mapping kept). The identity key needs the own-device relay; without it nothing is sent. |
 | New app or bot, server without `SendReliableIdentityDeviceMessageSilent` | A key for another member goes to its primary only; its companions get it from their own identity. |
 | 1.4.x app, new server | Its key sends keep the plain relay (unchecked, as before). |
@@ -857,6 +903,12 @@ commits while the request waits is seen by the check.
   are in the other database): for stored memberships the hub refuses the affected sends, as for a
   policy switched on later.
 - The devices of OTHER members learn an empty group only from its first message or topic.
+- 1.5.0 (C2 off): delegations are issued and revoked on the primary only; a companion reads the list.
+  An invite link can be shown again and re-wrapped only by the device that made it (the primary rebuilds
+  the secret of its own invites from its key, a companion keeps a random secret in its database). When a
+  companion rotates the space key while the primary is away, the primary's invites are stale until it
+  is online again, and the other way round. Every limit in this list that speaks about the identity key
+  on a linked device applies from 1.6.0.
 - No rotation of the identity signing key (see the security consequence).
 - A companion linked to a primary that runs an older app cannot sign delegations.
 - Revoking a companion does not rotate space keys FOR SECRECY: the device keeps every key it was handed
