@@ -90,6 +90,58 @@ public static class GroupEndpoints
         return null;
     }
 
+    /// <summary>
+    /// An ordinary group that linking <paramref name="newCompanions"/> to
+    /// <paramref name="primaryId"/> would make the identity a member of
+    /// although the organization policy forbids it (review 12), or null.
+    ///
+    /// WHY: the link moves the member rows of a device to its new
+    /// identity (DeviceListEndpoints.MoveGroupRowsToIdentityAsync). The
+    /// device was admitted as a standalone identity, which is enrolled
+    /// nowhere; its new identity may be enrolled in an organization that
+    /// requires business conversations with somebody already in the
+    /// group. Creating a group with that person, or being added to one,
+    /// is refused for the identity (CreateGroup, AddMember), so the link
+    /// must not be a third way in. The sends would be refused by the hub
+    /// anyway (its policy check per member), which is exactly why the
+    /// membership must not come to exist: the group would be listed and
+    /// dead for the identity.
+    ///
+    /// Only groups where the identity has no row yet: where it has one
+    /// it was admitted before, and the move adds nobody. Decided with the
+    /// uncached batch rule of space admissions (AnyRefusedAsync: the
+    /// entering identity against everyone present), under the list write
+    /// lock the caller holds exclusively, so the identities are the ones
+    /// the lock holds still; the new list is not saved yet, so the other
+    /// members resolve as they are now.
+    /// </summary>
+    internal static async Task<Guid?> GroupRefusedByPolicyAfterLinkAsync(AppDbContext db,
+        OrgCommunicationPolicy policy, Guid primaryId, IReadOnlyCollection<Guid> newCompanions, CancellationToken ct)
+    {
+        // The same rows the move takes.
+        var moving = await db.GroupMembers
+            .Where(m => newCompanions.Contains(m.DeviceId) && m.Group.SpaceId == null
+                && m.Group.OrganizationId == null && m.Role != "auditor")
+            .Select(m => m.GroupId).Distinct().ToListAsync(ct);
+        if (moving.Count == 0) return null;
+        var already = await db.GroupMembers.Where(m => m.DeviceId == primaryId && moving.Contains(m.GroupId))
+            .Select(m => m.GroupId).ToListAsync(ct);
+        var entered = moving.Except(already).ToList();
+        if (entered.Count == 0) return null;
+        var present = (await db.GroupMembers
+                .Where(m => entered.Contains(m.GroupId) && !newCompanions.Contains(m.DeviceId))
+                .Select(m => new { m.GroupId, m.DeviceId }).ToListAsync(ct))
+            .ToLookup(m => m.GroupId, m => m.DeviceId);
+        Guid[] entering = [primaryId];
+        // One answer for all groups first: the common case is "no", and
+        // it must not cost a policy lookup per group of the device.
+        if (!await policy.AnyRefusedAsync(entering, present.SelectMany(g => g).Distinct().ToList(), ct)) return null;
+        // Ordered: the same request names the same group every time.
+        foreach (var groupId in entered.OrderBy(id => id))
+            if (await policy.AnyRefusedAsync(entering, present[groupId].ToList(), ct)) return groupId;
+        return null;
+    }
+
     private static Guid Caller(ClaimsPrincipal user) => Guid.TryParse(
         user.FindFirstValue(ClaimTypes.NameIdentifier) ?? user.FindFirstValue("sub"), out var id) ? id : Guid.Empty;
 

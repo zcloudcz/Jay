@@ -307,6 +307,46 @@ void main() {
       expect(link.toString(), isNot(contains(link.encodedSecret)));
     });
 
+    test('a derived invite: version 8 id, the secret follows from the '
+        'identity seed and the id alone', () async {
+      final seed = List<int>.generate(32, (i) => i);
+      final link = await SpaceInviteLink.derived(seed, Random(7));
+      expect(link.inviteId[14], '8');
+      expect(isDerivedInviteId(link.inviteId), isTrue);
+      expect(isDerivedInviteId(SpaceInviteLink.generate().inviteId), isFalse);
+      expect(isDerivedInviteId('not-an-id'), isFalse);
+      // Any holder of the seed rebuilds the same link from the id.
+      final again = await SpaceInviteLink.ofIdentity(seed, link.inviteId);
+      expect(again.toUri(), link.toUri());
+      expect(SpaceInviteLink.parse(link.toUri())!.secret, link.secret);
+      // Another invite or another identity gives an unrelated secret.
+      final other = await SpaceInviteLink.derived(seed, Random(8));
+      expect(other.secret, isNot(link.secret));
+      final stranger = await SpaceInviteLink.ofIdentity(
+        List<int>.filled(32, 9),
+        link.inviteId,
+      );
+      expect(stranger.secret, isNot(link.secret));
+      // Pinned: every app version must derive the same link.
+      expect(
+        base64Encode(
+          await deriveInviteSecret(
+            identitySeed: seed,
+            inviteId: '00000000-0000-8000-8000-000000000001',
+          ),
+        ),
+        '4+NT8b+F+juHyR3GgbUMSld2ilSj18+p/+b3ZntcTHY=',
+      );
+      await expectLater(
+        SpaceInviteLink.ofIdentity(seed, SpaceInviteLink.generate().inviteId),
+        throwsArgumentError,
+      );
+      await expectLater(
+        deriveInviteSecret(identitySeed: [1, 2, 3], inviteId: link.inviteId),
+        throwsA(isA<SpaceCryptoException>()),
+      );
+    });
+
     test('normalizes the id, accepts the legacy host, refuses the rest', () {
       final link = SpaceInviteLink.generate(Random(1));
       final s = link.encodedSecret;

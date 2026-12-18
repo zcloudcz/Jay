@@ -10,6 +10,9 @@
 // at create, add and link; the add decides the business policy for the
 // identities, uncached; a device whose group rows moved at its link may be
 // left out of a fan-out by an app before 1.5.0 (no `idmove1`).
+// Review 12: a link that would bring the identity into a group its
+// organization policy forbids is refused; the migration skips a group the
+// move would put over the cap.
 // ---------------------------------------------------------------------------
 
 using System.Net;
@@ -318,6 +321,87 @@ public class SpaceAdmissionCapacityTests : SpaceTestBase
         var extra = await DeviceAsync();
         await ShouldBeErrorAsync(await PutListAsync(other, 2, tablet.Id, extra.Id),
             HttpStatusCode.Conflict, "group_device_limit");
+    }
+
+    // ----- review 12 of 1.5.0 -----
+
+    [Fact]
+    public async Task A_link_that_would_bring_the_identity_into_a_group_with_somebody_its_organization_forbids_is_refused()
+    {
+        var phone = await DeviceAsync();
+        var tablet = await DeviceAsync();
+        var bob = await DeviceAsync();
+        var carol = await DeviceAsync();
+        // The phone and Bob are employees of a strict organization. The
+        // tablet, on its own, is in a group with Bob and in one with Carol.
+        await EnrollStrictAsync(phone.Id, bob.Id);
+        var withBob = await CreateGroupAsync(bob, tablet.Id);
+        var withCarol = await CreateGroupAsync(tablet, carol.Id);
+
+        // Linked, the tablet's rows would be the phone identity's rows:
+        // a group of the phone with Bob, which no other path lets exist.
+        var refused = await PutListAsync(phone, 1, tablet.Id);
+        await ShouldBeErrorAsync(refused, HttpStatusCode.Conflict, "business_conversation_required");
+        (await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid().Should().Be(withBob);
+        // Nothing changed, in either group.
+        (await ChannelMembersAsync(withBob)).Select(m => m.DeviceId).Should().BeEquivalentTo(new[] { bob.Id, tablet.Id });
+        (await ChannelMembersAsync(withCarol)).Select(m => m.DeviceId).Should().BeEquivalentTo(new[] { tablet.Id, carol.Id });
+        (await QueryDbAsync(db => db.DeviceListMembers.AnyAsync(m => m.DeviceId == tablet.Id))).Should().BeFalse();
+
+        // The way out is the user's: the tablet leaves that group first.
+        (await tablet.Http.DeleteAsync($"/groups/{withBob}/members/{tablet.Id}")).IsSuccessStatusCode.Should().BeTrue();
+        (await PutListAsync(phone, 1, tablet.Id)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await ChannelMembersAsync(withBob)).Select(m => m.DeviceId).Should().Equal(bob.Id);
+        (await ChannelMembersAsync(withCarol)).Select(m => m.DeviceId).Should().BeEquivalentTo(new[] { phone.Id, carol.Id });
+    }
+
+    [Fact]
+    public async Task The_migration_leaves_a_group_alone_that_the_move_would_push_over_256_devices()
+    {
+        var big = await DeviceAsync();
+        var tablet = await DeviceAsync();
+        var phone = await DeviceAsync();
+        var other = await DeviceAsync();
+        await AddCompanionRowsAsync(big.Id, 253); // 254 devices
+        var full = await CreateGroupAsync(tablet, big.Id); // 255 devices
+        var small = await CreateGroupAsync(tablet, other.Id);
+        var exact = await CreateGroupAsync(big, other.Id); // 255, nothing to move
+        // Stored data of an older server: the tablet is a companion of the
+        // phone identity (4 devices) and still holds its own group rows.
+        await AddCompanionRowsAsync(phone.Id, 2);
+        await WithDbAsync(async db =>
+        {
+            var list = await db.DeviceLists.Include(l => l.Members).SingleAsync(l => l.PrimaryDeviceId == phone.Id);
+            list.Members.Add(new Models.DeviceListMember { DeviceId = tablet.Id, PrimaryDeviceId = phone.Id });
+        });
+
+        await WithDbAsync(async db =>
+        {
+            await db.Database.ExecuteSqlRawAsync(Migrations.MoveCompanionGroupRowsToIdentity.MoveSql);
+            // Idempotent, also for the skipped group.
+            await db.Database.ExecuteSqlRawAsync(Migrations.MoveCompanionGroupRowsToIdentity.MoveSql);
+        });
+
+        // 254 + 4 = 258 after the move: untouched, the row still names the
+        // tablet with its role, and sends keep working as before.
+        (await ChannelMembersAsync(full)).ToDictionary(m => m.DeviceId, m => m.Role).Should().BeEquivalentTo(
+            new Dictionary<Guid, string> { [tablet.Id] = "admin", [big.Id] = "member" });
+        // The small group moved like every other row.
+        (await ChannelMembersAsync(small)).ToDictionary(m => m.DeviceId, m => m.Role).Should().BeEquivalentTo(
+            new Dictionary<Guid, string> { [phone.Id] = "admin", [other.Id] = "member" });
+        (await ChannelMembersAsync(exact)).Should().HaveCount(2);
+        (await QueryDbAsync(db => db.DeviceListMembers.Where(m => m.DeviceId == tablet.Id)
+            .Select(m => m.FormerIdentity).SingleAsync())).Should().BeTrue("a row of it moved");
+        (await QueryDbAsync(db => db.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*)::int AS \"Value\" FROM pg_class WHERE relname = '_MoveSkipGroups'").SingleAsync()))
+            .Should().Be(0, "the work table is gone");
+
+        await using var hub = Hub(big.Token);
+        await hub.StartAsync();
+        var targets = (await QueryDbAsync(db => db.DeviceListMembers.Where(m => m.PrimaryDeviceId == big.Id)
+            .Select(m => m.DeviceId).ToListAsync())).Append(tablet.Id).ToArray();
+        await hub.InvokeAsync("SendReliableGroupFanout", full, Guid.NewGuid(), targets,
+            targets.ToDictionary(t => t, _ => Payload));
     }
 
     [Fact]

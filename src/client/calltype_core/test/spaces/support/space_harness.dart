@@ -142,6 +142,10 @@ class TestClient {
   /// from [identity] for a while (a link the device has not learned yet).
   String? identityOverride;
 
+  /// The identity signing seed a COMPANION holds (the copy its primary
+  /// sent, C2); null = not received yet. A primary always has its own.
+  List<int>? identitySeed;
+
   /// Makes the refresh of the own verified device list fail.
   Object? ownListRefreshError;
 
@@ -213,6 +217,8 @@ class TestClient {
         storedOwnDevices = null;
         return server.devicesOf(identity);
       },
+      identitySeed: () async =>
+          identity == id ? device.keys.exportSigningSeed() : identitySeed,
       now: now,
       rateLimitRetryAfter: rateLimitRetryAfter,
       autoRotate: autoRotate,

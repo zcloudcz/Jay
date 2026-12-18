@@ -35,6 +35,7 @@ const _commitDomain = 'CallType-SpaceKeyCommit-v1';
 const _keySigDomain = 'CallType-SpaceKeySig-v1';
 const _blobSigDomain = 'CallType-SpaceBlobSig-v1';
 const _inviteDomain = 'CallType-SpaceInvite-v1';
+const _inviteSecretDomain = 'CallType-SpaceInviteSecret-v1';
 
 /// First element of the blob AAD array. A future blob layout takes a new
 /// tag, so an old receiver fails the AEAD instead of misreading it.
@@ -724,6 +725,33 @@ Future<Uint8List> deriveInviteAuthToken(List<int> secret) =>
 /// Never leaves the device.
 Future<Uint8List> deriveInviteWrapKey(List<int> secret) =>
     _inviteKey(secret, 'wrap');
+
+/// The link secret of an invite the IDENTITY created, from the identity
+/// signing seed and the invite id:
+/// `HKDF(seed, info = "CallType-SpaceInviteSecret-v1" 0x00 inviteId bytes)`.
+///
+/// WHY derived instead of random (spec 2026-12-17-any-device-management,
+/// review 12): a random secret exists only on the device that made the
+/// link, so no other device of the identity could show the link again or
+/// re-wrap it after a key rotation, and an invite went stale whenever
+/// another device rotated while the creating one was away. The identity
+/// seed is on every verified own device already (C2), so each of them
+/// computes the same secret and nothing new has to be synced, stored or
+/// taken back. HKDF is one way: a joiner who holds the link learns nothing
+/// about the seed or about the secret of another invite. The label is not
+/// used anywhere else, so this output can never be a signature key.
+Future<Uint8List> deriveInviteSecret({
+  required List<int> identitySeed,
+  required String inviteId,
+}) async {
+  if (identitySeed.length != 32) {
+    throw const SpaceCryptoException('bad_secret');
+  }
+  return _hkdf32(identitySeed, [
+    ..._domain(_inviteSecretDomain),
+    ...spaceUuidBytes(inviteId),
+  ]);
+}
 
 /// `SHA-256("CallType-SpaceInvite-v1" 0x00 authToken)`, the
 /// `authTokenHash` of A14 (the server computes the same on preview/join).

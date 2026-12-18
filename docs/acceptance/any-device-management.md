@@ -23,7 +23,7 @@ A, B = další lidé, AW = web propojený s A, BOT = bot, jehož vlastníkem je 
 | # | Scénář | Status |
 |---|---|---|
 | AD-1 | Na W založit prostor, přidat A, vytvořit kanál; P ho vidí se jménem, A v něm čte | NOT_RUN |
-| AD-2 | Na W vytvořit pozvánku, B se připojí odkazem; pozvánka je na P v seznamu bez možnosti sdílet | NOT_RUN |
+| AD-2 | Na W vytvořit pozvánku, B se připojí odkazem; pozvánka je na P v seznamu a jde z něj sdílet stejným odkazem | NOT_RUN |
 | AD-3 | Na W odebrat A z prostoru: klíč se otočí, B i P čtou dál, A ne | NOT_RUN |
 | AD-4 | Na W založit běžnou skupinu s A; po první zprávě je skupina na P; na P i W jde přidat B a změnit téma | NOT_RUN |
 | AD-5 | AW (web běžného člena) nevidí v prostoru ani skupině správní akce a server je odmítne | NOT_RUN |
@@ -47,6 +47,9 @@ A, B = další lidé, AW = web propojený s A, BOT = bot, jehož vlastníkem je 
 | AD-23 | Zařízení, které je jediným adminem běžné skupiny, propojit jako další zařízení bota: propojení selže, skupina má admina dál; po jmenování dalšího admina propojení projde | NOT_RUN |
 | AD-24 | T (samostatné zařízení) je ve skupině s B a B ho má v kontaktech; T se vyprázdní a propojí jako další zařízení A: B napíše do skupiny a zpráva dojde na všechna zařízení A; B nemusí nic dělat | NOT_RUN |
 | AD-25 | Hned po propojení D na chvíli vypadne server (nebo vrátí "příliš mnoho požadavků"); P i D zůstanou zapnuté: do pár minut jde na D upravit přístup k BOT | NOT_RUN |
+| AD-26 | Na P vytvořit pozvánku do prostoru, pak P vypnout; na W odebrat člena (klíč se otočí): odkaz z P dál funguje, nový člen se jím připojí | NOT_RUN |
+| AD-27 | Na W založit skupinu a nic do ní nenapsat: P ji má v seznamu chatů se jménem a jde v ní spravovat členy | NOT_RUN |
+| AD-28 | T (samostatné zařízení) je ve skupině s B; A a B jsou zaměstnanci organizace s povinnou firemní komunikací: propojení T jako dalšího zařízení A selže, skupina se nezmění; po odchodu T ze skupiny propojení projde | NOT_RUN |
 
 Známé limity (nejsou chybou přejímky): firemní konverzace jdou z companionu jen číst; tajemství pozvánky
 je jen na zařízení, které ji vytvořilo; ukradené propojené zařízení může delegovat a odebráním ze seznamu

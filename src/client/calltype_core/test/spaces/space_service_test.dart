@@ -15,6 +15,7 @@ import 'package:calltype_core/spaces/space_key_store.dart';
 import 'package:calltype_protocol/crypto/device_list.dart';
 import 'package:calltype_protocol/crypto/space_crypto.dart';
 import 'package:calltype_protocol/messaging/canvas.dart';
+import 'package:calltype_protocol/messaging/space_invite.dart';
 import 'package:calltype_protocol/messaging/space_key.dart';
 import 'package:calltype_protocol/messaging/space_state.dart';
 import 'package:calltype_core/spaces/space_api.dart';
@@ -223,6 +224,116 @@ void main() {
       final result = await joiner.svc.joinByLink(link.toUri());
       expect(result.keyState, SpaceKeyState.ready);
       expect(result.channels.single.name, 'general');
+    });
+
+    // Review 12: invite secrets are derived from the identity key, so they
+    // are not local to the device that made the link.
+    test('an invite made on the phone survives a rotation by the linked '
+        'desktop while the phone is away, and the desktop shows the same '
+        'link', () async {
+      final phone = await client();
+      final desktop = await client(primary: phone.id);
+      final carol = await client();
+      final spaceId = await createSpace(phone);
+      final link = await phone.svc.createInvite(spaceId);
+      expect(isDerivedInviteId(link.inviteId), isTrue);
+      await phone.svc.addMember(spaceId, carol.id);
+      desktop.identitySeed = await phone.device.keys.exportSigningSeed();
+      await desktop.deliver();
+      await desktop.svc.refresh(spaceId);
+      // The phone is away from here on: nothing calls its service.
+
+      await desktop.svc.removeMember(spaceId, carol.id); // rotation
+      final s = server.spaces[spaceId]!;
+      expect(s.keyEpoch, 2);
+      expect(s.invites[link.inviteId]!.keyEpoch, 2);
+      expect(
+        (await desktop.svc.inviteLink(
+          link.inviteId,
+          createdBy: phone.id,
+        ))!.toUri(),
+        link.toUri(),
+      );
+      net.queue.clear();
+
+      final joiner = await client();
+      final result = await joiner.svc.joinByLink(link.toUri());
+      expect(result.keyState, SpaceKeyState.ready);
+    });
+
+    test('another member rotates: the desktop re-wraps the phone\'s invite '
+        'at its next refresh, once per epoch, and never touches an invite '
+        'with a random secret', () async {
+      final phone = await client();
+      final desktop = await client(primary: phone.id);
+      final admin = await client();
+      final carol = await client();
+      final spaceId = await createSpace(phone);
+      final derived = await phone.svc.createInvite(spaceId);
+      // An invite from an app before 1.5.0: version 4 id, random secret.
+      final random = SpaceInviteLink.generate();
+      final k = (await phone.svc.keys.current(spaceId))!;
+      await server
+          .api(phone.id)
+          .createInvite(
+            spaceId,
+            inviteId: random.inviteId,
+            authTokenHash: inviteAuthTokenHash(
+              await deriveInviteAuthToken(random.secret),
+            ),
+            wrappedKey:
+                server.spaces[spaceId]!.invites[derived.inviteId]!.wrapped,
+            keyEpoch: k.epoch,
+          );
+      final untouched = server.spaces[spaceId]!.invites[random.inviteId]!;
+      final wrappedBefore = untouched.wrapped;
+      for (final m in [admin, carol]) {
+        await phone.svc.addMember(spaceId, m.id);
+      }
+      server.spaces[spaceId]!.members[admin.id] = 'admin';
+      await deliverAll([admin, desktop]);
+      await admin.svc.refresh(spaceId);
+      await admin.svc.removeMember(spaceId, carol.id); // rotation by admin
+      final s = server.spaces[spaceId]!;
+      expect(s.keyEpoch, 2);
+      expect(s.invites[derived.inviteId]!.keyEpoch, 1);
+
+      // Without the identity key the desktop can do nothing yet.
+      await deliverAll([desktop]);
+      await desktop.svc.refresh(spaceId);
+      expect(s.invites[derived.inviteId]!.keyEpoch, 1);
+      expect(
+        await desktop.svc.inviteLink(derived.inviteId, createdBy: phone.id),
+        isNull,
+      );
+
+      desktop.identitySeed = await phone.device.keys.exportSigningSeed();
+      await desktop.svc.refresh(spaceId);
+      expect(s.invites[derived.inviteId]!.keyEpoch, 2);
+      expect(untouched.keyEpoch, 1);
+      expect(untouched.wrapped, wrappedBefore);
+      expect(
+        await desktop.svc.inviteLink(random.inviteId, createdBy: phone.id),
+        isNull,
+      );
+      // Somebody else's invite id is never derived from our key.
+      expect(
+        await desktop.svc.inviteLink(derived.inviteId, createdBy: admin.id),
+        isNull,
+      );
+
+      // The epoch is settled: later refreshes do not list invites again.
+      server.requestLog.clear();
+      await desktop.svc.refresh(spaceId);
+      expect(
+        server.requestLog.where((r) => r.method == 'listInvites'),
+        isEmpty,
+      );
+
+      net.queue.clear();
+      final joiner = await client();
+      final result = await joiner.svc.joinByLink(derived.toUri());
+      expect(result.keyState, SpaceKeyState.ready);
     });
 
     test('AC-A15: join works after a rotation and after the state author '

@@ -16,7 +16,6 @@ import 'package:calltype_core/crypto/key_manager.dart';
 import 'package:calltype_core/crypto/session_manager.dart';
 import 'package:calltype_core/devices/device_directory.dart';
 import 'package:calltype_core/devices/fanout_sender.dart';
-import 'package:calltype_core/messaging/space_invite.dart';
 import 'package:calltype_core/devices/identity_key_sync.dart';
 import 'package:calltype_core/messaging/identity_key.dart';
 import 'package:calltype_core/messaging/space_key.dart';
@@ -179,6 +178,12 @@ SpaceRuntime buildSpaceRuntime({
       MessageProcessingQueue.forDatabase(
         database,
       ).run(() => directory.refreshOwnDevices(ensurePinned: ensurePinned));
+  final identityKey = IdentitySigningKey(
+    keys: keyManager,
+    identities: DriftProtocolStore(database),
+    selfDeviceId: directory.selfDeviceId,
+    selfIdentityId: () => directory.selfIdentityId,
+  );
   final service = SpaceService(
     api: api,
     db: database,
@@ -191,17 +196,16 @@ SpaceRuntime buildSpaceRuntime({
     signingKey: keyManager.getSigningKeyPair,
     devicesOf: directory.devicesOf,
     verifiedOwnDevices: verifiedOwnDevices,
+    // Invite secrets follow from the identity key (review 12): the copy
+    // this device holds, checked against the pin on every read, or null
+    // on a companion that was not sent it yet.
+    identitySeed: identityKey.seedToShare,
   );
   // The identity signing key travels to own devices under the same rules
   // and through the same queue and relay as the space keys above.
   final identityKeys = IdentityKeySync(
     db: database,
-    key: IdentitySigningKey(
-      keys: keyManager,
-      identities: DriftProtocolStore(database),
-      selfDeviceId: directory.selfDeviceId,
-      selfIdentityId: () => directory.selfIdentityId,
-    ),
+    key: identityKey,
     sender: sender,
     capabilities: capabilities,
     selfDeviceId: directory.selfDeviceId,
@@ -1202,14 +1206,17 @@ class SpaceController extends ChangeNotifier {
   });
 
   /// The invites this identity may see (owner/admin: all, others: own),
-  /// with `hasSecret` = THIS device can copy the link.
+  /// with `hasSecret` = THIS device can copy the link: every invite of the
+  /// identity made by an app since 1.5.0 (the secret follows from the
+  /// identity key), and older ones on the device that made them.
   Future<List<SpaceInviteRow>> invites(String spaceId) => _act((r) async {
     final listed = await r.api.listInvites(spaceId);
-    final local = {
-      for (final i in await (_db.select(
-        _db.spaceInvitesLocal,
-      )..where((i) => i.spaceId.equals(spaceId))).get())
-        i.inviteId: i,
+    final links = {
+      for (final i in listed)
+        // A revoked link opens nothing: there is nothing to copy.
+        i.inviteId: i.revoked
+            ? null
+            : await r.service.inviteLink(i.inviteId, createdBy: i.createdBy),
     };
     final now = _now();
     return [
@@ -1224,13 +1231,8 @@ class SpaceController extends ChangeNotifier {
           allowBots: i.allowBots,
           revoked: i.revoked,
           stale: i.stale,
-          hasSecret: local.containsKey(i.inviteId),
-          link: local[i.inviteId] == null
-              ? null
-              : SpaceInviteLink(
-                  inviteId: i.inviteId,
-                  secret: local[i.inviteId]!.secret,
-                ).toUri(),
+          hasSecret: links[i.inviteId] != null,
+          link: links[i.inviteId]?.toUri(),
           now: now,
         ),
     ];

@@ -263,8 +263,8 @@ void main() {
   });
 
   test('three members and a companion see the same roster with the bot '
-      '(AC-A9 flow, Buzz: bots visible to all members); the invite list of '
-      'the companion has no secret', () async {
+      '(AC-A9 flow, Buzz: bots visible to all members); the companion can '
+      'copy an invite link made on the phone', () async {
     final owner = await node(ownerId);
     final web = await node(ownerWebId, primary: ownerId);
     final bob = await node(bobId);
@@ -346,9 +346,11 @@ void main() {
     ]);
 
     final onWeb = (await web.spaces.invites(spaceId)).single;
-    expect(onWeb.hasSecret, isFalse, reason: 'created on the phone');
-    expect(onWeb.link, isNull);
-    expect(onWeb.canShare, isFalse);
+    // Created on the phone; the web holds the identity key, and the link
+    // secret follows from it (review 12 of 1.5.0).
+    expect(onWeb.hasSecret, isTrue);
+    expect(onWeb.link, link1);
+    expect(onWeb.canShare, isTrue);
   });
 
   test('removal and rotation: the removed member keeps read-only history '

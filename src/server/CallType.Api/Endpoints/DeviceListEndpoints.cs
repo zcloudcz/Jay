@@ -61,7 +61,8 @@ public static class DeviceListEndpoints
     private static async Task<IResult> PutDeviceList(
         Guid primaryId, PutDeviceListRequest request, ClaimsPrincipal user,
         AppDbContext db, IHubContext<MessengerHub> hub, IMemoryCache cache, SpaceService spaces,
-        ChannelMutationService channels, DeviceListService deviceLists, CancellationToken ct)
+        ChannelMutationService channels, DeviceListService deviceLists, OrgCommunicationPolicy communicationPolicy,
+        CancellationToken ct)
     {
         if (AccountEndpoints.CallerDeviceId(user) != primaryId) return Results.Forbid();
 
@@ -196,6 +197,18 @@ public static class DeviceListEndpoints
                 db, channels, primaryId, newCompanions, 1 + companions.Count, ct) is { } fullGroup)
             return Results.Json(new { error = "group_device_limit", code = "group_device_limit", groupId = fullGroup },
                 statusCode: StatusCodes.Status409Conflict);
+
+        // The move makes the IDENTITY a member of the device's groups: an
+        // admission, so the rule of every other admission applies
+        // (review 12, see the method). Before the move, nothing changed
+        // for this answer.
+        if (newCompanions.Count > 0 && await GroupEndpoints.GroupRefusedByPolicyAfterLinkAsync(
+                db, communicationPolicy, primaryId, newCompanions, ct) is { } forbiddenGroup)
+            return Results.Json(new
+            {
+                error = "business_conversation_required", code = "business_conversation_required",
+                groupId = forbiddenGroup,
+            }, statusCode: StatusCodes.Status409Conflict);
 
         var (movedGroups, lastAdminGroup, formerIdentities) =
             await MoveGroupRowsToIdentityAsync(db, primaryId, newCompanions, ct);

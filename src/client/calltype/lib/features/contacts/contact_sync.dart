@@ -305,6 +305,37 @@ class ContactSyncService {
 
   Future<bool> requestSnapshot() => _sender.send(contactSyncRequestType, '{}');
 
+  /// After a conversation was created HERE without any message (an
+  /// ordinary group): its header for the other own devices, so they list
+  /// it and can manage it at once (review 12 of 1.5.0). Until then a
+  /// device learned a group only from its first message, and a group made
+  /// on one device and not written to yet did not exist on the others.
+  ///
+  /// WHY a `snapshot` with one header instead of a new message type: the
+  /// receiver side exists since contact sync (applySyncedConversations:
+  /// an unknown header is inserted unless the chat was deleted there, a
+  /// known one only gains what it lacks), also in apps before 1.5.0, so
+  /// nothing new has to be registered or kept compatible. Never for a
+  /// business group: those live on primary devices only.
+  ///
+  /// False when there is no other own device, the conversation is not an
+  /// ordinary group, or the send is still queued (the own-device outbox
+  /// retries it after a reconnect).
+  Future<bool> conversationCreated(String conversationId) async {
+    final c = await (_db.select(
+      _db.conversations,
+    )..where((c) => c.id.equals(conversationId))).getSingleOrNull();
+    if (c == null || c.type != 'group' || c.organizationId != null) {
+      return false;
+    }
+    return _sender.send(
+      contactSyncType,
+      ContactSyncPayload.snapshot(const [], [
+        SyncedConversation(id: c.id, type: c.type, title: c.title),
+      ]).encode(),
+    );
+  }
+
   /// After a local add or rename of [deviceId].
   Future<bool> contactChanged(String deviceId) async {
     final contact = await (_db.select(

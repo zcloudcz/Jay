@@ -236,7 +236,11 @@ Receiver order (any failure keeps the stored state, error `SpaceBlobError`):
 
 ```
 link       = https://app.jaychat.app/join/<inviteId>#<secret>   (QR: calltype://space/<inviteId>#<secret>)
-secret     = base64url(32 random bytes), no padding (43 characters), only in the URL fragment
+secret     = base64url(32 bytes), no padding (43 characters), only in the URL fragment;
+             random for a version 4 inviteId, for a version 8 inviteId
+             HKDF(identity signing seed, salt = empty,
+                  info = "CallType-SpaceInviteSecret-v1" 0x00 inviteId(16 bytes), 32)
+             (test vector in space_messages_test.dart)
 authToken  = HKDF(secret, salt = empty, info = "CallType-SpaceInvite-v1" 0x00 "auth", 32)
 wrapKey    = HKDF(secret, salt = empty, info = "CallType-SpaceInvite-v1" 0x00 "wrap", 32)
 authTokenHash = SHA-256("CallType-SpaceInvite-v1" 0x00 authToken)      (stored by the server)

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
@@ -6,6 +8,7 @@ import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/storage/database.dart';
 
 import '../../core/network/conflict_code.dart';
+import '../contacts/contact_sync.dart';
 
 /// Manages group creation and persists group conversations locally.
 ///
@@ -17,9 +20,17 @@ import '../../core/network/conflict_code.dart';
 /// In a full implementation, group management (add/remove members, rename,
 /// leave) would also live here. For the MVP, only creation is supported.
 class GroupController extends ChangeNotifier {
-  GroupController({required AppDatabase database, required ApiClient apiClient})
-    : _db = database,
-      _apiClient = apiClient;
+  GroupController({
+    required AppDatabase database,
+    required ApiClient apiClient,
+    ContactSyncService? contactSync,
+  }) : _db = database,
+       _apiClient = apiClient,
+       _contactSync = contactSync;
+
+  /// Tells the other own devices about a new group (null in tests and on
+  /// a device that has no sync service yet).
+  final ContactSyncService? _contactSync;
 
   final AppDatabase _db;
 
@@ -110,6 +121,15 @@ class GroupController extends ChangeNotifier {
       );
 
       await _db.into(_db.conversations).insert(companion);
+
+      // The other devices of this identity would learn the group only
+      // from its first message; a group nobody wrote to yet must be
+      // listed and manageable there too (any-device-management C1). Not
+      // awaited and never an error of the creation: the group exists, and
+      // a send that could not leave stays in the own-device outbox.
+      unawaited(
+        _contactSync?.conversationCreated(groupId).catchError((_) => false),
+      );
 
       _isLoading = false;
       notifyListeners();

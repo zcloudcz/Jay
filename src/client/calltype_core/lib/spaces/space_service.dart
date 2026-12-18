@@ -101,6 +101,11 @@ class SpaceChannelInfo {
   final bool archived;
 }
 
+/// `backup_state` key prefix: `<prefix><spaceId>` = the space key epoch at
+/// which this device last made sure no derived invite of its identity is
+/// stale (SpaceService._rewrapDerivedInvites). Not exported by backups.
+const spaceInvitesEpochPrefix = 'space-invites-epoch:';
+
 /// Result of [SpaceService.previewInvite].
 class SpaceJoinPreview {
   const SpaceJoinPreview({
@@ -179,6 +184,7 @@ class SpaceService {
     required Future<SimpleKeyPair> Function() signingKey,
     required Future<List<String>> Function(String identityId) devicesOf,
     Future<List<String>> Function()? verifiedOwnDevices,
+    Future<List<int>?> Function()? identitySeed,
     DateTime Function()? now,
     Random? random,
     this.autoRotate = true,
@@ -195,6 +201,7 @@ class SpaceService {
        _signingKey = signingKey,
        _devicesOf = devicesOf,
        _verifiedOwnDevices = verifiedOwnDevices,
+       _identitySeed = identitySeed,
        _now = now ?? DateTime.now,
        _random = random ?? Random.secure() {
     keys = SpaceKeyRing(keyStore, now: _now);
@@ -210,6 +217,13 @@ class SpaceService {
   final String Function() _selfIdentity;
   final Future<SimpleKeyPair> Function() _signingKey;
   final Future<List<String>> Function(String identityId) _devicesOf;
+
+  /// The seed of the IDENTITY signing key as this device holds it, or null
+  /// (a companion that was not sent the key yet). Invite secrets are
+  /// derived from it, so every own device has them (see
+  /// `deriveInviteSecret`). Not given (bots, which never invite): invites
+  /// keep a random secret that lives on this device only.
+  final Future<List<int>?> Function()? _identitySeed;
 
   /// The devices of the own identity after a refresh of the verified device
   /// list that succeeded NOW (throws when it did not). Null = this client
@@ -964,6 +978,9 @@ class SpaceService {
         _db.spaceInvitesLocal,
       )..where((i) => i.spaceId.equals(spaceId))).go();
       await (_db.delete(
+        _db.backupState,
+      )..where((s) => s.key.equals('$spaceInvitesEpochPrefix$spaceId'))).go();
+      await (_db.delete(
         _db.spaceOutbox,
       )..where((o) => o.spaceId.equals(spaceId))).go();
     });
@@ -1588,7 +1605,12 @@ class SpaceService {
     if (row == null || k == null || k.epoch != row.keyEpoch) {
       throw const SpaceServiceException('missing_key');
     }
-    final link = SpaceInviteLink.generate(_random);
+    // Derived from the identity key when this device holds it: the other
+    // devices of the identity can then copy and re-wrap this invite too.
+    final seed = await _identitySeed?.call();
+    final link = seed == null
+        ? SpaceInviteLink.generate(_random)
+        : await SpaceInviteLink.derived(seed, _random);
     final wrapped = await _wrapGrant(link.secret, spaceId, k);
     try {
       await _api.createInvite(
@@ -1647,12 +1669,110 @@ class SpaceService {
     );
   }
 
-  /// After a rotation the invites this device created are stale until it
-  /// re-wraps them under the new key (A15, section 5.3).
+  /// The link of an invite of this identity, or null when this device
+  /// cannot rebuild it: a random-secret invite made on another device
+  /// (apps before 1.5.0, or a device that had no identity key yet), or a
+  /// derived one while this device has no identity key.
+  Future<SpaceInviteLink?> inviteLink(
+    String inviteId, {
+    required String createdBy,
+  }) async {
+    final local = await (_db.select(
+      _db.spaceInvitesLocal,
+    )..where((i) => i.inviteId.equals(inviteId))).getSingleOrNull();
+    if (local != null) {
+      return SpaceInviteLink(inviteId: inviteId, secret: local.secret);
+    }
+    if (createdBy.toLowerCase() != selfIdentityId ||
+        !isDerivedInviteId(inviteId)) {
+      return null;
+    }
+    final seed = await _identitySeed?.call();
+    return seed == null ? null : SpaceInviteLink.ofIdentity(seed, inviteId);
+  }
+
+  /// Secrets of the derived invites of this identity that the server lists
+  /// for [spaceId] (not revoked; only stale ones with [staleOnly]), by
+  /// invite id. Empty without the identity key. One request.
+  Future<Map<String, List<int>>> _derivedInviteSecrets(
+    String spaceId, {
+    bool staleOnly = false,
+  }) async {
+    final seed = await _identitySeed?.call();
+    if (seed == null) return const {};
+    final self = selfIdentityId;
+    return {
+      for (final i in await _api.listInvites(spaceId))
+        if (!i.revoked &&
+            i.createdBy.toLowerCase() == self &&
+            isDerivedInviteId(i.inviteId) &&
+            (!staleOnly || i.stale))
+          i.inviteId: await deriveInviteSecret(
+            identitySeed: seed,
+            inviteId: i.inviteId,
+          ),
+    };
+  }
+
+  /// After a rotation the invites of this identity are stale until a device
+  /// of it re-wraps them under the new key (A15, section 5.3).
   Future<void> _rewrapOwnInvites(SpaceDto space) async {
-    // Every device re-wraps the invites IT created (the link secret is
-    // local to the creating device), a companion included.
     if (space.rekeyPending) return;
+    await _rewrapLocalInvites(space);
+    await _rewrapDerivedInvites(space);
+  }
+
+  /// Derived invites, whichever own device made them (review 12): the
+  /// rotation may have been done by another member, or by an own device
+  /// that had no identity key, while the creating device is away.
+  ///
+  /// WHY a marker per space and epoch: the pass needs the server's invite
+  /// list, and a request on every refresh would eat the API budget of a
+  /// rotation (plan F3). The epoch is recorded only when the list was read
+  /// with the identity key at hand and every stale invite was dealt with,
+  /// so a failed or keyless pass runs again at the next refresh.
+  Future<void> _rewrapDerivedInvites(SpaceDto space) async {
+    if (_identitySeed == null) return;
+    final markerKey = '$spaceInvitesEpochPrefix${space.spaceId}';
+    final marker = await (_db.select(
+      _db.backupState,
+    )..where((s) => s.key.equals(markerKey))).getSingleOrNull();
+    if (marker?.value == '${space.keyEpoch}') return;
+    final k = await keys.verified(space.spaceId, space.keyEpoch);
+    if (k == null) return;
+    try {
+      if (await _identitySeed.call() == null) return;
+      final stale = await _derivedInviteSecrets(space.spaceId, staleOnly: true);
+      for (final e in stale.entries) {
+        try {
+          await _api.rewrapInvite(
+            space.spaceId,
+            e.key,
+            wrappedKey: await _wrapGrant(e.value, space.spaceId, k),
+            keyEpoch: k.epoch,
+          );
+        } on SpaceApiException catch (x) {
+          // Gone meanwhile (revoked on another device): nothing to do.
+          if (x.code != 'invite_not_found') return;
+        }
+      }
+    } on Object {
+      // Best effort inside a refresh; no marker, so the next one retries.
+      return;
+    }
+    await _db
+        .into(_db.backupState)
+        .insertOnConflictUpdate(
+          BackupStateCompanion.insert(
+            key: markerKey,
+            value: '${space.keyEpoch}',
+          ),
+        );
+  }
+
+  Future<void> _rewrapLocalInvites(SpaceDto space) async {
+    // Random-secret invites can only be re-wrapped where the secret is:
+    // on the device that created them, a companion included.
     final k = await keys.verified(space.spaceId, space.keyEpoch);
     if (k == null) return;
     final stale =
@@ -3218,6 +3338,17 @@ class SpaceService {
   ) async {
     final spaceId = space.spaceId;
     final scopeId = p['scopeId'] as String;
+    // Read once, outside the retry rounds (one request per rotation). A
+    // failure must not stop the rotation: an invite left out is re-wrapped
+    // by the next refresh of any own device (_rewrapDerivedInvites).
+    var derived = const <String, List<int>>{};
+    if (scopeId == spaceId && pending != null) {
+      try {
+        derived = await _derivedInviteSecrets(spaceId);
+      } on Object {
+        derived = const {};
+      }
+    }
     for (var round = 0; round < 6; round++) {
       final invites = <String, List<int>>{};
       if (scopeId == spaceId && pending != null) {
@@ -3226,6 +3357,12 @@ class SpaceService {
         )..where((i) => i.spaceId.equals(spaceId))).get();
         for (final i in own) {
           invites[i.inviteId] = await _wrapGrant(i.secret, spaceId, pending);
+        }
+        // The identity's invites made on OTHER own devices (review 12):
+        // their secrets are derived, so the commit carries them too and
+        // no invite of the rotating identity goes stale.
+        for (final e in derived.entries) {
+          invites[e.key] ??= await _wrapGrant(e.value, spaceId, pending);
         }
       }
       try {

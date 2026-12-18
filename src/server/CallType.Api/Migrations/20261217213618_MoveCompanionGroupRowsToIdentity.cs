@@ -44,6 +44,26 @@ namespace CallType.Api.Migrations
     /// model). The column is added here and not in a migration of its own
     /// because the mark must be taken before the rows are deleted.
     ///
+    /// A group the move would push over the hub's fan-out cap of 256
+    /// devices is not touched at all (review 12): after the move the hub
+    /// requires every device of the identity where it required the one
+    /// device, and a send to more than 256 devices is refused for
+    /// everybody (`fanout_too_many_devices`). The live link refuses to
+    /// create that state (409 group_device_limit), so the migration must
+    /// not create it either. Such a group stays exactly as it was before
+    /// 1.5.0: the row names the device, which keeps reading and, as
+    /// before 1.5.0, manages nothing. The row moves when the device is
+    /// linked again while the group fits (the link applies the same move
+    /// with the same count). The count is the one of the live check
+    /// (GroupEndpoints.GroupOverDeviceLimitAfterLinkAsync): identities
+    /// after the move, each with all its devices.
+    ///
+    /// Not checked here: the organization policy the link checks since
+    /// review 12 (business_conversation_required). Enrollments live in
+    /// the other database, and for stored memberships the rule is the one
+    /// of a policy that changed later: nobody is removed, the hub refuses
+    /// the affected sends.
+    ///
     /// WHY separate statements and not one with data-modifying CTEs: the
     /// parts of one statement all read the snapshot from before it, so the
     /// UPDATE would not see the rows the INSERT just made.
@@ -56,13 +76,30 @@ namespace CallType.Api.Migrations
     {
         /// <summary>Public for the test that runs it against seeded rows.</summary>
         public const string MoveSql = """
+            -- Groups the move would push over the fan-out cap (review 12):
+            -- one row per identity AFTER the move, each counted with all
+            -- its devices (1 + its list). Read once, before anything
+            -- changes, and left out by every statement below.
+            DROP TABLE IF EXISTS "_MoveSkipGroups";
+            CREATE TEMP TABLE "_MoveSkipGroups" AS
+            SELECT x."GroupId" FROM (
+                SELECT DISTINCT m."GroupId", COALESCE(l."PrimaryDeviceId", m."DeviceId") AS "Identity"
+                FROM "GroupMembers" m
+                JOIN "Groups" g ON g."GroupId" = m."GroupId"
+                LEFT JOIN "DeviceListMembers" l ON l."DeviceId" = m."DeviceId"
+                WHERE g."SpaceId" IS NULL AND g."OrganizationId" IS NULL) x
+            GROUP BY x."GroupId"
+            HAVING SUM(1 + (SELECT COUNT(*) FROM "DeviceListMembers" c
+                            WHERE c."PrimaryDeviceId" = x."Identity")) > 256;
+
             -- First: after the DELETE nothing tells which companions had rows.
             UPDATE "DeviceListMembers" l SET "FormerIdentity" = TRUE
             WHERE NOT l."FormerIdentity" AND EXISTS (
                 SELECT 1 FROM "GroupMembers" m
                 JOIN "Groups" g ON g."GroupId" = m."GroupId"
                 WHERE m."DeviceId" = l."DeviceId" AND g."SpaceId" IS NULL
-                  AND g."OrganizationId" IS NULL AND m."Role" <> 'auditor');
+                  AND g."OrganizationId" IS NULL AND m."Role" <> 'auditor'
+                  AND m."GroupId" NOT IN (SELECT s."GroupId" FROM "_MoveSkipGroups" s));
 
             INSERT INTO "GroupMembers" ("GroupId", "DeviceId", "Role", "JoinedAt")
             SELECT m."GroupId", l."PrimaryDeviceId", 'member', MIN(m."JoinedAt")
@@ -70,6 +107,7 @@ namespace CallType.Api.Migrations
             JOIN "DeviceListMembers" l ON l."DeviceId" = m."DeviceId"
             JOIN "Groups" g ON g."GroupId" = m."GroupId"
             WHERE g."SpaceId" IS NULL AND g."OrganizationId" IS NULL AND m."Role" <> 'auditor'
+              AND m."GroupId" NOT IN (SELECT s."GroupId" FROM "_MoveSkipGroups" s)
             GROUP BY m."GroupId", l."PrimaryDeviceId"
             ON CONFLICT ("GroupId", "DeviceId") DO NOTHING;
 
@@ -80,7 +118,8 @@ namespace CallType.Api.Migrations
             JOIN "Devices" d ON d."DeviceId" = l."PrimaryDeviceId"
             WHERE g."SpaceId" IS NULL AND g."OrganizationId" IS NULL AND m."Role" = 'admin'
               AND p."GroupId" = m."GroupId" AND p."DeviceId" = l."PrimaryDeviceId"
-              AND p."Role" = 'member' AND NOT d."IsBot";
+              AND p."Role" = 'member' AND NOT d."IsBot"
+              AND m."GroupId" NOT IN (SELECT s."GroupId" FROM "_MoveSkipGroups" s);
 
             -- An admin row survives this statement when its holder is not a
             -- companion of a bot: identities (promoted above) and devices
@@ -91,6 +130,7 @@ namespace CallType.Api.Migrations
             WHERE l."DeviceId" = m."DeviceId" AND g."GroupId" = m."GroupId"
               AND d."DeviceId" = l."PrimaryDeviceId"
               AND g."SpaceId" IS NULL AND g."OrganizationId" IS NULL AND m."Role" <> 'auditor'
+              AND m."GroupId" NOT IN (SELECT s."GroupId" FROM "_MoveSkipGroups" s)
               AND NOT (m."Role" = 'admin' AND d."IsBot" AND NOT EXISTS (
                 SELECT 1 FROM "GroupMembers" a
                 WHERE a."GroupId" = m."GroupId" AND a."Role" = 'admin'
@@ -117,6 +157,8 @@ namespace CallType.Api.Migrations
                 JOIN "DeviceListMembers" l ON l."DeviceId" = x.id
                 WHERE NOT EXISTS (SELECT 1 FROM "GroupMembers" m
                                   WHERE m."GroupId" = g."GroupId" AND m."DeviceId" = x.id));
+
+            DROP TABLE "_MoveSkipGroups";
             """;
 
         /// <inheritdoc />

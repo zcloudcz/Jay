@@ -217,6 +217,44 @@ void main() {
     expect(marker, hasLength(1));
   });
 
+  // Review 12 of 1.5.0: the secret of an invite follows from the identity
+  // key, so it is not local to the device that made the link.
+  test('an invite made on the phone, THEN a web app linked, phone quiet: '
+      'the web shows the same link, and a rotation on the web keeps the '
+      'invite usable', () async {
+    final phone = await node(phoneId);
+    await phone.start(withInbox: false);
+    await phone.spaces.sync();
+    final ids = await phoneSpaces(phone);
+    final invite = await phone.spaces.createInvite(ids.$1);
+    final web = await freshWeb();
+
+    await link(phone, web);
+    await settleAll([phone, web]);
+    await expectReady(web, ids);
+    // From here on nothing calls the phone.
+
+    final onWeb = (await web.spaces.invites(ids.$1)).single;
+    expect(onWeb.hasSecret, isTrue);
+    expect(onWeb.link, invite);
+    expect(
+      await web.db.select(web.db.spaceInvitesLocal).get(),
+      isEmpty,
+      reason: 'nothing was synced or stored for it',
+    );
+
+    await web.spaces.service!.rotateKey(ids.$1);
+    final space = server.spaceServer.spaces[ids.$1]!;
+    expect(space.keyEpoch, 2);
+    final after = (await web.spaces.invites(ids.$1)).single;
+    expect(after.stale, isFalse);
+    expect(after.usable, isTrue);
+    expect(after.link, invite);
+    // The link still opens: its grant carries the new key.
+    final preview = await web.spaces.service!.previewInvite(invite);
+    expect(preview.state!.name, 'Jay dev');
+  });
+
   test('a sync that started before the link (GET /spaces answered for the '
       'standalone identity, empty) and finishes after the link and the '
       'push were applied does not wipe them: syncs run one at a time and '

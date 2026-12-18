@@ -1,6 +1,9 @@
 import 'dart:convert';
 
+import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/storage/database.dart';
+import 'package:calltype/features/chat/chat_deletion.dart';
+import 'package:calltype/features/groups/group_controller.dart';
 import 'package:calltype/features/chat/message_inbox_service.dart';
 import 'package:calltype/features/contacts/contact_sync.dart';
 import 'package:calltype/features/contacts/contacts_controller.dart';
@@ -41,6 +44,18 @@ class _Relay extends FakeMediaRemote {
     if (tamper) blobs[id]![3] ^= 1;
     return at;
   }
+}
+
+class _GroupApi extends ApiClient {
+  _GroupApi(this.groupId) : super(baseUrl: 'http://unused');
+  String groupId;
+
+  @override
+  Future<Map<String, dynamic>> createGroup(
+    String name,
+    List<String> members, {
+    String? organizationId,
+  }) async => {'groupId': groupId};
 }
 
 class _Node {
@@ -282,6 +297,60 @@ void main() {
         expect(listVersion, 1);
       },
     );
+
+    // Review 12 of 1.5.0 (any-device-management C1): a group made on a
+    // linked device exists on the other own devices before anyone writes.
+    test('a group created on the web is listed on the phone and the second '
+        'web without any chat message; a business group is not announced; '
+        'a chat deleted on a device is not brought back', () async {
+      await link(web);
+      await link(web2);
+      await until(() async => await web2.conversation('g1') != null);
+      // The second web deleted that chat before the header arrives.
+      await web2.db
+          .into(web2.db.backupState)
+          .insertOnConflictUpdate(
+            BackupStateCompanion.insert(
+              key: '${chatDeletedPrefix}new-group',
+              value: '1',
+            ),
+          );
+      final api = _GroupApi('new-group');
+      final controller = GroupController(
+        database: web.db,
+        apiClient: api,
+        contactSync: web.sync,
+      );
+      addTearDown(controller.dispose);
+
+      expect(await controller.createGroup('Weekend', [bobId]), 'new-group');
+
+      await until(
+        () async => (await phone.conversation('new-group'))?.title == 'Weekend',
+      );
+      final onPhone = (await phone.conversation('new-group'))!;
+      expect(onPhone.type, 'group');
+      expect(onPhone.unreadCount, 0);
+      expect(
+        (await phone.messages()).where((m) => m.conversationId == 'new-group'),
+        isEmpty,
+      );
+      expect(await web2.conversation('new-group'), isNull);
+
+      // Business groups live on primary devices only: no header leaves.
+      api.groupId = 'new-biz';
+      expect(
+        await controller.createGroup(
+          'Desk',
+          [bobId],
+          organizationId: 'org-1',
+          organizationName: 'Acme',
+        ),
+        'new-biz',
+      );
+      expect(await web.sync.conversationCreated('new-biz'), isFalse);
+      expect(await phone.conversation('new-biz'), isNull);
+    });
 
     test('a rename on the web reaches the phone and the second web', () async {
       await link(web);

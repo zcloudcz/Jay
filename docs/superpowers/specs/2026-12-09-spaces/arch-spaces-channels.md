@@ -607,8 +607,11 @@ The `groupName` of channel messages stays filled with the channel name (old apps
 
 ```
 link     = https://app.jaychat.app/join/<inviteId>#<secret>      (also calltype://space/<inviteId>#<secret> in QR codes)
-inviteId = canonical lower-case UUID (random v4)
-secret   = base64url(32 random bytes), no padding, in the URL FRAGMENT (never sent to any server)
+inviteId = canonical lower-case UUID (random; version 4, or version 8 when the secret is derived)
+secret   = base64url(32 bytes), no padding, in the URL FRAGMENT (never sent to any server)
+           version 4: random; version 8 (1.5.0, any-device-management review 12):
+           HKDF-SHA256(ikm = identity signing seed, salt = empty,
+                       info = "CallType-SpaceInviteSecret-v1" 0x00 inviteId(16 bytes), 32)
 authToken  = HKDF-SHA256(ikm = secret, salt = empty, info = "CallType-SpaceInvite-v1" 0x00 "auth", 32)
 wrapKey    = HKDF-SHA256(ikm = secret, salt = empty, info = "CallType-SpaceInvite-v1" 0x00 "wrap", 32)
 grant      = UTF-8(JSON {"v":1,"key":"<base64 spaceKey>","inviter":"<identity id>",
@@ -836,8 +839,8 @@ state decrypted) -> `stale` (server epoch > newest verified key) -> `ready`; `re
 | Two admins edit the space state at once | 409 `version_conflict`: refetch, re-apply the edit (state edits are field-level), retry at most 3 times. |
 | Rotation interrupted | Resumed from the outbox, or taken over after 10 minutes; `RekeyPending` stays set until a commit. |
 | No owner or admin device online after a removal | Blob writes and new invites of the scope wait (`rekey_pending`); the UI data carries `rekeyPendingSince`. Reading, joining and messaging work. |
-| Invite stale after a rotation | 404 like a missing invite until its creator's primary re-wraps it. |
-| Lost link secret | The invite cannot be re-wrapped; revoke and create a new one. |
+| Invite stale after a rotation | 404 like a missing invite until a device of its creator re-wraps it: any device with the identity key for a derived (version 8) invite, the creating device for a random-secret one. |
+| Lost link secret | A random-secret invite cannot be re-wrapped; revoke and create a new one. A derived one is rebuilt from the identity key. |
 | Author's device deleted | `unknownAuthor` placeholder until the next write or rotation of that slot. |
 | Fan-out over 256 devices | Prevented at join, add and device linking (`space_device_limit`); the hub error `fanout_too_many_devices` stays as the last line. |
 

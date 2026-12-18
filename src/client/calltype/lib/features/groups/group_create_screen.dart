@@ -9,6 +9,7 @@ import '../../l10n/l10n.dart';
 import '../../shared/models/member_names.dart';
 import '../../shared/widgets/avatar.dart';
 import '../../shared/widgets/bot_badge.dart';
+import '../contacts/contact_sync.dart';
 import '../contacts/contacts_controller.dart';
 import '../contacts/member_picker.dart';
 import 'group_controller.dart';
@@ -84,6 +85,9 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
     _controller = GroupController(
       database: context.read<AppDatabase>(),
       apiClient: context.read<ApiClient>(),
+      // Null where no sync service is provided (provider answers null for
+      // a nullable type): the group is then created without the hint.
+      contactSync: context.read<ContactSyncService?>(),
     )..addListener(_refresh);
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadContacts());
     _nameController.addListener(_refresh);

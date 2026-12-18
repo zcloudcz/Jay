@@ -146,9 +146,10 @@ spec "Limits of v1"). That needs the auditor analysis and stays open.
   `delivered`, and keeps the outbox entry until that resend succeeded. Budget pinned by tests:
   `rotationRequestBudget` (50 requests for removal + rotation + refresh in a 100 member space with 11
   channels) in `space_service_test.dart`, and the server default in `RateLimitTests`.
-- Invites: the link secret lives only on the device that created the invite. An invite created on the
-  web can be shared and re-wrapped only from the web; the phone lists it without a secret. Unchanged
-  rule, now reachable from companions.
+- Invites: since review 12 the link secret follows from the identity signing key (see "Review 12"),
+  so every device that holds the key shows the link and re-wraps the invite. Only an invite made
+  with a random secret (an app before 1.5.0, or a device that had no identity key yet) stays with the
+  device that created it.
 - Invite grant (create and re-wrap): `inviterId` is the IDENTITY, so `inviterSigningKey` is the
   identity's signing key: the own key on the primary, on a companion the key it pinned for its primary
   at linking (`SignerResolver`), never the companion's own key. The joiner pins that pair as its only
@@ -167,8 +168,8 @@ spec "Limits of v1"). That needs the auditor analysis and stays open.
 - Groups: `GroupInfoController.isAdmin` and `BotTalkController.canEdit` compare the member row with the
   IDENTITY (the device still counts for an old row).
 - Ordinary groups have no group key (pairwise fan-out per device), so there is no key material to sync
-  for them. A group created on a companion reaches the identity's other devices with its first message,
-  like a group created on the phone reaches the web today.
+  for them. A group created on any device is announced to the identity's other devices at once (its
+  header, see "Review 12"); before, they learned it from its first message.
 
 ## C2 Identity signing key on every linked device
 
@@ -461,9 +462,9 @@ commits while the request waits is seen by the check.
 - Business group rows stay on the enrolled device, and a link never removes the last admin of a group
   (see "Rows that name a companion").
 - A committed rotation runs the tracked own-device pass even when its final refetch fails.
-- Not built (owner): an ordinary group shows on the other devices of its creator, like on the devices
-  of every other member, with its first message or topic. A group that is still empty is not listed
-  anywhere else; that needs a group list endpoint and an end-to-end transfer of the name.
+- An ordinary group that is still empty: built in review 12 for the creator's own devices (header
+  over the existing contact sync). The devices of the OTHER members still learn it from its first
+  message or topic.
 
 ## Tests
 
@@ -538,8 +539,59 @@ commits while the request waits is seen by the check.
   changed when it refuses. Before, only channels of a space were checked, and a group over the cap
   could not be written to by anybody (`fanout_too_many_devices`). Business groups are not counted
   (primary-only send path). An old app shows its generic error.
-- Not done: the migration does not look for groups that are over the cap already or get over it by the
-  move (see Limits). Invite secrets between own devices (see Limits).
+- Not done in review 11, done in review 12: the migration and the device cap, invite secrets on other
+  own devices.
+
+### Review 12
+
+- Invite secrets are DERIVED, not synced. A new invite of an app that holds the identity signing key
+  gets a version 8 UUID (RFC 9562 "custom"; random-secret invites keep version 4) and
+  `secret = HKDF-SHA256(ikm = identity signing seed, salt = empty,
+  info = "CallType-SpaceInviteSecret-v1" 0x00 inviteId(16 bytes), 32)`
+  (`deriveInviteSecret`, `SpaceInviteLink.derived` / `ofIdentity`, `isDerivedInviteId`). Everything
+  behind the secret (auth token, wrap key, grant, link form) is unchanged, so the server and joiners on
+  any app version see an ordinary invite.
+  - WHY derived instead of a new own-device message: the seed is on every verified own device since C2,
+    under the rules that already decide who may have it. Nothing new is sent, stored per device,
+    served, retried or taken back at an unlink, and a device linked later has every invite the moment
+    it has the identity key.
+  - `SpaceService.inviteLink(inviteId, createdBy:)`: the local row when there is one, else the derived
+    link for a version 8 invite of the own identity, else null. The app's invite list uses it
+    (`hasSecret`, `link`); a revoked invite has no link.
+  - Rotation of the space key: the commit re-wraps the rotating identity's derived invites the server
+    lists (one `GET .../invites` per rotation, outside the retry rounds) together with the local ones.
+  - Rotation by somebody else, or by an own device without the key: every own device with the key
+    re-wraps the stale derived invites at its next refresh. One `GET .../invites` per space and key
+    epoch (`backup_state` `space-invites-epoch:<spaceId>`, written only after a pass that had the key
+    and dealt with every stale invite; deleted with the space), so a refresh costs no request once the
+    epoch is settled.
+  - The version nibble is the only marker: a derived secret is never wrapped for a version 4 id (it
+    would replace the grant of a link somebody handed out with one that link cannot open).
+  - Security: HKDF is one way, a joiner holding a link learns nothing about the seed or another
+    invite. Whoever holds the identity seed can compute the secret of every derived invite of the
+    identity once they know its id; ids are listed only to the identity (and to owner/admins of the
+    space). A removed device that kept the seed (see the security consequence of C2) is in that
+    position for invites it can still learn the id of; revoke open invites after a theft. Bots do not
+    pass a seed (they never invite) and keep random secrets.
+- `PUT /devices/{id}/device-list`: 409 `{code: "business_conversation_required", groupId}`, nothing
+  changed, when the row move would make the identity a member of an ordinary group with somebody its
+  organization requires business conversations with (`GroupEndpoints.GroupRefusedByPolicyAfterLinkAsync`:
+  only groups the identity is not in yet, uncached batch rule of space admissions, under the list
+  write lock). The move is an admission, and create and add already refuse that pair. The way out:
+  the device leaves that group before it is linked. An old app shows its generic linking error.
+- Migration, device cap: a group the move would put over 256 devices is left out of every statement
+  (work table `_MoveSkipGroups`, read once before anything changes, same count as the live check). It
+  stays as before 1.5.0: the row names the device. See Limits.
+- Migration, sole admin row of a bot's companion: unchanged (kept, review 9). Declined as a finding:
+  before 1.5.0 no companion could manage anything, so that group had no acting admin before the
+  migration either; the row counts again when the device is unlinked, and making another member admin
+  in a migration would hand out rights nobody gave.
+- A group created on one device is announced to the identity's other devices:
+  `ContactSyncService.conversationCreated` sends a `contact-sync` snapshot with that one header
+  (id, type, title) through the own-device fan-out, `GroupController` calls it after the create. The
+  receiver is the existing one (unknown header inserted unless the chat was deleted there, a known one
+  only gains a missing title), so apps before 1.5.0 show the group too. Never for a business group.
+  With no other own device nothing is sent; a failed send stays in the own-device outbox.
 
 - Server (Testcontainers): `GroupEndpointsTests` (companion of an admin manages, creates for its identity,
   group rows of a linked device, see review 8), `SpaceEndpointsTests.Companion_manages_everything_its_identity_may_and_nothing_more`,
@@ -619,13 +671,20 @@ commits while the request waits is seen by the check.
 ## Limits
 
 - Business conversations stay primary-only for sending.
-- An invite's secret is not synced between devices: every device creates, lists and revokes invites
-  of its identity, but only the creating device can show the link again or re-wrap it after a
-  rotation (review 11 P2, declined: a new own-device control message with its registration points and
-  the secret's storage on every device; owner item).
-- The 1.5.0 migration moves rows without counting devices: a group that ends over 256 devices (about
-  100 members with several devices each) fails sends with `fanout_too_many_devices` until a member
-  leaves. From 1.5.0 on, create, add and link refuse to get there.
+- Invites made with a random secret (apps before 1.5.0; a 1.5.0 device that had no identity key at
+  that moment) can be shown again and re-wrapped only on the device that created them. When another
+  device rotates the space key, such an invite is stale until its creating device is online again.
+  Before 1.5.0 only the primary could create invites, so these all live on the phone.
+- A device without the identity key yet (a companion just linked, or linked to a primary on an older
+  app) creates random-secret invites and cannot re-wrap the identity's derived ones.
+- The 1.5.0 migration leaves a group alone that the move would put over 256 devices: its companion
+  rows keep naming the device (it reads, and manages nothing, as before 1.5.0) until the device is
+  linked again while the group fits. A group that is over the cap ALREADY (without any move) is not
+  repaired by anything; its sends fail with `fanout_too_many_devices` until a member leaves.
+- The migration does not apply the organization policy the link checks since review 12 (enrollments
+  are in the other database): for stored memberships the hub refuses the affected sends, as for a
+  policy switched on later.
+- The devices of OTHER members learn an empty group only from its first message or topic.
 - No rotation of the identity signing key (see the security consequence).
 - A companion linked to a primary that runs an older app cannot sign delegations.
 - Revoking a companion does not rotate space keys FOR SECRECY: the device keeps every key it was handed
