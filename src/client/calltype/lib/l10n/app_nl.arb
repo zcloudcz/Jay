@@ -933,7 +933,7 @@
   "deleteAccountTitle": "Account verwijderen",
   "deleteAccountSubtitle": "Je identiteit en gegevens definitief verwijderen",
   "deleteAccountBody": "Hiermee wordt definitief verwijderd:\n• je identiteit {handle} en de sleutels ervan, niemand kan je er nog onder bereiken\n• je contacten, chats en groepslidmaatschappen, op dit apparaat en op de server\n• berichten die nog op de server op je wachten\n• het e-mailadres van je account en versleutelde cloudback-ups, als je geregistreerd bent\n• je andere gekoppelde apparaten\nDit kan niet ongedaan worden gemaakt. Mensen aan wie je schreef, houden de berichten die ze al hebben ontvangen.",
-  "deleteAccountCompanionNote": "Dit apparaat is gekoppeld aan je telefoon. Hier wordt alleen dit apparaat verwijderd; verwijder het account op de telefoon om alles te verwijderen.",
+  "deleteAccountCompanionNote": "Dit gekoppelde apparaat en de lokale gegevens worden definitief verwijderd. Je andere apparaten blijven gekoppeld. Als je je hebt geregistreerd, worden ook je account en je cloudback-ups verwijderd.",
   "deleteAccountConfirmLabel": "Typ {handle} om te bevestigen",
   "deleteAccountPassphraseLabel": "Wachtzin van het account",
   "deleteAccountContinue": "Doorgaan",

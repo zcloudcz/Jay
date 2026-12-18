@@ -933,7 +933,7 @@
   "deleteAccountTitle": "Smazat účet",
   "deleteAccountSubtitle": "Trvale smazat vaši identitu a data",
   "deleteAccountBody": "Trvale se smaže:\n• vaše identita {handle} a její klíče, pod ní vás už nikdo nezastihne\n• vaše kontakty, chaty a členství ve skupinách, v tomto zařízení i na serveru\n• zprávy, které na vás ještě čekají na serveru\n• e-mail účtu a šifrované zálohy v cloudu, pokud jste registrovaní\n• vaše další propojená zařízení\nNelze to vrátit. Lidé, kterým jste psali, si ponechají zprávy, které už dostali.",
-  "deleteAccountCompanionNote": "Toto zařízení je propojené s vaším telefonem. Tady se smaže jen toto zařízení; pro smazání všeho smažte účet v telefonu.",
+  "deleteAccountCompanionNote": "Tím trvale smažete toto propojené zařízení a jeho místní data. Ostatní zařízení zůstanou propojená. Pokud jste se zaregistrovali, smaže se i váš účet a zálohy v cloudu.",
   "deleteAccountConfirmLabel": "Pro potvrzení napište {handle}",
   "deleteAccountPassphraseLabel": "Heslo k účtu",
   "deleteAccountContinue": "Pokračovat",

@@ -933,7 +933,7 @@
   "deleteAccountTitle": "Excluir conta",
   "deleteAccountSubtitle": "Excluir permanentemente sua identidade e seus dados",
   "deleteAccountBody": "Isto exclui permanentemente:\n• sua identidade {handle} e as chaves dela; ninguém poderá encontrar você por ela\n• seus contatos, conversas e participações em grupos, neste dispositivo e no servidor\n• mensagens que ainda esperam por você no servidor\n• o e-mail da conta e os backups criptografados na nuvem, se você se registrou\n• seus outros dispositivos vinculados\nNão é possível desfazer. As pessoas para quem você escreveu mantêm as mensagens que já receberam.",
-  "deleteAccountCompanionNote": "Este dispositivo está vinculado ao seu telefone. Aqui só este dispositivo é excluído; para excluir tudo, exclua a conta no telefone.",
+  "deleteAccountCompanionNote": "Este dispositivo vinculado e seus dados locais serão excluídos permanentemente. Seus outros dispositivos continuarão vinculados. Se você se cadastrou, sua conta e os backups na nuvem também serão excluídos.",
   "deleteAccountConfirmLabel": "Digite {handle} para confirmar",
   "deleteAccountPassphraseLabel": "Frase-senha da conta",
   "deleteAccountContinue": "Continuar",

@@ -933,7 +933,7 @@
   "deleteAccountTitle": "Usuń konto",
   "deleteAccountSubtitle": "Trwale usuń swoją tożsamość i dane",
   "deleteAccountBody": "Trwale zostaną usunięte:\n• Twoja tożsamość {handle} i jej klucze, nikt już Cię pod nią nie znajdzie\n• Twoje kontakty, czaty i członkostwa w grupach, na tym urządzeniu i na serwerze\n• wiadomości, które wciąż czekają na Ciebie na serwerze\n• e-mail konta i zaszyfrowane kopie zapasowe w chmurze, jeśli się zarejestrowałeś\n• Twoje pozostałe połączone urządzenia\nTego nie można cofnąć. Osoby, do których pisałeś, zachowają już otrzymane wiadomości.",
-  "deleteAccountCompanionNote": "To urządzenie jest połączone z Twoim telefonem. Tutaj zostanie usunięte tylko to urządzenie; aby usunąć wszystko, usuń konto w telefonie.",
+  "deleteAccountCompanionNote": "To połączone urządzenie i jego lokalne dane zostaną trwale usunięte. Pozostałe urządzenia pozostaną połączone. Jeśli masz zarejestrowane konto, ono również zostanie usunięte wraz z kopiami zapasowymi w chmurze.",
   "deleteAccountConfirmLabel": "Wpisz {handle}, aby potwierdzić",
   "deleteAccountPassphraseLabel": "Hasło konta",
   "deleteAccountContinue": "Dalej",

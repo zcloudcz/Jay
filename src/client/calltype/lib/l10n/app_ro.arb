@@ -933,7 +933,7 @@
   "deleteAccountTitle": "Șterge contul",
   "deleteAccountSubtitle": "Șterge definitiv identitatea și datele tale",
   "deleteAccountBody": "Se șterg definitiv:\n• identitatea ta {handle} și cheile ei, nimeni nu te mai poate contacta prin ea\n• contactele, conversațiile și apartenența la grupuri, pe acest dispozitiv și pe server\n• mesajele care încă te așteaptă pe server\n• e-mailul contului și backupurile criptate din cloud, dacă te-ai înregistrat\n• celelalte dispozitive conectate\nAcțiunea nu poate fi anulată. Persoanele cărora le-ai scris păstrează mesajele deja primite.",
-  "deleteAccountCompanionNote": "Acest dispozitiv este conectat la telefonul tău. Aici se șterge doar acest dispozitiv; pentru a șterge tot, șterge contul de pe telefon.",
+  "deleteAccountCompanionNote": "Acest dispozitiv asociat și datele sale locale vor fi șterse definitiv. Celelalte dispozitive vor rămâne asociate. Dacă te-ai înregistrat, vor fi șterse și contul tău și copiile de rezervă din cloud.",
   "deleteAccountConfirmLabel": "Scrie {handle} pentru confirmare",
   "deleteAccountPassphraseLabel": "Fraza de acces a contului",
   "deleteAccountContinue": "Continuă",

@@ -933,7 +933,7 @@
   "deleteAccountTitle": "删除账户",
   "deleteAccountSubtitle": "永久删除你的身份和数据",
   "deleteAccountBody": "这将永久删除：\n• 你的身份 {handle} 及其密钥，任何人都无法再通过它联系你\n• 本设备和服务器上的联系人、聊天和群组成员身份\n• 服务器上仍在等待你的消息\n• 如果你已注册，还包括账户邮箱和加密的云端备份\n• 你的其他已关联设备\n此操作无法撤销。你写过信的人会保留他们已收到的消息。",
-  "deleteAccountCompanionNote": "此设备已关联到你的手机。这里只会删除此设备；要删除全部内容，请在手机上删除账户。",
+  "deleteAccountCompanionNote": "此关联设备及其本地数据将被永久删除。其他设备将保持关联。如果你已注册，账户和云端备份也会一并删除。",
   "deleteAccountConfirmLabel": "输入 {handle} 以确认",
   "deleteAccountPassphraseLabel": "账户密码短语",
   "deleteAccountContinue": "继续",

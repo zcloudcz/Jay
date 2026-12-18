@@ -933,7 +933,7 @@
   "deleteAccountTitle": "Konto löschen",
   "deleteAccountSubtitle": "Deine Identität und Daten endgültig löschen",
   "deleteAccountBody": "Damit wird endgültig gelöscht:\n• deine Identität {handle} und ihre Schlüssel, niemand erreicht dich mehr darunter\n• deine Kontakte, Chats und Gruppenmitgliedschaften, auf diesem Gerät und auf dem Server\n• Nachrichten, die noch auf dem Server auf dich warten\n• die E-Mail deines Kontos und verschlüsselte Cloud-Backups, falls du registriert bist\n• deine anderen verknüpften Geräte\nDas kann nicht rückgängig gemacht werden. Personen, denen du geschrieben hast, behalten die Nachrichten, die sie schon erhalten haben.",
-  "deleteAccountCompanionNote": "Dieses Gerät ist mit deinem Telefon verknüpft. Hier wird nur dieses Gerät gelöscht; um alles zu löschen, lösche das Konto auf dem Telefon.",
+  "deleteAccountCompanionNote": "Dieses verknüpfte Gerät und seine lokalen Daten werden dauerhaft gelöscht. Deine anderen Geräte bleiben verknüpft. Wenn du dich registriert hast, werden auch dein Konto und deine Cloud-Backups gelöscht.",
   "deleteAccountConfirmLabel": "Gib zur Bestätigung {handle} ein",
   "deleteAccountPassphraseLabel": "Passphrase des Kontos",
   "deleteAccountContinue": "Weiter",

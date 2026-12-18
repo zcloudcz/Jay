@@ -933,7 +933,7 @@
   "deleteAccountTitle": "アカウントを削除",
   "deleteAccountSubtitle": "あなたの ID とデータを完全に削除",
   "deleteAccountBody": "次のものが完全に削除されます:\n• あなたの ID {handle} とその鍵（この ID であなたに連絡できなくなります）\n• この端末とサーバー上の連絡先、チャット、グループのメンバーシップ\n• サーバーであなたを待っているメッセージ\n• 登録している場合は、アカウントのメールアドレスと暗号化されたクラウドバックアップ\n• リンクしている他の端末\nこの操作は元に戻せません。あなたがメッセージを送った相手は、受信済みのメッセージを保持します。",
-  "deleteAccountCompanionNote": "この端末はスマートフォンにリンクされています。ここではこの端末だけが削除されます。すべて削除するには、スマートフォンでアカウントを削除してください。",
+  "deleteAccountCompanionNote": "このリンク済み端末と端末内のデータは完全に削除されます。他の端末のリンクは維持されます。登録済みの場合は、アカウントとクラウドのバックアップも削除されます。",
   "deleteAccountConfirmLabel": "確認のため {handle} と入力してください",
   "deleteAccountPassphraseLabel": "アカウントのパスフレーズ",
   "deleteAccountContinue": "続ける",

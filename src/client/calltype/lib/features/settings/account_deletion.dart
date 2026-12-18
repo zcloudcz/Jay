@@ -396,16 +396,15 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Text(
-                l10n.deleteAccountBody(_handle),
+                // A companion deletes itself, not the primary or its peers.
+                companion
+                    ? l10n.deleteAccountCompanionNote
+                    : l10n.deleteAccountBody(_handle),
                 key: const ValueKey('delete-account-body'),
                 style: TextStyle(color: theme.colorScheme.onErrorContainer),
               ),
             ),
           ),
-          if (companion) ...[
-            const SizedBox(height: 12),
-            Text(l10n.deleteAccountCompanionNote),
-          ],
           const SizedBox(height: 24),
           if (!_confirming)
             FilledButton(
@@ -475,6 +474,8 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
                   : Text(
                       handoverFailed
                           ? l10n.deleteAccountAnyway
+                          : companion
+                          ? l10n.commonDelete
                           : l10n.deleteAccountConfirm,
                     ),
             ),

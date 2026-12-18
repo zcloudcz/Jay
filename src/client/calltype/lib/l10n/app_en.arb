@@ -2579,9 +2579,9 @@
       }
     }
   },
-  "deleteAccountCompanionNote": "This device is linked to your phone. Here only this device is deleted; to delete everything, delete the account on the phone.",
+  "deleteAccountCompanionNote": "This permanently deletes this linked device and its local data. Your other devices stay linked. If you registered, your account and cloud backups will also be deleted.",
   "@deleteAccountCompanionNote": {
-    "description": "Shown on a linked companion device on the delete screen."
+    "description": "Replaces the primary identity deletion warning on a linked device. Registered accounts and backups are still deleted."
   },
   "deleteAccountConfirmLabel": "Type {handle} to confirm",
   "@deleteAccountConfirmLabel": {

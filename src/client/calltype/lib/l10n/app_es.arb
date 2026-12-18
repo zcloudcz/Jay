@@ -933,7 +933,7 @@
   "deleteAccountTitle": "Eliminar cuenta",
   "deleteAccountSubtitle": "Eliminar para siempre tu identidad y tus datos",
   "deleteAccountBody": "Esto elimina para siempre:\n• tu identidad {handle} y sus claves; nadie podrá contactarte con ella\n• tus contactos, chats y membresías de grupos, en este dispositivo y en el servidor\n• los mensajes que aún te esperan en el servidor\n• el correo de tu cuenta y las copias de seguridad cifradas en la nube, si te registraste\n• tus otros dispositivos vinculados\nNo se puede deshacer. Las personas a las que escribiste conservan los mensajes que ya recibieron.",
-  "deleteAccountCompanionNote": "Este dispositivo está vinculado a tu teléfono. Aquí solo se elimina este dispositivo; para eliminarlo todo, elimina la cuenta en el teléfono.",
+  "deleteAccountCompanionNote": "Este dispositivo vinculado y sus datos locales se eliminarán para siempre. Tus otros dispositivos seguirán vinculados. Si te registraste, también se eliminarán tu cuenta y las copias de seguridad en la nube.",
   "deleteAccountConfirmLabel": "Escribe {handle} para confirmar",
   "deleteAccountPassphraseLabel": "Frase de contraseña de la cuenta",
   "deleteAccountContinue": "Continuar",

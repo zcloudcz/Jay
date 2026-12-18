@@ -933,7 +933,7 @@
   "deleteAccountTitle": "Fiók törlése",
   "deleteAccountSubtitle": "Az identitásod és az adataid végleges törlése",
   "deleteAccountBody": "Ez véglegesen törli:\n• a(z) {handle} identitásodat és kulcsait, többé senki nem ér el rajta\n• a névjegyeidet, csevegéseidet és csoporttagságaidat ezen az eszközön és a szerveren\n• a szerveren még rád váró üzeneteket\n• a fiókod e-mail-címét és a titkosított felhőmentéseket, ha regisztráltál\n• a többi összekapcsolt eszközödet\nEz nem vonható vissza. Akiknek írtál, megtartják a már megkapott üzeneteket.",
-  "deleteAccountCompanionNote": "Ez az eszköz a telefonodhoz van kapcsolva. Itt csak ez az eszköz törlődik; ha mindent törölnél, a telefonon töröld a fiókot.",
+  "deleteAccountCompanionNote": "Ez a kapcsolt eszköz és a rajta tárolt helyi adatok végleg törlődnek. A többi eszköz párosítása megmarad. Ha regisztráltál, a fiókod és a felhőben lévő biztonsági mentéseid is törlődnek.",
   "deleteAccountConfirmLabel": "A megerősítéshez írd be: {handle}",
   "deleteAccountPassphraseLabel": "A fiók jelmondata",
   "deleteAccountContinue": "Tovább",

@@ -45,6 +45,7 @@ BotDelegationSnapshot _state({
   bool answered = true,
   bool mismatch = false,
   bool hasKey = true,
+  bool? isPrimary,
   bool superseded = false,
   BotDelegationList? applied,
   BotDelegationList? sent,
@@ -57,7 +58,7 @@ BotDelegationSnapshot _state({
   isMine: mine,
   keyMismatch: mismatch,
   canSign: hasKey && mine && !mismatch,
-  isPrimary: hasKey,
+  isPrimary: isPrimary ?? hasKey,
   devicesTotal: 2,
   devicesApplied: progress == BotDelegationProgress.partial ? 1 : 0,
   acks: const {
@@ -183,7 +184,7 @@ void main() {
   testWidgets(
     'explains when Jay cannot verify the device link before signing',
     (tester) async {
-      final service = _Service(_state())
+      final service = _Service(_state(isPrimary: false))
         ..refusal = BotDelegationRefusal.cannotVerify;
       await _open(tester, service);
       await tester.tap(find.text('Review proposed first list'));

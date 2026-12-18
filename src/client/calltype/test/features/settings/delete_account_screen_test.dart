@@ -1,3 +1,4 @@
+import 'package:calltype/features/devices/device_service.dart';
 import 'package:calltype/core/storage/secure_storage.dart';
 import 'package:calltype/features/settings/account_deletion.dart';
 import 'package:calltype/l10n/app_localizations.dart';
@@ -5,6 +6,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+
+class _Companion extends ChangeNotifier implements DeviceService {
+  @override
+  bool get isCompanion => true;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 class _Deletion extends Fake implements AccountDeletionService {
   final attempts = <(String?, bool)>[];
@@ -35,6 +44,7 @@ void main() {
       await tester.pumpWidget(
         MultiProvider(
           providers: [
+            ChangeNotifierProvider<DeviceService>(create: (_) => _Companion()),
             Provider.value(value: SecureStorage()),
             Provider<AccountDeletionService>.value(value: service),
           ],
@@ -54,6 +64,12 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      expect(
+        find.textContaining('Your other devices stay linked'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('account and cloud backups'), findsOneWidget);
+      expect(find.textContaining('your identity CT-ABCD-EFGH'), findsNothing);
       await press('Continue');
       await tester.enterText(
         find.byKey(const ValueKey('delete-account-handle')),
@@ -65,7 +81,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Delete anyway'), findsNothing);
-      await press('Delete everything');
+      await press('Delete');
       await tester.scrollUntilVisible(
         find.text('Delete anyway'),
         150,

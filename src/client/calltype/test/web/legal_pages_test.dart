@@ -88,6 +88,30 @@ void main() {
   });
 
   for (final lang in ['cs', 'en']) {
+    test('linked device warnings match the app and privacy page in $lang', () {
+      final strings =
+          jsonDecode(File('lib/l10n/app_$lang.arb').readAsStringSync()) as Map;
+      for (final page in ['help/bots', 'legal/support']) {
+        final html = File('web/$page-$lang.html').readAsStringSync();
+        for (final key in ['linkDeviceFullAccess', 'removeDeviceBotNote']) {
+          expect(html, contains(strings[key]), reason: '$page: $key');
+        }
+      }
+      final privacy = File('web/legal/privacy-$lang.html').readAsStringSync();
+      final deletion = File(
+        'web/legal/delete-account-$lang.html',
+      ).readAsStringSync();
+      final keyMessages = lang == 'cs'
+          ? 'zašifrované zprávy s klíči'
+          : 'encrypted key messages';
+      final notice = RegExp(r'<li>([^<]+)</li>')
+          .allMatches(deletion)
+          .map((match) => match[1]!)
+          .singleWhere((line) => line.contains(keyMessages));
+      expect(notice, contains('30'));
+      expect(privacy, contains(notice));
+    });
+
     final name = 'bots-$lang.html';
     test('help/$name exists, links its twin and the support page', () {
       final file = File('web/help/$name');

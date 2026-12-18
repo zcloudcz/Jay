@@ -933,7 +933,7 @@
   "deleteAccountTitle": "Hesabı sil",
   "deleteAccountSubtitle": "Kimliğini ve verilerini kalıcı olarak sil",
   "deleteAccountBody": "Bu işlem kalıcı olarak şunları siler:\n• {handle} kimliğini ve anahtarlarını; kimse sana bu kimlikle bir daha ulaşamaz\n• bu cihazda ve sunucudaki kişilerini, sohbetlerini ve grup üyeliklerini\n• sunucuda hâlâ seni bekleyen mesajları\n• kayıt olduysan hesap e-postanı ve şifreli bulut yedeklerini\n• bağlı diğer cihazlarını\nBu geri alınamaz. Yazdığın kişiler, aldıkları mesajları saklar.",
-  "deleteAccountCompanionNote": "Bu cihaz telefonuna bağlı. Burada yalnızca bu cihaz silinir; her şeyi silmek için hesabı telefondan sil.",
+  "deleteAccountCompanionNote": "Bu bağlı cihaz ve yerel verileri kalıcı olarak silinir. Diğer cihazların bağlı kalır. Kaydolduysan hesabın ve bulut yedeklerin de silinir.",
   "deleteAccountConfirmLabel": "Onaylamak için {handle} yaz",
   "deleteAccountPassphraseLabel": "Hesap parolası",
   "deleteAccountContinue": "Devam et",
