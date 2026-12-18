@@ -56,20 +56,23 @@ import '../spaces/space_control_sender.dart';
 import '../storage/database.dart';
 
 /// The ONE switch of C2 (the identity signing key copied to linked
-/// devices). Off: only the primary holds and uses the identity key, so
-/// only the primary issues and revokes bot delegations; companions show
-/// the list read only (arch-delegation.md 3.1).
+/// devices). ON since 1.6.0: every verified linked device is handed the
+/// key and issues and revokes bot delegations like the primary
+/// (arch-delegation.md 3.1). Off (1.5.0): only the primary holds and uses
+/// it; companions show the list read only.
 ///
 /// WHY a constant and not a setting: the copy changes who can sign for the
 /// identity. That must be decided by a release, never by stored state a
-/// server or a restored backup could influence. Tests of the kept code
-/// pass `copyEnabled: true` to [IdentitySigningKey]; the app never does.
+/// server or a restored backup could influence. Tests of the off mode
+/// pass `copyEnabled: false`.
 ///
-/// Turning it on for 1.6.0: set it to true and nothing else. It brings
-/// back `idkey1` in the app's capability list, the push to own devices,
-/// the receiving side and the link and removal warnings in the UI.
-const identityKeyCopyEnabled = false;
+/// It switches: `idkey1` in the app's capability list, the push to own
+/// devices, the receiving side and the link and removal warnings in the
+/// UI.
+const identityKeyCopyEnabled = true;
 
+/// Off mode only (a no-op since 1.6.0 switched C2 on; the app calls
+/// [IdentitySigningKey.reconcile] instead).
 /// Removes what a build with C2 left on this device, when C2 is off: the
 /// copied seed in the secret store and the served markers. Idempotent;
 /// the app calls it at every start before anything reads the key.
@@ -173,6 +176,78 @@ class IdentitySigningKey {
 
   Future<bool> get canSign async => await keyPair() != null;
 
+  /// The invariant of the copy, CHECKED instead of trusted (1.6.0): a copy
+  /// exists only on a current companion, and only as the key pinned for
+  /// its primary. Deletes it in every other case and answers whether a
+  /// copy is (still) there. Idempotent, needs no marker and no event.
+  ///
+  /// WHY: before, the copy was deleted by the wipe that ran when a removal
+  /// was noticed, with a marker for a crash in between. Every path that
+  /// skipped that event kept the copy: an account deletion that died
+  /// between the database wipe and the secret store (no marker survives
+  /// the wipe), a reinstall on iOS (the Keychain outlives the app), a
+  /// restored or reset database. The device then became a primary, the
+  /// "deleted on sight" check in [keyPair] is never reached on a primary,
+  /// and the key of the former identity stayed for good. The app calls
+  /// this at every start right after the stored lists are loaded, before
+  /// any wipe, and whenever its own list changed.
+  ///
+  /// A companion WITHOUT a pin keeps the copy (nothing can be said yet,
+  /// and it cannot sign: [keyPair]).
+  Future<bool> reconcile() async {
+    if (isPrimary || !copyEnabled) {
+      await _keys.clearSyncedIdentitySigningSeed();
+      return false;
+    }
+    final copy = await _keys.getSyncedIdentitySigningKeyPair();
+    if (copy == null) return false;
+    final expected = await publicKey();
+    if (expected == null) return true;
+    if (!constantTimeEquals((await copy.extractPublicKey()).bytes, expected)) {
+      await _keys.clearSyncedIdentitySigningSeed();
+      return false;
+    }
+    return true;
+  }
+
+  /// [keyPair] for a signature that LEAVES the device in the identity's
+  /// name (a bot delegation list), failing closed.
+  ///
+  /// [verifiedOwnDevices] must re-read the own device list from the server
+  /// and throw when it cannot be confirmed (offline, unverifiable, the
+  /// server has no list): DeviceDirectory.refreshOwnDevices.
+  ///
+  /// WHY (1.6.0): [keyPair] decides from the STORED list. A companion that
+  /// was removed while it was offline, or whose removal it has not applied
+  /// yet, still is "a companion with the pinned key" there and signed a
+  /// delegation as the owner. Here a companion signs only after a refresh
+  /// that SUCCEEDED in this call still lists it; the refresh applies a
+  /// removal (the app then wipes), and a copy that no longer belongs is
+  /// deleted on the spot. Costs one request per signature, which already
+  /// needs the network to reach the bot. The primary signs as before: it
+  /// is the identity.
+  ///
+  /// Throws [IdentityNotConfirmed] when the list could not be confirmed
+  /// (nothing was decided, the copy stays). Null: this device cannot sign.
+  Future<SimpleKeyPair?> keyPairForSigning({
+    required Future<List<String>> Function() verifiedOwnDevices,
+  }) async {
+    if (isPrimary) return _keys.getSigningKeyPair();
+    if (!copyEnabled) return null;
+    final List<String> devices;
+    try {
+      devices = await verifiedOwnDevices();
+    } on Object {
+      throw const IdentityNotConfirmed();
+    }
+    // Read after the refresh: it may have made us a standalone device.
+    if (isPrimary || !devices.any((d) => d.toLowerCase() == _self)) {
+      await _keys.clearSyncedIdentitySigningSeed();
+      return null;
+    }
+    return keyPair();
+  }
+
   /// Stores [seed] as the identity key of this companion when it is the
   /// pinned key. Null = cannot tell yet (no pin), false = refused.
   Future<bool?> accept(List<int> seed) async {
@@ -195,6 +270,16 @@ class IdentitySigningKey {
     if (isPrimary) return _keys.exportSigningSeed();
     return (await keyPair())?.extractPrivateKeyBytes();
   }
+}
+
+/// The own device list could not be confirmed with the server right now,
+/// so a companion does not sign for the identity
+/// ([IdentitySigningKey.keyPairForSigning]).
+class IdentityNotConfirmed implements Exception {
+  const IdentityNotConfirmed();
+
+  @override
+  String toString() => 'IdentityNotConfirmed';
 }
 
 enum IdentityKeyOutcome {

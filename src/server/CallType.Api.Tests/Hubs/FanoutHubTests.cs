@@ -1570,4 +1570,184 @@ public class FanoutHubTests : IntegrationTestBase
             received.Should().NotContain([memberKey, ownKey]);
         }
     }
+
+    // ----- 1.6.0 -----
+
+    private HttpClient HttpFor(string token)
+    {
+        var http = Factory.CreateClient();
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return http;
+    }
+
+    // V2b: the web created a space while the phone was off and queued its
+    // key for the phone, then the user deleted the web. That row is the
+    // only copy of the key; it must outlive the device that sent it.
+    [Fact]
+    public async Task Deleting_a_companion_keeps_the_keys_it_queued_for_its_own_identity_and_nothing_else()
+    {
+        var phone = await RegisterAndAuthenticateAsync();
+        var web = await RegisterAndAuthenticateAsync();
+        var tablet = await RegisterAndAuthenticateAsync();
+        var friend = await RegisterAndAuthenticateAsync();
+        await LinkAsync(phone.DeviceId, web.DeviceId, tablet.DeviceId);
+        var toPhone = Guid.NewGuid();
+        var toTablet = Guid.NewGuid();
+        var memberKey = Guid.NewGuid();
+        var plainToFriend = Guid.NewGuid();
+        var plainToPhone = Guid.NewGuid();
+        await using (var webHub = Hub(web.Token))
+        {
+            await webHub.StartAsync();
+            await webHub.InvokeAsync(OwnIdentitySend, phone.DeviceId, phone.DeviceId, toPhone, Body);
+            await webHub.InvokeAsync(OwnSend, tablet.DeviceId, toTablet, Body);
+            await webHub.InvokeAsync(BoundSend, friend.DeviceId, friend.DeviceId, memberKey, Body);
+            await webHub.InvokeAsync("SendReliableMessageSilent", friend.DeviceId, plainToFriend, Body);
+            await webHub.InvokeAsync("SendReliableMessageSilent", phone.DeviceId, plainToPhone, Body);
+        }
+        // What somebody else queued FOR the web goes with it.
+        var forWeb = Guid.NewGuid();
+        await using (var tabletHub = Hub(tablet.Token))
+        {
+            await tabletHub.StartAsync();
+            await tabletHub.InvokeAsync(OwnIdentitySend, phone.DeviceId, web.DeviceId, forWeb, Body);
+        }
+
+        using (var http = HttpFor(web.Token))
+            (await http.DeleteAsync($"/devices/{web.DeviceId}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+        (await QueuedForAsync(toPhone)).Should().Equal([phone.DeviceId], "the only copy of a key for the primary stays");
+        (await QueuedForAsync(toTablet)).Should().Equal([tablet.DeviceId], "and the one for a sibling companion");
+        (await QueuedForAsync(memberKey)).Should().BeEmpty("a key for another member is not the identity's own");
+        (await QueuedForAsync(plainToFriend)).Should().BeEmpty();
+        (await QueuedForAsync(plainToPhone)).Should().BeEmpty("an unchecked message proves nothing about its purpose");
+        (await QueuedForAsync(forWeb)).Should().BeEmpty();
+
+        // The phone still collects it, after the sender is gone.
+        await using var phoneHub = Hub(phone.Token);
+        var received = Received(phoneHub);
+        var got = new TaskCompletionSource();
+        phoneHub.On<JsonElement>("ReceiveMessage", e =>
+        {
+            if (e.GetProperty("messageId").GetGuid() == toPhone) got.TrySetResult();
+        });
+        await phoneHub.StartAsync();
+        await phoneHub.InvokeAsync("RequestPendingMessages");
+        await got.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        lock (received) received.Should().NotContain([plainToPhone]);
+    }
+
+    [Fact]
+    public async Task Deleting_the_whole_identity_or_a_recipient_keeps_no_queued_key()
+    {
+        var phone = await RegisterAndAuthenticateAsync();
+        var web = await RegisterAndAuthenticateAsync();
+        var tablet = await RegisterAndAuthenticateAsync();
+        await LinkAsync(phone.DeviceId, web.DeviceId, tablet.DeviceId);
+        var toPhone = Guid.NewGuid();
+        var toTablet = Guid.NewGuid();
+        var fromPhone = Guid.NewGuid();
+        await using (var webHub = Hub(web.Token))
+        {
+            await webHub.StartAsync();
+            await webHub.InvokeAsync(OwnIdentitySend, phone.DeviceId, phone.DeviceId, toPhone, Body);
+            await webHub.InvokeAsync(OwnIdentitySend, phone.DeviceId, tablet.DeviceId, toTablet, Body);
+        }
+        await using (var phoneHub = Hub(phone.Token))
+        {
+            await phoneHub.StartAsync();
+            await phoneHub.InvokeAsync(OwnIdentitySend, phone.DeviceId, tablet.DeviceId, fromPhone, Body);
+        }
+        // The tablet deletes itself: what waited for it is gone, the web's
+        // key for the phone is untouched.
+        using (var http = HttpFor(tablet.Token))
+            (await http.DeleteAsync($"/devices/{tablet.DeviceId}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await QueuedForAsync(toTablet)).Should().BeEmpty();
+        (await QueuedForAsync(fromPhone)).Should().BeEmpty();
+        (await QueuedForAsync(toPhone)).Should().Equal(phone.DeviceId);
+
+        // The whole identity: nothing of it stays.
+        using (var http = HttpFor(phone.Token))
+            (await http.DeleteAsync($"/devices/{phone.DeviceId}?includeCompanions=true"))
+                .StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await QueuedForAsync(toPhone)).Should().BeEmpty();
+    }
+
+    // V3 (and what V1b relies on): signed delegation updates travel on the
+    // identity-bound relay. A bot in mode "owners" must take them from its
+    // owners (every device of them) without any shared space, and from
+    // nobody the policy does not name.
+    [Fact]
+    public async Task Identity_bound_send_to_a_restricted_bot_follows_its_inbound_policy()
+    {
+        var owner = await RegisterAndAuthenticateAsync();
+        var ownerWeb = await RegisterAndAuthenticateAsync();
+        var grantee = await RegisterAndAuthenticateAsync();
+        var directMember = await RegisterAndAuthenticateAsync();
+        var stranger = await RegisterAndAuthenticateAsync();
+        var strangerWeb = await RegisterAndAuthenticateAsync();
+        await LinkAsync(owner.DeviceId, ownerWeb.DeviceId);
+        await LinkAsync(stranger.DeviceId, strangerWeb.DeviceId);
+        var bot = await RegisterBotAsync();
+        using var botHttp = bot.Http;
+        var direct = await SpaceAsync(directMember.DeviceId, bot.Id);
+        await SetPolicyAsync(bot, new
+        {
+            mode = "owners", owners = new[] { owner.UserHandle }, ownerIds = new[] { grantee.DeviceId },
+            directSpaceIds = new[] { direct.Space },
+        });
+
+        foreach (var admitted in new[] { owner, ownerWeb, grantee, directMember })
+        {
+            await using var hub = Hub(admitted.Token);
+            await hub.StartAsync();
+            var id = Guid.NewGuid();
+            await hub.InvokeAsync(BoundSend, bot.Id, bot.Id, id, Body);
+            (await QueuedForAsync(id)).Should().Equal([bot.Id], $"{admitted.UserHandle} is named by the policy");
+            (await BoundIdentityOfAsync(id)).Should().Be(bot.Id);
+        }
+        // Not named, no shared space: same ack, nothing stored. Also for a
+        // linked device of such an identity.
+        foreach (var refused in new[] { stranger, strangerWeb })
+        {
+            await using var hub = Hub(refused.Token);
+            await hub.StartAsync();
+            var id = Guid.NewGuid();
+            await hub.InvokeAsync(BoundSend, bot.Id, bot.Id, id, Body);
+            (await QueuedForAsync(id)).Should().BeEmpty();
+        }
+        // The direct space admits its CURRENT members only.
+        using (var scope = Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.SpaceMembers.Where(m => m.SpaceId == direct.Space && m.DeviceId == directMember.DeviceId)
+                .ExecuteDeleteAsync();
+        }
+        await using (var hub = Hub(directMember.Token))
+        {
+            await hub.StartAsync();
+            var id = Guid.NewGuid();
+            await hub.InvokeAsync(BoundSend, bot.Id, bot.Id, id, Body);
+            (await QueuedForAsync(id)).Should().BeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task Identity_bound_send_from_a_blocked_identity_is_dropped_with_the_same_ack()
+    {
+        var victim = await RegisterAndAuthenticateAsync();
+        var troll = await RegisterAndAuthenticateAsync();
+        var trollWeb = await RegisterAndAuthenticateAsync();
+        await LinkAsync(troll.DeviceId, trollWeb.DeviceId);
+        using (var http = HttpFor(victim.Token))
+            (await http.PutAsync($"/blocks/{troll.DeviceId}", null)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        foreach (var sender in new[] { troll, trollWeb })
+        {
+            await using var hub = Hub(sender.Token);
+            await hub.StartAsync();
+            var id = Guid.NewGuid();
+            await hub.InvokeAsync(BoundSend, victim.DeviceId, victim.DeviceId, id, Body);
+            (await QueuedForAsync(id)).Should().BeEmpty();
+        }
+    }
 }

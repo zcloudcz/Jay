@@ -628,6 +628,17 @@ class DeviceDirectory {
               ..limit(1))
             .get();
     if (companions.isNotEmpty) return true;
+    // THIS device, asked to join [primary] (1.6.0, V2a). WHY it needs no
+    // pin of itself: a device that once had companions keeps its own
+    // stored list (now empty, the rollback floor), so the rule below asked
+    // for a pinned session with ITSELF, which never exists, and a former
+    // primary could not become a companion although the server had
+    // accepted the link. For itself the proof is stronger than a pin and
+    // was made by the caller: the entry carries this device's real
+    // identity and signing keys, and the consent signature in it verified
+    // against that signing key. The two refusals above still hold for it
+    // (listed by another identity, own list still has companions).
+    if (device == selfDeviceId) return false;
     final list = await (_db.select(
       _db.knownDeviceLists,
     )..where((l) => l.primaryDeviceId.equals(device))).getSingleOrNull();

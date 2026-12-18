@@ -2584,6 +2584,123 @@ void main() {
       expect(rows.where((r) => r.status == SpaceKeyStatus.staged), isEmpty);
     });
 
+    // 1.6.0, V2c: a linked device created the space while the others were
+    // off and was unlinked before they came back. Its queued key is the
+    // only copy; who the sender is TODAY must not decide.
+    test('a key of the listed epoch proves itself: it is promoted from a '
+        'sender that is no member (any more); nothing else is taken from '
+        'such a sender', () async {
+      final owner = await client();
+      final alice = await client();
+      final outsider = await client();
+      final spaceId = await createSpace(owner);
+      await owner.svc.addMember(spaceId, alice.id);
+      // Alice never got the owner's message.
+      net.queue.clear();
+      expect(await alice.svc.keys.verified(spaceId, 1), isNull);
+      final real = (await owner.svc.keys.current(spaceId))!;
+
+      String body(int epoch, List<int> key, {List<int>? commitment}) =>
+          SpaceKeyPayload(
+            spaceId: spaceId,
+            keys: [
+              SpaceKeyEntry(
+                scopeId: spaceId,
+                epoch: epoch,
+                key: Uint8List.fromList(key),
+                commitment:
+                    (commitment == null
+                        ? null
+                        : Uint8List.fromList(commitment)) ??
+                    computeSpaceKeyCommitment(
+                      scopeKey: key,
+                      spaceId: spaceId,
+                      scopeId: spaceId,
+                      epoch: epoch,
+                    ),
+              ),
+            ],
+          ).encode();
+
+      // A wrong key for the listed epoch: dropped, from anybody.
+      final wrong = newSpaceKey();
+      expect(
+        (await alice.svc.handleKeyMessage(
+          senderIdentityId: outsider.id,
+          body: body(1, wrong),
+        )).dropped,
+        1,
+      );
+      // A future epoch is NOT self-proving: never staged from a non-member.
+      final future = await alice.svc.handleKeyMessage(
+        senderIdentityId: outsider.id,
+        body: body(2, newSpaceKey()),
+      );
+      expect(future.staged, 0);
+      expect(future.dropped, 1);
+      expect(await alice.keyStore.keysOf(spaceId), isEmpty);
+
+      // The real key of the listed epoch: promoted, whoever carried it.
+      final outcome = await alice.svc.handleKeyMessage(
+        senderIdentityId: outsider.id,
+        body: body(1, real.key, commitment: real.commitment),
+      );
+      expect(outcome.promoted, 1);
+      expect(await alice.svc.keys.verified(spaceId, 1), isNotNull);
+      expect(await alice.svc.keyState(spaceId), SpaceKeyState.ready);
+    });
+
+    test(
+      'a private channel key from a sender that is no member: promoted '
+      'for a member of the channel, dropped for a device that is not',
+      () async {
+        final owner = await client();
+        final alice = await client();
+        final carol = await client();
+        final outsider = await client();
+        final spaceId = await createSpace(owner);
+        await owner.svc.addMember(spaceId, alice.id);
+        await owner.svc.addMember(spaceId, carol.id);
+        await deliverAll([alice, carol]);
+        final groupId = await owner.svc.createChannel(
+          spaceId,
+          name: 'ops',
+          visibility: 'private',
+          memberIds: [alice.id],
+        );
+        net.queue.clear();
+        final real = (await owner.svc.keys.current(groupId))!;
+        final message = SpaceKeyPayload(
+          spaceId: spaceId,
+          keys: [
+            SpaceKeyEntry(
+              scopeId: groupId,
+              epoch: real.epoch,
+              key: real.key,
+              commitment: real.commitment,
+            ),
+          ],
+        ).encode();
+
+        expect(
+          (await carol.svc.handleKeyMessage(
+            senderIdentityId: outsider.id,
+            body: message,
+          )).dropped,
+          1,
+        );
+        expect(await carol.svc.keys.verified(groupId, real.epoch), isNull);
+        expect(
+          (await alice.svc.handleKeyMessage(
+            senderIdentityId: outsider.id,
+            body: message,
+          )).promoted,
+          1,
+        );
+        expect(await alice.svc.keys.verified(groupId, real.epoch), isNotNull);
+      },
+    );
+
     test('an own-device copy that arrives after the identity was removed is '
         'dropped', () async {
       final owner = await client();

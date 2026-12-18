@@ -171,10 +171,43 @@ public static class PrivacyEndpoints
             [ids], ct);
 
         // QueuedMessage has no FK to Device (RecipientId/SenderId are plain
-        // columns — messages must outlive an unrelated device's deletion) so
+        // columns, messages must outlive an unrelated device's deletion) so
         // it is not cascaded and must be cleared explicitly in both directions.
+        //
+        // ONE exception to "what the device sent goes with it" (1.6.0, V2b):
+        // a key hand-off the deleted COMPANION queued for another device of
+        // its own identity stays until that device collects it. WHY: for a
+        // space the companion created while the phone was off, that queued
+        // row is the only copy of the space key anywhere. It is not the
+        // deleted device's data, it is the surviving identity's. Deleting it
+        // left the space unreadable for good (the pending rotation needs the
+        // current key). The server cannot read the row, so it is recognized
+        // by how it was accepted: through a checked relay (BoundIdentityId
+        // set), bound to the identity the sender is a companion of RIGHT NOW
+        // (the device rows still exist here and the list lock is held), for
+        // a recipient that still is a device of that identity and is not
+        // deleted in this call, and not yet collected. Everything else the
+        // device sent is deleted as before: messages to other people, keys
+        // for other members (they ask another holder), and everything when
+        // the whole identity goes (the primary is never a list member, and
+        // its companions are recipients of this call). The kept row keeps
+        // its expiry and every delivery check (BindingHoldsAsync).
         await db.Database.ExecuteSqlRawAsync(
-            """DELETE FROM "QueuedMessages" WHERE "RecipientId" = ANY(@ids) OR "SenderId" = ANY(@ids)""",
+            """
+            DELETE FROM "QueuedMessages" q
+            WHERE q."RecipientId" = ANY(@ids)
+               OR (q."SenderId" = ANY(@ids) AND NOT (
+                    q."BoundIdentityId" IS NOT NULL
+                    AND q."AcknowledgedAt" IS NULL
+                    AND q."GroupId" IS NULL
+                    AND NOT (q."BoundIdentityId" = ANY(@ids))
+                    AND EXISTS (SELECT 1 FROM "DeviceListMembers" s
+                                WHERE s."DeviceId" = q."SenderId" AND s."PrimaryDeviceId" = q."BoundIdentityId")
+                    AND (q."RecipientId" = q."BoundIdentityId"
+                         OR EXISTS (SELECT 1 FROM "DeviceListMembers" r
+                                    WHERE r."DeviceId" = q."RecipientId"
+                                      AND r."PrimaryDeviceId" = q."BoundIdentityId"))))
+            """,
             [new NpgsqlParameter("@ids", deviceIds.ToArray())], ct);
 
         // Go-live S10: reports this device filed stay as moderation records,

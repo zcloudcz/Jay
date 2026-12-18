@@ -819,6 +819,54 @@ void main() {
     expect(directory.isCompanion, isTrue);
   });
 
+  // 1.6.0, V2a: a device that once had companions keeps its own (now
+  // empty) signed list as the rollback floor. That list made the claim
+  // check ask for a pinned session of the device with ITSELF.
+  group('a former primary becomes a companion', () {
+    Future<void> hadCompanion({required bool removed}) async {
+      api.served[me] = await listBy(self, me, 1, [(bobWeb, bobCompanion)]);
+      await directory.refresh(me, ensurePinned: (_) async {});
+      if (removed) {
+        api.served[me] = await listBy(self, me, 2, []);
+        await directory.refresh(me, ensurePinned: (_) async {});
+      }
+      expect(await directory.devicesOf(me), removed ? [me] : [me, bobWeb]);
+    }
+
+    test('with its stored own list empty: the list of the identity it '
+        'consented to is applied, and it survives a reload', () async {
+      await hadCompanion(removed: true);
+      api.served[me] = await listBy(bobPhone, bob, 1, [(me, self)]);
+      final change = await directory.refresh(me, ensurePinned: pinBob);
+      expect(change!.added, {me});
+      expect(directory.selfIdentityId, bob);
+      expect(directory.isCompanion, isTrue);
+      await directory.load();
+      expect(directory.isCompanion, isTrue);
+      expect(await directory.identityOf(me), bob);
+    });
+
+    test('still refused while its own list has a companion', () async {
+      await hadCompanion(removed: false);
+      api.served[me] = await listBy(bobPhone, bob, 1, [(me, self)]);
+      await expectLater(
+        directory.refresh(me, ensurePinned: pinBob),
+        refusedWith('device_claimed_by_other_identity'),
+      );
+      expect(directory.isCompanion, isFalse);
+    });
+
+    test('still refused with keys that are not its own', () async {
+      await hadCompanion(removed: true);
+      api.served[me] = await listBy(bobPhone, bob, 1, [(me, bobCompanion)]);
+      await expectLater(
+        directory.refresh(me, ensurePinned: pinBob),
+        refusedWith('self_not_consented'),
+      );
+      expect(directory.isCompanion, isFalse);
+    });
+  });
+
   test('concurrent refreshes end on the highest version', () async {
     api.served[bob] = await bobList(1, [bobCompanion]);
     await directory.refresh(bob, ensurePinned: pinBob);

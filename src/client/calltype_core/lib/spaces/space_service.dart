@@ -2520,9 +2520,21 @@ class SpaceService {
       rethrow;
     }
     final sender = senderIdentityId.toLowerCase();
-    if (space.member(sender) == null) {
-      return KeyMessageOutcome(dropped: payload.keys.length);
-    }
+    // WHY a sender that is no member is not dropped here any more (1.6.0,
+    // V2c): [sender] is who the device that sent this is NOW. The message
+    // may have waited in the queue. A linked device that created the space
+    // while our other devices were off and was unlinked (or deleted)
+    // before this one came back resolves to itself today, is no member,
+    // and its message was the only copy of the key anywhere: dropping it
+    // lost the space for good. The sender check protected nothing for the
+    // case that matters: a key of the epoch the server lists proves ITSELF
+    // (commitment equal to the listed one, HMAC under the key, signature
+    // of the listed signer, see [_verifyKey]), and whoever can present it
+    // already has it. Same reasoning as the identity key
+    // (IdentityKeySync.handleMessage). Everything that does not prove
+    // itself (staging for an epoch the server does not list yet) is still
+    // taken from a current member only.
+    final senderIsMember = space.member(sender) != null;
     var promoted = 0, staged = 0, dropped = 0;
     final channelMembers = <String, List<String>>{};
     for (final entry in payload.keys) {
@@ -2541,15 +2553,20 @@ class SpaceService {
           dropped++;
           continue;
         }
-        final members = channelMembers[c.groupId] ??= await _api.channelMembers(
-          c.groupId,
-        );
-        if (!members.contains(sender)) {
-          dropped++;
-          continue;
-        }
         dto = c.isPrivate ? c.key : null;
       }
+      // Whether the sender may hand us something that does NOT prove
+      // itself: a member of the space and, for a channel, of the channel.
+      // Asked only when it decides something (one request less for the
+      // ordinary listed-epoch key).
+      Future<bool> trustedSender() async {
+        if (!senderIsMember) return false;
+        if (entry.scopeId == spaceId) return true;
+        final members = channelMembers[entry.scopeId] ??= await _api
+            .channelMembers(entry.scopeId);
+        return members.contains(sender);
+      }
+
       final row = _keyRow(
         entry.scopeId,
         entry.epoch,
@@ -2568,7 +2585,7 @@ class SpaceService {
           dropped++;
         }
       } else if (dto == null || entry.epoch > dto.epoch) {
-        if (await keys.stage(row)) {
+        if (await trustedSender() && await keys.stage(row)) {
           staged++;
         } else {
           dropped++;
@@ -2798,12 +2815,22 @@ class SpaceService {
     for (final (device, identity) in targets) {
       final body = bodyFor(identity);
       if (body == null) continue;
-      await _sender.send(
-        deviceId: device,
-        toIdentity: identity,
-        type: spaceKeyRequestType,
-        body: body,
-      );
+      try {
+        await _sender.send(
+          deviceId: device,
+          toIdentity: identity,
+          type: spaceKeyRequestType,
+          body: body,
+        );
+      } on NotIdentityDevice {
+        // Our stored copy of that member's list is behind: the device is
+        // no longer theirs. It is not asked; the others still are (one
+        // stale device must not end the pass for every holder after it).
+        continue;
+      } on IdentityRelayUnsupported {
+        // An old server and a companion: only primaries can be asked.
+        continue;
+      }
       asked++;
     }
     _requestTimers.remove(spaceId)?.cancel();

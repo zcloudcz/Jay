@@ -6,6 +6,8 @@ import 'package:calltype_core/devices/fanout_sender.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/network/signalr_client.dart';
 import 'package:calltype_core/spaces/space_control_sender.dart';
+import 'package:calltype_protocol/messaging/bot_delegation.dart'
+    show botDelegationRequestType, botDelegationType;
 import 'package:calltype_protocol/messaging/identity_key.dart'
     show identityKeyType;
 import 'package:calltype_protocol/messaging/space_key.dart'
@@ -354,14 +356,140 @@ void main() {
       expect(transport.invocations, isEmpty);
     });
 
-    test('a key request keeps the plain relay', () async {
-      await control.send(
-        deviceId: bobWeb,
-        toIdentity: bob,
-        type: spaceKeyRequestType,
-        body: '{}',
-      );
-      expect(transport.invocations.map((i) => i.first), [plain]);
+    // 1.6.0 (V1b): the rule has no list of types any more. Unknown
+    // future types are covered by the made-up one.
+    const otherTypes = [
+      botDelegationType,
+      botDelegationRequestType,
+      spaceKeyRequestType,
+      'bot-run-query',
+      'some-future-type',
+    ];
+
+    test('EVERY type for another identity goes through the identity-bound '
+        'relay; a device that left that identity gets nothing', () async {
+      for (final type in [spaceKeyType, ...otherTypes]) {
+        transport.errors.remove(boundMethod);
+        transport.invocations.clear();
+        for (final device in [bob, bobWeb]) {
+          await control.send(
+            deviceId: device,
+            toIdentity: bob,
+            type: type,
+            body: '{}',
+          );
+        }
+        expect(
+          [for (final i in transport.invocations) i.take(3).toList()],
+          [
+            [boundMethod, bob, bob],
+            [boundMethod, bob, bobWeb],
+          ],
+          reason: type,
+        );
+        // The bot (or member) removed that device; our stored list still
+        // names it. Refused, and nothing is tried on another relay.
+        transport.errors[boundMethod] = 'HubException: not_identity_device';
+        transport.invocations.clear();
+        await expectLater(
+          control.send(
+            deviceId: bobWeb,
+            toIdentity: bob,
+            type: type,
+            body: '{}',
+          ),
+          throwsA(isA<NotIdentityDevice>()),
+          reason: type,
+        );
+        expect(transport.invocations.map((i) => i.first), [
+          boundMethod,
+        ], reason: type);
+      }
+    });
+
+    test(
+      'a server without that relay: a companion gets nothing of any '
+      'type, the primary gets everything but a signed delegation list',
+      () async {
+        transport.unknown.add(boundMethod);
+        for (final type in otherTypes) {
+          transport.invocations.clear();
+          await expectLater(
+            control.send(
+              deviceId: bobWeb,
+              toIdentity: bob,
+              type: type,
+              body: '{}',
+            ),
+            throwsA(isA<IdentityRelayUnsupported>()),
+            reason: type,
+          );
+          expect(
+            transport.invocations.where((i) => i.first != boundMethod),
+            isEmpty,
+            reason: type,
+          );
+          transport.invocations.clear();
+          final toPrimary = control.send(
+            deviceId: bob,
+            toIdentity: bob,
+            type: type,
+            body: '{}',
+          );
+          if (type == botDelegationType) {
+            // A grant or a revocation has no unchecked path at all.
+            await expectLater(
+              toPrimary,
+              throwsA(isA<IdentityRelayUnsupported>()),
+            );
+            expect(transport.invocations, isEmpty);
+          } else {
+            await toPrimary;
+            expect(transport.invocations.map((i) => i.first), [
+              plain,
+            ], reason: type);
+            expect(transport.invocations.single[1], bob);
+          }
+        }
+      },
+    );
+
+    test('the plain relay is never handed a device that is not the '
+        'identity itself, whatever is sent to whom', () async {
+      await serveList(me, 1, [mySibling]);
+      await directory.refreshOwnDevices(ensurePinned: (_) async {});
+      for (final unsupported in [false, true]) {
+        if (unsupported) transport.unknown.add(boundMethod);
+        for (final type in [spaceKeyType, ...otherTypes]) {
+          for (final (identity, device) in [
+            (bob, bob),
+            (bob, bobWeb),
+            (me, mySibling),
+          ]) {
+            try {
+              await control.send(
+                deviceId: device,
+                toIdentity: identity,
+                type: type,
+                body: '{}',
+              );
+            } on Object {
+              // Refusals are fine; what was invoked is what counts.
+            }
+          }
+        }
+      }
+      final plainTargets = {
+        for (final i in transport.invocations)
+          if (i.first == plain) i[1] as String,
+      };
+      // Another identity: its primary only. Our own sibling: only the
+      // request, which carries no secret (see the sender).
+      expect(plainTargets.difference({bob, mySibling}), isEmpty);
+      expect([
+        for (final i in transport.invocations)
+          if (i.first == plain && i[1] == mySibling) i,
+      ], isNotEmpty);
     });
   });
 

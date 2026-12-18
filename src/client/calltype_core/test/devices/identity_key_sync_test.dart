@@ -597,16 +597,16 @@ void main() {
     expect(log, isEmpty);
   });
 
-  group('C2 off, the default of 1.5.0', () {
-    test('the switch is off', () {
-      expect(identityKeyCopyEnabled, isFalse);
+  group('C2 off, the mode of 1.5.0 (kept code)', () {
+    test('the switch is on since 1.6.0', () {
+      expect(identityKeyCopyEnabled, isTrue);
     });
 
     test('the primary sends its seed to nobody, forced or not, and writes '
         'no served marker', () async {
-      final phone = await node(phoneId, copyEnabled: null);
-      await node(webId, primary: phone.device, copyEnabled: null);
-      await node(desktopId, primary: phone.device, copyEnabled: null);
+      final phone = await node(phoneId, copyEnabled: false);
+      await node(webId, primary: phone.device, copyEnabled: false);
+      await node(desktopId, primary: phone.device, copyEnabled: false);
 
       expect(await phone.sync.shareWithOwnDevices(), 0);
       expect(await phone.sync.shareWithOwnDevices(force: true), 0);
@@ -626,7 +626,7 @@ void main() {
       final web = await node(
         webId,
         primary: phone.device,
-        copyEnabled: null,
+        copyEnabled: false,
         linkExpectedFrom: (_) => true,
       );
       final body = IdentityKeyPayload(
@@ -651,9 +651,9 @@ void main() {
     test('a copy a pre-release build stored never signs and is not handed '
         'on; the purge at start deletes it and the served markers, and '
         'can run again', () async {
-      final phone = await node(phoneId, copyEnabled: null);
-      final web = await node(webId, primary: phone.device, copyEnabled: null);
-      await node(desktopId, primary: phone.device, copyEnabled: null);
+      final phone = await node(phoneId, copyEnabled: false);
+      final web = await node(webId, primary: phone.device, copyEnabled: false);
+      await node(desktopId, primary: phone.device, copyEnabled: false);
       // What a 1.5.0 pre-release build left: the right key, on the web.
       await web.device.keys.storeSyncedIdentitySigningSeed(
         await phone.device.keys.exportSigningSeed(),
@@ -677,10 +677,15 @@ void main() {
       expect(log, isEmpty);
 
       for (var i = 0; i < 2; i++) {
-        await purgeIdentityKeyCopy(keys: web.device.keys, db: web.device.db);
+        await purgeIdentityKeyCopy(
+          keys: web.device.keys,
+          db: web.device.db,
+          copyEnabled: false,
+        );
         await purgeIdentityKeyCopy(
           keys: phone.device.keys,
           db: phone.device.db,
+          copyEnabled: false,
         );
       }
       expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
@@ -708,6 +713,137 @@ void main() {
         isNotNull,
       );
       expect(await web.sync.key.canSign, isTrue);
+    });
+  });
+
+  // 1.6.0, V1a: the copy is governed by a rule that is checked, not by
+  // the wipe having run.
+  group('reconcile: a copy only on a current companion, only the pinned '
+      'key', () {
+    test('a primary (or a device that became standalone) with a stray '
+        'copy: deleted, its own key untouched', () async {
+      final phone = await node(phoneId);
+      final other = await TestDevice.create(strangerId);
+      addTearDown(other.close);
+      await phone.device.keys.storeSyncedIdentitySigningSeed(
+        await other.keys.exportSigningSeed(),
+      );
+      expect(await phone.sync.key.reconcile(), isFalse);
+      expect(await phone.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+      expect(await phone.sync.key.canSign, isTrue);
+      // Idempotent.
+      expect(await phone.sync.key.reconcile(), isFalse);
+    });
+
+    test('a companion: the pinned key is kept, the key of another identity '
+        'is deleted, without a pin the copy waits and does not sign', () async {
+      final phone = await node(phoneId);
+      final web = await node(webId, primary: phone.device);
+      await web.device.keys.storeSyncedIdentitySigningSeed(
+        await phone.device.keys.exportSigningSeed(),
+      );
+      expect(await web.sync.key.reconcile(), isTrue);
+      expect(await web.sync.key.canSign, isTrue);
+
+      final other = await TestDevice.create(strangerId);
+      addTearDown(other.close);
+      await web.device.keys.storeSyncedIdentitySigningSeed(
+        await other.keys.exportSigningSeed(),
+      );
+      expect(await web.sync.key.reconcile(), isFalse);
+      expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+
+      // No pin (the link is not fully applied yet).
+      final desktop = await node(desktopId);
+      final unpinned = IdentitySigningKey(
+        keys: desktop.device.keys,
+        identities: DriftProtocolStore(desktop.device.db),
+        selfDeviceId: desktopId,
+        selfIdentityId: () => phoneId,
+      );
+      await desktop.device.keys.storeSyncedIdentitySigningSeed(
+        await phone.device.keys.exportSigningSeed(),
+      );
+      expect(await unpinned.reconcile(), isTrue);
+      expect(await unpinned.canSign, isFalse);
+    });
+
+    test('off mode: every copy goes', () async {
+      final phone = await node(phoneId);
+      final web = await node(webId, primary: phone.device, copyEnabled: false);
+      await web.device.keys.storeSyncedIdentitySigningSeed(
+        await phone.device.keys.exportSigningSeed(),
+      );
+      expect(await web.sync.key.reconcile(), isFalse);
+      expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+    });
+  });
+
+  group('keyPairForSigning fails closed on a companion', () {
+    late _Node phone;
+    late _Node web;
+
+    setUp(() async {
+      phone = await node(phoneId);
+      web = await node(webId, primary: phone.device);
+      await web.device.keys.storeSyncedIdentitySigningSeed(
+        await phone.device.keys.exportSigningSeed(),
+      );
+    });
+
+    test(
+      'a refresh that lists the device: signs with the identity key',
+      () async {
+        final pair = await web.sync.key.keyPairForSigning(
+          verifiedOwnDevices: () async => [phoneId, webId.toUpperCase()],
+        );
+        expect(
+          (await pair!.extractPublicKey()).bytes,
+          (await (await phone.device.keys.getSigningKeyPair())
+                  .extractPublicKey())
+              .bytes,
+        );
+      },
+    );
+
+    test('the list cannot be confirmed (offline, no list on the server): '
+        'no signature, the copy stays for later', () async {
+      await expectLater(
+        web.sync.key.keyPairForSigning(
+          verifiedOwnDevices: () async => throw StateError('offline'),
+        ),
+        throwsA(isA<IdentityNotConfirmed>()),
+      );
+      expect(
+        await web.device.keys.getSyncedIdentitySigningKeyPair(),
+        isNotNull,
+      );
+    });
+
+    test(
+      'removed while offline (the stored state still says companion): '
+      'the fresh list lacks it, nothing is signed and the copy is deleted',
+      () async {
+        // The stored view alone would still sign.
+        expect(await web.sync.key.canSign, isTrue);
+        expect(
+          await web.sync.key.keyPairForSigning(
+            verifiedOwnDevices: () async => [phoneId, desktopId],
+          ),
+          isNull,
+        );
+        expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+        expect(await web.sync.key.canSign, isFalse);
+      },
+    );
+
+    test('the primary signs without asking anybody', () async {
+      expect(
+        await phone.sync.key.keyPairForSigning(
+          verifiedOwnDevices: () async => throw StateError('not asked'),
+        ),
+        isNotNull,
+      );
     });
   });
 }

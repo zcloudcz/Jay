@@ -9,17 +9,25 @@
 // through the hub's checked own-device relay instead: the server delivers
 // it only while both devices are in one device list (a companion revoked
 // a moment ago gets nothing), and since 1.5.0 only while that list is the
-// one of the identity the message was built for. A `space-key` for ANOTHER member goes through
-// the identity-bound relay: delivered only while the device is in that
-// member's current list. On a server without it the key goes to the
-// member's primary only. There is NO path that hands a key for a member's
-// companion to the plain relay, whichever function asked for the send
-// (spec 2026-12-17-any-device-management, "Keys for other members").
+// one of the identity the message was built for.
+//
+// EVERY message for a device of ANOTHER identity, whatever its type, goes
+// through the identity-bound relay: delivered only while the device is in
+// that identity's current list (1.6.0; before, only `space-key` did, and
+// signed bot delegation lists reached devices a bot had removed). On a
+// server without that relay the message goes to the identity's primary
+// only, and a signed delegation list goes nowhere. There is NO path that
+// hands a message for another identity's companion to the plain relay,
+// whichever function asked for the send (spec
+// 2026-12-17-any-device-management, "Keys for other members" and
+// "One delivery rule").
 // ---------------------------------------------------------------------------
 
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:calltype_protocol/messaging/bot_delegation.dart'
+    show botDelegationType;
 import 'package:calltype_protocol/messaging/identity_key.dart'
     show identityKeyType;
 import 'package:calltype_protocol/messaging/space_key.dart' show spaceKeyType;
@@ -121,17 +129,33 @@ class HubSpaceControlSender implements SpaceControlSender {
       throw ArgumentError.value(toIdentity, 'toIdentity', 'own devices only');
     }
     final own = (type == spaceKeyType || type == identityKeyType) && toSelf;
-    // A space key for another member. WHY decided HERE and not by the
-    // caller: seven functions send such a key (new member, channel member,
-    // channel create, request answer, three rotation paths), each from the
-    // stored copy of the member's device list. A check each of them has to
-    // remember was missed in two review rounds; the sender is the one
-    // place every one of them passes.
-    final bound = type == spaceKeyType && !toSelf;
+    // Anything for a device of ANOTHER identity. WHY decided HERE and not
+    // by the caller: seven functions send a space key (new member, channel
+    // member, channel create, request answer, three rotation paths), and
+    // delegation lists, delegation requests, run queries and key requests
+    // each have their own caller, all working from a STORED copy of the
+    // other identity's device list. A check each of them has to remember
+    // was missed in two review rounds; the sender is the one place every
+    // one of them passes.
+    //
+    // WHY no list of types (1.6.0): the rule used to read "a space key is
+    // bound". Every type added later was unprotected by default, and the
+    // signed delegation list (who may command a bot, with which scopes)
+    // went to devices the bot had removed from its list, live and from
+    // the queue. Now the default is the checked relay and nothing has to
+    // be remembered for a new type.
+    final bound = !toSelf;
     // The primary IS the identity (membership names it): it needs no list
     // to be a valid recipient, so it is the one device an old server may
-    // still be sent a key for through the plain relay.
+    // still be sent a message for through the plain relay.
     final isPrimary = deviceId.toLowerCase() == toIdentity.toLowerCase();
+    // ... except a signed delegation list. A grant or a revocation has no
+    // unchecked path at all: on a server that cannot bind it, it is not
+    // sent (the edit stays pending and is sent again after the server was
+    // updated). The plain relay keeps no binding for the replay, and a
+    // revocation that only looks delivered is worse than one that visibly
+    // waits.
+    final plainFallback = isPrimary && type != botDelegationType;
     // Known old server: fail before the ratchet moves for nothing.
     // The identity key has no relay at all on a server that cannot check
     // WHOSE own device the recipient is (see sendOwnDeviceMessage).
@@ -141,7 +165,7 @@ class HubSpaceControlSender implements SpaceControlSender {
             (namedOnly && _hub.ownIdentityRelayUnsupported))) {
       throw const OwnDeviceRelayUnsupported();
     }
-    if (bound && !isPrimary && _hub.identityRelayUnsupported) {
+    if (bound && !plainFallback && _hub.identityRelayUnsupported) {
       throw const IdentityRelayUnsupported();
     }
     final envelope = (await _fanout.encryptTo([
@@ -178,10 +202,13 @@ class HubSpaceControlSender implements SpaceControlSender {
       } on IdentityRelayUnsupported {
         // An old server cannot check a companion: it gets nothing (its
         // primary serves it over the own-device relay, or it asks).
-        if (!isPrimary) rethrow;
+        if (!plainFallback) rethrow;
         await _hub.sendMessage(deviceId, envelope, messageId: id, silent: true);
       }
     } else {
+      // Only a request to one of OUR OWN devices is left here
+      // (`space-key-request`): it carries no secret, and its answer comes
+      // back through the checked own-device relay or not at all.
       await _hub.sendMessage(deviceId, envelope, messageId: id, silent: true);
     }
   }
