@@ -252,12 +252,21 @@ class IdentitySigningKey {
   /// pinned key. Null = cannot tell yet (no pin), false = refused.
   Future<bool?> accept(List<int> seed) async {
     if (!copyEnabled || isPrimary || seed.length != 32) return false;
-    final expected = await publicKey();
-    if (expected == null) return null;
+    // WHY the derivation comes first and the identity is read after it
+    // (review 1 of 1.6.0): deriving the key pair is the slow step. With
+    // the pin checked before it, an unlink could clear the copy while it
+    // ran, and the seed was then written back for an identity this device
+    // had just left. Now who we are and which key is pinned are read
+    // after it, right before the write. The caller additionally runs this
+    // in the queue the wipes run in ([IdentityKeySync] `exclusive`), so no
+    // wipe can start between the check and the write.
     final pair = await Ed25519().newKeyPairFromSeed(seed);
-    if (!constantTimeEquals((await pair.extractPublicKey()).bytes, expected)) {
-      return false;
-    }
+    final public = (await pair.extractPublicKey()).bytes;
+    final identity = _selfIdentity().toLowerCase();
+    final expected = await publicKey();
+    if (isPrimary || _selfIdentity().toLowerCase() != identity) return false;
+    if (expected == null) return null;
+    if (!constantTimeEquals(public, expected)) return false;
     await _keys.storeSyncedIdentitySigningSeed(seed);
     return true;
   }
@@ -302,8 +311,10 @@ class IdentityKeySync {
     required Future<List<String>> Function() verifiedOwnDevices,
     required Future<List<String>> Function(String identityId) devicesOf,
     bool Function(String identityId)? linkExpectedFrom,
+    Future<T> Function<T>(Future<T> Function() action)? exclusive,
     DateTime Function()? now,
   }) : _db = db,
+       _exclusive = exclusive,
        _linkExpectedFrom = linkExpectedFrom,
        _now = now ?? DateTime.now,
        _key = key,
@@ -328,6 +339,13 @@ class IdentityKeySync {
   /// still waits for the list that makes it a companion (see
   /// [handleMessage]). Null: never.
   final bool Function(String identityId)? _linkExpectedFrom;
+
+  /// Runs an action in the queue in which this device's membership
+  /// changes and wipes run (the app: MessageProcessingQueue, where a
+  /// removal deletes the copy and the rows). A received key is accepted
+  /// only inside it, see [handleMessage]. Null (tests of this class
+  /// alone): run directly.
+  final Future<T> Function<T>(Future<T> Function() action)? _exclusive;
 
   final _changes = StreamController<void>.broadcast();
 
@@ -569,6 +587,26 @@ class IdentityKeySync {
     // C2 off: a key some pre-release build still sent is acknowledged and
     // dropped, never kept for later.
     if (!_key.copyEnabled) return IdentityKeyOutcome.dropped;
+    // WHY inside the queue of the wipes (review 1 of 1.6.0): this runs
+    // after the inbox transaction, on its own. A removal applied while
+    // the checks below were suspended cleared the copy, and the seed was
+    // stored after it, on a device that is no companion any more. In the
+    // queue the wipe either ran before (the device is then no companion
+    // and the key is refused) or runs after (and deletes what was stored).
+    final exclusive = _exclusive;
+    final outcome = exclusive == null
+        ? await _handle(senderIdentityId, body)
+        : await exclusive(() => _handle(senderIdentityId, body));
+    if (outcome == IdentityKeyOutcome.stored && !_changes.isClosed) {
+      _changes.add(null);
+    }
+    return outcome;
+  }
+
+  Future<IdentityKeyOutcome> _handle(
+    String senderIdentityId,
+    String body,
+  ) async {
     final sender = senderIdentityId.toLowerCase();
     if (sender != _identity && (_linkExpectedFrom?.call(sender) ?? false)) {
       throw StateError('link_pending');
@@ -581,7 +619,6 @@ class IdentityKeySync {
     final accepted = await _key.accept(payload.seed);
     if (accepted == null) throw StateError('identity_not_pinned');
     if (!accepted) return IdentityKeyOutcome.dropped;
-    if (!_changes.isClosed) _changes.add(null);
     return IdentityKeyOutcome.stored;
   }
 }

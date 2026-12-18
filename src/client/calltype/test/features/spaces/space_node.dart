@@ -49,6 +49,10 @@ class SpaceNode {
   bool linkHook = true;
   late final SpaceControlQueue controls = SpaceControlQueue(
     database: device.db,
+    seal: (
+      seal: device.keys.sealIdentityKeyInTransit,
+      open: device.keys.openIdentityKeyInTransit,
+    ),
   );
   MessageInboxService? inbox;
   SpaceController? _spaces;

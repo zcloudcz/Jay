@@ -92,6 +92,8 @@ void main() {
     TestDevice? primary,
     bool Function(String identityId)? linkExpectedFrom,
     bool? copyEnabled = true,
+    String Function()? identityNow,
+    Future<T> Function<T>(Future<T> Function() action)? exclusive,
   }) async {
     final device = await TestDevice.create(id);
     server.devices[id] = FakeDevice(
@@ -122,7 +124,7 @@ void main() {
               keys: device.keys,
               identities: identities,
               selfDeviceId: id,
-              selfIdentityId: () => identity,
+              selfIdentityId: identityNow ?? () => identity,
               copyEnabled: copyEnabled,
             );
     }
@@ -133,7 +135,8 @@ void main() {
       sender: sender,
       capabilities: CapabilityDirectory(api: server.api(id)),
       selfDeviceId: id,
-      selfIdentityId: () => identity,
+      selfIdentityId: identityNow ?? () => identity,
+      exclusive: exclusive,
       verifiedOwnDevices: () async {
         if (refreshError != null) throw refreshError!;
         return verified;
@@ -388,6 +391,52 @@ void main() {
       IdentityKeyOutcome.dropped,
     );
     expect(await phone.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+  });
+
+  // Review 1 of 1.6.0: acceptance ran next to the wipe, not in its queue.
+  test('a key that arrives while this device is being unlinked is not '
+      'stored after the wipe: acceptance waits in the queue of the wipe '
+      'and reads the identity again', () async {
+    final phone = await node(phoneId);
+    var identity = phoneId;
+    var tail = Future<void>.value();
+    Future<T> queue<T>(Future<T> Function() action) {
+      final run = tail.then((_) => action());
+      tail = run.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+      return run;
+    }
+
+    final web = await node(
+      webId,
+      primary: phone.device,
+      identityNow: () => identity,
+      exclusive: queue,
+    );
+    final body = IdentityKeyPayload(
+      identityId: phoneId,
+      seed: await phone.device.keys.exportSigningSeed(),
+    ).encode();
+
+    // The wipe is already running when the key is handled.
+    final wipe = queue(() async {
+      await web.device.keys.clearSyncedIdentitySigningSeed();
+      await Future<void>.delayed(Duration.zero);
+      identity = webId;
+    });
+    final handled = web.sync.handleMessage(
+      senderIdentityId: phoneId,
+      body: body,
+    );
+    await wipe;
+    expect(await handled, IdentityKeyOutcome.dropped);
+    expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+
+    // Still linked: the same message is stored, inside the queue.
+    identity = phoneId;
+    expect(
+      await web.sync.handleMessage(senderIdentityId: phoneId, body: body),
+      IdentityKeyOutcome.stored,
+    );
   });
 
   test('without a pin the message is kept for later (it throws), and a '

@@ -8,8 +8,10 @@ import 'dart:convert';
 
 import 'package:calltype/features/chat/message_inbox_service.dart';
 import 'package:calltype/features/spaces/space_control_queue.dart';
+import 'package:calltype_core/messaging/identity_key.dart';
 import 'package:calltype_core/messaging/space_key.dart';
 import 'package:calltype_core/spaces/space_api.dart';
+import 'package:calltype_core/storage/database.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -40,6 +42,10 @@ void main() {
     failWith = null;
     queue = SpaceControlQueue(
       database: bob.db,
+      seal: (
+        seal: bob.keys.sealIdentityKeyInTransit,
+        open: bob.keys.openIdentityKeyInTransit,
+      ),
       handler:
           ({
             required String type,
@@ -140,6 +146,82 @@ void main() {
       expect(calls, hasLength(1));
     },
   );
+
+  // Review 1 of 1.6.0: the identity signing seed must not wait in SQLite
+  // in clear text.
+  group('identity-key waits sealed', () {
+    const seed = 'c2VlZC1zZWVkLXNlZWQtc2VlZC1zZWVkLXNlZWQtc2VlZA==';
+    const idBody = '{"v":1,"identityId":"alice","seed":"$seed"}';
+
+    Future<List<String>> rows() async => [
+      for (final r in await (bob.db.select(
+        bob.db.backupState,
+      )..where((s) => s.key.like('$spaceControlKeyPrefix%'))).get())
+        r.value,
+    ];
+
+    test('the row never holds the body; the handler gets it', () async {
+      failWith = StateError('identity_not_pinned');
+      await deliver(identityKeyType, idBody);
+      await queue.drain();
+      final row = (await rows()).single;
+      expect(row, isNot(contains(seed)));
+      expect(row, isNot(contains('identityId')));
+      expect(calls, isEmpty);
+
+      failWith = null;
+      await queue.drain();
+      expect(calls.single.type, identityKeyType);
+      expect(calls.single.body, idBody);
+      expect(await rows(), isEmpty);
+    });
+
+    test('an unlink (the copy is cleared) makes a waiting row unreadable: '
+        'it is dropped and never handled, also after a new key was '
+        'sealed', () async {
+      failWith = StateError('identity_not_pinned');
+      await deliver(identityKeyType, idBody);
+      await queue.drain();
+      expect(await rows(), hasLength(1));
+
+      await bob.keys.clearSyncedIdentitySigningSeed();
+      // A later message creates a new transit key; the old row stays shut.
+      await bob.keys.sealIdentityKeyInTransit('other');
+      failWith = null;
+      await queue.drain();
+      expect(calls, isEmpty);
+      expect(await rows(), isEmpty);
+    });
+
+    test('a clear-text row of an older build and a queue without a seal: '
+        'nothing is handled, nothing is stored', () async {
+      await bob.db
+          .into(bob.db.backupState)
+          .insert(
+            BackupStateCompanion.insert(
+              key: '${spaceControlKeyPrefix}old',
+              value: jsonEncode({
+                'type': identityKeyType,
+                'body': idBody,
+                'device': 'alice',
+                'identity': 'alice',
+              }),
+            ),
+          );
+      await queue.drain();
+      expect(calls, isEmpty);
+      expect(await rows(), isEmpty);
+
+      await SpaceControlQueue(database: bob.db).enqueue(
+        messageId: 'm',
+        type: identityKeyType,
+        body: idBody,
+        senderDeviceId: 'alice',
+        senderIdentityId: 'alice',
+      );
+      expect(await rows(), isEmpty);
+    });
+  });
 
   test('a key request goes the same way', () async {
     await deliver(spaceKeyRequestType, '{"v":1}');

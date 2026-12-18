@@ -2175,6 +2175,54 @@ void main() {
       expect(await owner.svc.shareKeysWithOwnDevices(force: true), 1);
     });
 
+    // Review 1 of 1.6.0: a linked device about to delete itself.
+    test('hand-over before a deletion sends every key again although the '
+        'devices are recorded as served, and answers false while a '
+        'creation is still in the outbox', () async {
+      final phone = await client();
+      final web = await client(primary: phone.id);
+      final spaceId = await createSpace(web);
+      await web.svc.shareKeysWithOwnDevices();
+      expect(phone.queuedKeys().map((e) => (e.scopeId, e.epoch)), [
+        (spaceId, 1),
+      ]);
+      // The phone stayed away longer than the server keeps a message.
+      net.queue.clear();
+      expect(await web.svc.shareKeysWithOwnDevices(), 0, reason: 'served');
+
+      expect(await web.svc.handOverKeysBeforeDeletion(), isTrue);
+      expect(phone.queuedKeys().map((e) => (e.scopeId, e.epoch)), [
+        (spaceId, 1),
+      ]);
+
+      // A second space whose creation lost its answer: the key is only in
+      // the outbox. Offline it cannot be finished: not handed over.
+      var crash = true;
+      web.build(
+        onStep: (s) {
+          if (s == 'create:b' && crash) {
+            crash = false;
+            throw StateError('killed');
+          }
+        },
+      );
+      await expectLater(createSpace(web), throwsStateError);
+      final second = server.spaces.keys.firstWhere((id) => id != spaceId);
+      web.build();
+      server.offline.add(web.id);
+      net.queue.clear();
+      expect(await web.svc.handOverKeysBeforeDeletion(), isFalse);
+      expect(net.queue, isEmpty, reason: 'nothing is claimed half way');
+
+      // Online again: the creation is finished first, then both keys go.
+      server.offline.clear();
+      expect(await web.svc.handOverKeysBeforeDeletion(), isTrue);
+      expect(
+        {for (final e in phone.queuedKeys()) (e.scopeId, e.epoch)},
+        {(spaceId, 1), (second, 1)},
+      );
+    });
+
     test('own devices get keys only after a successful fresh refresh of '
         'the verified list: a failed refresh sends nothing and the next '
         'sync retries; a revoked device still in the stored snapshot gets '

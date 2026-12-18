@@ -2322,6 +2322,40 @@ class SpaceService {
 
   Future<void> _shareTail = Future.value();
 
+  /// Before a linked device deletes itself: makes sure every key only
+  /// this device may hold has left it. True when nothing is left behind.
+  /// Throws when the own list could not be confirmed or the hub is away.
+  ///
+  /// Two things the ordinary tracked pass does not give (review 1 of
+  /// 1.6.0):
+  /// - A FORCED pass. A served entry says "the hub accepted this key
+  ///   once", with no time. The server keeps a queued message for 30
+  ///   days, so a phone that stayed away longer never got a key this
+  ///   device was recorded to have sent, and the pass skipped it. While
+  ///   this device lives that is harmless (the phone asks and gets it);
+  ///   at its deletion it was the last copy. Sent again now, every own
+  ///   device has the full 30 days from the deletion.
+  /// - The OUTBOX. A space or channel creation or a rotation whose answer
+  ///   was lost holds its key only in the outbox entry, which the pass
+  ///   does not read. Pending operations are resumed first; one that is
+  ///   still open afterwards (for a space this device has not left)
+  ///   answers false, so the user is asked before the key is deleted.
+  Future<bool> handOverKeysBeforeDeletion() async {
+    await resumeOutbox();
+    final open = await _db.select(_db.spaceOutbox).get();
+    if (open.isNotEmpty) {
+      final left = {
+        for (final s in await (_db.select(
+          _db.spaces,
+        )..where((s) => s.deleted.equals(true))).get())
+          s.id,
+      };
+      if (open.any((o) => !left.contains(o.spaceId))) return false;
+    }
+    await shareKeysWithOwnDevices(force: true);
+    return !_ownShareIncomplete;
+  }
+
   Set<String> _ownOtherDevices(List<String> devices) => {
     for (final d in devices)
       if (d.toLowerCase() != selfDeviceId) d.toLowerCase(),

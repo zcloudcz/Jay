@@ -78,8 +78,68 @@ class KeyManager {
   }
 
   /// Unlinked, wiped or linked to another identity: the copy must go.
-  Future<void> clearSyncedIdentitySigningSeed() =>
-      _secureStorage.delete(_syncedIdentitySeedKey);
+  ///
+  /// The transit key goes FIRST ([sealIdentityKeyInTransit]): a received
+  /// key that still waits in the database is then unreadable whatever
+  /// happens to the rest of this call or to the rows.
+  Future<void> clearSyncedIdentitySigningSeed() async {
+    await _secureStorage.delete(_identityKeyTransitKey);
+    await _secureStorage.delete(_syncedIdentitySeedKey);
+  }
+
+  static const _identityKeyTransitKey = 'ct_identity_key_transit';
+  static const _transitPrefix = 'sealed1.';
+
+  /// Seals a received `identity-key` body for its wait in the database
+  /// (between the inbox transaction that decrypted it and the check that
+  /// moves the seed into the secret store).
+  ///
+  /// WHY: that wait is a plain SQLite row. The seed would sit there in
+  /// clear text at every delivery, stay for as long as a check could not
+  /// run (primary not pinned yet), and survive in freed pages after the
+  /// row was deleted, where clearing the secret store does not reach. With
+  /// a device-local AES-256-GCM key that lives only in the secret store
+  /// and is deleted by [clearSyncedIdentitySigningSeed] (so by every
+  /// unlink, reset and account deletion, before anything else), whatever
+  /// the database still holds is unreadable from then on.
+  Future<String> sealIdentityKeyInTransit(String body) async {
+    var stored = await _secureStorage.read(_identityKeyTransitKey);
+    if (stored == null) {
+      final fresh = await AesGcm.with256bits().newSecretKey();
+      stored = base64Encode(await fresh.extractBytes());
+      await _secureStorage.write(_identityKeyTransitKey, stored);
+    }
+    final box = await AesGcm.with256bits().encrypt(
+      utf8.encode(body),
+      secretKey: SecretKey(base64Decode(stored)),
+    );
+    return '$_transitPrefix${base64Encode(box.concatenation())}';
+  }
+
+  /// The body [sealIdentityKeyInTransit] sealed, or null when it cannot
+  /// be read any more (the transit key was deleted since, or the value is
+  /// not a sealed body). The caller drops such a row.
+  Future<String?> openIdentityKeyInTransit(String sealed) async {
+    if (!sealed.startsWith(_transitPrefix)) return null;
+    final stored = await _secureStorage.read(_identityKeyTransitKey);
+    if (stored == null) return null;
+    try {
+      final algorithm = AesGcm.with256bits();
+      final box = SecretBox.fromConcatenation(
+        base64Decode(sealed.substring(_transitPrefix.length)),
+        nonceLength: algorithm.nonceLength,
+        macLength: algorithm.macAlgorithm.macLength,
+      );
+      final clear = await algorithm.decrypt(
+        box,
+        secretKey: SecretKey(base64Decode(stored)),
+      );
+      return utf8.decode(clear);
+    } on Object {
+      // Wrong key (a newer one replaced the deleted one), cut or forged.
+      return null;
+    }
+  }
 
   Future<Map<String, String>> getSignedIdentityBundle() async {
     final signing = await getSigningKeyPair();

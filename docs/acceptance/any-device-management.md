@@ -5,7 +5,7 @@ Spec: `docs/superpowers/specs/2026-12-17-any-device-management.md`. Větev `feat
 
 **Jay 1.6.0: C2 je zapnuté.** Klíč identity dostane každé ověřené propojené zařízení, takže přístup
 k botům (delegace) jde udělit i odebrat z kteréhokoli z nich. 1.5.0 vyšla bez C2 (delegace jen na P).
-Scénáře, které C2 potřebují, mají status NOT_RUN: nikdo je zatím ručně neprošel. Scénáře AD-32 až AD-37
+Scénáře, které C2 potřebují, mají status NOT_RUN: nikdo je zatím ručně neprošel. Scénáře AD-32 až AD-38
 jsou nové pro 1.6.0. 1.6.0 nemá žádnou migraci databáze.
 Dvě migrace databáze (`AddQueuedMessageBoundIdentity`, `MoveCompanionGroupRowsToIdentity`): před nasazením je nutná záloha DB.
 
@@ -45,7 +45,7 @@ A, B = další lidé, AW = web propojený s A, BOT = bot, jehož vlastníkem je 
 | AD-16 | B odebere BW ze svých zařízení, když je BW vypnutý; A hned potom odebere C z prostoru; BW po zapnutí nedostane nový klíč (nové názvy a nástěnku nepřečte), B na P čte dál | NOT_RUN |
 | AD-17 | Prostor se 100 členy a 10 kanály: odebrání člena doběhne (rotace klíče se dokončí) do minuty, bez chyby "příliš mnoho požadavků" | NOT_RUN |
 | AD-18 | A (běžný člen skupiny) odejde ze skupiny z W: odejde jen A, nikdo jiný | NOT_RUN |
-| AD-19 | W je offline a udělá dvě změny přístupu k BOT za sebou; mezitím P odebere přístup A; po připojení W se jeho změny neodešlou, W ukáže stav z P a přístup A se nevrátí | NOT_RUN |
+| AD-19 | W je offline a zkusí změnit přístup k BOT: nejde to (hláška, že se nepodařilo ověřit propojení), nic se neuloží k odeslání; mezitím P odebere přístup A; po připojení W ukáže stav z P a další změna na W přístup A nevrátí | NOT_RUN |
 | AD-20 | A vytvoří soukromý kanál s B, C a botem a při tom vypadne spojení; po obnovení spojení (bez dalšího zásahu) čtou kanál B, C i bot | NOT_RUN |
 | AD-21 | Propojit D ve chvíli, kdy P nemá spojení se serverem zpráv; P i D zůstanou zapnuté: do pár minut jde na D upravit přístup k BOT (bez restartu) | NOT_RUN |
 | AD-22 | P odebere W ze seznamu zařízení a hned potom změní přístup k BOT: odebraný W už nový stav přístupů nedostane (ani po opětovném připojení), P ho vidí | NOT_RUN |
@@ -63,7 +63,8 @@ A, B = další lidé, AW = web propojený s A, BOT = bot, jehož vlastníkem je 
 | AD-34 | P kdysi měl propojené W, odebral ho; P zvolí "odpojit a propojit" s telefonem B: P je propojené zařízení B, vidí jeho prostory a může upravit přístup k botům | NOT_RUN |
 | AD-35 | P je vypnutý; na W založit prostor; na W "smazat toto zařízení"; P zapnout: prostor je na P se jménem a jde v něm psát | NOT_RUN |
 | AD-36 | P je vypnutý; na W založit prostor; W smazat, když je W bez spojení se serverem zpráv: aplikace řekne, že klíče prostorů nejsou předané, a nabídne zkusit znovu nebo smazat přesto | NOT_RUN |
-| AD-37 | P je vypnutý; na W založit prostor; na D (další propojené zařízení) W odebrat; P zapnout: prostor je na P čitelný | NOT_RUN |
+| AD-37 | P je vypnutý; na W založit prostor (D je zapnuté); P zapnout a hned na něm odebrat W ze seznamu zařízení: prostor je na P čitelný se jménem a jde v něm psát | NOT_RUN |
+| AD-38 | Na W "smazat toto zařízení" a při odeslání vypnout síť (odpověď serveru nedojde); W znovu spustit: přístup k BOT na W nejde upravit (zařízení už klíč identity nemá); smazání jde zopakovat a doběhne | NOT_RUN |
 
 Známé limity 1.5.0 (nejsou chybou přejímky): firemní konverzace jdou z companionu jen číst; odkaz
 pozvánky jde znovu zobrazit a po otočení klíče obnovit jen na zařízení, které ji vytvořilo; přístup

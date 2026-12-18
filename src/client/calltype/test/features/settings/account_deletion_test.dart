@@ -308,6 +308,83 @@ void main() {
       expect(wipes, 0);
     });
 
+    // Review 1 of 1.6.0: the server may have deleted the device although
+    // no answer came back.
+    group('a deletion without a clear answer', () {
+      Future<List<String>> atNextStart() async {
+        final steps = <String>[];
+        await resolveInterruptedDeletion(
+          storage: storage,
+          clearIdentityKeyCopy: () async => steps.add('seed'),
+        );
+        return steps;
+      }
+
+      test('a server error keeps the marker: the next start deletes the '
+          'identity key copy, once', () async {
+        FlutterSecureStorage.setMockInitialValues({'ct_device_id': device});
+        await expectLater(
+          service(
+            FakeServer({'DELETE /devices/$device': (500, null)}),
+            companion: true,
+          ).deleteEverything(force: true),
+          throwsA(isA<AccountDeletionException>()),
+        );
+        expect(await storage.read(deletionPendingKey), '1');
+        expect(await atNextStart(), ['seed']);
+        expect(await storage.read(deletionPendingKey), isNull);
+        expect(await atNextStart(), isEmpty);
+      });
+
+      test('a secret store that fails at the start keeps the marker', () async {
+        FlutterSecureStorage.setMockInitialValues({
+          'ct_device_id': device,
+          deletionPendingKey: '1',
+        });
+        await resolveInterruptedDeletion(
+          storage: storage,
+          clearIdentityKeyCopy: () async => throw StateError('secret store'),
+        );
+        expect(await storage.read(deletionPendingKey), '1');
+      });
+
+      test('a refusal (wrong passphrase, auditor) and a refused hand-over '
+          'leave no marker: the copy stays', () async {
+        FlutterSecureStorage.setMockInitialValues({
+          'ct_device_id': device,
+          'ct_account_id': account,
+        });
+        await expectLater(
+          service(
+            FakeServer({'DELETE /accounts/$account': (403, null)}),
+          ).deleteEverything(passphrase: 'x'),
+          throwsA(isA<AccountDeletionException>()),
+        );
+        expect(await atNextStart(), isEmpty);
+
+        FlutterSecureStorage.setMockInitialValues({'ct_device_id': device});
+        await expectLater(
+          service(
+            FakeServer({
+              'DELETE /devices/$device': (409, {'code': 'device_is_auditor'}),
+            }),
+          ).deleteEverything(),
+          throwsA(isA<AccountDeletionException>()),
+        );
+        expect(await atNextStart(), isEmpty);
+
+        await expectLater(
+          service(
+            FakeServer(),
+            companion: true,
+            keysHandedOver: () async => false,
+          ).deleteEverything(),
+          throwsA(isA<AccountDeletionException>()),
+        );
+        expect(await atNextStart(), isEmpty);
+      });
+    });
+
     test('secure storage keeps only the database key', () async {
       FlutterSecureStorage.setMockInitialValues({
         'ct_db_key': 'db',

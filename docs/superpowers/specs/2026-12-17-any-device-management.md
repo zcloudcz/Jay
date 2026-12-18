@@ -41,6 +41,23 @@ for a crash in between); every path that skipped the event kept the copy.
   signed, the copy stays. No longer listed: the copy is deleted on the spot, `notPrimary`. The primary
   signs as before. Cost: one list read per signature on a companion; delegation edits are refused
   offline there instead of waiting as a draft. `canSign` for the screen keeps the stored check.
+- Never in clear text in the database (review 1): a received `identity-key` waits in the control queue
+  (`backup_state`, plain SQLite) between the inbox transaction and its check. Its body is sealed there
+  with a device-local AES-256-GCM transit key that lives only in the secret store
+  (`KeyManager.sealIdentityKeyInTransit`). `clearSyncedIdentitySigningSeed` deletes the transit key
+  FIRST, so every path that deletes the copy (wipe, reset, account deletion, the start checks) also
+  makes a waiting row and its remains in freed pages unreadable. A row that cannot be opened, a
+  clear-text row of an older build and a message that could not be sealed are dropped, never handled.
+- Acceptance is serialized with the wipes (review 1): `IdentityKeySync.handleMessage` runs in the
+  processing queue in which removals and wipes run, derives the key pair first and reads identity and
+  pin after it, right before the write. A wipe therefore ran completely before (the key is refused) or
+  runs after (and deletes it). The account deletion clears the copy in the same queue.
+- A deletion without an answer (review 1): `AccountDeletionService` writes `ct_deletion_pending` to the
+  secret store before its first request and removes it only when the server clearly refused (4xx).
+  When the answer was lost or was a 5xx, the next start deletes the copy
+  (`resolveInterruptedDeletion`): the server may have deleted the device, and a deleted device cannot
+  sign in to find out. A device that turns out to be still linked gets the key again when the holders'
+  served markers expire.
 
 ### One delivery rule (V1b, V2d)
 
@@ -82,9 +99,14 @@ deleted or unlinked; the phone comes back.
   collected yet. Everything else is deleted as before; `includeCompanions=true` keeps nothing. The row
   keeps its 30 day expiry and every delivery check. Privacy note: such opaque rows, with the deleted
   device's random id as sender, stay until collected or expired.
-- App: before a linked device deletes itself, `AccountDeletionService` runs the tracked own-device key
-  pass and goes on only when it ended complete; otherwise `AccountDeletionError.keysNotHandedOver`
-  before anything is deleted (the screen offers retry or "delete anyway", `force`).
+- App: before a linked device deletes itself, `AccountDeletionService` runs
+  `SpaceService.handOverKeysBeforeDeletion` and goes on only when it answered true; otherwise
+  `AccountDeletionError.keysNotHandedOver` before anything is deleted (the screen offers retry or
+  "delete anyway", `force`). The hand-over (review 1) first resumes the space outbox and answers false
+  while an operation is still open there (a creation or rotation whose answer was lost holds its key
+  only in the outbox), then runs a FORCED own-device key pass: the served entries carry no time, and a
+  key the hub accepted more than 30 days ago may never have reached a phone that stayed away, so every
+  key is sent again and the 30 days count from the deletion.
 - Receiver (`SpaceService.handleKeyMessage`): a key of the epoch the server lists proves itself
   (commitment, HMAC, signature of the listed signer) and is promoted WHOEVER carried it; for a private
   channel this device must be a member. Staging a future epoch still needs a sender that is a current
@@ -98,7 +120,9 @@ deleted or unlinked; the phone comes back.
 - The served marker of the identity key records "the hub accepted", not "stored" (30 days, no receipt);
   a key kept for a pending link is lost by an app restart during the wait.
 - A sender that was unlinked FIRST and deleted later keeps no queued key (it is no companion at the
-  deletion); a phone away longer than 30 days loses the queued key.
+  deletion); a phone that stays away longer than 30 days AFTER the deletion loses the queued key.
+- A linked device that tried to delete itself, got no answer and was in fact not deleted has no copy of
+  the identity key until the holders' served markers expire (30 days).
 - A space key whose signer cannot be resolved when it arrives is dropped, not kept for a retry.
 - The bot inbound policy is read from the recipient DEVICE row: a device linked under a bot identity is
   not covered by the bot's `owners` policy (no bot runtime runs as a linked device today).

@@ -153,6 +153,12 @@ Future<void> _start() async {
       // See above.
     }
   }
+  // A deletion of this device whose answer never arrived: the server may
+  // have deleted it, so the copy goes (see resolveInterruptedDeletion).
+  await resolveInterruptedDeletion(
+    storage: secureStorage,
+    clearIdentityKeyCopy: keyManager.clearSyncedIdentitySigningSeed,
+  );
   // Off mode only (a no-op while C2 is on).
   await purgeIdentityKeyCopy(keys: keyManager, db: db);
   final sessionManager = SessionManager(
@@ -187,7 +193,14 @@ Future<void> _start() async {
   // them after delivery, so a late subscriber would lose them permanently.
   // Space key messages (arch-spaces-channels.md 5.4) are queued by the
   // inbox in its transaction and checked by SpaceService after the commit.
-  final spaceControls = SpaceControlQueue(database: db);
+  // An `identity-key` body waits there sealed, never in clear text.
+  final spaceControls = SpaceControlQueue(
+    database: db,
+    seal: (
+      seal: keyManager.sealIdentityKeyInTransit,
+      open: keyManager.openIdentityKeyInTransit,
+    ),
+  );
   // Bot delegation (arch-delegation.md 3.2): the bots' state answers are
   // queued by the inbox and handled by BotDelegationService after commit.
   final botDelegationStates = BotDelegationStateQueue(database: db);
@@ -622,7 +635,11 @@ Future<void> _start() async {
     // A linked device hands its space keys to the other devices before it
     // goes; the identity key copy goes before the tables are emptied.
     keysHandedOver: spaces.handOverKeysToOwnDevices,
-    clearIdentityKeyCopy: keyManager.clearSyncedIdentitySigningSeed,
+    // In the queue in which a received key is accepted, so none is
+    // stored half way through this.
+    clearIdentityKeyCopy: () => MessageProcessingQueue.forDatabase(
+      db,
+    ).run(keyManager.clearSyncedIdentitySigningSeed),
     wipeLocal: () async {
       await signalRClient.disconnect();
       authService.clearToken();

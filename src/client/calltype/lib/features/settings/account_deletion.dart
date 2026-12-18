@@ -46,6 +46,40 @@ Future<void> wipeDatabase(AppDatabase db) =>
       }),
     );
 
+/// Secret store key: this device asked the server to delete it and has
+/// not seen a clear answer yet. Written before the first request, deleted
+/// when the server refused (nothing was deleted) and, with everything
+/// else, by the local wipe after a success.
+///
+/// WHY (review 1 of 1.6.0): the server is asked first and the local data
+/// goes after its answer. When the server deleted the device and the
+/// answer was lost (connection cut, app killed), a linked device kept its
+/// copy of the identity signing key: its stored list still names it, so
+/// the start check keeps the copy, and a deleted device cannot sign in to
+/// learn otherwise. With the marker the next start deletes the copy
+/// ([resolveInterruptedDeletion]). It is in the secret store because the
+/// database may be emptied before the secret store is.
+const deletionPendingKey = 'ct_deletion_pending';
+
+/// Start half of [deletionPendingKey]: deletes the identity key copy when
+/// a deletion was left without an answer, then the marker. Fail closed:
+/// the outcome is unknown, and a device that turns out to be still linked
+/// only waits for the key to be sent again (identityKeyServedTtl), while
+/// a deleted one must not keep it. A failing secret store keeps the
+/// marker for the next start and never stops the start.
+Future<void> resolveInterruptedDeletion({
+  required SecureStorage storage,
+  required Future<void> Function() clearIdentityKeyCopy,
+}) async {
+  try {
+    if (await storage.read(deletionPendingKey) == null) return;
+    await clearIdentityKeyCopy();
+    await storage.delete(deletionPendingKey);
+  } on Object {
+    // See above.
+  }
+}
+
 /// "Delete account" (spec 2026-11-14-go-live A1-A3, D10-D12): the server
 /// first, then the local wipe. The local data is only wiped after the server
 /// confirmed, so a refused or failed call leaves the app fully usable.
@@ -117,20 +151,23 @@ class AccountDeletionService {
       }
     }
     final accountId = await _storage.getAccountId();
+    if (accountId != null && (passphrase == null || passphrase.isEmpty)) {
+      throw const AccountDeletionException(
+        AccountDeletionError.wrongPassphrase,
+      );
+    }
+    // Before the first request that can delete anything on the server.
+    await _storage.write(deletionPendingKey, '1');
     if (accountId != null) {
-      if (passphrase == null || passphrase.isEmpty) {
-        throw const AccountDeletionException(
-          AccountDeletionError.wrongPassphrase,
-        );
-      }
       // Same derivation as registration and login (account_screen.dart).
-      final authKey = sha256.convert(utf8.encode(passphrase)).toString();
+      final authKey = sha256.convert(utf8.encode(passphrase!)).toString();
       try {
         await _api.deleteAccount(accountId, authKey);
       } on DioException catch (e) {
         final status = e.response?.statusCode;
         // 404: already gone (an earlier attempt that lost its answer).
         if (status != 404) {
+          await _refused(e);
           throw AccountDeletionException(switch (status) {
             403 => AccountDeletionError.wrongPassphrase,
             409 => AccountDeletionError.ownsOrganization,
@@ -148,6 +185,7 @@ class AccountDeletionService {
       await _api.deleteDevice(deviceId, includeCompanions: !_isCompanion());
     } on DioException catch (e) {
       if (e.response?.statusCode != 404) {
+        await _refused(e);
         throw AccountDeletionException(
           apiErrorCode(e) == 'device_is_auditor'
               ? AccountDeletionError.auditor
@@ -166,6 +204,20 @@ class AccountDeletionService {
       // See above.
     }
     await _wipeLocal();
+  }
+
+  /// A failed request: forgets [deletionPendingKey] when the server
+  /// clearly refused (a 4xx answer: it deleted nothing). No answer at all
+  /// or a server error can hide a deletion that went through, so the
+  /// marker stays and the next start deletes the identity key copy.
+  Future<void> _refused(DioException e) async {
+    final status = e.response?.statusCode;
+    if (status == null || status >= 500) return;
+    try {
+      await _storage.delete(deletionPendingKey);
+    } on Object {
+      // Kept: the next start clears the copy, which is the safe side.
+    }
   }
 }
 

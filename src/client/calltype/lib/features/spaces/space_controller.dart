@@ -224,6 +224,8 @@ SpaceRuntime buildSpaceRuntime({
     // A key that arrives before this device applied its own link waits
     // in the control queue instead of being dropped.
     linkExpectedFrom: linkExpectedFrom,
+    // Accepted only in the queue the wipes run in (DeviceService).
+    exclusive: MessageProcessingQueue.forDatabase(database).run,
   );
   // The editor reads through the SAME shared reader the bots use, so a
   // canvas the app accepts is exactly one a bot would accept.
@@ -471,8 +473,8 @@ class SpaceController extends ChangeNotifier {
     final runtime = _ensureRuntime();
     // No spaces on this device: nothing it alone could hold.
     if (runtime == null) return true;
-    await runtime.service.shareKeysWithOwnDevices();
-    return !runtime.service.ownShareIncomplete;
+    // Forced and after the pending operations: see the service method.
+    return runtime.service.handOverKeysBeforeDeletion();
   }
 
   Future<void> _serveOwnDevices({
