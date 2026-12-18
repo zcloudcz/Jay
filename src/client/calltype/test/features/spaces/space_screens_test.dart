@@ -59,6 +59,7 @@ class ScreenSpaces extends ChangeNotifier implements SpaceController {
   final link = SpaceInviteLink.generate().toUri();
   String? savedName;
   String? archivedChannel;
+  (String, String, String)? removedMember;
   int createCalls = 0;
   int syncCalls = 0;
 
@@ -238,6 +239,15 @@ class ScreenSpaces extends ChangeNotifier implements SpaceController {
   }
 
   @override
+  Future<void> removeChannelMember(
+    String spaceId,
+    String groupId,
+    String identityId,
+  ) async {
+    removedMember = (spaceId, groupId, identityId);
+  }
+
+  @override
   Future<SpaceChannelRoster?> channelRoster(
     String spaceId,
     String groupId,
@@ -247,7 +257,9 @@ class ScreenSpaces extends ChangeNotifier implements SpaceController {
     return SpaceChannelRoster.of(
       space,
       channel,
-      channel.isMember ? {'owner', _bot} : null,
+      channel.isMember
+          ? {'owner', if (removedMember != (spaceId, groupId, _bot)) _bot}
+          : null,
     );
   }
 
@@ -481,6 +493,42 @@ void main() {
     );
     expect(find.byKey(const ValueKey('channel-add-bot')), findsNothing);
     expect(find.byKey(const ValueKey('channel-bot-talk')), findsOneWidget);
+    expect(find.textContaining('Hermes · CT-BOT'), findsOneWidget);
+    final remove = find.byKey(const ValueKey('channel-remove-reviewer'));
+    await tester.ensureVisible(remove);
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(FilledButton, l10nEn.spaceRemoveMember),
+    );
+    await tester.pumpAndSettle();
+    expect(controller.removedMember, (_space, _general, _bot));
+    expect(remove, findsNothing);
+    expect(find.byKey(const ValueKey('channel-add-bot')), findsOneWidget);
+  });
+
+  testWidgets('linked member sees channel names without management actions', (
+    tester,
+  ) async {
+    final controller = ScreenSpaces(role: 'member');
+    addTearDown(controller.dispose);
+    await _pump(
+      tester,
+      const SpaceManagement(
+        spaceId: _space,
+        page: SpaceManagementPage.channel,
+        groupId: _general,
+      ),
+      controller,
+      locale: const Locale('en'),
+      width: 390,
+    );
+    expect(find.text('Reviewer'), findsOneWidget);
+    expect(find.textContaining('Hermes · CT-BOT'), findsOneWidget);
+    expect(find.textContaining('CT-OWNER'), findsOneWidget);
+    expect(find.byKey(const ValueKey('channel-remove-reviewer')), findsNothing);
+    expect(find.byKey(const ValueKey('channel-add-bot')), findsNothing);
+    expect(find.byKey(const ValueKey('channel-add-people')), findsNothing);
   });
 
   testWidgets('a manager can archive a private channel without opening it', (
