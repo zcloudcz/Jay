@@ -351,6 +351,27 @@ class DeviceService extends ChangeNotifier {
           // direct look tells them apart.
           if (directory.isCompanion &&
               await _api.getDeviceList(directory.selfDeviceId) == null) {
+            // The server answered (404, not an error) that this device is
+            // in no list, and it served no newer list of the primary that
+            // would have removed it: the identity it was linked to is
+            // gone. The copy of that identity's signing key and its
+            // transit key go now.
+            //
+            // WHY here (review 3 of 1.6.0): a companion that was removed
+            // and whose primary was then deleted, all while it was
+            // offline, is never shown the list that removed it. Its own
+            // credentials stay valid, so the rejected-credentials cleanup
+            // does not run either, and the start check trusts the stored
+            // list that still names it. The seed stayed for good.
+            //
+            // WHY only the key and not the wipe: a missing list never
+            // shrinks a stored one (a lying server must not be able to
+            // delete conversations). The copy is different: without a
+            // list the server serves it can sign nothing
+            // (keyPairForSigning), so deleting it costs an honest
+            // companion nothing it could use. A failure is retried at the
+            // next connect.
+            await _clearIdentitySeedFirst();
             _setStatus(CompanionStatus.cannotVerify);
             return;
           }

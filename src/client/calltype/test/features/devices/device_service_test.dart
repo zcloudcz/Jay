@@ -243,7 +243,9 @@ void main() {
     });
 
     test('dismissing with ids keeps the other rows pending', () async {
-      final extra = await TestDevice.create('a0000000-0000-4000-8000-000000000003');
+      final extra = await TestDevice.create(
+        'a0000000-0000-4000-8000-000000000003',
+      );
       addTearDown(extra.close);
       server.add(extra);
       await server.link(phone, [web, extra], version: 1);
@@ -419,6 +421,31 @@ void main() {
         )..where((s) => s.key.equals(identitySeedClearPendingKey))).get(),
         isEmpty,
       );
+    });
+
+    // Review 3 of 1.6.0: removed while offline, then the primary was
+    // deleted. No list ever shows the removal and the device's own
+    // credentials stay valid.
+    test('the primary is gone from the server (no list for it, none for '
+        'this device): the copy is deleted, the chats stay; a list that '
+        'does not verify keeps it', () async {
+      final service = await linkedWeb();
+      await addChat(web, bobId);
+      await web.keys.storeSyncedIdentitySigningSeed(
+        await phone.keys.exportSigningSeed(),
+      );
+      // A forged "removal" is no answer about the identity.
+      server.lists[phoneId] = await server.signedList(bob, phoneId, 2, []);
+      await service.checkOwnList();
+      expect(service.status, CompanionStatus.cannotVerify);
+      expect(await web.keys.getSyncedIdentitySigningKeyPair(), isNotNull);
+
+      server.lists.remove(phoneId);
+      await service.checkOwnList();
+      expect(service.status, CompanionStatus.cannotVerify);
+      expect(await web.keys.getSyncedIdentitySigningKeyPair(), isNull);
+      expect(await web.db.select(web.db.conversations).get(), hasLength(1));
+      expect(service.isCompanion, isTrue, reason: 'no destructive wipe');
     });
 
     test('"disconnect and link": a stray copy goes before the reset '

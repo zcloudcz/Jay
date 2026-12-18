@@ -68,6 +68,14 @@ for a crash in between); every path that skipped the event kept the copy.
   queue (`clearIdentityKeyCopyOnRejection`; the exchange can be awaited from inside that queue, so it
   does not wait for it). Fail closed: a device rejected by mistake is sent the key again like any device
   without a copy. Tests: `auth_service_test` "a device the server deleted while it was offline".
+- A primary the server no longer knows (review 3): a companion that was removed and whose primary was
+  then deleted, both while it was offline, is never shown the list that removed it, and its OWN
+  credentials stay valid (it is a standalone device on the server), so neither rule above fires. On every
+  own-list check (`DeviceService.checkOwnList`, each hub connect) a companion for which the server
+  answers 404 for its primary's list AND for its own deletes the copy and the transit key. Only the key:
+  the conversations stay and the status is `cannotVerify` as before, because a missing list never
+  shrinks a stored one. A list that does not verify, an error or no answer keep the copy. Tests:
+  `device_service_test` "the primary is gone from the server".
 
 ### One delivery rule (V1b, V2d)
 
@@ -90,6 +98,14 @@ A bot device whose key bundle is gone (404) never reaches that relay: nothing ca
 For `bot-delegation` and `bot-delegation-request` the sender reports this as `SpaceControlUndelivered`
 instead of returning like a send (review 2), and the app re-reads the bot's list in the same way. Other
 types for other identities keep skipping such a device (it asks for its keys when it returns).
+
+A linked bot device that deleted ITSELF stays in the bot's signed list (the server drops its rows, the
+bot signs nothing), so the re-read returns the same list (review 3). `BotDelegationService` therefore
+records a device that got one of the two definitive answers and is still listed as gone, together with
+the version of the bot's stored device list, and does not count it (requests, per-device progress,
+`applied`) while that version is the stored one. A newer verified list decides alone again, and so does
+an answer from that device. Never the bot's primary. Tests: `bot_delegation_service_test` "a bot device
+without a key bundle", "reported gone and answers after all".
 
 The server cannot tell message types apart on this relay. A bot in mode `owners` admits its owners,
 `ownerIds`, members of its `directSpaceIds` and (this relay only, review 8) identities it shares a space
@@ -122,6 +138,12 @@ deleted or unlinked; the phone comes back.
   only in the outbox), then runs a FORCED own-device key pass: the served entries carry no time, and a
   key the hub accepted more than 30 days ago may never have reached a phone that stayed away, so every
   key is sent again and the 30 days count from the deletion.
+  Review 3: the pass collects a private channel key also when the key of its space is missing here (a
+  linked device that still waits for the space key can create a private channel), and "handed over" is
+  no longer the pass ending normally: the own list is confirmed once more AFTER the pass, this device
+  must still be in the identity it started with, and every other device of that list must have a served
+  entry (written only per message the hub accepted) for every key held. A refused send
+  (`not_own_device`), a link that changed during the pass or a device added meanwhile answer false.
 - Receiver (`SpaceService.handleKeyMessage`): a key of the epoch the server lists proves itself
   (commitment, HMAC, signature of the listed signer) and is promoted WHOEVER carried it; for a private
   channel this device must be a member. Staging a future epoch still needs a sender that is a current

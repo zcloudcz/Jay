@@ -2115,10 +2115,16 @@ class SpaceService {
   /// The verified keys of [spaceId] this device holds: the space key and the
   /// key of every private channel it is in. Only `current` keys, so a
   /// staged or pending key is never passed on (section 5.4).
+  ///
+  /// WHY a missing space key does not end the list (review 3 of 1.6.0): a
+  /// private channel key is generated on its own. A linked device that
+  /// still waits for the space key can create a private channel; its key
+  /// then exists only here, and a list that stopped at the missing space
+  /// key let this device be deleted without a hand-over and without the
+  /// warning.
   Future<List<StoredSpaceKey>> _heldKeys(String spaceId) async {
     final k = await keys.current(spaceId);
-    if (k == null) return const [];
-    final list = [k];
+    final list = [?k];
     for (final c in await channels(spaceId)) {
       if (c.visibility != 'private') continue;
       final ck = await keys.current(c.groupId);
@@ -2352,8 +2358,53 @@ class SpaceService {
       };
       if (open.any((o) => !left.contains(o.spaceId))) return false;
     }
+    // Read before the pass: the pass and the check below must be about
+    // one identity.
+    final identity = selfIdentityId;
     await shareKeysWithOwnDevices(force: true);
-    return !_ownShareIncomplete;
+    if (_ownShareIncomplete) return false;
+    return _handedOverTo(identity);
+  }
+
+  /// The proof for [handOverKeysBeforeDeletion]: a list confirmed AFTER
+  /// the pass, and for every other device in it a served entry for every
+  /// key this device holds.
+  ///
+  /// WHY not the result of the pass alone (review 3 of 1.6.0): the pass
+  /// ends normally when a send was refused (the hub or the stored list no
+  /// longer has the recipient in this identity), when this device moved
+  /// to another identity meanwhile, or when its list changed between the
+  /// refresh and the sends. None of that says the keys arrived anywhere.
+  /// The served entries are written only per message the hub accepted,
+  /// so they are the record; a device that was really removed is not in
+  /// the final list and is not asked for.
+  Future<bool> _handedOverTo(String identity) async {
+    final refresh = _verifiedOwnDevices;
+    if (refresh == null) return true;
+    // Throws when the list cannot be confirmed, like the pass.
+    final devices = await refresh();
+    if (selfIdentityId != identity) return false;
+    final held = <StoredSpaceKey>[];
+    for (final space in await (_db.select(
+      _db.spaces,
+    )..where((s) => s.deleted.equals(false))).get()) {
+      held.addAll(await _heldKeys(space.id));
+    }
+    if (held.isEmpty) return true;
+    final own = _ownOtherDevices(devices);
+    // No other device (a primary on its own): nothing to hand over to,
+    // as in the pass.
+    for (final device in own) {
+      final row =
+          await (_db.select(_db.backupState)
+                ..where((r) => r.key.equals('$ownKeysServedKeyPrefix$device')))
+              .getSingleOrNull();
+      final sentTo = row == null
+          ? const <String, int>{}
+          : _decodeServed(row.value);
+      if (held.any((k) => sentTo[k.scopeId] != k.epoch)) return false;
+    }
+    return true;
   }
 
   Set<String> _ownOtherDevices(List<String> devices) => {

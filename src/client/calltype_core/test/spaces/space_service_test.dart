@@ -2223,6 +2223,42 @@ void main() {
       );
     });
 
+    // Review 3 of 1.6.0.
+    test('hand-over before a deletion sends a private channel key this '
+        'device holds without the key of its space', () async {
+      final phone = await client();
+      final web = await client(primary: phone.id);
+      final spaceId = await createSpace(web);
+      final board = await web.svc.createChannel(
+        spaceId,
+        name: 'board',
+        visibility: 'private',
+      );
+      // As on a linked device that still waits for the space key.
+      await web.keyStore.removeScope(spaceId);
+      net.queue.clear();
+
+      expect(await web.svc.handOverKeysBeforeDeletion(), isTrue);
+      expect(phone.queuedKeys().map((e) => (e.scopeId, e.epoch)), [(board, 1)]);
+    });
+
+    test('hand-over before a deletion is not complete when this device left '
+        'the identity during the pass: the pass ends normally, the answer '
+        'is false', () async {
+      final phone = await client();
+      final web = await client(primary: phone.id);
+      await createSpace(web);
+      net.queue.clear();
+      // The phone unlinked the web exactly when the key leaves: the
+      // refresh and the checks before the send still saw one identity.
+      net.reject = (m) {
+        if (m.to == phone.id) web.identityOverride = web.id;
+        return false;
+      };
+      expect(await web.svc.handOverKeysBeforeDeletion(), isFalse);
+      net.reject = null;
+    });
+
     test('own devices get keys only after a successful fresh refresh of '
         'the verified list: a failed refresh sends nothing and the next '
         'sync retries; a revoked device still in the stored snapshot gets '

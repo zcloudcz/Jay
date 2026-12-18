@@ -209,6 +209,13 @@ class _Record {
   /// than the desktop's v3 but not an ancestor of it. See [_tracked].
   List<String>? basis;
 
+  /// Bot devices the server said are gone for good (no longer a device of
+  /// the bot, or no key bundle), each with the version of the bot's stored
+  /// device list at that moment (0 = no stored list). Such a device is
+  /// not counted as one that owes an answer while that version is still
+  /// the stored one, see [BotDelegationService._botDevices].
+  final gone = <String, int>{};
+
   bool get known => signed != null || requestId != null || root != null;
 
   Map<String, dynamic> toJson() => {
@@ -228,6 +235,7 @@ class _Record {
     'appliedAt': appliedAt,
     if (superseded) 'superseded': true,
     'basis': ?basis,
+    if (gone.isNotEmpty) 'gone': gone,
   };
 
   static _Record parse(String? raw) {
@@ -266,6 +274,14 @@ class _Record {
     final basis = json['basis'];
     if (basis is List && basis.every((h) => h is String)) {
       r.basis = basis.cast<String>().toList();
+    }
+    final gone = json['gone'];
+    if (gone is Map) {
+      for (final e in gone.entries) {
+        if (e.key is String && e.value is int) {
+          r.gone[e.key as String] = e.value as int;
+        }
+      }
     }
     return r;
   }
@@ -480,10 +496,95 @@ class BotDelegationService {
     return key == null ? null : ownerKeyFingerprint(key);
   }
 
-  Future<List<String>> _botDevices(String botId) async =>
+  /// The bot's devices as its stored, signed device list names them.
+  Future<List<String>> _listedBotDevices(String botId) async =>
       (await _directory().devicesOf(
         botId.toLowerCase(),
       )).map((d) => d.toLowerCase()).toList();
+
+  Future<int> _botListVersion(String botId) async =>
+      (await (_db.select(_db.knownDeviceLists)
+                ..where((l) => l.primaryDeviceId.equals(botId.toLowerCase())))
+              .getSingleOrNull())
+          ?.version ??
+      0;
+
+  static List<String> _present(
+    List<String> listed,
+    _Record r,
+    int listVersion,
+  ) => r.gone.isEmpty
+      ? listed
+      : [
+          for (final d in listed)
+            if (r.gone[d] != listVersion) d,
+        ];
+
+  /// The bot devices that can still answer: the listed ones without those
+  /// the server reported gone under the SAME stored list ([_markGone]).
+  ///
+  /// WHY (review 3 of 1.6.0): a linked bot device that deletes itself
+  /// loses its server rows, but the bot's signed device list is not
+  /// signed again by that. Re-reading the list returns the same bytes, the
+  /// vanished device kept counting, and a revocation stayed `partial` for
+  /// good. A newer verified list has another version: the marks stop
+  /// applying and the list alone decides again.
+  Future<List<String>> _botDevices(String botId) async {
+    final listed = await _listedBotDevices(botId);
+    if (listed.length < 2) return listed;
+    final r = await _read(botId);
+    if (r.gone.isEmpty) return listed;
+    return _present(listed, r, await _botListVersion(botId));
+  }
+
+  /// [device] got a definitive "gone" from the server for a send and the
+  /// re-read list still names it: it stops counting (see [_botDevices])
+  /// and the status is derived again over the devices that are left.
+  /// Never the bot's primary: an identity without it has no device that
+  /// could hold a list, and "every device applied" must not become true
+  /// over an empty set.
+  Future<void> _markGone(String botId, String device) async {
+    final id = botId.toLowerCase();
+    final d = device.toLowerCase();
+    if (d == id) return;
+    await _updateRecords(() async {
+      final listed = await _listedBotDevices(id);
+      if (!listed.contains(d)) return;
+      final version = await _botListVersion(id);
+      final r = await _read(id);
+      if (!r.known) return;
+      r.gone.removeWhere((_, v) => v != version);
+      r.gone[d] = version;
+      final devices = _present(listed, r, version);
+      final tracked = _tracked(r);
+      final derived = _derive(r, devices, tracked);
+      r.status = derived.status;
+      r.reason = derived.reason;
+      r.detail = derived.detail;
+      // Every device that is left already holds the tracked list.
+      if (tracked != null && derived.applied == devices.length) {
+        final now = parseBotDelegationPayload(tracked.payload)?.version;
+        final current = r.inForce == null
+            ? null
+            : parseBotDelegationPayload(r.inForce!.payload)?.version;
+        if (now != null && (current == null || now > current)) {
+          r.inForce = tracked;
+        }
+      }
+      await _write(id, r);
+      _changes.add(id);
+    });
+    // A request round that only waited for this device.
+    for (final MapEntry(key: requestId, value: waiter)
+        in _waiters.entries.toList()) {
+      if (waiter.isCompleted) continue;
+      if ((await _read(id)).requestId != requestId) continue;
+      final answered = _answered[requestId] ?? const <String>{};
+      if ((await _botDevices(id)).every(answered.contains)) {
+        if (!waiter.isCompleted) waiter.complete();
+      }
+    }
+  }
 
   /// The current data of [botId] from the local record.
   Future<BotDelegationSnapshot> snapshot(String botId) async {
@@ -735,9 +836,11 @@ class BotDelegationService {
       } on NotIdentityDevice {
         // No longer a device of the bot: see [_sendList].
         await _refreshBotDevices(id);
+        await _markGone(id, d);
       } on SpaceControlUndelivered {
         // Its key bundle is gone: see [_sendList].
         await _refreshBotDevices(id);
+        await _markGone(id, d);
       } catch (_) {
         // An unreachable device simply does not answer; the local copy
         // stays what the screen shows.
@@ -790,8 +893,8 @@ class BotDelegationService {
     if (state == null) return;
     final botId = senderIdentityId.toLowerCase();
     if (state.deviceId != senderDeviceId.toLowerCase()) return;
-    final devices = await _botDevices(botId);
-    if (!devices.contains(state.deviceId)) return;
+    final listed = await _listedBotDevices(botId);
+    if (!listed.contains(state.deviceId)) return;
     final r = await _read(botId);
     if (!r.known) return;
     if (state.status == BotDelegationStatus.current &&
@@ -807,6 +910,9 @@ class BotDelegationService {
         return;
       }
     }
+    // A device that answers is there, whatever a send was told before.
+    r.gone.remove(state.deviceId);
+    final devices = _present(listed, r, await _botListVersion(botId));
     r.root = state.root;
     r.isolation = state.isolation ?? r.isolation;
     r.legacy = state.legacy ?? r.legacy;
@@ -1135,12 +1241,16 @@ class BotDelegationService {
         // the bot's CURRENT devices), and it must stop counting as a
         // device that still owes an answer.
         await _refreshBotDevices(botId);
+        await _markGone(botId, d);
       } on SpaceControlUndelivered {
         // The device has no key bundle any more (deleted, or it left the
         // bot): nothing was encrypted, so the bound relay never got to
         // refuse it. Same recovery: without the re-read the status waited
-        // for an answer of a device that is gone.
+        // for an answer of a device that is gone. A device that deleted
+        // itself stays in the bot's signed list, so the re-read alone
+        // does not help: [_markGone].
         await _refreshBotDevices(botId);
+        await _markGone(botId, d);
       } catch (_) {
         // Stays pending; [resend] / [resendPending] repeats the same bytes.
       }

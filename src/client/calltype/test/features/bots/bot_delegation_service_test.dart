@@ -1375,6 +1375,74 @@ void main() {
           .map((m) => m.deviceId),
       [botId],
     );
+
+    // Review 3 of 1.6.0: a linked bot device that deleted itself stays in
+    // the bot's signed list, so the re-read changes nothing. It must not
+    // keep the revocation partial for good.
+    expect(await directory.devicesOf(botId), contains(bot2));
+    final v1 = lastSentList();
+    await answer(
+      botId,
+      stateBody(
+        device: botId,
+        status: BotDelegationStatus.applied,
+        list: v1,
+        version: 1,
+      ),
+    );
+    var s = await service.snapshot(botId);
+    expect(s.status, BotDelegationProgress.applied);
+    expect(s.devicesTotal, 1);
+    expect(s.devicesApplied, 1);
+    expect(s.deviceProgress.keys, [botId]);
+    expect(s.inForce?.version, 1);
+
+    // A newer verified list of the bot decides again: it still names the
+    // device, so it owes an answer.
+    await owner.db
+        .into(owner.db.knownDeviceLists)
+        .insert(
+          KnownDeviceListsCompanion.insert(
+            primaryDeviceId: botId,
+            version: 2,
+            payload: 'x',
+            signature: 'x',
+          ),
+        );
+    s = await service.snapshot(botId);
+    expect(s.status, BotDelegationProgress.partial);
+    expect(s.devicesTotal, 2);
+  });
+
+  test('a bot device that was reported gone and answers after all counts '
+      'again', () async {
+    await owner.db
+        .into(owner.db.knownDeviceListMembers)
+        .insert(
+          KnownDeviceListMembersCompanion.insert(
+            deviceId: bot2,
+            primaryDeviceId: botId,
+          ),
+        );
+    await loadAnswered([botId]);
+    sender.notOfIdentity.add(bot2);
+    await service.publish(
+      botId,
+      policy: const BotDelegationPolicy(groupMembers: false, publicDm: false),
+      grants: const [],
+    );
+    expect((await service.snapshot(botId)).devicesTotal, 1);
+    await answer(
+      bot2,
+      stateBody(
+        device: bot2,
+        status: BotDelegationStatus.rejected,
+        reason: 'stale_version',
+      ),
+    );
+    final s = await service.snapshot(botId);
+    expect(s.devicesTotal, 2);
+    expect(s.deviceProgress.keys, containsAll([botId, bot2]));
   });
 
   test('backup round trip of the botDelegations section', () async {
