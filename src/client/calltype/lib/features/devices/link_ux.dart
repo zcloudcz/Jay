@@ -82,7 +82,7 @@ Future<bool> confirmDisconnectAndLink(BuildContext context) async {
 
   // Checked before asking: the user should not confirm a deletion that is
   // then refused.
-  if (devices.isCompanion || (await devices.companions()).isNotEmpty) {
+  if (await devices.linkResetRefusal() != null) {
     if (context.mounted) await refuse();
     return false;
   }

@@ -378,9 +378,9 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
 
     /// <summary>
     /// The devices among <paramref name="left"/> (required, not declared)
-    /// that this sender may leave out: companions of ANOTHER identity that
-    /// are marked `FormerIdentity`, when the sender has not published
-    /// `idmove1`.
+    /// that this sender may leave out: the companions of ANOTHER identity
+    /// that has a device marked `FormerIdentity`, when the sender has not
+    /// published `idmove1`.
     ///
     /// WHY (review 11 of 1.5.0): linking a device that was used on its own
     /// moves its group rows to the identity, so the hub requires every
@@ -393,22 +393,34 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
     /// reaches the identity's other devices, and the marked device misses
     /// this sender's messages until the sender updates.
     ///
-    /// Narrow on purpose: only marked devices (a companion linked the usual
-    /// way stays required, or an old app with a stale list would never be
-    /// told to refresh it), never a device of the sender's own identity
-    /// (its own list is its own signature), and never for a 1.5.0 app,
-    /// which can verify the transition and must send to everybody.
+    /// The identity is the unit (review 14 of 1.5.0): such an app refuses
+    /// the WHOLE signed list that names its contact, so it also never
+    /// learns the identity's other companions it had not verified before
+    /// that link (a web device linked together with it, or later). Every
+    /// companion of an identity that has a marked device is therefore
+    /// optional for it, or its reconciliation would fail for good on the
+    /// unmarked one (`server_requires_unverified_device`). The primary is
+    /// never optional: it is the identity, no list is needed to know it,
+    /// and it is not a row of this table.
+    ///
+    /// Narrow on purpose: only identities with a marked device (the
+    /// companions of an identity linked the usual way stay required, or an
+    /// old app with a stale list would never be told to refresh it), never
+    /// a device of the sender's own identity (its own list is its own
+    /// signature), and never for a 1.5.0 app, which can verify the
+    /// transition and must send to everybody.
     /// </summary>
     private async Task<List<Guid>> OmittableFormerIdentitiesAsync(Guid sender, Guid senderPrimary, List<Guid> left)
     {
         var ct = Context.ConnectionAborted;
-        var marked = await db.DeviceListMembers
-            .Where(m => left.Contains(m.DeviceId) && m.FormerIdentity && m.PrimaryDeviceId != senderPrimary)
+        var omittable = await db.DeviceListMembers
+            .Where(m => left.Contains(m.DeviceId) && m.PrimaryDeviceId != senderPrimary
+                && db.DeviceListMembers.Any(o => o.PrimaryDeviceId == m.PrimaryDeviceId && o.FormerIdentity))
             .Select(m => m.DeviceId).ToListAsync(ct);
-        if (marked.Count == 0) return marked;
+        if (omittable.Count == 0) return omittable;
         var capabilities = await db.Devices.Where(d => d.DeviceId == sender).Select(d => d.Capabilities)
             .SingleOrDefaultAsync(ct);
-        return capabilities?.Contains(IdentityMoveCapability) == true ? [] : marked;
+        return capabilities?.Contains(IdentityMoveCapability) == true ? [] : omittable;
     }
 
     /// <summary>

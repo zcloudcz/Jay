@@ -428,14 +428,28 @@ public class SpaceAdmissionCapacityTests : SpaceTestBase
             .Where(m => m.MessageId == id).Select(m => m.RecipientId).ToListAsync());
 
         // Bob's app is older than 1.5.0 (no `idmove1`): it has the tablet
-        // as a contact and cannot verify the list that names it. Without
-        // the tablet the send is accepted; the ordinary companion stays
-        // required.
+        // as a contact and refuses the WHOLE list that names it, so it can
+        // verify neither the tablet nor the web device linked with it.
+        // The identity is the unit: the primary alone is accepted, and so
+        // is any companion it does know.
         var first = Guid.NewGuid();
         await SendAsync(hub, first, phone.Id, web.Id);
         (await QueuedAsync(first)).Should().BeEquivalentTo(new[] { phone.Id, web.Id });
-        await FluentActions.Awaiting(() => SendAsync(hub, Guid.NewGuid(), phone.Id))
-            .Should().ThrowAsync<HubException>().WithMessage($"*device_list_stale*{web.Id}*");
+        var primaryOnly = Guid.NewGuid();
+        await SendAsync(hub, primaryOnly, phone.Id);
+        (await QueuedAsync(primaryOnly)).Should().BeEquivalentTo(new[] { phone.Id });
+        // The primary is the identity: never optional.
+        await FluentActions.Awaiting(() => SendAsync(hub, Guid.NewGuid(), web.Id))
+            .Should().ThrowAsync<HubException>().WithMessage($"*device_list_stale*{phone.Id}*");
+        // An identity without a marked device keeps every companion
+        // required for the same old app.
+        var carol = await DeviceAsync();
+        var carolWeb = await DeviceAsync();
+        (await PutListAsync(carol, 1, carolWeb.Id)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        var plain = await CreateGroupAsync(bob, carol.Id);
+        await FluentActions.Awaiting(() => hub.InvokeAsync("SendReliableGroupFanout", plain, Guid.NewGuid(),
+                new[] { carol.Id }, new Dictionary<Guid, string> { [carol.Id] = Payload }))
+            .Should().ThrowAsync<HubException>().WithMessage($"*device_list_stale*{carolWeb.Id}*");
         // It may still name the tablet.
         var full = Guid.NewGuid();
         await SendAsync(hub, full, phone.Id, web.Id, tablet.Id);
@@ -453,6 +467,8 @@ public class SpaceAdmissionCapacityTests : SpaceTestBase
             .StatusCode.Should().Be(HttpStatusCode.NoContent);
         await FluentActions.Awaiting(() => SendAsync(hub, Guid.NewGuid(), phone.Id, web.Id))
             .Should().ThrowAsync<HubException>().WithMessage($"*device_list_stale*{tablet.Id}*");
+        await FluentActions.Awaiting(() => SendAsync(hub, Guid.NewGuid(), phone.Id, tablet.Id))
+            .Should().ThrowAsync<HubException>().WithMessage($"*device_list_stale*{web.Id}*");
 
         // Unlinked and linked again without rows to move: no mark.
         (await PutListAsync(phone, 2, web.Id)).StatusCode.Should().Be(HttpStatusCode.NoContent);

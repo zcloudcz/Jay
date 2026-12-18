@@ -376,10 +376,25 @@ public static class DeviceListEndpoints
         return (groupIds, null, rows.Select(r => r.DeviceId).ToHashSet());
     }
 
-    private static async Task<IResult> GetDeviceList(Guid id, AppDbContext db, CancellationToken ct)
+    /// <summary>
+    /// The list the device is in. With `?own=true`: the list the device
+    /// SIGNED as a primary, whatever identity it belongs to now (404 when it
+    /// never signed one).
+    ///
+    /// WHY the second form (review 14 of 1.5.0): a primary that removed its
+    /// companions and was then linked to another identity is answered with
+    /// that identity's list here. A peer that still stores its old list
+    /// (with companions) could never fetch the final empty one, so it
+    /// refused the new identity's list for good. The row is kept when the
+    /// device becomes a companion (only an empty list may), and a signed
+    /// list is public to every authenticated device anyway.
+    /// </summary>
+    private static async Task<IResult> GetDeviceList(Guid id, bool? own, AppDbContext db, CancellationToken ct)
     {
-        var primaryId = await db.DeviceListMembers.Where(m => m.DeviceId == id)
-            .Select(m => (Guid?)m.PrimaryDeviceId).FirstOrDefaultAsync(ct) ?? id;
+        var primaryId = own == true
+            ? id
+            : await db.DeviceListMembers.Where(m => m.DeviceId == id)
+                .Select(m => (Guid?)m.PrimaryDeviceId).FirstOrDefaultAsync(ct) ?? id;
         var list = await db.DeviceLists.AsNoTracking().FirstOrDefaultAsync(l => l.PrimaryDeviceId == primaryId, ct);
         return list is null
             ? Results.NotFound()

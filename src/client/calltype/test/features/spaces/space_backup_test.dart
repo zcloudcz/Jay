@@ -7,6 +7,7 @@ import 'dart:convert';
 
 import 'package:calltype/features/backup/backup_controller.dart';
 import 'package:calltype/features/backup/backup_import.dart';
+import 'package:calltype/features/devices/device_service.dart';
 import 'package:calltype/features/spaces/space_control_queue.dart';
 import 'package:calltype_core/messaging/space_state.dart';
 import 'package:calltype_core/storage/database.dart';
@@ -273,7 +274,8 @@ void main() {
   });
 
   test(
-    'resetForLinking clears every space row and queued key message',
+    'resetForLinking refuses while the device is in a space and deletes '
+    'nothing; after it left, every space row and queued key message goes',
     () async {
       final server = FakeMultiDeviceServer();
       final device = await TestDevice.create(
@@ -282,8 +284,32 @@ void main() {
       server.add(device);
       final service = await server.deviceServiceFor(device);
       await seed(device.db);
-      await service.resetForLinking();
       final db = device.db;
+      // Review 14 of 1.5.0: the server would refuse the link
+      // (companion_has_spaces) AFTER the reset had deleted the keys.
+      final keys = (await db.select(db.spaceKeys).get()).length;
+      expect(keys, greaterThan(0));
+      expect(await service.linkResetRefusal(), LinkResetRefusal.spaces);
+      await expectLater(
+        service.resetForLinking(),
+        throwsA(
+          isA<LinkResetRefused>().having(
+            (e) => e.reason,
+            'reason',
+            LinkResetRefusal.spaces,
+          ),
+        ),
+      );
+      expect(await db.select(db.spaceKeys).get(), hasLength(keys));
+      expect(await db.select(db.spaces).get(), isNotEmpty);
+      expect(await db.select(db.conversations).get(), isNotEmpty);
+
+      // The user left the spaces (the rows are tombstones now).
+      await db
+          .update(db.spaces)
+          .write(const SpacesCompanion(deleted: Value(true)));
+      expect(await service.linkResetRefusal(), isNull);
+      await service.resetForLinking();
       expect(await db.select(db.spaces).get(), isEmpty);
       expect(await db.select(db.spaceMembers).get(), isEmpty);
       expect(await db.select(db.spaceKeys).get(), isEmpty);

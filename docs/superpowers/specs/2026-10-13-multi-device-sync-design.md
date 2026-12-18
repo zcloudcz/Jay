@@ -154,6 +154,9 @@ nothing about trust.
   device and the victim could no longer send.
 - `GET /devices/{id}/device-list` - any authenticated device; `id` may be the
   primary or a companion, the same list comes back. 404 when there is none.
+  With `?own=true` (1.5.0): the list `id` itself signed as a primary, whatever
+  identity it belongs to now; 404 when it never signed one. Spec
+  `2026-12-17-any-device-management.md`, review 14.
 - Hub event `DeviceListChanged(primaryId, version)` to the primary and all
   companions (old and new) after a successful PUT.
 - `DELETE /devices/{id}` (existing GDPR endpoint): deleting a companion removes

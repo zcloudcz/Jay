@@ -428,6 +428,31 @@ class ApiClient {
     }
   }
 
+  /// The list [deviceId] itself SIGNED as a primary, also when it is a
+  /// companion of another identity by now (then [getDeviceList] answers
+  /// with that identity's list). Null when it never signed one. A server
+  /// before 1.5.0 ignores the parameter and answers like [getDeviceList]:
+  /// the caller must check `primaryDeviceId`. Raw and unverified like
+  /// [getDeviceList]; only DeviceDirectory uses it.
+  ///
+  /// A separate method, not a parameter of [getDeviceList]: that one is
+  /// overridden by many fakes, and an old fake answering this question
+  /// with the current list would be the old server's behaviour anyway.
+  ///
+  /// GET /devices/{deviceId}/device-list?own=true
+  Future<Map<String, dynamic>?> getOwnSignedDeviceList(String deviceId) async {
+    try {
+      final response = await _dio.get<Map<String, dynamic>>(
+        '/devices/$deviceId/device-list',
+        queryParameters: {'own': 'true'},
+      );
+      return response.data;
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) return null;
+      rethrow;
+    }
+  }
+
   /// Uploads a new version of this device's own list. 409 means the version
   /// did not grow or a listed device already belongs to another identity.
   ///

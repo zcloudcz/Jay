@@ -19,9 +19,17 @@ const carol = '30000000-0000-4000-8000-000000000004';
 class ListApi extends ApiClient {
   ListApi() : super(baseUrl: 'http://unused');
   final served = <String, Map<String, dynamic>>{};
+
+  /// `?own=true`: the list a device signed itself. [oldServer] ignores the
+  /// parameter, like a server before 1.5.0.
+  final ownServed = <String, Map<String, dynamic>>{};
+  bool oldServer = false;
   @override
   Future<Map<String, dynamic>?> getDeviceList(String deviceId) async =>
       served[deviceId];
+  @override
+  Future<Map<String, dynamic>?> getOwnSignedDeviceList(String deviceId) async =>
+      oldServer ? served[deviceId] : ownServed[deviceId];
 }
 
 void main() {
@@ -351,6 +359,174 @@ void main() {
       expect(change.added, {carol});
       expect(await directory.identityOf(carol), bob);
       expect((await directory.devicesOf(bob)).toSet(), {bob, carol});
+    });
+
+    // Review 14 of 1.5.0: a device is emptied before it is linked, its
+    // sessions are gone, ours are not.
+    group('review 14: sessions with a device that moved', () {
+      late TestDevice carolDevice;
+
+      Future<void> talk(TestDevice a, TestDevice b) async {
+        await a.sessions.initiateSession(b.id, await b.keyBundle());
+        expect(
+          await b.sessions.decryptMessage(
+            a.id,
+            await a.sessions.encryptMessage(b.id, 'hello'),
+          ),
+          'hello',
+        );
+        expect(
+          await a.sessions.decryptMessage(
+            b.id,
+            await b.sessions.encryptMessage(a.id, 'hi'),
+          ),
+          'hi',
+        );
+      }
+
+      Future<void> send(TestDevice from, TestDevice to, String text) async {
+        if (!await from.sessions.hasSession(to.id)) {
+          await from.sessions.initiateSession(to.id, await to.keyBundle());
+        }
+        expect(
+          await to.sessions.decryptMessage(
+            from.id,
+            await from.sessions.encryptMessage(to.id, text),
+          ),
+          text,
+        );
+      }
+
+      Future<void> empty(TestDevice device) =>
+          device.db.delete(device.db.signalSessions).go();
+
+      setUp(() async {
+        carolDevice = await TestDevice.create(carol);
+        addTearDown(carolDevice.close);
+        await self.db.into(self.db.contacts).insert(
+          ContactsCompanion.insert(
+            deviceId: carol,
+            userHandle: 'CT-AAAA-BBBB',
+            identityKey: base64Decode(
+              await carolDevice.keys.getPublicIdentityKey(),
+            ),
+            addedAt: DateTime.now(),
+          ),
+        );
+        await talk(self, carolDevice);
+      });
+
+      test('a contact linked to another identity: the old session is not '
+          'used again, a new handshake reaches the emptied device', () async {
+        await empty(carolDevice);
+        api.served[carol] = await listBy(bobPhone, bob, 1, [
+          (carol, carolDevice),
+        ]);
+        await directory.refresh(carol, ensurePinned: pinBob);
+        expect(await directory.identityOf(carol), bob);
+        expect(await self.sessions.hasSession(carol), isFalse);
+        await send(self, carolDevice, 'key');
+        await send(carolDevice, self, 'thanks');
+        await send(self, carolDevice, 'again');
+      });
+
+      test('the emptied device wrote first, before we read the list: its '
+          'new session survives and both directions keep working', () async {
+        await empty(carolDevice);
+        await send(carolDevice, self, 'first');
+        api.served[carol] = await listBy(bobPhone, bob, 1, [
+          (carol, carolDevice),
+        ]);
+        await directory.refresh(carol, ensurePinned: pinBob);
+        await send(carolDevice, self, 'second');
+        await send(self, carolDevice, 'key');
+        await send(carolDevice, self, 'third');
+        await send(self, carolDevice, 'again');
+      });
+
+      test('a device that kept its sessions (linked again without being '
+          'emptied) is reached too', () async {
+        api.served[carol] = await listBy(bobPhone, bob, 1, [
+          (carol, carolDevice),
+        ]);
+        await directory.refresh(carol, ensurePinned: pinBob);
+        await send(self, carolDevice, 'key');
+        await send(carolDevice, self, 'on the old or the new one');
+        await send(self, carolDevice, 'again');
+      });
+
+      test('a device that enters OUR identity, contact or not', () async {
+        await self.db.delete(self.db.contacts).go();
+        await empty(carolDevice);
+        api.served[me] = await listBy(self, me, 1, [(carol, carolDevice)]);
+        await directory.refresh(me, ensurePinned: (_) async {});
+        expect(await self.sessions.hasSession(carol), isFalse);
+        await send(self, carolDevice, 'identity key');
+      });
+
+      test('a companion we only know from its own first message keeps its '
+          'session', () async {
+        await send(bobCompanion, self, 'first');
+        await send(self, bobCompanion, 'reply');
+        api.served[bobWeb] = await bobList(1, [bobCompanion]);
+        await directory.refresh(bobWeb, ensurePinned: pinBob);
+        expect(await directory.identityOf(bobWeb), bob);
+        expect(await self.sessions.hasSession(bobWeb), isTrue);
+      });
+    });
+
+    // Review 14 of 1.5.0 (P2): a primary we know WITH companions removed
+    // them and was linked; the ordinary request now answers with the new
+    // identity's list.
+    test('review 14: a former primary moves once the final empty list it '
+        'signed is fetched and verified; anything else leaves it', () async {
+      final carolDevice = await TestDevice.create(carol);
+      final carolWeb = await TestDevice.create(rogue);
+      addTearDown(carolDevice.close);
+      addTearDown(carolWeb.close);
+      await self.sessions.initiateSession(carol, await carolDevice.keyBundle());
+      api.served[carol] = await listBy(carolDevice, carol, 1, [
+        (rogue, carolWeb),
+      ]);
+      await directory.refresh(carol, ensurePinned: (_) async {});
+      expect(await directory.identityOf(rogue), carol);
+
+      api.served[carol] = await listBy(bobPhone, bob, 1, [(carol, carolDevice)]);
+      Future<void> refused() async {
+        await expectLater(
+          directory.refresh(carol, ensurePinned: pinBob),
+          refusedWith('device_claimed_by_other_identity'),
+        );
+        expect(await directory.identityOf(carol), carol);
+        expect(await directory.identityOf(rogue), carol);
+      }
+
+      // Nothing served; a server before 1.5.0 (answers with Bob's list).
+      await refused();
+      api.oldServer = true;
+      await refused();
+      api.oldServer = false;
+      // Still with a companion; not signed by Carol; not newer.
+      api.ownServed[carol] = await listBy(carolDevice, carol, 2, [
+        (rogue, carolWeb),
+      ]);
+      await refused();
+      api.ownServed[carol] = await listBy(mal, carol, 2, []);
+      await refused();
+      api.ownServed[carol] = await listBy(carolDevice, carol, 1, []);
+      await refused();
+
+      final changes = <DeviceListChange>[];
+      final sub = directory.changes.listen(changes.add);
+      addTearDown(sub.cancel);
+      api.ownServed[carol] = await listBy(carolDevice, carol, 2, []);
+      final change = await directory.refresh(carol, ensurePinned: pinBob);
+      expect(change!.identityId, bob);
+      expect(await directory.identityOf(carol), bob);
+      expect(await directory.identityOf(rogue), rogue);
+      await pumpEventQueue();
+      expect(changes.first.identityId, carol);
+      expect(changes.first.removed, {rogue});
     });
 
     // Review 11 of 1.5.0: a saved contact has no pin until the first

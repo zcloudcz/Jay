@@ -248,7 +248,8 @@ class DeviceDirectory {
     if (primary != deviceId && primary != fetchId && !after.contains(deviceId)) {
       throw const DeviceListException('unrelated_list');
     }
-    await _pinKnownStandalones(list, primary, ensurePinned);
+    final pinnedNow = await _pinKnownStandalones(list, primary, ensurePinned);
+    await _settleFormerPrimaries(list, primary);
     await _db.transaction(() async {
       final current = await (_db.select(
         _db.knownDeviceLists,
@@ -298,6 +299,10 @@ class DeviceDirectory {
               ),
             );
       }
+      await _retireSessionsOf(
+        after.difference(before).difference(pinnedNow),
+        primary,
+      );
     });
     // Our own membership may just have changed (linked or removed).
     if (before.contains(selfDeviceId) || after.contains(selfDeviceId)) {
@@ -313,6 +318,147 @@ class DeviceDirectory {
     );
     _changes.add(change);
     return change;
+  }
+
+  /// Forgets which session we SEND on for every device in [added] that we
+  /// may hold an older session with: a device that just entered our own
+  /// identity, or one we knew as a standalone identity (a contact, a
+  /// stored list of its own). The next message to it starts a new
+  /// handshake. Runs in the transaction that stores the list, so nothing
+  /// is encrypted for the device under its new identity before this.
+  ///
+  /// WHY (review 14 of 1.5.0): a used device is emptied before it is
+  /// linked ("disconnect and link") and its sessions go with that, while
+  /// everybody who talked to it keeps theirs. A sender picks the active
+  /// session by the lowest session id, so a new session the device opens
+  /// does not replace the dead one either: whatever was encrypted for it
+  /// under the old session was lost on arrival. The phone that links it
+  /// sent the identity signing key (C2) and the space keys exactly that
+  /// way and recorded them as served.
+  ///
+  /// WHY only the active row and not the `<device>:<sid>` archives: the
+  /// list does not say whether the device was emptied (a companion that
+  /// was removed and is linked again keeps its sessions), and a session
+  /// the device opened a moment ago may already be among them. Receiving
+  /// goes by the session id in the envelope, so with the archives kept
+  /// every order works: its old and its new sessions still decrypt here,
+  /// and both sides settle on the lowest id of the sessions both hold. A
+  /// dead archive is never chosen again (only a session that was just
+  /// used can become the active one). Cost: one extra handshake.
+  ///
+  /// WHY not every added device: a companion we first hear of through its
+  /// own first message has a session that is minutes old, and dropping it
+  /// for every list would spend a one-time pre-key per new device.
+  Future<void> _retireSessionsOf(Set<String> added, String primary) async {
+    for (final device in added) {
+      if (device == selfDeviceId) continue;
+      if (primary != _selfIdentityId && primary != selfDeviceId) {
+        final list = await (_db.select(
+          _db.knownDeviceLists,
+        )..where((l) => l.primaryDeviceId.equals(device))).getSingleOrNull();
+        final contact = await (_db.select(
+          _db.contacts,
+        )..where((c) => c.deviceId.equals(device))).getSingleOrNull();
+        if (list == null && contact == null) continue;
+      }
+      await (_db.delete(
+        _db.signalSessions,
+      )..where((s) => s.address.equals(device))).go();
+    }
+  }
+
+  /// Before a list that names a device we know as a PRIMARY WITH
+  /// COMPANIONS is judged: asks the server for the list that device signed
+  /// last ([ApiClient.getOwnSignedDeviceList]) and stores it when it is a
+  /// verified, newer and EMPTY list. The stale companion rows are gone
+  /// then, and [_isClaimedElsewhere] sees a standalone identity whose move
+  /// it can check.
+  ///
+  /// WHY (review 14 of 1.5.0): a primary that removed its companions and
+  /// was then linked to another identity is answered with THAT identity's
+  /// list by the ordinary request, so a peer that missed the removal could
+  /// never learn it and refused the new list for good.
+  ///
+  /// WHY this does not weaken the refusal: the list is verified like any
+  /// refresh of that primary (its pinned signing key, a version above the
+  /// stored one), so only the device itself can have said "I have no
+  /// companions". A list that still has companions is not applied here,
+  /// and neither is one that would unlink THIS device (the own list has
+  /// its own path with the wipe). Without a pin there is nothing to verify
+  /// against and nothing is asked.
+  ///
+  /// Never an error of its own (old server, offline, a lie): the stored
+  /// rows stay and the transaction refuses the list as before.
+  Future<void> _settleFormerPrimaries(DeviceList list, String primary) async {
+    for (final entry in list.devices) {
+      final device = entry.deviceId;
+      if (device == selfDeviceId || device == primary) continue;
+      final before = {
+        for (final m in await (_db.select(
+          _db.knownDeviceListMembers,
+        )..where((m) => m.primaryDeviceId.equals(device))).get())
+          m.deviceId,
+      };
+      if (before.isEmpty || before.contains(selfDeviceId)) continue;
+      final pinned = await _pinOf(device);
+      if (pinned == null) continue;
+      try {
+        final raw = await _api.getOwnSignedDeviceList(device);
+        if (raw == null ||
+            (raw['primaryDeviceId'] as String).toLowerCase() != device) {
+          continue;
+        }
+        final signed = SignedDeviceList(
+          raw['payload'] as String,
+          raw['signature'] as String,
+        );
+        final stored = await (_db.select(
+          _db.knownDeviceLists,
+        )..where((l) => l.primaryDeviceId.equals(device))).getSingleOrNull();
+        final own = await verifyDeviceList(
+          signed: signed,
+          primarySigningKey: pinned.split('|')[1],
+          expectedPrimaryDeviceId: device,
+          minVersion: (stored?.version ?? 0) + 1,
+        );
+        if (own.devices.isNotEmpty) continue;
+        final applied = await _db.transaction(() async {
+          final current = await (_db.select(
+            _db.knownDeviceLists,
+          )..where((l) => l.primaryDeviceId.equals(device))).getSingleOrNull();
+          if (current != null && current.version >= own.version) return false;
+          await _db
+              .into(_db.knownDeviceLists)
+              .insertOnConflictUpdate(
+                KnownDeviceListsCompanion.insert(
+                  primaryDeviceId: device,
+                  version: own.version,
+                  payload: signed.payload,
+                  signature: signed.signature,
+                ),
+              );
+          await (_db.delete(
+            _db.knownDeviceListMembers,
+          )..where((m) => m.primaryDeviceId.equals(device))).go();
+          return true;
+        });
+        if (applied) {
+          _changes.add(
+            DeviceListChange(
+              identityId: device,
+              added: const {},
+              removed: before,
+              firstList: false,
+            ),
+          );
+        }
+      } catch (_) {
+        // Anything the server can cause (no such list, a malformed or
+        // unverifiable answer, no network) leaves the stored list as it
+        // is; see the method comment.
+        continue;
+      }
+    }
   }
 
   /// True when the device of [entry] already belongs to an identity other
@@ -345,7 +491,8 @@ class DeviceDirectory {
   ///
   /// Still refused: a device listed by ANOTHER identity (that owner's
   /// newer list must drop it first), and a primary that has companions in
-  /// its stored list (they would be left attributed to a companion).
+  /// its stored list (they would be left attributed to a companion;
+  /// [_settleFormerPrimaries] first fetches the final list it signed).
   Future<bool> _isClaimedElsewhere(DeviceListEntry entry, String primary) async {
     final device = entry.deviceId;
     if (device == primary) return true;
@@ -394,11 +541,15 @@ class DeviceDirectory {
   ///
   /// A failure here (no bundle, network) is not an error of its own: the
   /// device stays unpinned and the transaction refuses the list as before.
-  Future<void> _pinKnownStandalones(
+  ///
+  /// Returns the devices whose session was started here: it is seconds
+  /// old, so [_retireSessionsOf] leaves it in use.
+  Future<Set<String>> _pinKnownStandalones(
     DeviceList list,
     String primary,
     Future<void> Function(String) ensurePinned,
   ) async {
+    final started = <String>{};
     for (final entry in list.devices) {
       final device = entry.deviceId;
       if (device == selfDeviceId || device == primary) continue;
@@ -419,10 +570,12 @@ class DeviceDirectory {
       if (own == null && contact == null) continue;
       try {
         await ensurePinned(device);
+        started.add(device);
       } catch (_) {
         // Left unpinned: refused by the transaction.
       }
     }
+    return started;
   }
 
   /// Decides the conversation and the stored sender for an incoming message.

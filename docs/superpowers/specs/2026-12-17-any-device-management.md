@@ -716,6 +716,53 @@ commits while the request waits is seen by the check.
   the link; restored when given up; business group, channel and 1:1 not kept), `bot_talk_test`,
   `group_info_controller_test`, `onboarding_link_first_test`.
 
+### Review 14
+
+- Sessions with a device that moved (core, `DeviceDirectory._retireSessionsOf`). A used device is
+  emptied before it is linked and its Signal sessions go with that; everybody who talked to it keeps
+  theirs, and a sender picks its active session by the lowest session id, so a new session opened by
+  the device does not replace the dead one. The phone that linked it encrypted the identity signing
+  key (C2), the space keys and the contact sync under the dead session and recorded them as served.
+  Now: in the transaction that stores a list, the ACTIVE session row is deleted for every device the
+  list adds that (a) enters our own identity or (b) was known here as a standalone identity (a
+  contact, a stored list of its own). The next message to it starts a new handshake. The archived
+  sessions (`<device>:<sid>`) stay: receiving goes by the session id in the envelope, so it also
+  works when the device kept its sessions (removed and linked again) or opened a new one before we
+  read the list, and both sides settle on the lowest id of the sessions both hold. Not for every
+  added device: a companion first heard of through its own first message has a fresh session, and a
+  session started by the review 11 pin in the same refresh is left in use. No wire change, no change
+  to `SessionManager` or the vectors. Cost: one extra handshake per such device.
+- "Disconnect and link" is refused while the device is in a space
+  (`DeviceService.linkResetRefusal` -> `LinkResetRefusal.spaces`, also thrown by `resetForLinking` as
+  `LinkResetRefused(reason)`; checked again inside the processing queue). The server refuses such a
+  link (409 `companion_has_spaces`) only after the reset had deleted the space and channel keys, and
+  for a space whose only key holder is that device nothing brings them back. Decided from the local
+  space rows (what the reset would destroy). The link screen asks before the confirmation dialog; it
+  shows the existing "cannot be linked" text until a text for spaces exists (ui-todo).
+- Apps before 1.5.0, the identity as the unit (server, replaces the per-device rule of review 11):
+  such an app refuses the WHOLE list that names its contact, so it also never learns that
+  identity's other companions it had not verified before. The hub now lets a sender without
+  `idmove1` leave out every companion of ANOTHER identity that has a device marked
+  `FormerIdentity`. The primary stays required (it is the identity, no list needed), an identity
+  without a marked device is unchanged, and so is a sender with `idmove1`.
+- A former primary with stale companion rows (P2). `GET /devices/{id}/device-list?own=true` returns
+  the list `id` itself signed as a primary, whatever identity it is in now (the row is kept when a
+  device becomes a companion; 404 when it never signed one). `DeviceDirectory._settleFormerPrimaries`
+  asks for it before a list is judged, for each listed device stored here as a primary WITH
+  companions, and stores it when it verifies under that device's pinned signing key, is newer than
+  the stored one and is EMPTY. Then the review 10 rule decides the move. A list that still has
+  companions, a server before 1.5.0 (answers with the current list), no pin, or a list that would
+  unlink this device: nothing changes and the new list stays refused, as before.
+- Tests: server `SpaceAdmissionCapacityTests` (old app: primary alone accepted, primary never
+  optional, an identity without a mark keeps its companions required, a 1.5.0 app must name all),
+  `DeviceListEndpointsTests` (`own=true` after the move, 404 for a device without a list). Core
+  `device_directory_test` (five session orders: emptied device, emptied device that wrote first,
+  device that kept its sessions, own identity, fresh companion untouched; former primary: moved with
+  the final list, refused for none, old server, non-empty, wrong signer, not newer). App
+  `contact_sync_flow_test` (a web that had a two-way session with the phone, emptied and linked,
+  receives the contact sync), `space_backup_test` (reset refused with a space, nothing deleted;
+  allowed after leaving).
+
 ## Limits
 
 - "Disconnect and link" still deletes the device's messages, contacts and sessions BEFORE the server
@@ -787,8 +834,16 @@ commits while the request waits is seen by the check.
   sends to this identity fail as on master. The 1:1 conversation with the former standalone
   identity is not moved or merged: it stays in the peer's list and sends to it are refused
   (`recipient_is_not_primary`), as before 1.5.0.
-- A known primary whose STORED list still has companions cannot be moved by another identity's list,
-  also when it removed them since (the server answers its list request with the new identity's list).
+- A known primary whose STORED list still has companions moves only after the final empty list it
+  signed was fetched (`?own=true`, review 14): not on a server before 1.5.0, and not while the peer
+  has no pinned keys for it.
+- Sessions with a moved device (review 14) are renewed by peers that knew it as a contact or stored
+  a list of it, and inside its new identity. A peer that only had a session with it (no contact row,
+  no stored list, e.g. a former group peer that deleted the contact) keeps sending on the old
+  session; an emptied device cannot read those copies until that peer's session is replaced.
+- Old apps (no `idmove1`) and an identity with a marked device: the companions they leave out miss
+  that sender's messages until the sender updates; nothing tells the old app to refresh that
+  identity's list.
 - The transition trusts the device's signing key like everything else it signs: whoever holds a copy
   of an identity's signing key (its linked devices, C2) could, together with a server that lists it,
   make peers attribute that identity's primary to another identity.

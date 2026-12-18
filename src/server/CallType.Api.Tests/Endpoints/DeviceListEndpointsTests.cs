@@ -62,6 +62,38 @@ public class DeviceListEndpointsTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task A_former_primary_still_serves_the_final_list_it_signed()
+    {
+        // Review 14 of 1.5.0: the tablet had a companion, removed it and was
+        // linked to the phone. A peer that stores the tablet's old list
+        // needs the final empty one to accept the move.
+        var phone = await RegisterAndAuthenticateAsync();
+        var tablet = await RegisterAndAuthenticateAsync();
+        var old = await RegisterAndAuthenticateAsync();
+        var peer = await RegisterAndAuthenticateAsync();
+        Consent(old.DeviceId, tablet.DeviceId);
+        var tabletUrl = $"/devices/{tablet.DeviceId}/device-list";
+        (await As(tablet.Token).PutAsJsonAsync(tabletUrl, Body(tablet.DeviceId, 1, old.DeviceId)))
+            .StatusCode.Should().Be(HttpStatusCode.NoContent);
+        var final = Body(tablet.DeviceId, 2);
+        (await As(tablet.Token).PutAsJsonAsync(tabletUrl, final)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        Consent(tablet.DeviceId, phone.DeviceId);
+        (await As(phone.Token).PutAsJsonAsync($"/devices/{phone.DeviceId}/device-list",
+            Body(phone.DeviceId, 1, tablet.DeviceId))).StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+        var current = await As(peer.Token).GetFromJsonAsync<JsonElement>(tabletUrl);
+        current.GetProperty("primaryDeviceId").GetGuid().Should().Be(phone.DeviceId);
+        var own = await As(peer.Token).GetFromJsonAsync<JsonElement>(tabletUrl + "?own=true");
+        own.GetProperty("primaryDeviceId").GetGuid().Should().Be(tablet.DeviceId);
+        own.GetProperty("version").GetInt32().Should().Be(2);
+        own.GetProperty("payload").GetString().Should().Be(
+            JsonSerializer.SerializeToElement(final).GetProperty("payload").GetString());
+        // A device that never signed a list has none of its own.
+        (await As(peer.Token).GetAsync($"/devices/{old.DeviceId}/device-list?own=true"))
+            .StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
     public async Task Only_the_primary_itself_may_write_its_list()
     {
         var primary = await RegisterAndAuthenticateAsync();

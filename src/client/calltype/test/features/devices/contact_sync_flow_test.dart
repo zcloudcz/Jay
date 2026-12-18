@@ -420,6 +420,46 @@ void main() {
       },
     );
 
+    // Review 14 of 1.5.0: the emptied device has no session any more,
+    // the phone still had one and encrypted everything for its new
+    // companion (contacts, space keys, the identity key) under it.
+    test('a web that talked to the phone on its own and was emptied for '
+        'linking is reached through a new session', () async {
+      final phoneSessions = phone.device.sessions;
+      final webSessions = web.device.sessions;
+      await phoneSessions.initiateSession(webId, await web.device.keyBundle());
+      expect(
+        await webSessions.decryptMessage(
+          phoneId,
+          await phoneSessions.encryptMessage(webId, 'hello'),
+        ),
+        'hello',
+      );
+      expect(
+        await phoneSessions.decryptMessage(
+          webId,
+          await webSessions.encryptMessage(phoneId, 'hi'),
+        ),
+        'hi',
+      );
+
+      await web.devices.resetForLinking();
+      expect(await webSessions.hasSession(phoneId), isFalse);
+      expect(await phoneSessions.hasSession(webId), isTrue);
+
+      await link(web);
+      // The phone's own-device sync is decrypted on the web.
+      await until(() async => await web.nameOf(bobId) == 'Bob');
+      // And the other direction, on whatever session the two settled on.
+      expect(
+        await phoneSessions.decryptMessage(
+          webId,
+          await webSessions.encryptMessage(phoneId, 'back'),
+        ),
+        'back',
+      );
+    });
+
     test('a rename on the web reaches the phone and the second web', () async {
       await link(web);
       await link(web2);

@@ -103,10 +103,20 @@ enum OwnLinkEvent {
   becameCompanion,
 }
 
-/// [DeviceService.resetForLinking] refused: this device is a companion, or a
-/// primary that has companions of its own.
+/// Why [DeviceService.resetForLinking] refuses.
+enum LinkResetRefusal {
+  /// This device is a companion, or a primary that has companions.
+  linkedDevices,
+
+  /// This device is a member of a space on its own (review 14 of 1.5.0).
+  spaces,
+}
+
+/// [DeviceService.resetForLinking] refused, see [reason]. Nothing was
+/// deleted.
 class LinkResetRefused implements Exception {
-  const LinkResetRefused();
+  const LinkResetRefused([this.reason = LinkResetRefusal.linkedDevices]);
+  final LinkResetRefusal reason;
 }
 
 /// App-wide owner of this device's multi-device state (spec Part A).
@@ -544,15 +554,20 @@ class DeviceService extends ChangeNotifier {
   /// registration stay (the device id is what the QR code carries), and so do
   /// the stored device lists, for the rollback reason given at [_wipe].
   ///
-  /// Throws [LinkResetRefused] for a primary with companions: its list would
-  /// be orphaned and the companions could no longer be managed.
+  /// Throws [LinkResetRefused] for a primary with companions (its list would
+  /// be orphaned and the companions could no longer be managed) and for a
+  /// device that is a member of a space, see [linkResetRefusal].
   Future<void> resetForLinking() async {
     final directory = this.directory;
-    if (directory.isCompanion || (await companions()).isNotEmpty) {
-      throw const LinkResetRefused();
-    }
+    final refusal = await linkResetRefusal();
+    if (refusal != null) throw LinkResetRefused(refusal);
     await MessageProcessingQueue.forDatabase(_db).run(() async {
       await _db.transaction(() async {
+        // Again inside the queue: a space this device was added to while
+        // the user read the warning (the inbox runs in this queue too).
+        if (await _hasSpaces()) {
+          throw const LinkResetRefused(LinkResetRefusal.spaces);
+        }
         await _stashGroupsForLink();
         await _db.delete(_db.messages).go();
         await _db.delete(_db.messageReactions).go();
@@ -595,6 +610,37 @@ class DeviceService extends ChangeNotifier {
     _vanished = {};
     _setStatus(CompanionStatus.ok);
   }
+
+  /// Why this device cannot be emptied for linking right now, or null. The
+  /// link screens ask BEFORE the user confirms a deletion.
+  ///
+  /// WHY spaces (review 14 of 1.5.0): the server refuses to link a device
+  /// that is a member of a space on its own (409 `companion_has_spaces`:
+  /// its rows are keyed by its id and could no longer be managed). That
+  /// answer comes after the reset, and the reset deletes the space and
+  /// channel keys. For a space whose only key holder is this device (its
+  /// owner, alone or with members that are offline for good) nothing can
+  /// bring them back: the group headers set aside for a refused link do
+  /// not cover a space. So the reset is refused while a space is there;
+  /// the user leaves it or transfers it first, which the server would ask
+  /// for anyway.
+  ///
+  /// Decided from the local rows on purpose: they are what the reset
+  /// would destroy, they are there offline, and a space this device has
+  /// no row of has no key here to lose.
+  Future<LinkResetRefusal?> linkResetRefusal() async {
+    if (directory.isCompanion || (await companions()).isNotEmpty) {
+      return LinkResetRefusal.linkedDevices;
+    }
+    return await _hasSpaces() ? LinkResetRefusal.spaces : null;
+  }
+
+  Future<bool> _hasSpaces() async =>
+      (await (_db.select(_db.spaces)
+                ..where((s) => s.deleted.equals(false))
+                ..limit(1))
+              .get())
+          .isNotEmpty;
 
   /// Account deletion (spec 2026-11-14-go-live D12): forgets the deleted
   /// identity so the onboarding route can [open] a new one in the same app
