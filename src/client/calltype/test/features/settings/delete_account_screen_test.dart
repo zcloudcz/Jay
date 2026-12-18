@@ -108,8 +108,20 @@ void main() {
         ),
         findsOneWidget,
       );
+      final forceButton = find.widgetWithText(
+        FilledButton,
+        strings.deleteAccountAnyway,
+      );
       expect(
-        find.widgetWithText(FilledButton, strings.deleteAccountAnyway),
+        tester
+            .widget<FilledButton>(forceButton)
+            .style
+            ?.backgroundColor
+            ?.resolve({}),
+        Theme.of(tester.element(forceButton)).colorScheme.error,
+      );
+      expect(
+        find.widgetWithText(OutlinedButton, strings.commonRetry),
         findsOneWidget,
       );
       await press(locale == 'cs' ? 'Zkusit znovu' : 'Retry');

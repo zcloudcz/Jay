@@ -45,7 +45,6 @@ BotDelegationSnapshot _state({
   bool answered = true,
   bool mismatch = false,
   bool hasKey = true,
-  bool? isPrimary,
   bool superseded = false,
   BotDelegationList? applied,
   BotDelegationList? sent,
@@ -58,7 +57,7 @@ BotDelegationSnapshot _state({
   isMine: mine,
   keyMismatch: mismatch,
   canSign: hasKey && mine && !mismatch,
-  isPrimary: isPrimary ?? hasKey,
+  isPrimary: hasKey,
   devicesTotal: 2,
   devicesApplied: progress == BotDelegationProgress.partial ? 1 : 0,
   acks: const {
@@ -190,12 +189,20 @@ void main() {
     testWidgets(
       'explains when Jay cannot verify the device link before signing in $locale',
       (tester) async {
-        final service = _Service(_state(isPrimary: false))
+        final service = _Service(_state(hasKey: false))
           ..refusal = BotDelegationRefusal.cannotVerify;
         await _open(tester, service, locale: locale);
         final strings = AppLocalizations.of(
           tester.element(find.byType(BotDelegationScreen)),
         );
+        expect(find.text(strings.delegationKeyNotHere), findsOneWidget);
+        expect(find.text(strings.delegationReview), findsNothing);
+
+        // Key delivery updates the open screen without a lifecycle change.
+        service.current = _state();
+        service.updates.add(_bot);
+        await tester.pumpAndSettle();
+        expect(find.text(strings.delegationKeyNotHere), findsNothing);
         await tester.tap(find.text(strings.delegationReview));
         await tester.pumpAndSettle();
         await tester.tap(find.text(strings.delegationSign));
@@ -208,6 +215,8 @@ void main() {
           ),
           findsOneWidget,
         );
+        expect(find.text(strings.delegationKeyNotHere), findsNothing);
+        expect(find.text(strings.delegationUnavailable), findsNothing);
         expect(service.submissions, isEmpty);
       },
     );

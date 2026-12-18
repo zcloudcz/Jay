@@ -3896,7 +3896,7 @@
   "@delegationKeyNotHere": {
     "description": "Root owner waiting for the signing key to sync."
   },
-  "linkDeviceFullAccess": "A linked device can read your chats, manage your spaces and groups, and give other people access to your bots. Link only devices you control.",
+  "linkDeviceFullAccess": "A linked device can read your chats, manage your spaces and groups, and grant or revoke access to your bots. Link only devices you control.",
   "@linkDeviceFullAccess": {
     "description": "Security warning when linking a device."
   },

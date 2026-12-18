@@ -91,6 +91,14 @@ void main() {
     test('linked device warnings match the app and privacy page in $lang', () {
       final strings =
           jsonDecode(File('lib/l10n/app_$lang.arb').readAsStringSync()) as Map;
+      expect(
+        strings['linkDeviceFullAccess'],
+        contains(
+          lang == 'cs'
+              ? 'udělovat i odebírat přístup k vašim botům'
+              : 'grant or revoke access to your bots',
+        ),
+      );
       for (final page in ['help/bots', 'legal/support']) {
         final html = File('web/$page-$lang.html').readAsStringSync();
         for (final key in ['linkDeviceFullAccess', 'removeDeviceBotNote']) {
