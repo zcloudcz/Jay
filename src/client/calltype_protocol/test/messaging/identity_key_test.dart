@@ -62,6 +62,28 @@ void main() {
     }
   });
 
+  test('identity-key-request: the codec is strict and never throws', () {
+    const id = 'a0000000-0000-4000-8000-000000000001';
+    final body = const IdentityKeyRequest(id).encode();
+    expect(IdentityKeyRequest.decode(body)?.identityId, id);
+    expect(
+      () => const IdentityKeyRequest('PHONE').encode(),
+      throwsArgumentError,
+    );
+    for (final bad in <Object?>[
+      null,
+      42,
+      'not json',
+      '[]',
+      '{"v":2,"identityId":"$id"}',
+      '{"v":1,"identityId":"${id.toUpperCase()}"}',
+      '{"v":1}',
+      '{"v":1,"identityId":"$id","pad":"${'x' * maxIdentityKeyBodyBytes}"}',
+    ]) {
+      expect(IdentityKeyRequest.decode(bad), isNull, reason: '$bad');
+    }
+  });
+
   test('KeyManager keeps the synced identity key apart from the device key '
       'and forgets it on request', () async {
     final phone = await TestDevice.create('phone');

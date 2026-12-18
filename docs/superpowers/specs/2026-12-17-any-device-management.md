@@ -72,10 +72,14 @@ for a crash in between); every path that skipped the event kept the copy.
   then deleted, both while it was offline, is never shown the list that removed it, and its OWN
   credentials stay valid (it is a standalone device on the server), so neither rule above fires. On every
   own-list check (`DeviceService.checkOwnList`, each hub connect) a companion for which the server
-  answers 404 for its primary's list AND for its own deletes the copy and the transit key. Only the key:
+  has no list of its primary AND answers the lookup for the device itself with no list, or with a list
+  of another identity, deletes the copy and the transit key. The second case (review 4): a device that
+  was a primary before it was linked keeps the empty list it signed then, and the server serves that
+  list, with 200, once the device is in no other. Only the key:
   the conversations stay and the status is `cannotVerify` as before, because a missing list never
   shrinks a stored one. A list that does not verify, an error or no answer keep the copy. Tests:
-  `device_service_test` "the primary is gone from the server".
+  `device_service_test` "the primary is gone from the server", "the list this device once signed for
+  itself".
 
 ### One delivery rule (V1b, V2d)
 
@@ -84,7 +88,7 @@ no list of types for other identities:
 
 | Recipient | Relay | Server without it |
 |---|---|---|
-| own device, `identity-key` | named own-identity relay | not sent |
+| own device, `identity-key`, `identity-key-request` | named own-identity relay | not sent |
 | own device, `space-key` | named own-identity relay, else own-device relay | not sent |
 | own device, any other type (`space-key-request`) | plain silent relay (no secret; the answer comes back through the checked relay) | same |
 | other identity, ANY type (`space-key`, `bot-delegation`, `bot-delegation-request`, `bot-run-query`, `space-key-request`, future types) | identity-bound relay `SendReliableIdentityDeviceMessageSilent` | the identity's primary through the plain silent relay; a companion gets nothing (`IdentityRelayUnsupported`); a signed `bot-delegation` list is NOT sent at all (the edit stays pending) |
@@ -106,6 +110,21 @@ the version of the bot's stored device list, and does not count it (requests, pe
 `applied`) while that version is the stored one. A newer verified list decides alone again, and so does
 an answer from that device. Never the bot's primary. Tests: `bot_delegation_service_test` "a bot device
 without a key bundle", "reported gone and answers after all".
+
+Review 4, both in `BotDelegationService._sendToBotDevices` (the one loop for a signed list and for a
+state request):
+
+- The recipients are not a snapshot. After a pass in which a device got one of the two definitive
+  answers and the bot's list was re-read, the devices the list names NOW and that were not tried yet are
+  sent the same bytes (at most three passes; a list that keeps changing is left to the resend). Before,
+  a re-read that replaced a removed device with a new one left the new device without the revocation
+  until some later resend.
+- The re-read is the app's ordinary one: `DeviceService.refreshDevicesOf`, inside the message
+  processing queue and with session pinning, like the inbox does for a sender. Before, the service
+  called the directory directly with an empty pin callback, so a newly listed device without a pin
+  could fail verification and a refresh that retires sessions ran next to an encryption.
+
+Test: `bot_delegation_service_test` "a re-read bot list that replaces a removed device".
 
 The server cannot tell message types apart on this relay. A bot in mode `owners` admits its owners,
 `ownerIds`, members of its `directSpaceIds` and (this relay only, review 8) identities it shares a space
@@ -392,6 +411,35 @@ wiped), and every sync (app start, reconnect). Rules, the same as for space keys
    device that already holds the key stores the same seed again. There is no receipt message.
 5. Never to the primary (it is the origin), never to a device outside the own identity.
 
+### Request (`IdentityKeySync.requestFromOwnDevices`, `handleRequest`; 1.6.0, review 4)
+
+The holders' pushes are bounded (5 passes per event), and publishing `idkey1` notifies nobody. A phone
+on 1.6.0 and a desktop that got 1.6.0 a day later therefore stayed connected for good with the desktop
+unable to grant or revoke a delegation. So the device that lacks the key asks:
+
+Control message `type: "identity-key-request"`, body `{"v":1,"identityId":"<primary device id>"}`
+(`IdentityKeyRequest`, same file as the key codec). Same relay as the key (named own-identity relay
+only, never to another identity, nothing on a server without it) and same capability: it is sent only
+to devices that published `idkey1`. No new capability token: no released app publishes `idkey1`
+without knowing the request.
+
+- Asker: a companion without a valid copy, after a sync in which its capability list was published
+  (and after a delayed publication that succeeded), with its own list refreshed in that call. To every
+  other device of the identity with `idkey1`, the primary included. At most once per hour
+  (`backup_state` `identity-key-requested`, written after the first accepted message), because a
+  request waits in the server queue of a holder that is away. A request that reached nobody (no holder
+  with `idkey1`, old server) is not recorded.
+- Holder: acts only on a request the inbox authenticated as its OWN identity, whose body names that
+  identity, and only when it holds the key. The request decides nothing: the holder forgets its served
+  marker for the asking device (unless the marker is younger than 10 minutes: the copy is on its way,
+  which is the normal case right after a link) and runs the ordinary pass above with a fresh retry
+  count. Verified list, capability and checked relay are those of the pass. This also re-serves a
+  device whose copy was lost while the marker still stood (known finding 1), within the hour.
+
+Tests: `identity_key_test` (codec), `identity_key_sync_test` "a companion without the key asks", "a
+request that reached nobody", "a holder answers a request", `fanout_sender_test` "no path to another
+identity", `companion_link_sync_test` "staggered update".
+
 ### Receiver (`IdentityKeySync.handleMessage`)
 
 The inbox hands the message to the durable control queue (no row, no unread, no notification, marker
@@ -585,7 +633,8 @@ commits while the request waits is seen by the check.
   discarded" notice (`draftSuperseded`). Only a list every bot device confirmed needs no ancestry.
 - `IdentityKeySync.incomplete`: a pass that ended without an error but left an own device unserved
   (key bundle missing, capability `idkey1` not published yet) is retried by the same timer as a failed
-  one. A companion on an older app costs those 5 passes per connect (one capability query each).
+  one. A companion on an older app costs those 5 passes per connect (one capability query each); once
+  it is updated it asks for the key itself (section "Request", review 4 of 1.6.0).
 - Private channel create: only a definitive refusal (4xx except 408/429) of the roster read counts as
   "left the channel". A timeout, lost connection or 5xx keeps the outbox entry for `resumeOutbox`.
 

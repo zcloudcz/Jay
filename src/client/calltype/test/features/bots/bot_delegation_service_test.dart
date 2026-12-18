@@ -99,7 +99,9 @@ void main() {
     TestDevice device, {
     bool identityKeyCopy = identityKeyCopyEnabled,
     DeviceDirectory? directory,
+    Future<void> Function(String identityId)? refreshDevices,
   }) => BotDelegationService(
+    refreshDevices: refreshDevices,
     identityKeyCopy: identityKeyCopy,
     verifiedOwnDevices: () => ownList(),
     database: device.db,
@@ -1412,6 +1414,58 @@ void main() {
     s = await service.snapshot(botId);
     expect(s.status, BotDelegationProgress.partial);
     expect(s.devicesTotal, 2);
+  });
+
+  // Review 4 of 1.6.0: the recipients were read once, before the re-read.
+  test('a re-read bot list that replaces a removed device with a new one: '
+      'the new device gets the same signed list in this call, through the '
+      "app's own list refresh", () async {
+    const bot3 = '77f00000-0000-4000-8000-0000000000b2';
+    Future<void> member(String device) => owner.db
+        .into(owner.db.knownDeviceListMembers)
+        .insert(
+          KnownDeviceListMembersCompanion.insert(
+            deviceId: device,
+            primaryDeviceId: botId,
+          ),
+        );
+    final refreshed = <String>[];
+    final directory = RefreshRecordingDirectory(owner);
+    service = build(
+      owner,
+      directory: directory,
+      // What the queued refresh of the app stores: the bot's newer list.
+      refreshDevices: (identityId) async {
+        refreshed.add(identityId);
+        await (owner.db.delete(
+          owner.db.knownDeviceListMembers,
+        )..where((m) => m.deviceId.equals(bot2))).go();
+        if (refreshed.length == 1) await member(bot3);
+      },
+    );
+    await loadAnswered([botId]);
+    await member(bot2);
+    sender.notOfIdentity.add(bot2);
+    sender.sent.clear();
+    directory.refreshed.clear();
+
+    await service.publish(
+      botId,
+      policy: const BotDelegationPolicy(groupMembers: false, publicDm: false),
+      grants: const [],
+    );
+
+    final lists = sender.sent.where((m) => m.type == botDelegationType);
+    expect(lists.map((m) => m.deviceId), [botId, bot3]);
+    expect(lists.map((m) => m.body).toSet(), hasLength(1));
+    expect(refreshed, [botId]);
+    expect(
+      directory.refreshed,
+      isEmpty,
+      reason: 'never the directory directly, outside the queue',
+    );
+    final s = await service.snapshot(botId);
+    expect(s.deviceProgress.keys.toSet(), {botId, bot3});
   });
 
   test('a bot device that was reported gone and answers after all counts '

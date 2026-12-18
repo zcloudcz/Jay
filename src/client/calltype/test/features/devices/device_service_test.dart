@@ -448,6 +448,33 @@ void main() {
       expect(service.isCompanion, isTrue, reason: 'no destructive wipe');
     });
 
+    // Review 4 of 1.6.0: a device that was a primary before it was linked
+    // keeps the empty list it signed then, and the server answers the
+    // lookup for it with THAT list once it is in no other.
+    test('the primary is gone and the server answers with the list this '
+        'device once signed for itself: the copy is deleted all the same, '
+        'the chats stay', () async {
+      final service = await linkedWeb();
+      await addChat(web, bobId);
+      await web.keys.storeSyncedIdentitySigningSeed(
+        await phone.keys.exportSigningSeed(),
+      );
+      server.lists[webId] = await server.signedList(web, webId, 1, []);
+      // Still listed by the phone: the old own list changes nothing.
+      await service.checkOwnList();
+      expect(service.status, CompanionStatus.ok);
+      expect(await web.keys.getSyncedIdentitySigningKeyPair(), isNotNull);
+
+      // Removed while offline, then the phone deleted itself.
+      server.members.remove(webId);
+      server.lists.remove(phoneId);
+      await service.checkOwnList();
+      expect(service.status, CompanionStatus.cannotVerify);
+      expect(await web.keys.getSyncedIdentitySigningKeyPair(), isNull);
+      expect(await web.db.select(web.db.conversations).get(), hasLength(1));
+      expect(service.isCompanion, isTrue, reason: 'no destructive wipe');
+    });
+
     test('"disconnect and link": a stray copy goes before the reset '
         'deletes anything', () async {
       final service = await server.deviceServiceFor(tab);

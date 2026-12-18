@@ -415,8 +415,10 @@ class BotDelegationService {
     this.requestTimeout = const Duration(seconds: 10),
     bool identityKeyCopy = identityKeyCopyEnabled,
     Future<List<String>> Function()? verifiedOwnDevices,
+    Future<void> Function(String identityId)? refreshDevices,
   }) : _db = database,
        _verifiedOwnDevices = verifiedOwnDevices,
+       _refreshDevices = refreshDevices,
        _identityKeyCopy = identityKeyCopy,
        _directory = directory,
        _keys = keyManager,
@@ -436,6 +438,12 @@ class BotDelegationService {
   /// [IdentitySigningKey.keyPairForSigning]). Null: the directory's own
   /// refresh.
   final Future<List<String>> Function()? _verifiedOwnDevices;
+
+  /// Re-reads and verifies the device list of a bot the way the app does
+  /// for every other identity: in the message processing queue and with
+  /// session pinning (DeviceService.refreshDevicesOf). Null (tests of this
+  /// class alone): the directory directly, without pinning.
+  final Future<void> Function(String identityId)? _refreshDevices;
 
   /// Whether a companion may sign with a copy of the identity key. Only
   /// tests of the kept C2 code pass true (see [identityKeyCopyEnabled]).
@@ -814,8 +822,7 @@ class BotDelegationService {
   );
 
   Future<bool> _request(String id) async {
-    final devices = await _botDevices(id);
-    if (devices.isEmpty) return false;
+    if ((await _botDevices(id)).isEmpty) return false;
     final requestId = newSpaceUuid();
     final waiter = Completer<void>();
     await _updateRecords(() async {
@@ -824,28 +831,13 @@ class BotDelegationService {
       await _write(id, r);
       _waiters[requestId] = waiter;
     });
-    final body = BotDelegationRequest(requestId).encode();
-    for (final d in devices) {
-      try {
-        await _sender().send(
-          deviceId: d,
-          toIdentity: id,
-          type: botDelegationRequestType,
-          body: body,
-        );
-      } on NotIdentityDevice {
-        // No longer a device of the bot: see [_sendList].
-        await _refreshBotDevices(id);
-        await _markGone(id, d);
-      } on SpaceControlUndelivered {
-        // Its key bundle is gone: see [_sendList].
-        await _refreshBotDevices(id);
-        await _markGone(id, d);
-      } catch (_) {
-        // An unreachable device simply does not answer; the local copy
-        // stays what the screen shows.
-      }
-    }
+    // An unreachable device simply does not answer; the local copy stays
+    // what the screen shows.
+    await _sendToBotDevices(
+      id,
+      botDelegationRequestType,
+      BotDelegationRequest(requestId).encode(),
+    );
     try {
       await waiter.future.timeout(requestTimeout);
       return true;
@@ -1226,47 +1218,87 @@ class BotDelegationService {
   }
 
   Future<void> _sendList(String botId, SignedBotDelegation signed) async {
-    final body = BotDelegationMessage(signed).encode();
-    for (final d in await _botDevices(botId)) {
-      try {
-        await _sender().send(
-          deviceId: d,
-          toIdentity: botId,
-          type: botDelegationType,
-          body: body,
-        );
-      } on NotIdentityDevice {
-        // The bot removed this device from its list; our stored copy is
-        // behind. It was sent nothing (the sender binds every message to
-        // the bot's CURRENT devices), and it must stop counting as a
-        // device that still owes an answer.
-        await _refreshBotDevices(botId);
-        await _markGone(botId, d);
-      } on SpaceControlUndelivered {
-        // The device has no key bundle any more (deleted, or it left the
-        // bot): nothing was encrypted, so the bound relay never got to
-        // refuse it. Same recovery: without the re-read the status waited
-        // for an answer of a device that is gone. A device that deleted
-        // itself stays in the bot's signed list, so the re-read alone
-        // does not help: [_markGone].
-        await _refreshBotDevices(botId);
-        await _markGone(botId, d);
-      } catch (_) {
-        // Stays pending; [resend] / [resendPending] repeats the same bytes.
+    // A failed send stays pending; [resend] / [resendPending] repeats the
+    // same bytes.
+    await _sendToBotDevices(
+      botId,
+      botDelegationType,
+      BotDelegationMessage(signed).encode(),
+    );
+  }
+
+  /// One message of [type] to every device of the bot, for both callers
+  /// (a signed list, a state request).
+  ///
+  /// A device the server no longer counts as the bot's is handled in one
+  /// place:
+  /// - [NotIdentityDevice]: the bot removed it from its list and our
+  ///   stored copy is behind. It was sent nothing (the sender binds every
+  ///   message to the bot's CURRENT devices).
+  /// - [SpaceControlUndelivered]: it has no key bundle any more (deleted,
+  ///   or it left the bot), so nothing was encrypted and the bound relay
+  ///   never got to refuse it.
+  /// Both: the bot's list is re-read and the device stops counting as one
+  /// that owes an answer ([_markGone]: a device that deleted itself stays
+  /// in the bot's signed list, so the re-read alone does not help).
+  ///
+  /// WHY passes and not one loop (review 4 of 1.6.0): the recipients used
+  /// to be read once, before the loop. A re-read that REPLACED a removed
+  /// device with a new one left the new device without the revocation in
+  /// this call, and it kept acting on the old list until some later
+  /// resend. After a pass that re-read the list, the devices the list
+  /// names now and that were not tried yet get the same bytes. Bounded: a
+  /// list that keeps changing under the loop is left to the resend.
+  Future<void> _sendToBotDevices(String botId, String type, String body) async {
+    final tried = <String>{};
+    for (var pass = 0; pass < 3; pass++) {
+      final targets = [
+        for (final d in await _botDevices(botId))
+          if (tried.add(d)) d,
+      ];
+      if (targets.isEmpty) return;
+      var reread = false;
+      for (final d in targets) {
+        try {
+          await _sender().send(
+            deviceId: d,
+            toIdentity: botId,
+            type: type,
+            body: body,
+          );
+        } on NotIdentityDevice {
+          await _refreshBotDevices(botId);
+          await _markGone(botId, d);
+          reread = true;
+        } on SpaceControlUndelivered {
+          await _refreshBotDevices(botId);
+          await _markGone(botId, d);
+          reread = true;
+        } catch (_) {
+          // Offline or refused for now: the caller's retry path.
+        }
       }
+      if (!reread) return;
     }
   }
 
   /// Re-reads the bot's device list after the server said a stored device
   /// is no longer the bot's. Best effort: on a failure the stored list
   /// stays and the status keeps waiting for that device, as before.
+  ///
+  /// Through [_refreshDevices] in the app: the same queued refresh with
+  /// session pinning every other list goes through. Called outside the
+  /// processing queue (the sends of the loop enter it one by one).
   Future<void> _refreshBotDevices(String botId) async {
+    final id = botId.toLowerCase();
     try {
-      await _directory().refresh(
-        botId.toLowerCase(),
-        ensurePinned: (_) async {},
-      );
-      _changes.add(botId.toLowerCase());
+      final refresh = _refreshDevices;
+      if (refresh != null) {
+        await refresh(id);
+      } else {
+        await _directory().refresh(id, ensurePinned: (_) async {});
+      }
+      _changes.add(id);
     } catch (_) {
       // See above.
     }

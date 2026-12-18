@@ -9,7 +9,7 @@ import 'package:calltype_core/spaces/space_control_sender.dart';
 import 'package:calltype_protocol/messaging/bot_delegation.dart'
     show botDelegationRequestType, botDelegationType;
 import 'package:calltype_protocol/messaging/identity_key.dart'
-    show identityKeyType;
+    show identityKeyRequestType, identityKeyType;
 import 'package:calltype_protocol/messaging/space_key.dart'
     show spaceKeyRequestType, spaceKeyType;
 import 'package:dio/dio.dart';
@@ -253,7 +253,11 @@ void main() {
         transportFactory: (_, _) => throw StateError('hub used'),
       ),
     );
-    for (final type in [spaceKeyType, identityKeyType]) {
+    for (final type in [
+      spaceKeyType,
+      identityKeyType,
+      identityKeyRequestType,
+    ]) {
       await expectLater(
         control.send(
           deviceId: mySibling,
@@ -268,6 +272,24 @@ void main() {
             mySibling,
           ),
         ),
+      );
+    }
+  });
+
+  test('the identity key and the request for it have no path to another '
+      'identity at all', () async {
+    final control = HubSpaceControlSender(
+      fanout: sender,
+      hub: SignalRClient(
+        baseUrl: 'http://unused',
+        deviceId: me,
+        transportFactory: (_, _) => throw StateError('hub used'),
+      ),
+    );
+    for (final type in [identityKeyType, identityKeyRequestType]) {
+      await expectLater(
+        control.send(deviceId: bob, toIdentity: bob, type: type, body: '{}'),
+        throwsArgumentError,
       );
     }
   });

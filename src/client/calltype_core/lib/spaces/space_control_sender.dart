@@ -29,7 +29,7 @@ import 'dart:math';
 import 'package:calltype_protocol/messaging/bot_delegation.dart'
     show botDelegationRequestType, botDelegationType;
 import 'package:calltype_protocol/messaging/identity_key.dart'
-    show identityKeyType;
+    show identityKeyRequestType, identityKeyType;
 import 'package:calltype_protocol/messaging/space_key.dart' show spaceKeyType;
 
 import '../devices/fanout_sender.dart';
@@ -125,10 +125,15 @@ class HubSpaceControlSender implements SpaceControlSender {
     // The identity signing key exists for own devices only: there is no
     // plain-relay path for it at all (spec 2026-12-17-any-device-management
     // C2), so a caller bug cannot send it to somebody else.
-    if (type == identityKeyType && !toSelf) {
+    // The request for it (1.6.0) follows the same rule: a holder acts on
+    // it only when it came from its own identity, and the named relay is
+    // what proves that.
+    final identityKeyFlow =
+        type == identityKeyType || type == identityKeyRequestType;
+    if (identityKeyFlow && !toSelf) {
       throw ArgumentError.value(toIdentity, 'toIdentity', 'own devices only');
     }
-    final own = (type == spaceKeyType || type == identityKeyType) && toSelf;
+    final own = (type == spaceKeyType || identityKeyFlow) && toSelf;
     // Anything for a device of ANOTHER identity. WHY decided HERE and not
     // by the caller: seven functions send a space key (new member, channel
     // member, channel create, request answer, three rotation paths), and
@@ -159,7 +164,7 @@ class HubSpaceControlSender implements SpaceControlSender {
     // Known old server: fail before the ratchet moves for nothing.
     // The identity key has no relay at all on a server that cannot check
     // WHOSE own device the recipient is (see sendOwnDeviceMessage).
-    final namedOnly = type == identityKeyType;
+    final namedOnly = identityKeyFlow;
     if (own &&
         (_hub.ownDeviceRelayUnsupported ||
             (namedOnly && _hub.ownIdentityRelayUnsupported))) {

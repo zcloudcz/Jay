@@ -350,11 +350,11 @@ class DeviceService extends ChangeNotifier {
           // has no list". Only the second matters for a companion, and only a
           // direct look tells them apart.
           if (directory.isCompanion &&
-              await _api.getDeviceList(directory.selfDeviceId) == null) {
-            // The server answered (404, not an error) that this device is
-            // in no list, and it served no newer list of the primary that
-            // would have removed it: the identity it was linked to is
-            // gone. The copy of that identity's signing key and its
+              !await _serverListsUsIn(directory.selfIdentityId)) {
+            // The server answered (not an error) that this device is in
+            // no list of the identity it was linked to, and it served no
+            // newer list of the primary that would have removed it: that
+            // identity is gone. The copy of its signing key and its
             // transit key go now.
             //
             // WHY here (review 3 of 1.6.0): a companion that was removed
@@ -386,6 +386,41 @@ class DeviceService extends ChangeNotifier {
           _setStatus(CompanionStatus.ok);
         }
       });
+
+  /// Whether the list the server serves FOR this device is one of
+  /// [identityId]. Unverified server data, used only to delete the copy
+  /// of the identity key (see [checkOwnList]).
+  ///
+  /// WHY not "the server has no list for us" (review 4 of 1.6.0): a
+  /// device that was a primary before it became a companion keeps the
+  /// (empty) list it signed then. Once it is removed and its new primary
+  /// deleted, the server answers the lookup with THAT list, 200, and
+  /// "no list" never came: the seed stayed for good. What matters is
+  /// whose list it is.
+  Future<bool> _serverListsUsIn(String identityId) async {
+    final raw = await _api.getDeviceList(directory.selfDeviceId);
+    final primary = raw?['primaryDeviceId'];
+    return primary is String &&
+        primary.toLowerCase() == identityId.toLowerCase();
+  }
+
+  /// Re-reads and verifies the device list of ANOTHER identity (a bot whose
+  /// stored list the server contradicted), like the inbox does for a
+  /// sender: inside the processing queue, where the ratchets and list
+  /// writes run, and with real session pinning.
+  ///
+  /// WHY (review 4 of 1.6.0): BotDelegationService refreshed the
+  /// directory directly with an empty pin callback. A bot device the new
+  /// list names and this device has no pin for could then not be
+  /// verified, and a refresh that retires sessions ran next to an
+  /// encryption that used them.
+  Future<void> refreshDevicesOf(String identityId) =>
+      MessageProcessingQueue.forDatabase(_db).run(
+        () => directory.refresh(
+          identityId.toLowerCase(),
+          ensurePinned: _ensureSession,
+        ),
+      );
 
   Future<void> _onChange(DeviceListChange change) async {
     final directory = _directory!;

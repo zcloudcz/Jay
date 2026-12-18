@@ -135,6 +135,22 @@ const identityKeyServedPrefix = 'identity-key-served:';
 /// recipient (or the reverse) cannot disagree about a protocol.
 const identityKeyServedTtl = Duration(days: 30);
 
+/// `backup_state` key: when this companion last asked its own devices for
+/// the identity key (ms since epoch), see
+/// [IdentityKeySync.requestFromOwnDevices].
+const identityKeyRequestedKey = 'identity-key-requested';
+
+/// A companion without the key asks at most this often. A request waits in
+/// the server's queue for a holder that is away, so asking at every
+/// reconnect would only pile them up there.
+const identityKeyRequestEvery = Duration(hours: 1);
+
+/// A holder does not send the key again on a request while its served
+/// marker for that device is younger than this: the copy is very likely
+/// still on its way (a device asks at the end of the sync of its link,
+/// when the holder's push has just left).
+const identityKeyRequestGrace = Duration(minutes: 10);
+
 /// The identity signing key as THIS device holds it.
 class IdentitySigningKey {
   IdentitySigningKey({
@@ -572,6 +588,143 @@ class IdentityKeySync {
       sent++;
     }
     return sent;
+  }
+
+  /// A companion that holds no copy asks its own devices for the key
+  /// (`identity-key-request`). Returns the number of devices asked.
+  ///
+  /// WHY (review 4 of 1.6.0): the key used to travel only by the holders'
+  /// push, and a holder gives up after a few passes when a device has not
+  /// published `idkey1`. A phone that got 1.6.0 first and a desktop that
+  /// was updated a day later then stayed connected for good with the
+  /// desktop unable to grant or revoke a delegation: publishing the
+  /// capability tells nobody. Polling for it from every holder would cost
+  /// every identity with one old device a request per interval for ever.
+  /// So the device that lacks the key says so, once it can receive it.
+  ///
+  /// The request carries nothing a holder trusts: it starts the holder's
+  /// ordinary pass ([shareWithOwnDevices]), which checks the list, the
+  /// capability and the relay as always. Sent through the same named
+  /// own-device relay as the key, to every other device of the identity
+  /// that published `idkey1` (the primary included; an app that knows the
+  /// key knows the request, an older one would reject the type).
+  ///
+  /// Call it after this device published its capabilities. Throws when the
+  /// own list could not be confirmed or the hub is away (nothing recorded,
+  /// the next sync asks again).
+  Future<int> requestFromOwnDevices() async {
+    if (!_key.copyEnabled || _key.isPrimary) return 0;
+    if (await _key.keyPair() != null) return 0;
+    final asked = await (_db.select(
+      _db.backupState,
+    )..where((r) => r.key.equals(identityKeyRequestedKey))).getSingleOrNull();
+    final askedAt = int.tryParse(asked?.value ?? '');
+    final nowMs = _now().millisecondsSinceEpoch;
+    if (askedAt != null &&
+        nowMs >= askedAt &&
+        nowMs - askedAt < identityKeyRequestEvery.inMilliseconds) {
+      return 0;
+    }
+    final devices = await _verifiedOwnDevices();
+    // Read after the refresh: it may have made us a standalone device.
+    final identity = _identity;
+    if (_key.isPrimary || !devices.any((d) => d.toLowerCase() == _self)) {
+      return 0;
+    }
+    final others = {
+      for (final d in devices)
+        if (d.toLowerCase() != _self) d.toLowerCase(),
+      identity,
+    };
+    // A holder that was updated a moment ago may still be cached without
+    // the capability.
+    for (final d in others) {
+      _caps.invalidate(d);
+    }
+    final targets = await _caps.withCapability(others, capabilityIdentityKey);
+    final body = IdentityKeyRequest(identity).encode();
+    var sent = 0;
+    for (final device in targets) {
+      try {
+        await _sender.send(
+          deviceId: device,
+          toIdentity: identity,
+          type: identityKeyRequestType,
+          body: body,
+        );
+      } on NotOwnDevice {
+        // Not ours any more by the server's list: it holds no key for us.
+        continue;
+      } on SpaceControlUndelivered {
+        // No key bundle: nothing was sent to it.
+        continue;
+      } on OwnDeviceRelayUnsupported {
+        // An old server: no checked relay, so no request either.
+        break;
+      }
+      sent++;
+      if (sent == 1) {
+        // After the first accepted message: a throw at a later device
+        // must not make the next sync ask the first one again.
+        await _db
+            .into(_db.backupState)
+            .insertOnConflictUpdate(
+              BackupStateCompanion.insert(
+                key: identityKeyRequestedKey,
+                value: '$nowMs',
+              ),
+            );
+      }
+    }
+    return sent;
+  }
+
+  /// A received `identity-key-request`. [senderDeviceId] and
+  /// [senderIdentityId] are the AUTHENTICATED sender from the inbox.
+  /// True: the caller runs [shareWithOwnDevices] (outside the queue this
+  /// was called in), with a fresh retry count.
+  ///
+  /// Only a holder answers, only to its own identity. The served marker of
+  /// the asking device is forgotten, unless it is younger than
+  /// [identityKeyRequestGrace]: the device says it has no copy, and the
+  /// marker only says the hub once accepted one (an app restart while the
+  /// key waited for its link loses it). Forgetting decides nothing: the
+  /// pass sends only to a device of the list it verified itself.
+  Future<bool> handleRequest({
+    required String senderDeviceId,
+    required String senderIdentityId,
+    required String body,
+  }) async {
+    if (!_key.copyEnabled) return false;
+    final identity = _identity;
+    final device = senderDeviceId.toLowerCase();
+    if (senderIdentityId.toLowerCase() != identity || device == _self) {
+      return false;
+    }
+    if (IdentityKeyRequest.decode(body)?.identityId != identity) return false;
+    // The primary is the origin of the key and never lacks it.
+    if (device == identity) return false;
+    if (await _key.seedToShare() == null) return false;
+    final marker =
+        await (_db.select(_db.backupState)
+              ..where((r) => r.key.equals('$identityKeyServedPrefix$device')))
+            .getSingleOrNull();
+    if (marker != null) {
+      final cut = marker.value.lastIndexOf('|');
+      final sentAt = cut < 0
+          ? null
+          : int.tryParse(marker.value.substring(cut + 1));
+      final age = sentAt == null
+          ? null
+          : _now().millisecondsSinceEpoch - sentAt;
+      if (age != null &&
+          age >= 0 &&
+          age < identityKeyRequestGrace.inMilliseconds) {
+        return false;
+      }
+      await _dropMarker(device);
+    }
+    return true;
   }
 
   /// A received `identity-key`. [senderIdentityId] is the AUTHENTICATED

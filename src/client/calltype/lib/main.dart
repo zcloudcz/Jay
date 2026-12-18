@@ -316,6 +316,9 @@ Future<void> _start() async {
     // A linked device signs for the identity only after its own list was
     // confirmed with the server in that very call.
     verifiedOwnDevices: () => devices.verifiedOwnDevices(),
+    // A bot list the server contradicted is re-read like any other list:
+    // in the processing queue, with session pinning.
+    refreshDevices: (identityId) => devices.refreshDevicesOf(identityId),
   );
   // Before the device is open the handler throws and the rows wait.
   botDelegationStates.handler = botDelegation.handleState;

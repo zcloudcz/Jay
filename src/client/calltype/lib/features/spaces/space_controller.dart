@@ -371,6 +371,21 @@ class SpaceController extends ChangeNotifier {
             if (outcome == IdentityKeyOutcome.stored) {
               onIdentityKeyStored?.call();
             }
+          } else if (type == identityKeyRequestType) {
+            final serve =
+                await runtime.identityKeys?.handleRequest(
+                  senderDeviceId: senderDeviceId,
+                  senderIdentityId: senderIdentityId,
+                  body: body,
+                ) ??
+                false;
+            if (serve) {
+              // A new event, like a link: the retry count starts again.
+              // Not awaited: the pass refreshes the own list in the queue
+              // this handler may run in.
+              _ownDeviceRetries = 0;
+              unawaited(_serveOwnDevices(spaceKeys: false));
+            }
           }
         };
     return runtime;
@@ -533,6 +548,24 @@ class SpaceController extends ChangeNotifier {
     });
   }
 
+  /// A companion without the identity signing key asks its own devices
+  /// for it (IdentityKeySync.requestFromOwnDevices). Only after its
+  /// capabilities were published: a holder sends the key to a device that
+  /// lists `idkey1`.
+  ///
+  /// WHY (review 4 of 1.6.0): [_maxOwnDeviceRetries] bounds the holders'
+  /// pushes. A device that publishes `idkey1` later (the app was updated
+  /// after the phone's) was never served while both stayed connected,
+  /// because a publication notifies nobody.
+  Future<void> _requestIdentityKey(SpaceRuntime runtime) async {
+    try {
+      await runtime.identityKeys?.requestFromOwnDevices();
+    } on Object {
+      // Offline or the own list could not be confirmed: the next sync
+      // asks again (nothing was recorded).
+    }
+  }
+
   /// Publishes this device's capability list. False = the server has no
   /// such route (it predates spaces); null = it failed for now and a
   /// bounded retry is scheduled.
@@ -575,7 +608,13 @@ class SpaceController extends ChangeNotifier {
       _capabilityRetry = null;
       final current = _runtime;
       if (_disposed || current == null) return;
-      unawaited(_publishCapabilities(current));
+      unawaited(() async {
+        // Published at last: the sync that would have asked for the
+        // identity key ran while holders could not see the capability.
+        if (await _publishCapabilities(current) == true) {
+          await _requestIdentityKey(current);
+        }
+      }());
     });
     return null;
   }
@@ -636,7 +675,8 @@ class SpaceController extends ChangeNotifier {
     _capabilityRetry?.cancel();
     _capabilityRetry = null;
     _capabilityRetries = 0;
-    if (await _publishCapabilities(runtime) == false) return _unsupported();
+    final published = await _publishCapabilities(runtime);
+    if (published == false) return _unsupported();
     var snapshotStale = false;
     try {
       // The push to own devices is ours (below): the one inside
@@ -673,6 +713,11 @@ class SpaceController extends ChangeNotifier {
     // key passes it on in the same pass (a phone in the background would
     // not). Devices served before are skipped by their marker.
     await _serveOwnDevices(spaceKeys: false);
+    // After the drain as well: a key that waited in the queue is stored
+    // by now, and a device that holds it asks nobody.
+    if (published == true && !snapshotStale) {
+      await _requestIdentityKey(runtime);
+    }
     await load();
   }
 

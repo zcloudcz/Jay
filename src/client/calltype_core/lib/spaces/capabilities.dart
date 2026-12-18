@@ -31,7 +31,8 @@ const capabilityCanvas = 'canvas1';
 /// The device accepts the identity signing key from its own devices
 /// (`identity-key`, spec 2026-12-17-any-device-management C2). Published
 /// only while `identityKeyCopyEnabled` is on (since 1.6.0), so a holder
-/// never queues a key this app would drop.
+/// never queues a key this app would drop. Also the gate of
+/// `identity-key-request`: every app that publishes this knows the request.
 const capabilityIdentityKey = 'idkey1';
 
 /// The device's [DeviceDirectory] accepts a device list that names a

@@ -37,7 +37,13 @@ const spaceControlKeyPrefix = 'spacectl:';
 /// `identity-key` (spec 2026-12-17-any-device-management C2): it has the
 /// same needs (durable hand-off out of the inbox transaction, no row, no
 /// notification, never exported), so it rides the same queue.
-const spaceControlTypes = {spaceKeyType, spaceKeyRequestType, identityKeyType};
+const spaceControlTypes = {
+  spaceKeyType,
+  spaceKeyRequestType,
+  identityKeyType,
+  // 1.6.0: a companion without the identity key asks its own devices.
+  identityKeyRequestType,
+};
 
 /// What the queue calls for one message; returns normally when the message
 /// is done (handled or dropped), throws to keep it for a later drain.

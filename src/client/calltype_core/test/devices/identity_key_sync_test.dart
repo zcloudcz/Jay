@@ -253,6 +253,104 @@ void main() {
     expect(log, hasLength(4));
   });
 
+  // Review 4 of 1.6.0: a holder's pushes are bounded, and a device that
+  // publishes `idkey1` later (its app was updated after the phone's)
+  // notifies nobody by that.
+  test('a companion without the key asks every capable own device, the '
+      'primary included, at most once an hour, and not at all once it '
+      'holds the key', () async {
+    final phone = await node(phoneId);
+    final web = await node(webId, primary: phone.device);
+    await node(desktopId, primary: phone.device);
+    await node(oldWebId, capable: false, primary: phone.device);
+
+    expect(await phone.sync.requestFromOwnDevices(), 0, reason: 'the origin');
+    expect(await web.sync.requestFromOwnDevices(), 2);
+    expect(log.map((s) => s.to).toSet(), {phoneId, desktopId});
+    expect(log.every((s) => s.type == identityKeyRequestType), isTrue);
+    expect(log.every((s) => s.toIdentity == phoneId), isTrue);
+    expect(IdentityKeyRequest.decode(log.first.body)?.identityId, phoneId);
+
+    expect(await web.sync.requestFromOwnDevices(), 0);
+    clock = clock.add(identityKeyRequestEvery);
+    expect(await web.sync.requestFromOwnDevices(), 2);
+    expect(log, hasLength(4));
+
+    // With the key: nobody is asked, however long ago the last request.
+    await web.device.keys.storeSyncedIdentitySigningSeed(
+      await phone.device.keys.exportSigningSeed(),
+    );
+    clock = clock.add(identityKeyRequestEvery);
+    expect(await web.sync.requestFromOwnDevices(), 0);
+    expect(log, hasLength(4));
+  });
+
+  test('a request that reached nobody is not recorded, and one whose list '
+      'could not be confirmed throws: the next sync asks again', () async {
+    final phone = await node(phoneId);
+    final web = await node(webId, primary: phone.device);
+    // The phone still runs an app without the key.
+    server.devices[phoneId]!.capabilities = const [];
+    verified = stored = [phoneId, webId];
+    expect(await web.sync.requestFromOwnDevices(), 0);
+    refreshError = StateError('offline');
+    await expectLater(web.sync.requestFromOwnDevices(), throwsStateError);
+    refreshError = null;
+    // A device the fresh list no longer names asks nobody.
+    server.devices[phoneId]!.capabilities = const [capabilityIdentityKey];
+    verified = [phoneId];
+    expect(await web.sync.requestFromOwnDevices(), 0);
+    verified = [phoneId, webId];
+    expect(await web.sync.requestFromOwnDevices(), 1);
+    expect(log.single.to, phoneId);
+  });
+
+  test('a holder answers a request of its own identity with an ordinary '
+      'pass: a marker older than the grace is forgotten, a fresh one '
+      'holds, and nobody else can ask', () async {
+    final phone = await node(phoneId);
+    final web = await node(webId, primary: phone.device);
+    await node(strangerId, identity: strangerId);
+    verified = stored = [phoneId, webId];
+    final body = IdentityKeyRequest(phoneId).encode();
+    Future<bool> ask(
+      _Node holder, {
+      String from = webId,
+      String identity = phoneId,
+      String? text,
+    }) => holder.sync.handleRequest(
+      senderDeviceId: from,
+      senderIdentityId: identity,
+      body: text ?? body,
+    );
+
+    // Never served (the pushes gave up while the web had no `idkey1`).
+    expect(await ask(phone), isTrue);
+    expect(await phone.sync.shareWithOwnDevices(), 1);
+    // The copy is on its way: a request right after it sends nothing.
+    expect(await ask(phone), isFalse);
+    expect(await phone.sync.shareWithOwnDevices(), 0);
+    // Later the device still says it has none (the copy was lost).
+    clock = clock.add(identityKeyRequestGrace);
+    expect(await ask(phone), isTrue);
+    expect(await markers(phone), isEmpty);
+    expect(await phone.sync.shareWithOwnDevices(), 1);
+    expect(log.where((s) => s.type == identityKeyType), hasLength(2));
+
+    clock = clock.add(identityKeyRequestGrace);
+    // Another identity, a body for another identity, garbage, itself.
+    expect(await ask(phone, from: strangerId, identity: strangerId), isFalse);
+    expect(
+      await ask(phone, text: IdentityKeyRequest(strangerId).encode()),
+      isFalse,
+    );
+    expect(await ask(phone, text: 'x'), isFalse);
+    expect(await ask(phone, from: phoneId), isFalse);
+    expect(await markers(phone), [webId], reason: 'nothing was forgotten');
+    // A device without the key has nothing to answer with.
+    expect(await ask(web, from: desktopId), isFalse);
+  });
+
   test('a served marker expires with the server queue: a device that was '
       'away longer than a queued copy lives is sent the key again', () async {
     final phone = await node(phoneId);

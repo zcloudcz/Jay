@@ -20,6 +20,7 @@ import 'dart:convert';
 
 import 'package:calltype/features/spaces/space_control_queue.dart';
 import 'package:calltype_core/crypto/device_list.dart';
+import 'package:calltype_core/devices/identity_key_sync.dart';
 import 'package:calltype_core/spaces/capabilities.dart';
 import 'package:calltype_core/spaces/space_api.dart';
 import 'package:calltype_core/messaging/space_key.dart';
@@ -404,7 +405,11 @@ void main() {
     });
     expect(web.spaces.spaces.map((s) => s.name).toSet(), {null});
     expect(sent(phone, webId), 0);
-    expect(sent(web, phoneId), 2, reason: 'one request per space');
+    expect(
+      sent(web, phoneId),
+      3,
+      reason: 'one request per space, and one for the identity key (1.6.0)',
+    );
 
     // The owner opens the phone app: it only reads its queue.
     phone.startInbox();
@@ -705,6 +710,55 @@ void main() {
     await until(
       () async =>
           await web.device.keys.getSyncedIdentitySigningKeyPair() != null,
+    );
+  });
+
+  // Review 4 of 1.6.0. The phone's pushes are bounded; here it never
+  // tries by itself at all (an hour between retries), which is where a
+  // phone that used up its retries stands.
+  test('staggered update: the web gets the app with the identity key after '
+      'the phone stopped trying. Both stay connected, no link, no sync of '
+      'the phone: the web asks and the phone hands it the key', () async {
+    SpaceNode.enableIdentityKeyCopy();
+    final phone = await node(phoneId);
+    phone.ownDeviceRetryAfter = const Duration(hours: 1);
+    await phone.start();
+    await phone.spaces.sync();
+    await phoneSpaces(phone);
+    final web = await freshWeb();
+
+    // The web runs an app before 1.6.0: whatever it publishes, the server
+    // never lists `idkey1` for it.
+    final listed = server.spaceServer.devices[webId]!;
+    void withoutIdentityKey() => listed.capabilities = [
+      for (final c in listed.capabilities)
+        if (c != capabilityIdentityKey) c,
+    ];
+    withoutIdentityKey();
+    server.spaceServer.afterCall = (device, method) {
+      if (device == webId && method == 'putCapabilities') withoutIdentityKey();
+    };
+    await link(phone, web);
+    await settleAll([phone, web]);
+    await settleAll([phone, web]);
+    expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+
+    // The web is updated and started; an app before 1.6.0 never asked.
+    server.spaceServer.afterCall = null;
+    await (web.db.delete(
+      web.db.backupState,
+    )..where((s) => s.key.equals(identityKeyRequestedKey))).go();
+    await web.spaces.sync();
+    await until(
+      () async =>
+          await web.device.keys.getSyncedIdentitySigningKeyPair() != null,
+    );
+    expect(
+      (await (await web.device.keys.getSyncedIdentitySigningKeyPair())!
+              .extractPublicKey())
+          .bytes,
+      (await (await phone.device.keys.getSigningKeyPair()).extractPublicKey())
+          .bytes,
     );
   });
 
