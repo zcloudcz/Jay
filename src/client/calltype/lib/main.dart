@@ -139,8 +139,21 @@ Future<void> _start() async {
   // storage (identity + pre-keys), SessionManager owns Double Ratchet session
   // state in the local DB. Both are needed by every chat screen.
   final keyManager = KeyManager(secureStorage: secureStorage);
-  // 1.5.0 ships without the identity key on linked devices (C2 is off):
-  // a copy a pre-release build stored goes before any service can read it.
+  // The copy of the identity signing key on a linked device (C2, on since
+  // 1.6.0) is checked before any service can read it: DeviceService.open
+  // below deletes a copy that does not belong to a current companion. With
+  // no device id there is no identity at all, so whatever the secret store
+  // still holds (a reinstall that kept the Keychain, an account deletion
+  // that died half way) goes here. A failing secret store must not stop
+  // the start; the next one tries again.
+  if (deviceId.isEmpty) {
+    try {
+      await keyManager.clearSyncedIdentitySigningSeed();
+    } on Object {
+      // See above.
+    }
+  }
+  // Off mode only (a no-op while C2 is on).
   await purgeIdentityKeyCopy(keys: keyManager, db: db);
   final sessionManager = SessionManager(
     store: DriftProtocolStore(db),
@@ -278,6 +291,9 @@ Future<void> _start() async {
     ),
     resolveHandle: (handle) async =>
         (await apiClient.findDeviceByHandle(handle))['deviceId'] as String?,
+    // A linked device signs for the identity only after its own list was
+    // confirmed with the server in that very call.
+    verifiedOwnDevices: () => devices.verifiedOwnDevices(),
   );
   // Before the device is open the handler throws and the rows wait.
   botDelegationStates.handler = botDelegation.handleState;
@@ -603,6 +619,10 @@ Future<void> _start() async {
     api: apiClient,
     storage: secureStorage,
     isCompanion: () => devices.isCompanion,
+    // A linked device hands its space keys to the other devices before it
+    // goes; the identity key copy goes before the tables are emptied.
+    keysHandedOver: spaces.handOverKeysToOwnDevices,
+    clearIdentityKeyCopy: keyManager.clearSyncedIdentitySigningSeed,
     wipeLocal: () async {
       await signalRClient.disconnect();
       authService.clearToken();

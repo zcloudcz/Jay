@@ -373,6 +373,129 @@ void main() {
     );
   });
 
+  // 1.6.0, V1a: seed first. The copy of the identity key is deleted
+  // before any companion state, so a crash in between leaves a device
+  // that still knows it must wipe and no longer holds the key.
+  group('the identity key copy goes first', () {
+    const tabId = 'a0000000-0000-4000-8000-000000000004';
+    late _OrderStorage storage;
+    late TestDevice tab;
+    late List<int> chatsWhenTheSeedWent;
+
+    setUp(() async {
+      storage = _OrderStorage();
+      tab = await TestDevice.createWithSecureStorage(tabId, storage);
+      server.add(tab);
+      addTearDown(tab.close);
+      chatsWhenTheSeedWent = [];
+      storage.onSeedDelete = () async => chatsWhenTheSeedWent.add(
+        (await tab.db.select(tab.db.messages).get()).length,
+      );
+    });
+
+    test('a removal: the seed is gone while the chats are still there, '
+        'and no marker is needed', () async {
+      await server.link(phone, [tab], version: 1);
+      final service = await server.deviceServiceFor(tab);
+      service.expectLink(phoneId);
+      await service.checkOwnList(phoneId);
+      expect(service.isCompanion, isTrue);
+      await tab.keys.storeSyncedIdentitySigningSeed(
+        await phone.keys.exportSigningSeed(),
+      );
+      await addChat(tab, bobId);
+      chatsWhenTheSeedWent.clear();
+
+      await server.link(phone, [], version: 2);
+      await service.checkOwnList();
+      await until(() => service.status == CompanionStatus.removed);
+
+      expect(chatsWhenTheSeedWent.first, 1);
+      expect(await tab.keys.getSyncedIdentitySigningKeyPair(), isNull);
+      expect(await tab.db.select(tab.db.messages).get(), isEmpty);
+      expect(
+        await (tab.db.select(
+          tab.db.backupState,
+        )..where((s) => s.key.equals(identitySeedClearPendingKey))).get(),
+        isEmpty,
+      );
+    });
+
+    test('"disconnect and link": a stray copy goes before the reset '
+        'deletes anything', () async {
+      final service = await server.deviceServiceFor(tab);
+      await tab.keys.storeSyncedIdentitySigningSeed(List.filled(32, 7));
+      await addChat(tab, bobId);
+      chatsWhenTheSeedWent.clear();
+
+      await service.resetForLinking();
+
+      expect(chatsWhenTheSeedWent.first, 1);
+      expect(await tab.keys.getSyncedIdentitySigningKeyPair(), isNull);
+      expect(await tab.db.select(tab.db.messages).get(), isEmpty);
+    });
+
+    test('at start: a copy that no marker remembers is deleted on a device '
+        'that is no companion (account deletion that died half way, a '
+        'reinstall that kept the secret store); a companion keeps the key '
+        'of its identity', () async {
+      await tab.keys.storeSyncedIdentitySigningSeed(
+        await phone.keys.exportSigningSeed(),
+      );
+      await addChat(tab, bobId);
+      expect(await tab.db.select(tab.db.backupState).get(), isEmpty);
+      var service = await server.deviceServiceFor(tab);
+      expect(service.isCompanion, isFalse);
+      expect(await tab.keys.getSyncedIdentitySigningKeyPair(), isNull);
+      // Only the copy: nothing else was touched.
+      expect(await tab.db.select(tab.db.messages).get(), hasLength(1));
+
+      await server.link(phone, [tab], version: 1);
+      service.expectLink(phoneId);
+      await service.checkOwnList(phoneId);
+      expect(service.isCompanion, isTrue);
+      await tab.keys.storeSyncedIdentitySigningSeed(
+        await phone.keys.exportSigningSeed(),
+      );
+      // The app restarts.
+      service = await server.deviceServiceFor(tab);
+      expect(service.isCompanion, isTrue);
+      expect(await tab.keys.getSyncedIdentitySigningKeyPair(), isNotNull);
+      // A copy that is not the pinned key of its primary does not survive
+      // a start either.
+      await tab.keys.storeSyncedIdentitySigningSeed(List.filled(32, 7));
+      await server.deviceServiceFor(tab);
+      expect(await tab.keys.getSyncedIdentitySigningKeyPair(), isNull);
+    });
+
+    test('a removal and the changes after it are applied one at a time, '
+        'in order', () async {
+      await server.link(phone, [tab], version: 1);
+      final service = await server.deviceServiceFor(tab);
+      service.expectLink(phoneId);
+      await service.checkOwnList(phoneId);
+      await addChat(tab, bobId);
+      final statuses = <CompanionStatus>[];
+      service.addListener(() => statuses.add(service.status));
+
+      // Removed, then linked again right away (version 3): the test does
+      // not wait for the wipe between the two list reads.
+      await server.link(phone, [], version: 2);
+      await service.checkOwnList();
+      service.expectLink(phoneId);
+      await server.link(phone, [tab], version: 3);
+      await service.checkOwnList(phoneId);
+      await until(() => service.isCompanion);
+      await until(() => service.status == CompanionStatus.ok);
+
+      // The wipe ran to its end (status removed) before the link was
+      // handled, never the other way round.
+      expect(statuses.contains(CompanionStatus.removed), isTrue);
+      expect(statuses.last, CompanionStatus.ok);
+      expect(await tab.db.select(tab.db.messages).get(), isEmpty);
+    });
+  });
+
   test('a device waiting to be linked finds the link without a hint', () async {
     await server.link(phone, [web], version: 1);
     final service = await server.deviceServiceFor(web);
@@ -422,6 +545,18 @@ void main() {
 }
 
 /// A secret store whose deletions can be made to fail (a locked keychain).
+/// Calls [onSeedDelete] right before the identity key copy is deleted, so
+/// a test can look at the database at that moment.
+class _OrderStorage extends InMemorySecureStorage {
+  Future<void> Function()? onSeedDelete;
+
+  @override
+  Future<void> delete(String key) async {
+    if (key == 'ct_identity_signing_seed') await onSeedDelete?.call();
+    await super.delete(key);
+  }
+}
+
 class _FailingDeleteStorage extends InMemorySecureStorage {
   bool failDeletes = false;
 

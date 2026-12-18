@@ -58,13 +58,19 @@ class SpaceNode {
   Duration? ownDeviceRetryAfter;
 
   /// C2 (the identity signing key copied to linked devices) for this
-  /// node. Off like the app ships it (identityKeyCopyEnabled); tests of
-  /// the kept code switch it on for every node of the identity.
+  /// node. As the app ships it (identityKeyCopyEnabled: on since 1.6.0);
+  /// tests of the off mode call [disableIdentityKeyCopy].
   bool identityKeyCopy = identityKeyCopyDefault;
 
   /// What new nodes start with. A test of the kept C2 code calls
   /// [enableIdentityKeyCopy] first; it is reset when that test ends.
   static bool identityKeyCopyDefault = identityKeyCopyEnabled;
+
+  /// The off mode (as 1.5.0 shipped) for the nodes of one test.
+  static void disableIdentityKeyCopy() {
+    identityKeyCopyDefault = false;
+    addTearDown(() => identityKeyCopyDefault = identityKeyCopyEnabled);
+  }
 
   static void enableIdentityKeyCopy() {
     identityKeyCopyDefault = true;
@@ -171,7 +177,10 @@ class SpaceNode {
         identityKeyCopy: identityKeyCopy,
       ),
       capabilities: [
-        ...appCapabilities,
+        // The off mode publishes no `idkey1`, like the app with the
+        // switch off.
+        for (final c in appCapabilities)
+          if (identityKeyCopy || c != capabilityIdentityKey) c,
         if (identityKeyCopy && !appCapabilities.contains(capabilityIdentityKey))
           capabilityIdentityKey,
       ],

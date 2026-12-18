@@ -10,10 +10,10 @@
 // arch-spaces-channels.md 5.4 ("Who sends", own devices) and section 6
 // flow 7 ("after linking").
 //
-// 1.5.0 ships without the identity signing key on linked devices (C2,
-// identityKeyCopyEnabled is off). Tests that also assert that copy switch
-// it on for their nodes (SpaceNode.enableIdentityKeyCopy); every other
-// test, and the group at the end, runs as the app ships.
+// Since 1.6.0 the identity signing key is copied to linked devices (C2,
+// identityKeyCopyEnabled is on), so every test runs with it as the app
+// ships; the group at the end keeps the off mode of 1.5.0 covered
+// (SpaceNode.disableIdentityKeyCopy).
 
 import 'dart:async';
 import 'dart:convert';
@@ -845,7 +845,49 @@ void main() {
     expect(sent(web, bobId), 0);
   });
 
-  group('as 1.5.0 ships (C2 off)', () {
+  // 1.6.0, V2c: the linked device that created the space is no device of
+  // the identity any more when the phone finally reads its message. That
+  // message is the only copy of the key.
+  test('a space created on the web while the phone was not reading, THEN '
+      'the web removed: the phone still gets the space, its name and its '
+      'key from the queued message', () async {
+    final phone = await node(phoneId);
+    await phone.start(withInbox: false);
+    await phone.spaces.sync();
+    final web = await freshWeb();
+    await link(phone, web);
+    await settleAll([phone, web]);
+
+    final spaceId = await web.spaces.createSpace(
+      name: 'Made on the web',
+      defaultChannelName: 'general',
+    );
+    await settleAll([phone, web]);
+    // The key waits in the phone's queue; nothing here holds it yet.
+    expect(await phone.db.select(phone.db.spaceKeys).get(), isEmpty);
+
+    await phone.devices!.removeCompanions({webId});
+    await until(() => !web.devices!.isCompanion);
+    await settleAll([phone, web]);
+    expect(await web.db.select(web.db.spaceKeys).get(), isEmpty);
+
+    // The phone reads its messages now.
+    phone.startInbox();
+    await phone.spaces.sync();
+    await until(
+      () => phone.spaces.spaces.any(
+        (s) => s.spaceId == spaceId && s.keyState == SpaceKeyState.ready,
+      ),
+    );
+    expect(
+      phone.spaces.spaces.singleWhere((s) => s.spaceId == spaceId).name,
+      'Made on the web',
+    );
+  });
+
+  group('the off mode, as 1.5.0 shipped (C2 off)', () {
+    setUp(SpaceNode.disableIdentityKeyCopy);
+
     test('a web app linked after the spaces existed gets the space keys '
         'and nothing else: no identity key is sent, the web holds no copy '
         'and does not announce that it takes one', () async {

@@ -66,12 +66,119 @@ void main() {
     AccountDeletionService service(
       FakeServer server, {
       bool companion = false,
+      Future<bool> Function()? keysHandedOver,
+      Future<void> Function()? clearIdentityKeyCopy,
+      List<String>? steps,
     }) => AccountDeletionService(
       api: apiWith(server),
       storage: storage,
       isCompanion: () => companion,
-      wipeLocal: () async => wipes++,
+      keysHandedOver: keysHandedOver,
+      clearIdentityKeyCopy: clearIdentityKeyCopy,
+      wipeLocal: () async {
+        steps?.add('wipe');
+        wipes++;
+      },
     );
+
+    // 1.6.0, V2b: a linked device may hold the only copy of a space key.
+    group('a linked device hands its space keys over first', () {
+      Matcher notHandedOver() => throwsA(
+        isA<AccountDeletionException>().having(
+          (e) => e.error,
+          'error',
+          AccountDeletionError.keysNotHandedOver,
+        ),
+      );
+
+      test('an incomplete pass, or one that fails (offline): nothing is '
+          'deleted, on the server or here', () async {
+        FlutterSecureStorage.setMockInitialValues({'ct_device_id': device});
+        for (final handover in <Future<bool> Function()>[
+          () async => false,
+          () async => throw StateError('offline'),
+        ]) {
+          final server = FakeServer();
+          await expectLater(
+            service(
+              server,
+              companion: true,
+              keysHandedOver: handover,
+            ).deleteEverything(),
+            notHandedOver(),
+          );
+          expect(server.calls, isEmpty);
+          expect(wipes, 0);
+        }
+      });
+
+      test('a complete pass comes BEFORE the server call; then the device '
+          'is deleted', () async {
+        FlutterSecureStorage.setMockInitialValues({'ct_device_id': device});
+        final server = FakeServer();
+        var callsAtHandover = -1;
+        await service(
+          server,
+          companion: true,
+          keysHandedOver: () async {
+            callsAtHandover = server.calls.length;
+            return true;
+          },
+        ).deleteEverything();
+        expect(callsAtHandover, 0);
+        expect(server.calls, ['DELETE /devices/$device']);
+        expect(wipes, 1);
+      });
+
+      test('"delete anyway" skips the pass; a primary (whole identity) '
+          'never runs it', () async {
+        FlutterSecureStorage.setMockInitialValues({'ct_device_id': device});
+        var asked = 0;
+        Future<bool> never() async {
+          asked++;
+          return false;
+        }
+
+        final forced = FakeServer();
+        await service(
+          forced,
+          companion: true,
+          keysHandedOver: never,
+        ).deleteEverything(force: true);
+        expect(forced.calls, ['DELETE /devices/$device']);
+        final primary = FakeServer();
+        await service(primary, keysHandedOver: never).deleteEverything();
+        expect(primary.calls, [
+          'DELETE /devices/$device?includeCompanions=true',
+        ]);
+        expect(asked, 0);
+        expect(wipes, 2);
+      });
+    });
+
+    // 1.6.0, V1a: the wipe empties every table first, so nothing would
+    // remember a copy of the identity key it failed to delete afterwards.
+    test('the identity key copy is deleted before the local wipe, and a '
+        'failing secret store does not keep the data of a deleted '
+        'identity', () async {
+      FlutterSecureStorage.setMockInitialValues({'ct_device_id': device});
+      final steps = <String>[];
+      await service(
+        FakeServer(),
+        steps: steps,
+        clearIdentityKeyCopy: () async => steps.add('seed'),
+      ).deleteEverything();
+      expect(steps, ['seed', 'wipe']);
+
+      FlutterSecureStorage.setMockInitialValues({'ct_device_id': device});
+      steps.clear();
+      await service(
+        FakeServer(),
+        steps: steps,
+        clearIdentityKeyCopy: () async => throw StateError('secret store'),
+      ).deleteEverything();
+      expect(steps, ['wipe']);
+    });
 
     setUp(() {
       wipes = 0;

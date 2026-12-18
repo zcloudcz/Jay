@@ -17,7 +17,18 @@ import '../privacy/legal_links.dart';
 
 /// Why the server refused an account deletion. Every one of them means
 /// that NOTHING local was deleted, so the user can fix it and retry.
-enum AccountDeletionError { wrongPassphrase, ownsOrganization, auditor, failed }
+enum AccountDeletionError {
+  wrongPassphrase,
+  ownsOrganization,
+  auditor,
+  failed,
+
+  /// A linked device holds space keys that its other devices were not all
+  /// sent yet (1.6.0, V2b). Nothing was deleted, on the server or here.
+  /// The user tries again (when another device is reachable) or deletes
+  /// anyway ([AccountDeletionService.deleteEverything] `force`).
+  keysNotHandedOver,
+}
 
 class AccountDeletionException implements Exception {
   const AccountDeletionException(this.error);
@@ -44,22 +55,66 @@ class AccountDeletionService {
     required SecureStorage storage,
     required bool Function() isCompanion,
     required Future<void> Function() wipeLocal,
+    Future<bool> Function()? keysHandedOver,
+    Future<void> Function()? clearIdentityKeyCopy,
   }) : _api = api,
        _storage = storage,
        _isCompanion = isCompanion,
-       _wipeLocal = wipeLocal;
+       _wipeLocal = wipeLocal,
+       _keysHandedOver = keysHandedOver,
+       _clearIdentityKeyCopy = clearIdentityKeyCopy;
 
   final ApiClient _api;
   final SecureStorage _storage;
   final bool Function() _isCompanion;
   final Future<void> Function() _wipeLocal;
 
+  /// Runs the tracked push of every space and channel key this device
+  /// holds to its own other devices and answers whether it ended complete
+  /// (every own device was sent every key and the hub accepted it).
+  ///
+  /// WHY (1.6.0, V2b): a linked device that created a space while the
+  /// phone was off holds the only copy of its key. Deleting the device
+  /// then lost the space for good. The server now keeps what this device
+  /// queued for its own identity, so "the hub accepted it" is enough: the
+  /// phone collects it when it comes back.
+  final Future<bool> Function()? _keysHandedOver;
+
+  /// Deletes the copy of the identity signing key (C2) from the secret
+  /// store, BEFORE the local wipe: the wipe empties every table first, so
+  /// nothing would remember a copy it failed to reach afterwards.
+  final Future<void> Function()? _clearIdentityKeyCopy;
+
   /// Throws [AccountDeletionException]. [passphrase] is required when the
   /// device is linked to an account (the server wants the auth key as proof).
-  Future<void> deleteEverything({String? passphrase}) async {
+  ///
+  /// [force]: delete a linked device although its space keys could not all
+  /// be handed to the other devices (the user was told and chose so).
+  Future<void> deleteEverything({
+    String? passphrase,
+    bool force = false,
+  }) async {
     final deviceId = await _storage.getDeviceId();
     if (deviceId == null) {
       throw const AccountDeletionException(AccountDeletionError.failed);
+    }
+    // Before ANYTHING is deleted, so a refusal leaves the app fully usable.
+    // Only a linked device: a primary deletes the whole identity, there is
+    // nobody left to hand a key to.
+    final handedOver = _keysHandedOver;
+    if (!force && handedOver != null && _isCompanion()) {
+      bool complete;
+      try {
+        complete = await handedOver();
+      } on Object {
+        // Offline, or the own list could not be confirmed.
+        complete = false;
+      }
+      if (!complete) {
+        throw const AccountDeletionException(
+          AccountDeletionError.keysNotHandedOver,
+        );
+      }
     }
     final accountId = await _storage.getAccountId();
     if (accountId != null) {
@@ -99,6 +154,16 @@ class AccountDeletionService {
               : AccountDeletionError.failed,
         );
       }
+    }
+    // Seed first (see the field). A failing secret store must not keep
+    // the data of a deleted identity on the device: the wipe still runs,
+    // it deletes the secret store again at its end, and a copy that
+    // survives even that is deleted at the next start (no identity, or a
+    // new one that is a primary: IdentitySigningKey.reconcile).
+    try {
+      await _clearIdentityKeyCopy?.call();
+    } on Object {
+      // See above.
     }
     await _wipeLocal();
   }
@@ -247,6 +312,9 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
     AccountDeletionError.ownsOrganization => l10n.deleteAccountOwnsOrganization,
     AccountDeletionError.auditor => l10n.deleteAccountAuditor,
     AccountDeletionError.failed => l10n.deleteAccountFailed,
+    // TODO(ui, Codex): own text plus "try again" / "delete anyway"
+    // (jay-160-pipeline/ui-todo.md item 1). Until then the generic text.
+    AccountDeletionError.keysNotHandedOver => l10n.deleteAccountFailed,
   };
 
   @override

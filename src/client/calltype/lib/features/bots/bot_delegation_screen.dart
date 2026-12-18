@@ -165,6 +165,8 @@ class _BotDelegationScreenState extends State<BotDelegationScreen>
         ),
         BotDelegationRefusal.notRootOwner => Text(l10n.delegationUnavailable),
         BotDelegationRefusal.staleBase => Text(l10n.delegationStale),
+        // TODO(ui, Codex): own text (jay-160-pipeline/ui-todo.md item 2).
+        BotDelegationRefusal.cannotVerify => Text(l10n.delegationUnavailable),
         BotDelegationRefusal.invalidList => DelegationRejection(
           reason: error.detail == 'not_canonical'
               ? error.detail

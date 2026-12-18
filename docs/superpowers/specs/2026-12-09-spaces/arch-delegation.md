@@ -138,15 +138,18 @@ additions to the sketch above:
 
 ### 3.2 Control messages
 
-All three are single-device reliable sends (`SendReliableMessageSilent`) between the owner's devices and the
-bot's devices, payload `{v:1, id, type, body:"<JSON string>", groupId:null, to, createdAt}`. An old bot
+All three are single-device reliable sends between the owner's devices and the bot's devices (since 1.6.0
+every one of them through the identity-bound relay `SendReliableIdentityDeviceMessageSilent`, bound to the
+recipient identity: a device the bot removed from its list gets nothing, live or queued; on a server
+without that relay a request goes to the bot's primary only through `SendReliableMessageSilent` and a
+signed list is not sent at all, the edit stays pending), payload `{v:1, id, type, body:"<JSON string>", groupId:null, to, createdAt}`. An old bot
 runtime acks and ignores unknown types. The app receives the answer types only from a bot it sent a list
 to, and never before it has this feature, so no old app is involved (an old own companion is not sent a
 copy: own-device copies go only to devices with the capability `delegation1`).
 
 | Type | Direction | Body |
 |---|---|---|
-| `bot-delegation` | owner primary to EACH bot device | `{"v":1,"list":{"payload":"...","signature":"..."}}` |
+| `bot-delegation` | owner device that holds the identity key to EACH current bot device | `{"v":1,"list":{"payload":"...","signature":"..."}}` |
 | `bot-delegation-request` | owner device to each bot device | `{"v":1,"requestId":"<uuid>"}` |
 | `bot-delegation-state` | each bot device to the sending owner device, and to the owner's other capable devices; since 1.5.0 only through the identity-bound relay (hub `SendReliableIdentityDeviceMessageSilent`, bound to the owner identity), so a device the owner revoked gets no further state; old server: the owner's primary only | below |
 
@@ -297,13 +300,12 @@ and additions to 4.1 and 4.2:
 
 ## 5. App rules
 
-- 1.5.0: only the PRIMARY of the root owner signs (it holds the identity signing key,
-  `KeyManager.getSigningKeyPair`). Companions show the list read only. Issuing, changing and revoking a
-  delegation happen on the primary.
-- DEFERRED to 1.6.0 (owner decision 2026-12-18; the code is kept behind the one constant
-  `identityKeyCopyEnabled`, which is off; reason and the exact 1.5.0 behaviour in
-  `../2026-12-17-any-device-management.md`, "Status of C2"). The rest of this bullet and the next one
-  describe that kept code. Every device of the root owner that HOLDS the identity signing key can sign:
+- 1.5.0 only: just the PRIMARY of the root owner signed; companions showed the list read only.
+- Since 1.6.0 (`identityKeyCopyEnabled` on; `../2026-12-17-any-device-management.md`, "1.6.0").
+  A linked device signs only after it re-read its own device list in that very call and is still in it
+  (`IdentitySigningKey.keyPairForSigning`): offline or unverifiable = `BotDelegationRefusal.cannotVerify`,
+  nothing signed; no longer listed = its copy is deleted and it is refused like a device without the key.
+  Every device of the root owner that HOLDS the identity signing key can sign:
   the primary and every verified linked device, which is handed a copy
   over the checked own-device relay (owner decision 2026-12-17, option B; rules, wire shape `identity-key`
   and the security consequence in `../2026-12-17-any-device-management.md` C2). A companion that was not

@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'package:calltype_core/crypto/device_list.dart';
 import 'package:calltype_core/devices/device_directory.dart';
 import 'package:calltype_core/devices/identity_key_sync.dart'
-    show identityKeyServedPrefix;
+    show IdentitySigningKey, identityKeyServedPrefix;
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
@@ -15,6 +15,7 @@ import 'package:calltype_core/crypto/session_manager.dart';
 import 'package:calltype_core/network/api_client.dart';
 import '../../core/network/signalr_client.dart';
 import 'package:calltype_core/storage/database.dart';
+import 'package:calltype_core/storage/drift_protocol_store.dart';
 import '../chat/mention_store.dart' show mentionKeyPrefix;
 import '../threads/thread_store.dart' show draftMentionsKeyPrefix;
 import '../chat/message_inbox_service.dart' show MessageProcessingQueue;
@@ -149,6 +150,7 @@ class DeviceService extends ChangeNotifier {
   StreamSubscription<DeviceListChange>? _changes;
   StreamSubscription<Map<String, dynamic>>? _hints;
   CompanionStatus _status = CompanionStatus.ok;
+  Future<void> _changeTail = Future.value();
   String? _pendingPrimary;
   bool _disposed = false;
   Set<String> _vanished = {};
@@ -181,6 +183,9 @@ class DeviceService extends ChangeNotifier {
     );
     await directory.load();
     _directory = directory;
+    // Before anything else can read the key, and before the interrupted
+    // wipe below (seed first, see [_wipe]).
+    await _reconcileIdentityKey(directory);
     await _finishInterruptedWipe(directory);
     final saved = await (_db.select(
       _db.backupState,
@@ -190,9 +195,16 @@ class DeviceService extends ChangeNotifier {
         for (final id in jsonDecode(saved.value) as List) id as String,
       };
     }
-    _changes = directory.changes.listen(
-      (change) => unawaited(_onChange(change).catchError((Object _) {})),
-    );
+    // One change at a time, in order (1.6.0). WHY: each change used to run
+    // as its own unawaited future. A removal followed quickly by a new
+    // link of this device could interleave: the wipe of the first ended
+    // with "removed" on a device that was linked again. Chained, a
+    // removal is fully applied before the link that follows it is handled.
+    _changes = directory.changes.listen((change) {
+      _changeTail = _changeTail
+          .then((_) => _onChange(change))
+          .catchError((Object _) {});
+    });
     _hints = _signalR.onDeviceListChanged.listen((event) {
       final primary = (event['primaryDeviceId'] as String?)?.toLowerCase();
       // The event is only a hint to refetch and verify. Only our own
@@ -432,6 +444,60 @@ class DeviceService extends ChangeNotifier {
         BackupStateCompanion.insert(key: companionOfKey, value: primaryId),
       );
 
+  /// The invariant of the identity key copy, checked at every start (see
+  /// [IdentitySigningKey.reconcile]): only a current companion holds one,
+  /// and only the key pinned for its primary. This is what deletes a copy
+  /// no marker remembers: an account deletion that died half way, a
+  /// reinstall that kept the secret store, a restored database.
+  ///
+  /// A failing secret store is not passed on (the app must still open);
+  /// the copy cannot sign meanwhile on a device that is no companion, and
+  /// the next start tries again.
+  Future<void> _reconcileIdentityKey(DeviceDirectory directory) async {
+    try {
+      await IdentitySigningKey(
+        keys: _keys,
+        identities: DriftProtocolStore(_db),
+        selfDeviceId: directory.selfDeviceId,
+        selfIdentityId: () => directory.selfIdentityId,
+      ).reconcile();
+    } on Object {
+      // See above.
+    }
+  }
+
+  /// The own device list, re-read from the server and verified, inside
+  /// the processing queue (where the ratchets and list writes run).
+  /// Throws when it cannot be confirmed. Used before a companion signs
+  /// for the identity ([IdentitySigningKey.keyPairForSigning]).
+  Future<List<String>> verifiedOwnDevices() =>
+      MessageProcessingQueue.forDatabase(
+        _db,
+      ).run(() => directory.refreshOwnDevices(ensurePinned: _ensureSession));
+
+  /// FIRST step of every wipe (1.6.0): the identity key copy goes before
+  /// any companion state is deleted. Answers whether it is gone.
+  ///
+  /// WHY first: the order used to be database, then secret store, with a
+  /// marker for a crash in between. The marker was the only thing that
+  /// remembered the job. Seed first needs none: after a crash right here
+  /// the companion marker and the stored list that lacks this device are
+  /// both still there, so the next start runs the (idempotent) wipe
+  /// again; a crash before this line changed nothing.
+  ///
+  /// A failing secret store does not stop the wipe (the conversations of
+  /// an identity this device left must still go): the caller then writes
+  /// [identitySeedClearPendingKey], and [_reconcileIdentityKey] deletes
+  /// the copy at the next start whatever the marker says.
+  Future<bool> _clearIdentitySeedFirst() async {
+    try {
+      await _keys.clearSyncedIdentitySigningSeed();
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
   Future<void> _markIdentitySeedClearPending() => _db
       .into(_db.backupState)
       .insertOnConflictUpdate(
@@ -499,6 +565,7 @@ class DeviceService extends ChangeNotifier {
   /// replay the old list that still contains us, re-link us and then "remove"
   /// us again, wiping data the user created after the first wipe.
   Future<void> _wipe() => MessageProcessingQueue.forDatabase(_db).run(() async {
+    final seedGone = await _clearIdentitySeedFirst();
     await _db.transaction(() async {
       await _db.delete(_db.messages).go();
       await _db.delete(_db.messageReactions).go();
@@ -532,15 +599,16 @@ class DeviceService extends ChangeNotifier {
                 s.key.equals(linkStashKey),
           ))
           .go();
-      await _markIdentitySeedClearPending();
+      if (!seedGone) await _markIdentitySeedClearPending();
     });
     // The identity signing key this companion was handed (spec
     // 2026-12-17-any-device-management C2) belongs to the identity it just
-    // left. It lives in the secret store, outside the transaction above:
-    // the marker written in it survives a crash or a failed deletion here
-    // and the next start finishes the job. IdentitySigningKey also refuses
-    // a copy that does not match the current identity.
-    await _clearFormerIdentitySeed();
+    // left and was deleted BEFORE the transaction above. Only when the
+    // secret store failed there: one more try now, and the marker written
+    // in the transaction keeps the job for the next start.
+    // IdentitySigningKey also refuses a copy that does not match the
+    // current identity.
+    if (!seedGone) await _clearFormerIdentitySeed();
     await _directory!.load();
     _setStatus(CompanionStatus.removed);
   });
@@ -562,6 +630,10 @@ class DeviceService extends ChangeNotifier {
     final refusal = await linkResetRefusal();
     if (refusal != null) throw LinkResetRefused(refusal);
     await MessageProcessingQueue.forDatabase(_db).run(() async {
+      // Seed first, like [_wipe]. A copy here is a stray from an earlier
+      // link (a device that may reset is no companion), so deleting it
+      // is right also when the reset is refused below.
+      final seedGone = await _clearIdentitySeedFirst();
       await _db.transaction(() async {
         // Again inside the queue: a space this device was added to while
         // the user read the warning (the inbox runs in this queue too).
@@ -604,10 +676,10 @@ class DeviceService extends ChangeNotifier {
                   s.key.equals(vanishedCompanionsKey),
             ))
             .go();
-        await _markIdentitySeedClearPending();
+        if (!seedGone) await _markIdentitySeedClearPending();
       });
       // A copy from an earlier link (see _wipe) must not meet a new one.
-      await _clearFormerIdentitySeed();
+      if (!seedGone) await _clearFormerIdentitySeed();
       await directory.load();
     });
     _pendingPrimary = null;

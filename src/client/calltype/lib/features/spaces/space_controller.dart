@@ -48,9 +48,9 @@ import 'space_models.dart';
 /// theirs here.
 // `runs1`: the inbox handles `bot-run-state` (arch-steering-model.md 2.3).
 // `idkey1`: the inbox accepts `identity-key` from own devices (spec
-// 2026-12-17-any-device-management C2). Not published while C2 is off
-// (1.5.0): the full list is sent at every start, so a pre-release build
-// that published it withdraws it here.
+// 2026-12-17-any-device-management C2), published since 1.6.0. Not
+// published while the switch is off: the full list is sent at every
+// start, so a build that published it withdraws it.
 // `idmove1`: DeviceDirectory verifies a known identity that became a
 // companion, so the hub requires every device from this app (review 11).
 const appCapabilities = [
@@ -461,6 +461,20 @@ class SpaceController extends ChangeNotifier {
   /// request flow the new device could use instead. A retry is an
   /// ordinary pass (never forced: the forced pass already forgot the
   /// markers before it failed), bounded, and one timer at a time.
+  /// Before a linked device deletes itself (AccountDeletionService): one
+  /// tracked pass of every space and channel key this device holds to its
+  /// other devices. True when nothing is left: every own device was sent
+  /// every key and the hub accepted it (the server keeps such a message
+  /// for the same identity when the sender is deleted). Throws when the
+  /// own list could not be confirmed or the hub is away.
+  Future<bool> handOverKeysToOwnDevices() async {
+    final runtime = _ensureRuntime();
+    // No spaces on this device: nothing it alone could hold.
+    if (runtime == null) return true;
+    await runtime.service.shareKeysWithOwnDevices();
+    return !runtime.service.ownShareIncomplete;
+  }
+
   Future<void> _serveOwnDevices({
     bool force = false,
     bool spaceKeys = true,

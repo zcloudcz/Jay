@@ -2,47 +2,110 @@
 
 Implemented on branch `feat/companion-admin`, including Flutter UI. Not released.
 
-## Status of C2: deferred to 1.6.0
+## Status of C2: ON since 1.6.0
 
-Owner decision (Martin, 2026-12-18): Jay 1.5.0 ships WITHOUT C2 (the identity signing key copied to
-linked devices). C1, C3, C4 and every review fix ship. C2 moves to 1.6.0.
+Jay 1.5.0 shipped WITHOUT C2 (owner decision 2026-12-18: the review was not clean after 17 rounds and C2
+is the one part that widens who can sign for the identity). Jay 1.6.0 switches it on
+(`identityKeyCopyEnabled = true` in `calltype_core/lib/devices/identity_key_sync.dart`) after closing the
+problems listed in "1.6.0" below. The off mode stays in the code and in the tests
+(`IdentitySigningKey(copyEnabled: false)`, `SpaceNode.disableIdentityKeyCopy`); what it did in 1.5.0:
+no device sent or took the seed, the app did not publish `idkey1`, a companion never signed and showed
+delegations read only, and a copy from a pre-release build was deleted at start.
 
-Reason: C2 is the one part of this spec that widens who can sign for the identity (a stolen linked
-device could issue bot delegations, and removing it does not take the key back, see "Security
-consequence"). The 1.5.0 review was still not clean after 17 rounds, and the owner took this part out of
-the release instead of shipping it on that footing; it gets its own review in 1.6.0.
+## 1.6.0
 
-What 1.5.0 does:
+Requirements V1-V3 (owner, 2026-12-18). No wire change, no migration.
 
-- One switch: `identityKeyCopyEnabled` in `calltype_core/lib/devices/identity_key_sync.dart`, `false`.
-  The C2 code stays in the tree and its tests run with the switch on per object
-  (`IdentitySigningKey(copyEnabled: true)`); the app never passes it. 1.6.0 flips the constant.
-- No device sends the seed: `IdentityKeySync.shareWithOwnDevices` returns before it reads anything.
-- No device takes it: the app does not publish `idkey1` (the full capability list is sent at every
-  start, so a pre-release build's token is withdrawn), and a received `identity-key` is acknowledged and
-  dropped.
-- A companion never signs for the identity: `IdentitySigningKey.keyPair()` is null on it, also when a
-  copy from a pre-release build is still in the secret store.
-- That copy is deleted at every start, before any service is built: `purgeIdentityKeyCopy` in
-  `main.dart` removes `ct_identity_signing_seed` and the `identity-key-served:*` markers (idempotent).
-  WHY the markers too: the device they name has just deleted its copy; a marker that survived until 1.6.0
-  would make the holder skip it for up to 30 days.
-- Delegation: issued, changed and revoked only on the device that holds the identity key, which is the
-  primary. A companion shows the list read only (`canSign` and `isPrimary` false,
-  `BotDelegationRefusal.notPrimary` from every signing call), as before 1.5.0. The fixes for two devices
-  editing one list (drafts, `staleBase`, `draftSuperseded`) stay; with one signer they cannot trigger.
-- UI: no new string. The texts that describe C2 (`delegationKeyNotHere`, `linkDeviceFullAccess`,
-  `removeDeviceBotNote`) stay in the ARB files and are shown only with the switch on. A companion's
-  delegation screen has no notice; the removed `spaceCompanion` text is not brought back. Open point
-  for the owner: whether that screen should say where delegations are edited.
-- Invites: the primary still derives the link secret of its invites from the identity key ("Review 12");
-  the seed is only used locally. A companion has no seed, so it makes invites with a random secret and
-  shows an invite of the primary as "created on another of your devices". An invite is re-wrapped after
-  a rotation by the device that can rebuild its secret, as before 1.5.0.
+### The copy is governed by a checked rule (V1a)
 
-Sections below that describe the copy ("C2 Identity signing key on every linked device", the delegation
-rules for several signing devices, the review notes about the identity key push) describe the kept code,
-that is 1.6.0 with the switch on.
+Rule: a copy of the identity key exists only on a CURRENT companion, and only as the key pinned for its
+primary. Before, the rule was enforced by events (the wipe that ran when a removal was noticed, a marker
+for a crash in between); every path that skipped the event kept the copy.
+
+- `IdentitySigningKey.reconcile()` (core) deletes the copy unless the rule holds; a companion without a
+  pin keeps it and cannot sign. Idempotent, no marker. `DeviceService.open` runs it right after the
+  stored lists are loaded, before the interrupted wipe and before any service reads the key. With no
+  device id at start (fresh install, reinstall that kept the Keychain, account deletion that died half
+  way) `main.dart` deletes the copy unconditionally.
+- Seed first: `_wipe`, `resetForLinking` and the account deletion delete the copy BEFORE any companion
+  state. Crash after the seed went: the companion marker and the stored list that lacks this device are
+  still there, the next start runs the idempotent wipe again. A failing secret store does not stop the
+  wipe; `identity_seed_clear` is written only then, and the next start deletes the copy whatever the
+  marker says.
+- Changes of the own list are applied one at a time, in order (a removal is finished before a link that
+  follows it is handled).
+- Fail closed on use: a companion signs a delegation only through
+  `IdentitySigningKey.keyPairForSigning`, which re-reads the own device list
+  (`DeviceDirectory.refreshOwnDevices`, throws offline, on an unverifiable list and when the server has
+  no list) and requires this device in it. Not confirmed: `BotDelegationRefusal.cannotVerify`, nothing
+  signed, the copy stays. No longer listed: the copy is deleted on the spot, `notPrimary`. The primary
+  signs as before. Cost: one list read per signature on a companion; delegation edits are refused
+  offline there instead of waiting as a draft. `canSign` for the screen keeps the stored check.
+
+### One delivery rule (V1b, V2d)
+
+`HubSpaceControlSender` is the one place every single-device control message passes. Since 1.6.0 it has
+no list of types for other identities:
+
+| Recipient | Relay | Server without it |
+|---|---|---|
+| own device, `identity-key` | named own-identity relay | not sent |
+| own device, `space-key` | named own-identity relay, else own-device relay | not sent |
+| own device, any other type (`space-key-request`) | plain silent relay (no secret; the answer comes back through the checked relay) | same |
+| other identity, ANY type (`space-key`, `bot-delegation`, `bot-delegation-request`, `bot-run-query`, `space-key-request`, future types) | identity-bound relay `SendReliableIdentityDeviceMessageSilent` | the identity's primary through the plain silent relay; a companion gets nothing (`IdentityRelayUnsupported`); a signed `bot-delegation` list is NOT sent at all (the edit stays pending) |
+
+So a device a bot removed from its list gets no grant list, live or from the queue (the server refuses
+with `not_identity_device`, deletes bound rows at the revocation and re-checks at replay). The app then
+re-reads the bot's list so the removed device stops counting as one that owes an answer. A key request
+skips a device that is no longer its member's and goes on with the rest.
+
+The server cannot tell message types apart on this relay. A bot in mode `owners` admits its owners,
+`ownerIds`, members of its `directSpaceIds` and (this relay only, review 8) identities it shares a space
+with; the gate for a delegation is the bot runtime (root owner and pinned key, `arch-delegation.md` 4).
+Tests: `FanoutHubTests.Identity_bound_send_to_a_restricted_bot_follows_its_inbound_policy`,
+`..._from_a_blocked_identity_is_dropped_with_the_same_ack` (V3).
+
+### A former primary becomes a companion (V2a)
+
+`DeviceDirectory._isClaimedElsewhere` no longer asks for a pin of THIS device: the entry carries its
+real keys and its consent signature verified against them. Still refused: listed by another identity,
+own stored list still has companions, keys that are not its own (`self_not_consented`).
+
+### The only copy of a space key survives (V2b, V2c)
+
+Sequence: the phone is off, a linked device creates a space and queues its key for the phone, then is
+deleted or unlinked; the phone comes back.
+
+- Server (`DELETE /devices/{id}`): a row the deleted device SENT is kept when it went through a checked
+  relay (`BoundIdentityId` set), is bound to the identity the sender is a companion of at that moment,
+  the recipient is still a device of that identity and not deleted in the same call, and it is not
+  collected yet. Everything else is deleted as before; `includeCompanions=true` keeps nothing. The row
+  keeps its 30 day expiry and every delivery check. Privacy note: such opaque rows, with the deleted
+  device's random id as sender, stay until collected or expired.
+- App: before a linked device deletes itself, `AccountDeletionService` runs the tracked own-device key
+  pass and goes on only when it ended complete; otherwise `AccountDeletionError.keysNotHandedOver`
+  before anything is deleted (the screen offers retry or "delete anyway", `force`).
+- Receiver (`SpaceService.handleKeyMessage`): a key of the epoch the server lists proves itself
+  (commitment, HMAC, signature of the listed signer) and is promoted WHOEVER carried it; for a private
+  channel this device must be a member. Staging a future epoch still needs a sender that is a current
+  member (of the channel too).
+
+### Left for the known-findings list
+
+- A removed device that kept the BYTES can still sign; see "Security consequence". Bot side: with a
+  server that lies about the sender or an owner identity that was deleted, a removed device can still be
+  attributed to the owner (needs a bot release).
+- The served marker of the identity key records "the hub accepted", not "stored" (30 days, no receipt);
+  a key kept for a pending link is lost by an app restart during the wait.
+- A sender that was unlinked FIRST and deleted later keeps no queued key (it is no companion at the
+  deletion); a phone away longer than 30 days loses the queued key.
+- A space key whose signer cannot be resolved when it arrives is dropped, not kept for a retry.
+- The bot inbound policy is read from the recipient DEVICE row: a device linked under a bot identity is
+  not covered by the bot's `owners` policy (no bot runtime runs as a linked device today).
+- A wipe that is slower than a new link of the same device can end after the link was applied.
+
+Sections below were written for 1.5.0; where they say "off in 1.5.0" or "kept code" they describe what
+is live since 1.6.0.
 
 Owner decision (Martin, 2026-12-17): "Obecne nechci u propojenych zarizenich resit ktere zarizeni je
 primarni." A user does not have to know which of the linked devices is the primary one. This answers
@@ -215,8 +278,7 @@ spec "Limits of v1"). That needs the auditor analysis and stays open.
 
 ## C2 Identity signing key on every linked device
 
-NOT IN 1.5.0: switched off by `identityKeyCopyEnabled` (see "Status of C2" at the top). This section is
-the contract of the kept code for 1.6.0.
+Live since 1.6.0 (off in 1.5.0, see "Status of C2" and "1.6.0" at the top).
 
 ### What is copied
 
@@ -327,8 +389,12 @@ every known bot on `changes`; the screen reloads its snapshot and stops being re
 - The owner key is no longer bound to one phone. Whoever controls ANY linked device can issue delegations
   as the identity: a stolen, unlocked web session can grant a stranger access to the owner's bots,
   including the privileged scopes (`actions`, `manage`).
-- Removing a device from the list does not take the key back. The honest device deletes its copy in the
-  wipe; a hostile one that kept the bytes can still sign lists that every bot accepts, until each bot's
+- Removing a device from the list does not take the key back. The honest device deletes its copy first
+  thing in the wipe, at every start while it is no companion, and before it would sign (1.6.0). With an
+  honest server a removed device can also no longer DELIVER a list as the owner: the bot re-reads the
+  owner's device list on the server's sender hint and the removed device resolves to itself. But the
+  bytes are not taken back: a hostile device that kept them, together with a server that lies or a
+  second channel, can still sign lists that every bot accepts, until each bot's
   owner key is changed (`BOT_OWNER_KEY` / owner reset, `arch-delegation.md` 2.1). There is no rotation
   of the identity signing key short of a new identity.
 - The same bytes also sign the device list. The app of a companion never does that (it uses its own
@@ -339,6 +405,9 @@ every known bot on `changes`; the screen reloads its snapshot and stops being re
   device only as long as the thief does not issue a higher version. After a theft: remove the device
   (stops new space keys, messages and its hub identity), then reset the owner on each bot.
 - Unchanged: space keys and message history were already readable on every linked device.
+- Web: the copy sits in browser storage like the device's own keys. Script injection on the app origin
+  or a copied browser profile yields a key that cannot be rotated; before C2 the same attack yielded
+  device keys and space keys.
 
 User-facing text must say this plainly where devices are linked ("a linked device can manage your spaces,
 groups and bots"); see `ui-todo.md`.
@@ -903,7 +972,8 @@ commits while the request waits is seen by the check.
   are in the other database): for stored memberships the hub refuses the affected sends, as for a
   policy switched on later.
 - The devices of OTHER members learn an empty group only from its first message or topic.
-- 1.5.0 (C2 off): delegations are issued and revoked on the primary only; a companion reads the list.
+- Applied to 1.5.0 only (C2 off), no longer true in 1.6.0: delegations are issued and revoked on the
+  primary only; a companion reads the list.
   An invite link can be shown again and re-wrapped only by the device that made it (the primary rebuilds
   the secret of its own invites from its key, a companion keeps a random secret in its database). When a
   companion rotates the space key while the primary is away, the primary's invites are stale until it

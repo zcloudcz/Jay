@@ -6,11 +6,12 @@
 // sections 3.2, 5, 7 and 8.
 //
 // Rules, and why:
-// - Only a device that holds the identity signing key signs. In 1.5.0 that
-//   is the PRIMARY device of the root owner alone: copying the key to
-//   linked devices (any-device-management C2) is kept in the code but
-//   switched off (identityKeyCopyEnabled), it moves to 1.6.0. Companions
-//   read the same data and get `canSign: false`.
+// - Only a device that holds the identity signing key signs: the primary
+//   and, since 1.6.0, every linked device that was handed its copy
+//   (any-device-management C2, identityKeyCopyEnabled). A linked device
+//   signs only after its own device list was confirmed with the server in
+//   that call (fail closed). A device without the key reads the same data
+//   and gets `canSign: false`.
 // - The state of a version is derived from the acks of EVERY bot device in
 //   the bot's verified device list (D29): one device acking does not make a
 //   list applied while another still honours the old one.
@@ -32,8 +33,12 @@ import 'dart:convert';
 import 'package:calltype_core/crypto/bot_delegation.dart';
 import 'package:calltype_core/crypto/key_manager.dart';
 import 'package:calltype_core/devices/device_directory.dart';
+import 'package:calltype_core/crypto/space_crypto.dart' show constantTimeEquals;
 import 'package:calltype_core/devices/identity_key_sync.dart'
-    show IdentitySigningKey, identityKeyCopyEnabled;
+    show IdentityNotConfirmed, IdentitySigningKey, identityKeyCopyEnabled;
+import 'package:calltype_core/network/signalr_client.dart'
+    show NotIdentityDevice;
+import 'package:cryptography/cryptography.dart' show SimpleKeyPair;
 import 'package:calltype_core/messaging/bot_delegation.dart';
 import 'package:calltype_core/spaces/space_control_sender.dart';
 import 'package:calltype_core/storage/database.dart';
@@ -96,6 +101,12 @@ enum BotDelegationRefusal {
   /// another device published or revoked meanwhile. Nothing was signed;
   /// the caller starts again from the current snapshot.
   staleBase,
+
+  /// A linked device could not confirm with the server that it still
+  /// belongs to the identity (offline, the list cannot be verified, the
+  /// server has no list). Nothing was signed (1.6.0: a companion signs
+  /// for the identity only after a list refresh that succeeded).
+  cannotVerify,
 }
 
 class BotDelegationRefused implements Exception {
@@ -387,7 +398,9 @@ class BotDelegationService {
     DateTime Function()? now,
     this.requestTimeout = const Duration(seconds: 10),
     bool identityKeyCopy = identityKeyCopyEnabled,
+    Future<List<String>> Function()? verifiedOwnDevices,
   }) : _db = database,
+       _verifiedOwnDevices = verifiedOwnDevices,
        _identityKeyCopy = identityKeyCopy,
        _directory = directory,
        _keys = keyManager,
@@ -401,6 +414,12 @@ class BotDelegationService {
   final SpaceControlSender Function() _sender;
   final Future<String?> Function(String handle)? _resolveHandle;
   final DateTime Function() _now;
+
+  /// The own device list, re-read from the server and verified; throws
+  /// when it cannot be confirmed (see
+  /// [IdentitySigningKey.keyPairForSigning]). Null: the directory's own
+  /// refresh.
+  final Future<List<String>> Function()? _verifiedOwnDevices;
 
   /// Whether a companion may sign with a copy of the identity key. Only
   /// tests of the kept C2 code pass true (see [identityKeyCopyEnabled]).
@@ -713,6 +732,9 @@ class BotDelegationService {
           type: botDelegationRequestType,
           body: body,
         );
+      } on NotIdentityDevice {
+        // No longer a device of the bot: see [_sendList].
+        await _refreshBotDevices(id);
       } catch (_) {
         // An unreachable device simply does not answer; the local copy
         // stays what the screen shows.
@@ -975,6 +997,25 @@ class BotDelegationService {
     String? expectedBase,
   }) async {
     final id = botId.toLowerCase();
+    // The key that will sign, decided BEFORE anything is prepared and
+    // outside the record queue (it asks the server on a companion).
+    //
+    // WHY (1.6.0): the stored state alone used to decide. A linked device
+    // that was removed while it was offline still read "companion with
+    // the pinned key" there and signed a grant list as the owner. Now a
+    // companion signs only after its list was confirmed in this call; a
+    // device that is no longer listed loses the copy on the spot and is
+    // refused below like any device without the key.
+    final SimpleKeyPair? signingKey;
+    try {
+      signingKey = await _identityKey.keyPairForSigning(
+        verifiedOwnDevices:
+            _verifiedOwnDevices ??
+            () => _directory().refreshOwnDevices(ensurePinned: (_) async {}),
+      );
+    } on IdentityNotConfirmed {
+      throw const BotDelegationRefused(BotDelegationRefusal.cannotVerify);
+    }
     // Outside the record queue: the answers are handled inside it.
     final before = await _read(id);
     final draft = before.signed;
@@ -1020,9 +1061,16 @@ class BotDelegationService {
       final SignedBotDelegation payload;
       try {
         // The IDENTITY key (bots verify against the pinned owner key), on
-        // a companion its synced copy; `isPrimary` above proved it is here.
-        final signingKey = await _identityKey.keyPair();
-        if (signingKey == null) {
+        // a companion its synced copy, confirmed at the top of this call.
+        // Compared with what the device holds NOW: the identity can have
+        // changed while this call waited for the record queue.
+        final held = await _identityKey.keyPair();
+        if (signingKey == null ||
+            held == null ||
+            !constantTimeEquals(
+              (await held.extractPublicKey()).bytes,
+              (await signingKey.extractPublicKey()).bytes,
+            )) {
           throw const BotDelegationRefused(BotDelegationRefusal.notPrimary);
         }
         payload = await signBotDelegation(list, signingKey);
@@ -1078,9 +1126,30 @@ class BotDelegationService {
           type: botDelegationType,
           body: body,
         );
+      } on NotIdentityDevice {
+        // The bot removed this device from its list; our stored copy is
+        // behind. It was sent nothing (the sender binds every message to
+        // the bot's CURRENT devices), and it must stop counting as a
+        // device that still owes an answer.
+        await _refreshBotDevices(botId);
       } catch (_) {
         // Stays pending; [resend] / [resendPending] repeats the same bytes.
       }
+    }
+  }
+
+  /// Re-reads the bot's device list after the server said a stored device
+  /// is no longer the bot's. Best effort: on a failure the stored list
+  /// stays and the status keeps waiting for that device, as before.
+  Future<void> _refreshBotDevices(String botId) async {
+    try {
+      await _directory().refresh(
+        botId.toLowerCase(),
+        ensurePinned: (_) async {},
+      );
+      _changes.add(botId.toLowerCase());
+    } catch (_) {
+      // See above.
     }
   }
 

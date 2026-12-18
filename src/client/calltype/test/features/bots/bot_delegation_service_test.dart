@@ -9,6 +9,8 @@ import 'package:calltype/features/backup/backup_import.dart';
 import 'package:calltype/features/bots/bot_delegation_service.dart';
 import 'package:calltype_core/crypto/bot_delegation.dart';
 import 'package:calltype_core/messaging/bot_delegation.dart';
+import 'package:calltype_core/network/signalr_client.dart'
+    show NotIdentityDevice;
 import 'package:calltype_core/spaces/space_control_sender.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:calltype_core/storage/drift_protocol_store.dart';
@@ -31,6 +33,9 @@ class RecordingSender implements SpaceControlSender {
   void Function(String deviceId, String type, String body)? onSend;
   bool fail = false;
 
+  /// Devices the server says are no longer the bot's.
+  final notOfIdentity = <String>{};
+
   @override
   Future<void> send({
     required String deviceId,
@@ -39,6 +44,7 @@ class RecordingSender implements SpaceControlSender {
     required String body,
   }) async {
     if (fail) throw StateError('offline');
+    if (notOfIdentity.contains(deviceId)) throw const NotIdentityDevice();
     sent.add((deviceId: deviceId, type: type, body: body));
     onSend?.call(deviceId, type, body);
   }
@@ -51,13 +57,20 @@ void main() {
   late String fp;
   var clock = DateTime.fromMillisecondsSinceEpoch(1765270800000);
 
-  // [identityKeyCopy]: C2 (the identity key on linked devices), off as
-  // 1.5.0 ships; the test of the kept code switches it on.
+  // The own device list as a refresh in this very call would return it
+  // (a companion signs only after one that succeeded); a test replaces it.
+  const companionId = '8a1d0000-0000-4000-8000-0000000000c1';
+  Future<List<String>> Function() ownList = () async => [ownerId, companionId];
+  setUp(() => ownList = () async => [ownerId, companionId]);
+
+  // [identityKeyCopy]: C2 (the identity key on linked devices), on since
+  // 1.6.0; the test of the off mode switches it off.
   BotDelegationService build(
     TestDevice device, {
     bool identityKeyCopy = identityKeyCopyEnabled,
   }) => BotDelegationService(
     identityKeyCopy: identityKeyCopy,
+    verifiedOwnDevices: () => ownList(),
     database: device.db,
     directory: () => device.directory,
     keyManager: device.keys,
@@ -1018,7 +1031,6 @@ void main() {
   /// A linked device of the owner as linking leaves it: in the owner's
   /// device list, with the owner's identity pinned.
   Future<TestDevice> linkedCompanion() async {
-    const companionId = '8a1d0000-0000-4000-8000-0000000000c1';
     final companion = await TestDevice.create(companionId);
     await companion.db
         .into(companion.db.knownDeviceListMembers)
@@ -1036,10 +1048,11 @@ void main() {
     return companion;
   }
 
-  test('as 1.5.0 ships (C2 off) a companion shows the list read only and '
+  test('the off mode, as 1.5.0 shipped (C2 off): a companion shows the '
+      'list read only and '
       'can neither issue nor revoke, also when a pre-release build left '
       'it a copy of the identity key; nothing is signed or sent', () async {
-    expect(identityKeyCopyEnabled, isFalse);
+    expect(identityKeyCopyEnabled, isTrue, reason: 'on since 1.6.0');
     // The primary issued a grant; the bot applied it.
     final grant = BotGrant(
       kind: GranteeKind.identity,
@@ -1059,7 +1072,7 @@ void main() {
     await companion.keys.storeSyncedIdentitySigningSeed(
       await owner.keys.exportSigningSeed(),
     );
-    service = build(companion);
+    service = build(companion, identityKeyCopy: false);
     await answer(
       botId,
       stateBody(
@@ -1206,6 +1219,99 @@ void main() {
     expect(await companion.keys.getSyncedIdentitySigningKeyPair(), isNull);
     await stranger.db.close();
     await companion.db.close();
+  });
+
+  // 1.6.0, V1a: the stored state alone must not let a linked device sign
+  // for the identity.
+  test('a linked device signs only after its own list was confirmed in '
+      'that call: offline it is refused (cannotVerify, the key stays); '
+      'removed while it was offline it is refused, the copy is deleted and '
+      'nothing is signed or sent', () async {
+    final grant = BotGrant(
+      kind: GranteeKind.identity,
+      granteeId: x,
+      scopes: {BotScope.chat},
+    );
+    final companion = await linkedCompanion();
+    await companion.keys.storeSyncedIdentitySigningSeed(
+      await owner.keys.exportSigningSeed(),
+    );
+    service = build(companion);
+    await loadAnswered([botId]);
+    // What the stored state says: a companion with the pinned key.
+    expect((await service.snapshot(botId)).canSign, isTrue);
+    int lists() => sender.sent.where((m) => m.type == botDelegationType).length;
+    Matcher refused(BotDelegationRefusal reason) => throwsA(
+      isA<BotDelegationRefused>().having((e) => e.reason, 'reason', reason),
+    );
+    Future<void> publish() => service.publish(
+      botId,
+      policy: const BotDelegationPolicy(groupMembers: false, publicDm: false),
+      grants: [grant],
+    );
+
+    // Offline, the server has no list, the list does not verify.
+    ownList = () async => throw StateError('offline');
+    await expectLater(publish(), refused(BotDelegationRefusal.cannotVerify));
+    await expectLater(
+      service.revokeAll(botId),
+      refused(BotDelegationRefusal.cannotVerify),
+    );
+    expect(lists(), 0);
+    expect(await companion.keys.getSyncedIdentitySigningKeyPair(), isNotNull);
+    expect((await service.snapshot(botId)).sent, isNull);
+
+    // The phone removed this device while it was offline: the fresh list
+    // lacks it, although nothing stored here knows yet.
+    ownList = () async => [ownerId];
+    await expectLater(publish(), refused(BotDelegationRefusal.notPrimary));
+    expect(lists(), 0);
+    expect(await companion.keys.getSyncedIdentitySigningKeyPair(), isNull);
+    expect((await service.snapshot(botId)).canSign, isFalse);
+
+    // Listed again and handed the key again: it signs.
+    ownList = () async => [ownerId, companionId];
+    await companion.keys.storeSyncedIdentitySigningSeed(
+      await owner.keys.exportSigningSeed(),
+    );
+    await publish();
+    expect(lists(), 1);
+    await companion.db.close();
+  });
+
+  // 1.6.0, V1b: the sender binds every message to the bot's CURRENT
+  // devices; a refusal for one device must not cost the others anything.
+  test('a bot device the server no longer lists gets neither the list nor '
+      'the request, the others still do, and nothing fails', () async {
+    await owner.db
+        .into(owner.db.knownDeviceListMembers)
+        .insert(
+          KnownDeviceListMembersCompanion.insert(
+            deviceId: bot2,
+            primaryDeviceId: botId,
+          ),
+        );
+    sender.notOfIdentity.add(bot2);
+    await loadAnswered([botId]);
+    await service.publish(
+      botId,
+      policy: const BotDelegationPolicy(groupMembers: false, publicDm: false),
+      grants: const [],
+    );
+    expect(sender.sent.where((m) => m.deviceId == bot2), isEmpty);
+    expect(
+      sender.sent
+          .where((m) => m.type == botDelegationType)
+          .map((m) => m.deviceId),
+      [botId],
+    );
+    expect(
+      sender.sent
+          .where((m) => m.type == botDelegationRequestType)
+          .map((m) => m.deviceId)
+          .toSet(),
+      {botId},
+    );
   });
 
   test('backup round trip of the botDelegations section', () async {
