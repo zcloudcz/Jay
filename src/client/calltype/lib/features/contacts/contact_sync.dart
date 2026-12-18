@@ -273,6 +273,10 @@ class ContactSyncService {
               // Repairs a snapshot the primary sent before this device knew
               // it was linked (it was dropped as not ours then).
               unawaited(requestSnapshot());
+              // The groups this device brought along (DeviceService put
+              // their headers back before this event): the identity is a
+              // member of them now, and no other own device knows them.
+              unawaited(announceGroups().catchError((_) => false));
           }
         }),
       );
@@ -334,6 +338,38 @@ class ContactSyncService {
         SyncedConversation(id: c.id, type: c.type, title: c.title),
       ]).encode(),
     );
+  }
+
+  /// The headers of every ordinary group this device lists, for the other
+  /// own devices (review 13 of 1.5.0). Sent by a device right after it
+  /// became a companion: the server moved its group memberships to the
+  /// identity, so the phone and the other companions are members of
+  /// groups they have never seen, and a group without a new message
+  /// stayed invisible there. Same message and receiver as
+  /// [conversationCreated] (a header known there is not changed, a chat
+  /// deleted there is not brought back), split by the snapshot limits.
+  /// Never business groups or channels.
+  ///
+  /// False when there is nothing to announce, no other own device, or a
+  /// part is still queued (the own-device outbox retries it).
+  Future<bool> announceGroups() async {
+    final groups =
+        await (_db.select(_db.conversations)..where(
+              (c) =>
+                  c.type.equals('group') &
+                  c.spaceId.isNull() &
+                  c.organizationId.isNull(),
+            ))
+            .get();
+    if (groups.isEmpty) return false;
+    var ok = true;
+    for (final part in ContactSyncPayload.snapshots(const [], [
+      for (final c in groups)
+        SyncedConversation(id: c.id, type: c.type, title: c.title),
+    ])) {
+      ok = await _sender.send(contactSyncType, part.encode()) && ok;
+    }
+    return ok;
   }
 
   /// After a local add or rename of [deviceId].

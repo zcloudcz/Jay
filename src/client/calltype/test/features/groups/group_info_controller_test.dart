@@ -105,6 +105,14 @@ void main() {
     final outsider = controller(self: 'x-device', identity: 'x-device');
     await outsider.load();
     expect(outsider.isAdmin, isFalse);
+
+    // Review 13: the admin row names this very device, which is now a
+    // companion of an identity without an admin row. Only the identity's
+    // row gives rights on the server, so no admin controls here.
+    final leftoverRow = controller(self: _phone, identity: 'other-primary');
+    await leftoverRow.load();
+    expect(leftoverRow.isAdmin, isFalse);
+    expect(leftoverRow.canMakeAdmin(alice), isFalse);
   });
 
   test('names: my own name for the contact, else the profile name, else '

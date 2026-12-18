@@ -117,9 +117,14 @@ class GroupInfoController extends ChangeNotifier {
   bool get business => _serverBusiness || conversation?.organizationId != null;
 
   /// By IDENTITY since 1.5.0 (server: AuthorizeIdentityAsync): every
-  /// linked device of an admin is an admin. The raw device still counts
-  /// for a member row from before identity rows.
-  bool get isAdmin => members.any((m) => m.role == 'admin' && isSelf(m));
+  /// linked device of an admin is an admin, and ONLY the identity's row
+  /// counts (review 13). A row that still names this companion itself (a
+  /// group the migration left alone) gives no rights on the server, so
+  /// admin controls shown for it would fail on every tap. A standalone
+  /// device is its own identity and is not affected.
+  bool get isAdmin => members.any(
+    (m) => m.role == 'admin' && m.deviceId.toLowerCase() == selfIdentityId,
+  );
 
   /// Admin actions on topics: only for an admin, outside business groups,
   /// and only when the app can send it (the service is app-wide).

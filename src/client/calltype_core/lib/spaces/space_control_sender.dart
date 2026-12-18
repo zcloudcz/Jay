@@ -8,7 +8,8 @@
 // encrypts and sends. A `space-key` for a device of our OWN identity goes
 // through the hub's checked own-device relay instead: the server delivers
 // it only while both devices are in one device list (a companion revoked
-// a moment ago gets nothing). A `space-key` for ANOTHER member goes through
+// a moment ago gets nothing), and since 1.5.0 only while that list is the
+// one of the identity the message was built for. A `space-key` for ANOTHER member goes through
 // the identity-bound relay: delivered only while the device is in that
 // member's current list. On a server without it the key goes to the
 // member's primary only. There is NO path that hands a key for a member's
@@ -132,7 +133,12 @@ class HubSpaceControlSender implements SpaceControlSender {
     // still be sent a key for through the plain relay.
     final isPrimary = deviceId.toLowerCase() == toIdentity.toLowerCase();
     // Known old server: fail before the ratchet moves for nothing.
-    if (own && _hub.ownDeviceRelayUnsupported) {
+    // The identity key has no relay at all on a server that cannot check
+    // WHOSE own device the recipient is (see sendOwnDeviceMessage).
+    final namedOnly = type == identityKeyType;
+    if (own &&
+        (_hub.ownDeviceRelayUnsupported ||
+            (namedOnly && _hub.ownIdentityRelayUnsupported))) {
       throw const OwnDeviceRelayUnsupported();
     }
     if (bound && !isPrimary && _hub.identityRelayUnsupported) {
@@ -151,7 +157,16 @@ class HubSpaceControlSender implements SpaceControlSender {
       return;
     }
     if (own) {
-      await _hub.sendOwnDeviceMessage(deviceId, envelope, messageId: id);
+      // [toIdentity] is the identity this message was BUILT for (the
+      // caller's, read before it encrypted); the server requires both
+      // devices to be in it when the message leaves.
+      await _hub.sendOwnDeviceMessage(
+        deviceId,
+        envelope,
+        messageId: id,
+        identityId: toIdentity.toLowerCase(),
+        namedOnly: namedOnly,
+      );
     } else if (bound) {
       try {
         await _hub.sendIdentityDeviceMessage(

@@ -9,6 +9,7 @@ import 'package:calltype/features/contacts/contact_sync.dart';
 import 'package:calltype/features/contacts/contacts_controller.dart';
 import 'package:calltype/features/devices/device_service.dart';
 import 'package:calltype/features/devices/history_transfer.dart';
+import 'package:calltype/features/devices/link_controllers.dart';
 import 'package:calltype/features/devices/own_device_sender.dart';
 import 'package:calltype/features/media/media_service.dart';
 import 'package:calltype/features/media/media_store_memory.dart';
@@ -351,6 +352,73 @@ void main() {
       expect(await web.sync.conversationCreated('new-biz'), isFalse);
       expect(await phone.conversation('new-biz'), isNull);
     });
+
+    // Review 13 of 1.5.0: "disconnect and link" empties the device, but it
+    // stays a member of its groups and the link moves them to the identity.
+    test(
+      'a device emptied for linking sets its ordinary group headers '
+      'aside: linked, it lists them again and the phone learns them '
+      'without any message; given up, they come back on the device',
+      () async {
+        Future<void> conversation(
+          _Node node,
+          String id,
+          String type, {
+          String? org,
+          String? space,
+        }) => node.db
+            .into(node.db.conversations)
+            .insert(
+              ConversationsCompanion.insert(
+                id: id,
+                type: type,
+                title: Value('title of $id'),
+                organizationId: Value(org),
+                spaceId: Value(space),
+              ),
+            );
+        Future<bool> stashed(_Node node) async => (await (node.db.select(
+          node.db.backupState,
+        )..where((s) => s.key.equals(linkStashKey))).get()).isNotEmpty;
+        for (final node in [web, web2]) {
+          await conversation(node, 'trip', 'group');
+          await conversation(node, 'works', 'group', org: 'org-1');
+          await conversation(node, 'channel', 'group', space: 'space-1');
+          await conversation(node, bobId, 'direct');
+          await node.devices.resetForLinking();
+          // Empty for the link screen, as before.
+          expect(await isEmptyDevice(node.db), isTrue);
+          expect(await stashed(node), isTrue);
+        }
+        // A second reset of the empty device keeps what was set aside.
+        await web.devices.resetForLinking();
+        expect(await stashed(web), isTrue);
+
+        await link(web);
+        await until(() async => await web.conversation('trip') != null);
+        expect((await web.conversation('trip'))!.title, 'title of trip');
+        expect(await stashed(web), isFalse);
+        await until(
+          () async =>
+              (await phone.conversation('trip'))?.title == 'title of trip',
+        );
+        // Only what the server moves: not a business group, not a channel,
+        // not a 1:1 of the device's former identity.
+        for (final id in ['works', 'channel']) {
+          expect(await web.conversation(id), isNull);
+          expect(await phone.conversation(id), isNull);
+        }
+        expect((await web.messages()), isEmpty);
+
+        // The second web gives up linking (a refused link, "start here").
+        expect(await web2.devices.restoreLinkStash(), 1);
+        expect((await web2.conversation('trip'))!.title, 'title of trip');
+        expect(await web2.conversation('works'), isNull);
+        expect(await web2.conversation(bobId), isNull);
+        expect(await stashed(web2), isFalse);
+        expect(await web2.devices.restoreLinkStash(), 0);
+      },
+    );
 
     test('a rename on the web reaches the phone and the second web', () async {
       await link(web);

@@ -148,6 +148,7 @@ class SpaceNode {
         keyManager: device.keys,
         sessionManager: device.sessions,
         hub: hub,
+        linkExpectedFrom: (id) => devices?.expectsLinkTo(id) ?? false,
       ),
       controls: controls,
       spaceChanged: listenToEvents ? hub.onSpaceChanged : null,

@@ -711,6 +711,12 @@ Rules:
   delivered like `SendReliableMessageSilent` (never a push), but only when, at that moment, sender and
   recipient are two devices of ONE identity in the current device lists. Otherwise `HubException`
   `not_own_device`, nothing is stored, and the server logs the two device ids (never content).
+  - Since 1.5.0 the app calls `SendReliableOwnIdentityMessageSilent(identityId, recipientDeviceId,
+    messageId, encryptedBodyBase64)`: the same relay, and both devices must be devices of the NAMED
+    identity (the one whose key the envelope holds). Two companions that moved together to another
+    identity are otherwise "one identity" again for a send prepared before the move (spec
+    `2026-12-17-any-device-management.md`, review 13). On a server without it the same envelope goes
+    through the unnamed method.
   - No race with a revocation: the check, the insert and the live delivery run in one transaction that
     holds the device-list write lock in shared mode; `PUT /devices/{id}/device-list` holds it
     exclusively. A list write commits either before the check (the send is refused) or after the

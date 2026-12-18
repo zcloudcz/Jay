@@ -191,8 +191,8 @@ Control message `type: "identity-key"`, body (a JSON string, at most 512 bytes):
 
 Codec: `calltype_protocol/lib/messaging/identity_key.dart` (`IdentityKeyPayload`; `encode` throws on what a
 receiver would drop, `decode` returns null and never throws). Sent with the hub's checked own-device relay
-`SendReliableOwnDeviceMessageSilent` only (no push, never by fan-out; `HubSpaceControlSender` throws for
-any other recipient identity). Capability token `idkey1`: published by 1.5.0 apps, and the key is sent
+that NAMES the identity, `SendReliableOwnIdentityMessageSilent` (review 13), only (no push, never by
+fan-out, never by the unnamed relay; `HubSpaceControlSender` throws for any other recipient identity). Capability token `idkey1`: published by 1.5.0 apps, and the key is sent
 only to devices that published it (an older app would reject the type and leave the message queued for
 30 days). No server change and no migration.
 
@@ -668,7 +668,65 @@ commits while the request waits is seen by the check.
   App `multi_device_flow_test` (saved, never messaged contact linked to another identity: the group
   send passes the real fan-out and reaches every device).
 
+### Review 13
+
+- Own-device relay names the identity (server + core). New hub method
+  `SendReliableOwnIdentityMessageSilent(identityId, recipientDeviceId, messageId, encryptedBodyBase64)`:
+  the own-device relay, and sender AND recipient must both be devices of `identityId` in the current
+  lists (checked under the shared list lock; else `not_own_device`, nothing stored). The stored row is
+  bound to that identity as before. WHY: "one identity" did not say which. Two companions removed from
+  A and linked to B while a send was in flight were one identity again, and A's key (the signing seed,
+  a space key) was handed to a device of B. `HubSpaceControlSender` passes the identity the message
+  was built for, for `identity-key` and for own `space-key`. The unnamed
+  `SendReliableOwnDeviceMessageSilent` stays for apps before 1.5.0. A 1.5.0 app on a server without
+  the named method: the identity key is not sent at all; a space key goes through the unnamed relay
+  (the same envelope), as apps before 1.5.0 do.
+- Identity key before the link is applied (core + app). `IdentityKeySync.handleMessage` throws (the
+  control queue keeps the row) while the sender's identity is the one this device consented to join
+  and the list is not applied yet (`DeviceService.expectsLinkTo`, the in-memory pending link). It
+  happens when the device already has a session with the phone (a companion that was removed and is
+  linked again): the inbox then decrypts without reading any list. Once the link is applied the row
+  is judged by the unchanged rules (pin check); a link given up or timed out drops it at the next
+  drain. No receipt, no new message.
+- Group headers through "disconnect and link" (app). `resetForLinking` writes the id and title of the
+  device's ordinary groups (not business groups, not channels) to `backup_state` `link_stash:groups`
+  before it deletes the conversations; the device still counts as empty. `restoreLinkStash` puts the
+  headers back and removes the stash:
+  - when the link is applied, before `becameCompanion`: the identity is a member of these groups now
+    (row move, review 8). `ContactSyncService.announceGroups` then sends the device's ordinary group
+    headers to the other own devices over the existing contact sync snapshot (receiver unchanged, old
+    apps included; a chat deleted there is not brought back). A transferred group is therefore listed
+    on every device of the identity without waiting for a message;
+  - when the user gives up linking ("start here", `OnboardingController.onLinkAbandoned`): the device
+    is still a member itself. A link the server refused because of one of these groups
+    (`companion_last_admin`, `business_conversation_required`, `group_device_limit`) can be resolved
+    there (leave the group, appoint an admin) and tried again.
+  Messages are not kept: deleting them is what the user confirmed. A wipe after a removal deletes a
+  leftover stash.
+- Group admin controls (app state): `GroupInfoController.isAdmin` and `BotTalkController.canEdit`
+  count only the row of the IDENTITY, like the server. A leftover row that names a companion itself
+  (a group the migration left alone) shows no controls.
+- Tests: server `FanoutHubTests` (named relay: passes for the current identity, refused for the
+  former one after both devices moved, refused for a companion's own id, bound to the named identity).
+  Core `signalr_client_test` (named method, fallback for space keys only, remembered per connection),
+  `identity_key_sync_test` (kept while the link is expected, dropped when given up, a stranger
+  dropped). App `companion_link_sync_test` (a web linked again, list hint held back: the key waits in
+  the control queue through the real inbox and is stored when the link is applied, no second send),
+  `contact_sync_flow_test` (headers set aside, empty device, restored and announced to the phone at
+  the link; restored when given up; business group, channel and 1:1 not kept), `bot_talk_test`,
+  `group_info_controller_test`, `onboarding_link_first_test`.
+
 ## Limits
+
+- "Disconnect and link" still deletes the device's messages, contacts and sessions BEFORE the server
+  decides about the link; only the group headers survive a refused link (review 13). The device being
+  linked is not told why a link was refused: the reason is shown on the phone, and the device's wait
+  ends by its timeout. A restored header can name a group the device was removed from while it waited.
+- A key kept for a pending link (review 13) is kept in memory terms only: after an app restart during
+  the wait the device no longer expects the link and drops it (repeated when the served marker
+  expires or by a forced pass).
+- On a server before 1.5.0 the identity signing key is not copied to linked devices (no relay that
+  names the identity).
 
 - Business conversations stay primary-only for sending.
 - Invites made with a random secret (apps before 1.5.0; a 1.5.0 device that had no identity key at

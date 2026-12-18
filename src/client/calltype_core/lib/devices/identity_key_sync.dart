@@ -163,8 +163,10 @@ class IdentityKeySync {
     required String Function() selfIdentityId,
     required Future<List<String>> Function() verifiedOwnDevices,
     required Future<List<String>> Function(String identityId) devicesOf,
+    bool Function(String identityId)? linkExpectedFrom,
     DateTime Function()? now,
   }) : _db = db,
+       _linkExpectedFrom = linkExpectedFrom,
        _now = now ?? DateTime.now,
        _key = key,
        _sender = sender,
@@ -183,6 +185,11 @@ class IdentityKeySync {
   final Future<List<String>> Function() _verifiedOwnDevices;
   final Future<List<String>> Function(String identityId) _devicesOf;
   final DateTime Function() _now;
+
+  /// Whether this device consented to be linked to the given identity and
+  /// still waits for the list that makes it a companion (see
+  /// [handleMessage]). Null: never.
+  final bool Function(String identityId)? _linkExpectedFrom;
 
   final _changes = StreamController<void>.broadcast();
 
@@ -389,12 +396,27 @@ class IdentityKeySync {
   /// people's messages of this type out of the comparison at all.
   ///
   /// Throws [StateError] when the pin is not there yet (the message is
-  /// kept and handled at the next drain).
+  /// kept and handled at the next drain), and while the link to the
+  /// sender's identity is still being applied here.
+  ///
+  /// WHY the second case (review 13): the primary sends the key right
+  /// after its list write, and the message can be decrypted here before
+  /// this device has fetched and verified that list. It is then still a
+  /// standalone device and the sender "another identity". Dropping the
+  /// message was final: the sender has recorded it as served and there is
+  /// no request for this key. Kept, it is judged again by the rules above
+  /// once the link is applied; when the link is given up or times out the
+  /// next drain drops it. Nothing is stored or trusted earlier than
+  /// before: the pin check still decides.
   Future<IdentityKeyOutcome> handleMessage({
     required String senderIdentityId,
     required String body,
   }) async {
-    if (_key.isPrimary || senderIdentityId.toLowerCase() != _identity) {
+    final sender = senderIdentityId.toLowerCase();
+    if (_key.isPrimary || sender != _identity) {
+      if (sender != _identity && (_linkExpectedFrom?.call(sender) ?? false)) {
+        throw StateError('link_pending');
+      }
       return IdentityKeyOutcome.dropped;
     }
     final payload = IdentityKeyPayload.decode(body);

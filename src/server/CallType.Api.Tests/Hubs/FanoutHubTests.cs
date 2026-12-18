@@ -1123,6 +1123,55 @@ public class FanoutHubTests : IntegrationTestBase
         (await QueuedForAsync(bobsOwn)).Should().Equal(bobPhone.DeviceId);
     }
 
+    // ----- review 13 of 1.5.0: the own-device relay names the identity -----
+
+    private const string OwnIdentitySend = "SendReliableOwnIdentityMessageSilent";
+
+    [Fact]
+    public async Task Own_identity_send_requires_both_devices_in_the_named_identity()
+    {
+        // Tablet and web are companions of the phone and hold its keys.
+        // Both are removed and linked to Bob while the tablet has a send
+        // of the PHONE's key to the web in flight.
+        var phone = await RegisterAndAuthenticateAsync();
+        var tablet = await RegisterAndAuthenticateAsync();
+        var web = await RegisterAndAuthenticateAsync();
+        var bob = await RegisterAndAuthenticateAsync();
+        await LinkAsync(phone.DeviceId, tablet.DeviceId, web.DeviceId);
+        await using var hub = Hub(tablet.Token);
+        await hub.StartAsync();
+
+        var before = Guid.NewGuid();
+        await hub.InvokeAsync(OwnIdentitySend, phone.DeviceId, web.DeviceId, before, Body);
+        (await QueuedForAsync(before)).Should().Equal(web.DeviceId);
+        (await BoundIdentityOfAsync(before)).Should().Be(phone.DeviceId);
+        // Its own id is not the identity of a companion.
+        await FluentActions.Awaiting(() =>
+                hub.InvokeAsync(OwnIdentitySend, tablet.DeviceId, web.DeviceId, Guid.NewGuid(), Body))
+            .Should().ThrowAsync<HubException>().WithMessage("*not_own_device*");
+
+        await PutListAsync(phone, 2);
+        (await QueuedForAsync(before)).Should().BeEmpty("the revocation takes the queued copy");
+        await LinkAsync(bob.DeviceId, tablet.DeviceId, web.DeviceId);
+
+        // One identity again, but not the one the key belongs to.
+        var stale = Guid.NewGuid();
+        await FluentActions.Awaiting(() => hub.InvokeAsync(OwnIdentitySend, phone.DeviceId, web.DeviceId, stale, Body))
+            .Should().ThrowAsync<HubException>().WithMessage("*not_own_device*");
+        (await QueuedForAsync(stale)).Should().BeEmpty();
+        // The phone itself is no device of the named identity's list for
+        // them any more either way: a send TO it is refused as well.
+        await FluentActions.Awaiting(() =>
+                hub.InvokeAsync(OwnIdentitySend, phone.DeviceId, phone.DeviceId, Guid.NewGuid(), Body))
+            .Should().ThrowAsync<HubException>().WithMessage("*not_own_device*");
+
+        // Named for the identity they are in now, it passes and is bound to it.
+        var current = Guid.NewGuid();
+        await hub.InvokeAsync(OwnIdentitySend, bob.DeviceId, web.DeviceId, current, Body);
+        (await QueuedForAsync(current)).Should().Equal(web.DeviceId);
+        (await BoundIdentityOfAsync(current)).Should().Be(bob.DeviceId);
+    }
+
     // ----- identity-bound relay (spec 2026-12-17-any-device-management: keys for other members) -----
 
     private const string BoundSend = "SendReliableIdentityDeviceMessageSilent";

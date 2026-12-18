@@ -113,6 +113,19 @@ class FakeMultiDeviceServer {
 
   String primaryOf(String deviceId) => members[deviceId] ?? deviceId;
 
+  /// DeviceListChanged hints kept back per device ([holdListHints]): the
+  /// hint is slower than the messages that follow the list write.
+  final heldListHints = <String, List<Map<String, dynamic>>>{};
+
+  void holdListHints(String deviceId) => heldListHints[deviceId] = [];
+
+  void releaseListHints(String deviceId) {
+    final hub = hubs[deviceId]?.listChanged;
+    for (final hint in heldListHints.remove(deviceId) ?? const []) {
+      if (hub != null && !hub.isClosed) hub.add(hint);
+    }
+  }
+
   Set<String> devicesOf(String identityId) => {
     identityId,
     for (final e in members.entries)
@@ -436,10 +449,16 @@ class FakeDeviceApi extends ApiClient {
       server.consents.remove((id, primaryDeviceId));
     }
     for (final id in {...oldMembers, ...ids, primaryDeviceId}) {
-      final hub = server.hubs[id]?.listChanged;
-      if (hub != null && !hub.isClosed) {
-        hub.add({'primaryDeviceId': primaryDeviceId, 'version': list.version});
+      final hint = {
+        'primaryDeviceId': primaryDeviceId,
+        'version': list.version,
+      };
+      if (server.heldListHints.containsKey(id)) {
+        server.heldListHints[id]!.add(hint);
+        continue;
       }
+      final hub = server.hubs[id]?.listChanged;
+      if (hub != null && !hub.isClosed) hub.add(hint);
     }
   }
 
@@ -696,11 +715,14 @@ class FakeHubClient extends SignalRClient {
     String recipientDeviceId,
     String encryptedBodyBase64, {
     required String messageId,
+    String? identityId,
+    bool namedOnly = false,
   }) async {
     if (failDirectSends) throw Exception('offline');
     if (noOwnDeviceRelay) throw const OwnDeviceRelayUnsupported();
     if (recipientDeviceId == deviceId ||
-        server.primaryOf(recipientDeviceId) != server.primaryOf(deviceId)) {
+        server.primaryOf(recipientDeviceId) != server.primaryOf(deviceId) ||
+        (identityId != null && identityId != server.primaryOf(deviceId))) {
       throw const NotOwnDevice();
     }
     ownDeviceSends.add((recipientDeviceId, messageId));

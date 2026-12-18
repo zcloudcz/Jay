@@ -385,6 +385,7 @@ class SignalRClient {
     // A reconnect may reach an upgraded server: ask again.
     _silentUnsupported = false;
     _ownDeviceRelayUnsupported = false;
+    _ownIdentityRelayUnsupported = false;
     _identityRelayUnsupported = false;
     final transport = _transportFactory(
       '$_baseUrl/hub?deviceId=$_deviceId',
@@ -556,6 +557,18 @@ class SignalRClient {
   /// can order the two, so space keys for own devices go through this
   /// call and nowhere else.
   ///
+  /// [identityId] names the identity the envelope's content belongs to
+  /// (hub `SendReliableOwnIdentityMessageSilent`, since 1.5.0): the server
+  /// then also requires BOTH devices to be in that identity. WHY: two
+  /// companions moved together from one identity to another are "one
+  /// identity" again, and a send prepared before the move would hand the
+  /// old identity's key to a device of the new one (review 13).
+  ///
+  /// A server without the named method: with [namedOnly] nothing is sent
+  /// (the identity signing key exists since 1.5.0 only, so there is no
+  /// older behaviour to keep); otherwise the SAME envelope goes through
+  /// the unnamed relay, which is what apps before 1.5.0 do for space keys.
+  ///
   /// Throws [NotOwnDevice] when the server refused the recipient and
   /// [OwnDeviceRelayUnsupported] on a server without the method. There is
   /// NO fallback to the unchecked relay: nothing is sent, and the caller
@@ -564,10 +577,31 @@ class SignalRClient {
     String recipientDeviceId,
     String encryptedBodyBase64, {
     required String messageId,
+    String? identityId,
+    bool namedOnly = false,
   }) async {
+    const named = 'SendReliableOwnIdentityMessageSilent';
     const method = 'SendReliableOwnDeviceMessageSilent';
     final connection = _requireConnection();
     if (_ownDeviceRelayUnsupported) throw const OwnDeviceRelayUnsupported();
+    if (identityId != null && !_ownIdentityRelayUnsupported) {
+      try {
+        await _call(connection, named, <Object>[
+          identityId,
+          recipientDeviceId,
+          messageId,
+          encryptedBodyBase64,
+        ]);
+        return;
+      } catch (e) {
+        if (e.toString().contains('not_own_device')) throw const NotOwnDevice();
+        if (!isUnknownHubMethod(e, named)) rethrow;
+        _ownIdentityRelayUnsupported = true;
+      }
+    }
+    if (namedOnly && (identityId == null || _ownIdentityRelayUnsupported)) {
+      throw const OwnDeviceRelayUnsupported();
+    }
     try {
       await _call(connection, method, <Object>[
         recipientDeviceId,
@@ -583,6 +617,13 @@ class SignalRClient {
       rethrow;
     }
   }
+
+  bool _ownIdentityRelayUnsupported = false;
+
+  /// Whether this connection's server is known to lack the own-device
+  /// relay that names the identity (asked again after a reconnect). Read
+  /// BEFORE encrypting, like [ownDeviceRelayUnsupported].
+  bool get ownIdentityRelayUnsupported => _ownIdentityRelayUnsupported;
 
   bool _ownDeviceRelayUnsupported = false;
 

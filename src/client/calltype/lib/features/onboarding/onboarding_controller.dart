@@ -16,6 +16,7 @@ class OnboardingController extends ChangeNotifier {
     required SecureStorage secureStorage,
     required KeyManager keyManager,
     this.onRegistered,
+    this.onLinkAbandoned,
   }) : _apiClient = apiClient,
        _secureStorage = secureStorage,
        _keyManager = keyManager;
@@ -24,6 +25,12 @@ class OnboardingController extends ChangeNotifier {
   final SecureStorage _secureStorage;
   final KeyManager _keyManager;
   final Future<void> Function(String deviceId)? onRegistered;
+
+  /// The user chose "start here" on a device that waited to be linked.
+  /// The app puts back the group headers "disconnect and link" set aside
+  /// (DeviceService.restoreLinkStash): the device is still a member of
+  /// those groups, e.g. of the one a refused link named.
+  final Future<void> Function()? onLinkAbandoned;
   bool _disposed = false;
 
   @override
@@ -103,6 +110,11 @@ class OnboardingController extends ChangeNotifier {
     try {
       await _secureStorage.delete(linkPendingKey);
     } catch (_) {}
+    try {
+      await onLinkAbandoned?.call();
+    } catch (_) {
+      // The headers stay set aside; the groups return with a message.
+    }
     if (_isLoading) return; // The running registration shows the identity.
     if (_deviceId == null) {
       await register();

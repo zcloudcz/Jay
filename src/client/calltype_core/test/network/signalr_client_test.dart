@@ -276,6 +276,66 @@ void _silentTests() {
     ]);
   });
 
+  // Review 13 of 1.5.0: the sender names the identity its key belongs to.
+  test('own-device sends that name the identity use the named relay; an old '
+      'server gets the same envelope through the unnamed relay, except for '
+      'a named-only send (the identity key), which is not sent at all', () async {
+    final (client, transport) = await _connected();
+    const named = 'SendReliableOwnIdentityMessageSilent';
+    const method = 'SendReliableOwnDeviceMessageSilent';
+
+    await client.sendOwnDeviceMessage(
+      'web',
+      'c',
+      messageId: 'm1',
+      identityId: 'me',
+    );
+    expect(transport.invocations, [
+      [named, 'me', 'web', 'm1', 'c'],
+    ]);
+    transport.errors[named] = 'HubException: not_own_device';
+    await expectLater(
+      client.sendOwnDeviceMessage(
+        'web',
+        'c',
+        messageId: 'm2',
+        identityId: 'me',
+        namedOnly: true,
+      ),
+      throwsA(isA<NotOwnDevice>()),
+    );
+    transport.errors.clear();
+    transport.invocations.clear();
+
+    transport.unknown.add(named);
+    expect(client.ownIdentityRelayUnsupported, isFalse);
+    await client.sendOwnDeviceMessage(
+      'web',
+      'c',
+      messageId: 'm3',
+      identityId: 'me',
+    );
+    expect(transport.invocations, [
+      [named, 'me', 'web', 'm3', 'c'],
+      [method, 'web', 'm3', 'c'],
+    ]);
+    expect(client.ownIdentityRelayUnsupported, isTrue);
+    expect(client.ownDeviceRelayUnsupported, isFalse);
+    transport.invocations.clear();
+    await expectLater(
+      client.sendOwnDeviceMessage(
+        'web',
+        'c',
+        messageId: 'm4',
+        identityId: 'me',
+        namedOnly: true,
+      ),
+      throwsA(isA<OwnDeviceRelayUnsupported>()),
+    );
+    // Remembered: nothing was asked again, and nothing went out unnamed.
+    expect(transport.invocations, isEmpty);
+  });
+
   // Spaces arch-spaces-channels.md 5.4: a space key for an own device goes
   // through the relay the server checks; there is no unchecked fallback.
   test('own-device sends use the checked relay and never fall back: a '

@@ -70,6 +70,29 @@ const identitySeedClearPendingKey = 'identity_seed_clear';
 /// exist, waiting for the user's decision (see [DeviceService.reportVanishedCompanions]).
 const vanishedCompanionsKey = 'vanished_companions';
 
+/// backup_state key: the headers (id and title, nothing else) of the
+/// ordinary groups this device was in when "disconnect and link" emptied
+/// it, as a JSON list. Written by [DeviceService.resetForLinking], read and
+/// removed by [DeviceService.restoreLinkStash].
+///
+/// WHY (review 13): the reset deletes every conversation, but the device
+/// stays a MEMBER of its groups on the server, and the link moves those
+/// rows to the identity it joins. Two things then had no local handle:
+/// - a link the server refuses because of one of these groups
+///   (`companion_last_admin`, `business_conversation_required`,
+///   `group_device_limit`) tells the user to leave that group or appoint
+///   an admin, on a device that no longer listed it;
+/// - after a link that passed, a group nobody writes to stayed invisible
+///   on every device of the identity (a device learns a group from its
+///   first message, and there is no group list on the server: names are
+///   end-to-end).
+/// The headers come back when the link is applied or given up. Messages
+/// are not kept: deleting them is what the user confirmed. Not a business
+/// group (its row stays with the enrolled device and is never moved) and
+/// not a channel (a device with spaces cannot be linked). Not exported by
+/// backups.
+const linkStashKey = 'link_stash:groups';
+
 /// A change of this identity's own device list that contact sync acts on
 /// (spec 2026-11-08-contact-sync).
 enum OwnLinkEvent {
@@ -183,6 +206,94 @@ class DeviceService extends ChangeNotifier {
   /// The user gave up waiting: hints from that primary are ignored again.
   void cancelExpectedLink() => _pendingPrimary = null;
 
+  /// Whether this device consented to join [identityId] and the list that
+  /// makes it a companion has not been applied yet. The identity key sync
+  /// keeps a key from that identity until then (IdentityKeySync).
+  bool expectsLinkTo(String identityId) =>
+      _pendingPrimary != null && _pendingPrimary == identityId.toLowerCase();
+
+  /// Puts back the group headers [resetForLinking] set aside (see
+  /// [linkStashKey]) and removes the stash. Called when the link was
+  /// applied (the identity is a member of these groups now, and
+  /// ContactSyncService tells the other own devices) and when the user
+  /// gives up linking (the device is still a member itself, and can leave
+  /// a group or appoint an admin before it tries again). A header that
+  /// exists is left alone. Returns how many were inserted.
+  Future<int> restoreLinkStash() => MessageProcessingQueue.forDatabase(_db).run(
+    () => _db.transaction(() async {
+      final row = await (_db.select(
+        _db.backupState,
+      )..where((s) => s.key.equals(linkStashKey))).getSingleOrNull();
+      if (row == null) return 0;
+      var inserted = 0;
+      for (final (id, title) in _decodeLinkStash(row.value)) {
+        inserted += await _db
+            .into(_db.conversations)
+            .insert(
+              ConversationsCompanion.insert(
+                id: id,
+                type: 'group',
+                title: Value(title),
+              ),
+              mode: InsertMode.insertOrIgnore,
+            );
+      }
+      await (_db.delete(
+        _db.backupState,
+      )..where((s) => s.key.equals(linkStashKey))).go();
+      return inserted;
+    }),
+  );
+
+  /// Bad rows are skipped: a damaged stash must not block the link.
+  static List<(String, String?)> _decodeLinkStash(String value) {
+    Object? decoded;
+    try {
+      decoded = jsonDecode(value);
+    } on FormatException {
+      return const [];
+    }
+    if (decoded is! List) return const [];
+    return [
+      for (final e in decoded)
+        if (e is Map && e['id'] is String && (e['title'] is String?))
+          (e['id'] as String, e['title'] as String?),
+    ];
+  }
+
+  /// Inside the reset's transaction, before the conversations go. An
+  /// earlier stash is kept (a second reset of the still empty device, or
+  /// one after a group arrived again, must not lose the first one).
+  Future<void> _stashGroupsForLink() async {
+    final old = await (_db.select(
+      _db.backupState,
+    )..where((s) => s.key.equals(linkStashKey))).getSingleOrNull();
+    final groups = {
+      if (old != null)
+        for (final (id, title) in _decodeLinkStash(old.value)) id: title,
+      for (final c
+          in await (_db.select(_db.conversations)..where(
+                (c) =>
+                    c.type.equals('group') &
+                    c.spaceId.isNull() &
+                    c.organizationId.isNull(),
+              ))
+              .get())
+        c.id: c.title,
+    };
+    if (groups.isEmpty) return;
+    await _db
+        .into(_db.backupState)
+        .insertOnConflictUpdate(
+          BackupStateCompanion.insert(
+            key: linkStashKey,
+            value: jsonEncode([
+              for (final g in groups.entries) {'id': g.key, 'title': g.value},
+            ]),
+          ),
+        );
+  }
+
   Future<String?> linkedPrimaryHandle() async =>
       (await (_db.select(_db.backupState)
                 ..where((s) => s.key.equals(linkedPrimaryHandleKey)))
@@ -242,6 +353,13 @@ class DeviceService extends ChangeNotifier {
     if (change.added.contains(directory.selfDeviceId)) {
       _pendingPrimary = null;
       await _setCompanionMarker(change.identityId);
+      // Before the event: ContactSyncService announces what is restored
+      // here to the other own devices when it hears becameCompanion.
+      try {
+        await restoreLinkStash();
+      } on Object {
+        // The stash stays; the groups still arrive with their next message.
+      }
       _setStatus(CompanionStatus.ok);
       _emit(OwnLinkEvent.becameCompanion);
       return;
@@ -398,7 +516,10 @@ class DeviceService extends ChangeNotifier {
                 s.key.like('chat-deleted:%') |
                 s.key.like('$groupTopicKeyPrefix%') |
                 s.key.equals(companionOfKey) |
-                s.key.equals(linkedPrimaryHandleKey),
+                s.key.equals(linkedPrimaryHandleKey) |
+                // Groups of a time before the identity this device just
+                // left: its membership in them went to that identity.
+                s.key.equals(linkStashKey),
           ))
           .go();
       await _markIdentitySeedClearPending();
@@ -432,6 +553,7 @@ class DeviceService extends ChangeNotifier {
     }
     await MessageProcessingQueue.forDatabase(_db).run(() async {
       await _db.transaction(() async {
+        await _stashGroupsForLink();
         await _db.delete(_db.messages).go();
         await _db.delete(_db.messageReactions).go();
         await _db.delete(_db.messagePins).go();

@@ -85,6 +85,7 @@ void main() {
     String identity = phoneId,
     bool capable = true,
     TestDevice? primary,
+    bool Function(String identityId)? linkExpectedFrom,
   }) async {
     final device = await TestDevice.create(id);
     server.devices[id] = FakeDevice(
@@ -118,11 +119,51 @@ void main() {
         return verified;
       },
       devicesOf: (_) async => stored,
+      linkExpectedFrom: linkExpectedFrom,
       now: () => clock,
     );
     addTearDown(device.close);
     return _Node(device, identity, sync, sender);
   }
+
+  // Review 13 of 1.5.0: the key can be decrypted before this device has
+  // applied the list that links it.
+  test('a key from the identity this device consented to join is KEPT '
+      '(throws) while the link is not applied yet; given up, it is dropped; '
+      'a stranger is dropped either way', () async {
+    final phone = await node(phoneId);
+    var pending = true;
+    // Still standalone: its identity is itself.
+    final web = await node(
+      webId,
+      identity: webId,
+      linkExpectedFrom: (id) => pending && id == phoneId,
+    );
+    final good = IdentityKeyPayload(
+      identityId: phoneId,
+      seed: await phone.device.keys.exportSigningSeed(),
+    ).encode();
+
+    await expectLater(
+      web.sync.handleMessage(
+        senderIdentityId: phoneId.toUpperCase(),
+        body: good,
+      ),
+      throwsStateError,
+    );
+    expect(
+      await web.sync.handleMessage(senderIdentityId: strangerId, body: good),
+      IdentityKeyOutcome.dropped,
+    );
+    expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+
+    pending = false;
+    expect(
+      await web.sync.handleMessage(senderIdentityId: phoneId, body: good),
+      IdentityKeyOutcome.dropped,
+    );
+    expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+  });
 
   Future<List<String>> markers(_Node n) async => [
     for (final r in await (n.device.db.select(n.device.db.backupState)).get())

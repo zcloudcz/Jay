@@ -127,10 +127,26 @@ void main() {
         selfDeviceId: 'companion-device',
         selfIdentityId: _me.toUpperCase(),
       );
-      for (final c in [member, memberCompanion, companion, adminCompanion]) {
+      // Review 13: the admin row names this very device, but the device
+      // is a companion of somebody who has no admin row. The server
+      // authorizes the identity only, so no edit controls.
+      final leftoverRow = BotTalkController(
+        apiClient: FakeBotTalkApi(),
+        groupId: _group,
+        selfDeviceId: _me,
+        selfIdentityId: 'other-primary',
+      );
+      for (final c in [
+        member,
+        memberCompanion,
+        companion,
+        adminCompanion,
+        leftoverRow,
+      ]) {
         addTearDown(c.dispose);
         await c.load();
       }
+      expect(leftoverRow.canEdit, isFalse);
       expect(member.canEdit, isFalse);
       expect(memberCompanion.canEdit, isFalse);
       expect(companion.canEdit, isFalse);

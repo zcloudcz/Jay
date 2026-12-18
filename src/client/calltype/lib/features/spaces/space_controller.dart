@@ -141,6 +141,7 @@ SpaceRuntime buildSpaceRuntime({
   required KeyManager keyManager,
   required SessionManager sessionManager,
   required core.SignalRClient hub,
+  bool Function(String identityId)? linkExpectedFrom,
 }) {
   final capabilities = CapabilityDirectory(api: api);
   final signers = SignerResolver(
@@ -212,6 +213,9 @@ SpaceRuntime buildSpaceRuntime({
     selfIdentityId: () => directory.selfIdentityId,
     verifiedOwnDevices: verifiedOwnDevices,
     devicesOf: directory.devicesOf,
+    // A key that arrives before this device applied its own link waits
+    // in the control queue instead of being dropped.
+    linkExpectedFrom: linkExpectedFrom,
   );
   // The editor reads through the SAME shared reader the bots use, so a
   // canvas the app accepts is exactly one a bot would accept.

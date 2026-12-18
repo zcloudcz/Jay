@@ -50,6 +50,7 @@ void main() {
   late _RegisteringApi api;
   late DeviceService devices;
   late OnboardingController controller;
+  var abandoned = 0;
 
   Future<void> setUpWeb(WidgetTester tester) async {
     await tester.runAsync(() async {
@@ -71,6 +72,7 @@ void main() {
         secureStorage: web.secureStorage,
         keyManager: web.keys,
         onRegistered: devices.open,
+        onLinkAbandoned: () async => abandoned++,
       );
     });
   }
@@ -152,6 +154,8 @@ void main() {
       await tester.runAsync(() => web.secureStorage.read(linkPendingKey)),
       isNull,
     );
+    // The app restores the group headers "disconnect and link" set aside.
+    expect(abandoned, 1);
     await tearDownWeb(tester);
   });
 

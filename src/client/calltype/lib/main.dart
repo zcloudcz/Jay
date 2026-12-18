@@ -206,6 +206,7 @@ Future<void> _start() async {
             keyManager: keyManager,
             sessionManager: sessionManager,
             hub: signalRClient,
+            linkExpectedFrom: devices.expectsLinkTo,
           )
         : null,
     controls: spaceControls,

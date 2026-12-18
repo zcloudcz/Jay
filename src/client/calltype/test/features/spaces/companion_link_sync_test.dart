@@ -217,6 +217,74 @@ void main() {
     expect(marker, hasLength(1));
   });
 
+  // Review 13 of 1.5.0: the phone sends the identity key right after its
+  // list write. A web that has a session with the phone (it was its
+  // companion before) decrypts that message without looking at any list,
+  // possibly before it has fetched and verified the one that links it
+  // again. It was dropped as "another identity" then, for good: the phone
+  // had recorded the web as served.
+  test('the identity key reaches a web linked AGAIN before the web applied '
+      'its link: it waits in the control queue and is stored once the link '
+      'is applied, without a second send', () async {
+    final phone = await node(phoneId);
+    await phone.start();
+    await phone.spaces.sync();
+    final web = await freshWeb();
+    await link(phone, web);
+    await settleAll([phone, web]);
+    await phone.devices!.removeCompanions({webId});
+    await until(() => !web.devices!.isCompanion);
+    await settleAll([phone, web]);
+    expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+    final before = sent(phone, webId);
+
+    // The hint is slower than the message that follows the list write.
+    server.holdListHints(webId);
+    web.devices!.expectLink(phoneId);
+    server.recordConsent(webId, phoneId);
+    await phone.devices!.addCompanion(
+      DeviceListEntry(
+        deviceId: webId,
+        identityKey: await web.device.keys.getPublicIdentityKey(),
+        signingKey: (await web.device.keys
+            .getSignedIdentityBundle())['signingKey']!,
+        consentSig: await signDeviceLinkConsent(
+          companionSigningKey: await web.device.keys.getSigningKeyPair(),
+          primaryDeviceId: phoneId,
+          companionDeviceId: webId,
+        ),
+      ),
+    );
+    Future<int> queued() async => (await (web.db.select(
+      web.db.backupState,
+    )..where((s) => s.key.like('$spaceControlKeyPrefix%'))).get()).length;
+    await until(() async {
+      await settleAll([phone, web]);
+      return await queued() > 0;
+    });
+    await settleAll([phone, web]);
+    final pushed = sent(phone, webId);
+    expect(pushed, before + 1);
+    expect(web.devices!.isCompanion, isFalse);
+    expect(await queued(), 1, reason: 'kept, not dropped');
+    expect(await web.device.keys.getSyncedIdentitySigningKeyPair(), isNull);
+
+    server.releaseListHints(webId);
+    await until(() => web.devices!.isCompanion);
+    await until(() async {
+      await settleAll([phone, web]);
+      return await web.device.keys.getSyncedIdentitySigningKeyPair() != null;
+    });
+    final copy = await web.device.keys.getSyncedIdentitySigningKeyPair();
+    expect(
+      (await copy!.extractPublicKey()).bytes,
+      (await (await phone.device.keys.getSigningKeyPair()).extractPublicKey())
+          .bytes,
+    );
+    expect(await queued(), 0);
+    expect(sent(phone, webId), pushed, reason: 'no second send was needed');
+  });
+
   // Review 12 of 1.5.0: the secret of an invite follows from the identity
   // key, so it is not local to the device that made the link.
   test('an invite made on the phone, THEN a web app linked, phone quiet: '

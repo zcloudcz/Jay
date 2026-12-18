@@ -32,6 +32,19 @@
 // messages to its own identity. An old server answers "Failed to invoke";
 // the app then sends nothing (no fallback to the unchecked relay) and the
 // new device asks for its keys instead.
+//
+// SendReliableOwnIdentityMessageSilent(identityId, recipientDeviceId,
+// messageId, body), since 1.5.0: the same relay, and BOTH devices must be
+// devices of the NAMED identity (same `not_own_device` otherwise).
+//
+// WHY the identity is named (review 13): "sender and recipient are one
+// identity" says nothing about WHICH one. What the envelope holds (a space
+// key, the identity signing key) belongs to the identity the sender was in
+// when it encrypted. Two companions that are removed from A and linked to B
+// while a send is in flight are "one identity" again, and the unnamed relay
+// handed A's key to a device of B. Only the sender knows whose key it is,
+// so it says so and the server compares under the lock. The unnamed method
+// stays for apps before 1.5.0 (SignalR binds by name and argument count).
 // ---------------------------------------------------------------------------
 
 using Microsoft.AspNetCore.SignalR;
@@ -42,7 +55,15 @@ namespace CallType.Api.Hubs;
 
 public partial class MessengerHub
 {
-    public async Task SendReliableOwnDeviceMessageSilent(Guid recipientDeviceId, Guid messageId,
+    public Task SendReliableOwnDeviceMessageSilent(Guid recipientDeviceId, Guid messageId,
+        string encryptedBodyBase64) =>
+        SendOwnDeviceAsync(null, recipientDeviceId, messageId, encryptedBodyBase64);
+
+    public Task SendReliableOwnIdentityMessageSilent(Guid identityId, Guid recipientDeviceId, Guid messageId,
+        string encryptedBodyBase64) =>
+        SendOwnDeviceAsync(identityId, recipientDeviceId, messageId, encryptedBodyBase64);
+
+    private async Task SendOwnDeviceAsync(Guid? expectedIdentityId, Guid recipientDeviceId, Guid messageId,
         string encryptedBodyBase64)
     {
         var ct = Context.ConnectionAborted;
@@ -53,12 +74,15 @@ public partial class MessengerHub
         await db.Database.ExecuteSqlRawAsync(
             $"SELECT pg_advisory_xact_lock_shared({DeviceListEndpoints.ListWriteLockKey})", ct);
         var (senderPrimary, recipientPrimary) = await deviceLists.PrimariesOfAsync(sender, recipientDeviceId, ct);
-        if (sender == recipientDeviceId || senderPrimary != recipientPrimary)
+        // A device in no list resolves to itself, so a named identity only
+        // ever matches devices that are in it RIGHT NOW.
+        if (sender == recipientDeviceId || senderPrimary != recipientPrimary
+            || (expectedIdentityId is { } expected && expected != senderPrimary))
         {
             // Ids only: the body is opaque and must never reach a log.
             Context.GetHttpContext()?.RequestServices.GetRequiredService<ILogger<MessengerHub>>()
-                .LogWarning("Own-device send refused: {Sender} and {Recipient} are not one identity",
-                    sender, recipientDeviceId);
+                .LogWarning("Own-device send refused: {Sender} and {Recipient} are not one identity ({Identity})",
+                    sender, recipientDeviceId, expectedIdentityId);
             throw new HubException("not_own_device");
         }
         // Bound to the identity, like the identity-bound relay: the stored

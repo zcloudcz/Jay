@@ -207,6 +207,11 @@ GoRouter createAppRouter({
                 await connection.connect();
               } catch (_) {}
             },
+            // "Start here" on a device that was emptied to be linked: its
+            // group headers come back (see linkStashKey).
+            onLinkAbandoned: () async {
+              await ctx.read<DeviceService>().restoreLinkStash();
+            },
           ),
           child: OnboardingScreen(
             linkFirst:
