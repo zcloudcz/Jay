@@ -1324,5 +1324,8 @@
   "spaceInviteOtherDevice": "Gemaakt op een van je andere apparaten. Deel de uitnodiging vanaf dat apparaat.",
   "delegationKeyNotHere": "Dit apparaat heeft je ondertekeningssleutel nog niet ontvangen. Open Jay op een van je andere apparaten en probeer het opnieuw.",
   "linkDeviceFullAccess": "Een gekoppeld apparaat kan je chats lezen, je ruimtes en groepen beheren en anderen toegang geven tot je bots. Koppel alleen apparaten die je zelf beheert.",
-  "removeDeviceBotNote": "Als dit apparaat is gestolen, stel dan ook voor elk van je bots de eigenaar opnieuw in. Het apparaat kan nog een sleutel hebben waarmee toegang tot je bots kan worden verleend."
+  "removeDeviceBotNote": "Als dit apparaat is gestolen, stel dan ook voor elk van je bots de eigenaar opnieuw in. Het apparaat kan nog een sleutel hebben waarmee toegang tot je bots kan worden verleend.",
+  "deleteAccountKeysNotHandedOver": "Dit apparaat kon niet alle sleutels van je ruimtes naar je andere apparaten sturen. Als je het nu verwijdert, kun je de toegang tot die ruimtes verliezen. Maak verbinding met internet en probeer het opnieuw.",
+  "deleteAccountAnyway": "Toch verwijderen",
+  "delegationCannotVerify": "Er kon niet worden gecontroleerd of dit apparaat nog gekoppeld is. Maak verbinding met internet en probeer het opnieuw."
 }

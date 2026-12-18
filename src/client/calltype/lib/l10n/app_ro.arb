@@ -1324,5 +1324,8 @@
   "spaceInviteOtherDevice": "Invitație creată pe alt dispozitiv al tău. Distribuie-o de acolo.",
   "delegationKeyNotHere": "Acest dispozitiv nu a primit încă cheia ta de semnare. Deschide Jay pe alt dispozitiv al tău și încearcă din nou.",
   "linkDeviceFullAccess": "Un dispozitiv conectat îți poate citi conversațiile, îți poate gestiona spațiile și grupurile și le poate da altora acces la boții tăi. Conectează doar dispozitive pe care le controlezi.",
-  "removeDeviceBotNote": "Dacă acest dispozitiv a fost furat, resetează și proprietarul fiecărui bot al tău. Dispozitivul poate păstra o cheie care permite în continuare acordarea accesului la boți."
+  "removeDeviceBotNote": "Dacă acest dispozitiv a fost furat, resetează și proprietarul fiecărui bot al tău. Dispozitivul poate păstra o cheie care permite în continuare acordarea accesului la boți.",
+  "deleteAccountKeysNotHandedOver": "Acest dispozitiv nu a putut trimite toate cheile spațiilor tale către celelalte dispozitive ale tale. Dacă îl ștergi acum, poți pierde accesul la aceste spații. Conectează-te la internet și încearcă din nou.",
+  "deleteAccountAnyway": "Șterge oricum",
+  "delegationCannotVerify": "Nu s-a putut verifica dacă acest dispozitiv este încă asociat. Conectează-te la internet și încearcă din nou."
 }

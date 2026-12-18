@@ -97,6 +97,7 @@ class _Service extends Fake implements BotDelegationService {
   final updates = StreamController<String>.broadcast();
   final submissions = <List<BotGrant>>[];
   int resends = 0;
+  BotDelegationRefusal? refusal;
 
   @override
   Stream<String> get changes => updates.stream;
@@ -122,6 +123,7 @@ class _Service extends Fake implements BotDelegationService {
     required List<BotGrant> grants,
     String? expectedBase,
   }) async {
+    if (refusal case final reason?) throw BotDelegationRefused(reason);
     submissions.add(grants);
     current = _state(
       applied: current.inForce,
@@ -178,6 +180,24 @@ Future<void> _open(WidgetTester tester, _Service service) async {
 }
 
 void main() {
+  testWidgets(
+    'explains when Jay cannot verify the device link before signing',
+    (tester) async {
+      final service = _Service(_state())
+        ..refusal = BotDelegationRefusal.cannotVerify;
+      await _open(tester, service);
+      await tester.tap(find.text('Review proposed first list'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sign and send list'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('verify that this device is still linked'),
+        findsOneWidget,
+      );
+      expect(service.submissions, isEmpty);
+    },
+  );
+
   testWidgets('a policy tap before repaint cannot restore revoked grants', (
     tester,
   ) async {

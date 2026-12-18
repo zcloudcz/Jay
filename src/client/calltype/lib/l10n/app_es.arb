@@ -1324,5 +1324,8 @@
   "spaceInviteOtherDevice": "Se creó en otro de tus dispositivos. Compártela desde allí.",
   "delegationKeyNotHere": "Este dispositivo aún no ha recibido tu clave de firma. Abre Jay en otro de tus dispositivos y vuelve a intentarlo.",
   "linkDeviceFullAccess": "Un dispositivo vinculado puede leer tus chats, gestionar tus espacios y grupos y dar a otras personas acceso a tus bots. Vincula solo dispositivos que controles.",
-  "removeDeviceBotNote": "Si te robaron este dispositivo, restablece también el propietario de cada uno de tus bots. El dispositivo podría conservar una clave que aún permite dar acceso a ellos."
+  "removeDeviceBotNote": "Si te robaron este dispositivo, restablece también el propietario de cada uno de tus bots. El dispositivo podría conservar una clave que aún permite dar acceso a ellos.",
+  "deleteAccountKeysNotHandedOver": "Este dispositivo no pudo enviar todas las claves de tus espacios a tus otros dispositivos. Si lo eliminas ahora, podrías perder el acceso a esos espacios. Conéctate a internet e inténtalo de nuevo.",
+  "deleteAccountAnyway": "Eliminar de todos modos",
+  "delegationCannotVerify": "No se pudo verificar si este dispositivo sigue vinculado. Conéctate a internet e inténtalo de nuevo."
 }

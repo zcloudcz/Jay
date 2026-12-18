@@ -1324,5 +1324,8 @@
   "spaceInviteOtherDevice": "Zaproszenie utworzono na innym Twoim urządzeniu. Udostępnij je z tamtego urządzenia.",
   "delegationKeyNotHere": "To urządzenie nie otrzymało jeszcze Twojego klucza do podpisywania. Otwórz Jay na innym swoim urządzeniu i spróbuj ponownie.",
   "linkDeviceFullAccess": "Połączone urządzenie może czytać Twoje czaty, zarządzać przestrzeniami i grupami oraz przyznawać innym dostęp do Twoich botów. Łącz tylko urządzenia, które kontrolujesz.",
-  "removeDeviceBotNote": "Jeśli skradziono Ci to urządzenie, ustaw też ponownie właściciela każdego ze swoich botów. Na urządzeniu mógł pozostać klucz, który nadal pozwala przyznawać do nich dostęp."
+  "removeDeviceBotNote": "Jeśli skradziono Ci to urządzenie, ustaw też ponownie właściciela każdego ze swoich botów. Na urządzeniu mógł pozostać klucz, który nadal pozwala przyznawać do nich dostęp.",
+  "deleteAccountKeysNotHandedOver": "Nie udało się przesłać wszystkich kluczy do przestrzeni z tego urządzenia na pozostałe urządzenia. Jeśli teraz je usuniesz, możesz stracić dostęp do tych przestrzeni. Połącz się z internetem i spróbuj ponownie.",
+  "deleteAccountAnyway": "Usuń mimo to",
+  "delegationCannotVerify": "Nie udało się sprawdzić, czy to urządzenie jest nadal powiązane. Połącz się z internetem i spróbuj ponownie."
 }

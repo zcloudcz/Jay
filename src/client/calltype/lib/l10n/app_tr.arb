@@ -1324,5 +1324,8 @@
   "spaceInviteOtherDevice": "Diğer cihazlarınızdan birinde oluşturuldu. Daveti oradan paylaşın.",
   "delegationKeyNotHere": "Bu cihaz imzalama anahtarınızı henüz almadı. Diğer cihazlarınızdan birinde Jay’i açıp tekrar deneyin.",
   "linkDeviceFullAccess": "Bağlı bir cihaz sohbetlerinizi okuyabilir, alanlarınızı ve gruplarınızı yönetebilir ve başkalarına botlarınıza erişim verebilir. Yalnızca kontrolünüzdeki cihazları bağlayın.",
-  "removeDeviceBotNote": "Bu cihaz çalındıysa her botunuzun sahibini de sıfırlayın. Cihazda botlarınıza hâlâ erişim verebilen bir anahtar kalmış olabilir."
+  "removeDeviceBotNote": "Bu cihaz çalındıysa her botunuzun sahibini de sıfırlayın. Cihazda botlarınıza hâlâ erişim verebilen bir anahtar kalmış olabilir.",
+  "deleteAccountKeysNotHandedOver": "Bu cihaz, alanlarınızın tüm anahtarlarını diğer cihazlarınıza gönderemedi. Şimdi silerseniz bu alanlara erişiminizi kaybedebilirsiniz. İnternete bağlanıp tekrar deneyin.",
+  "deleteAccountAnyway": "Yine de sil",
+  "delegationCannotVerify": "Bu cihazın hâlâ bağlı olup olmadığı doğrulanamadı. İnternete bağlanıp tekrar deneyin."
 }

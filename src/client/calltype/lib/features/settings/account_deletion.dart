@@ -283,7 +283,8 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
     setState(() => _confirming = true);
   }
 
-  Future<void> _delete() async {
+  Future<void> _delete({bool force = false}) async {
+    if (!_canDelete) return;
     final service = context.read<AccountDeletionService>();
     setState(() {
       _busy = true;
@@ -294,6 +295,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
       // screen is gone by then.
       await service.deleteEverything(
         passphrase: _registered ? _passphrase : null,
+        force: force,
       );
     } on AccountDeletionException catch (e) {
       if (mounted) setState(() => _error = e.error);
@@ -312,15 +314,15 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
     AccountDeletionError.ownsOrganization => l10n.deleteAccountOwnsOrganization,
     AccountDeletionError.auditor => l10n.deleteAccountAuditor,
     AccountDeletionError.failed => l10n.deleteAccountFailed,
-    // TODO(ui, Codex): own text plus "try again" / "delete anyway"
-    // (jay-160-pipeline/ui-todo.md item 1). Until then the generic text.
-    AccountDeletionError.keysNotHandedOver => l10n.deleteAccountFailed,
+    AccountDeletionError.keysNotHandedOver =>
+      l10n.deleteAccountKeysNotHandedOver,
   };
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
+    final handoverFailed = _error == AccountDeletionError.keysNotHandedOver;
     final companion = context.watch<DeviceService?>()?.isCompanion ?? false;
     return Scaffold(
       appBar: AppBar(title: Text(l10n.deleteAccountTitle)),
@@ -378,28 +380,41 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
               ),
             ],
             const SizedBox(height: 24),
+            if (_error case final error?) ...[
+              Text(
+                _errorText(l10n, error),
+                key: const ValueKey('delete-account-error'),
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (handoverFailed) ...[
+              OutlinedButton(
+                onPressed: _canDelete ? _delete : null,
+                child: Text(l10n.commonRetry),
+              ),
+              const SizedBox(height: 8),
+            ],
             FilledButton(
               key: const ValueKey('delete-account-confirm'),
               style: FilledButton.styleFrom(
                 backgroundColor: theme.colorScheme.error,
                 foregroundColor: theme.colorScheme.onError,
               ),
-              onPressed: _canDelete ? _delete : null,
+              onPressed: _canDelete
+                  ? () => _delete(force: handoverFailed)
+                  : null,
               child: _busy
                   ? const SizedBox(
                       width: 20,
                       height: 20,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : Text(l10n.deleteAccountConfirm),
-            ),
-          ],
-          if (_error case final error?) ...[
-            const SizedBox(height: 16),
-            Text(
-              _errorText(l10n, error),
-              key: const ValueKey('delete-account-error'),
-              style: TextStyle(color: theme.colorScheme.error),
+                  : Text(
+                      handoverFailed
+                          ? l10n.deleteAccountAnyway
+                          : l10n.deleteAccountConfirm,
+                    ),
             ),
           ],
           const SizedBox(height: 24),

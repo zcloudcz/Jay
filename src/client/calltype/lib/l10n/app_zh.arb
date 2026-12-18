@@ -1324,5 +1324,8 @@
   "spaceInviteOtherDevice": "此邀请是在你的另一台设备上创建的。请从那台设备分享。",
   "delegationKeyNotHere": "此设备尚未收到你的签名密钥。请在你的另一台设备上打开 Jay，然后重试。",
   "linkDeviceFullAccess": "已关联的设备可以读取你的聊天记录、管理你的空间和群组，还能授权他人使用你的机器人。请只关联你能掌控的设备。",
-  "removeDeviceBotNote": "如果此设备被盗，请同时重置每个机器人的所有者。设备上可能仍留有能授权他人使用机器人的密钥。"
+  "removeDeviceBotNote": "如果此设备被盗，请同时重置每个机器人的所有者。设备上可能仍留有能授权他人使用机器人的密钥。",
+  "deleteAccountKeysNotHandedOver": "此设备未能将所有空间密钥发送到你的其他设备。如果现在删除此设备，你可能会失去对这些空间的访问权限。请连接到互联网后重试。",
+  "deleteAccountAnyway": "仍然删除",
+  "delegationCannotVerify": "无法验证此设备是否仍已关联。请连接到互联网后重试。"
 }

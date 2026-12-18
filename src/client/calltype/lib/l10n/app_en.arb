@@ -3900,8 +3900,20 @@
   "@linkDeviceFullAccess": {
     "description": "Security warning when linking a device."
   },
-  "removeDeviceBotNote": "If this device was stolen, also reset the owner on each of your bots: it may keep a key that can still grant access to them.",
+  "removeDeviceBotNote": "Removing this device can’t take back a signing key it has copied. If it was stolen, reset the owner on each of your bots to prevent anyone from using that key to grant access.",
   "@removeDeviceBotNote": {
     "description": "Warning in the device removal confirmation about a retained signing key."
+  },
+  "deleteAccountKeysNotHandedOver": "This device couldn’t send all your space keys to your other devices. If you delete it now, you may lose access to those spaces. Connect to the internet and try again.",
+  "@deleteAccountKeysNotHandedOver": {
+    "description": "Warning before deleting a linked device if other devices may be missing space keys."
+  },
+  "deleteAccountAnyway": "Delete anyway",
+  "@deleteAccountAnyway": {
+    "description": "Destructive action to delete despite the risk of losing access to spaces."
+  },
+  "delegationCannotVerify": "Jay couldn’t verify that this device is still linked. Connect to the internet and try again.",
+  "@delegationCannotVerify": {
+    "description": "Bot access change blocked because the device link could not be verified."
   }
 }

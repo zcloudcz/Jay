@@ -1324,5 +1324,8 @@
   "spaceInviteOtherDevice": "Pozvánka vznikla na jiném vašem zařízení. Sdílejte ji odtud.",
   "delegationKeyNotHere": "Toto zařízení ještě neobdrželo váš podpisový klíč. Otevřete Jay na jiném svém zařízení a zkuste to znovu.",
   "linkDeviceFullAccess": "Propojené zařízení může číst vaše chaty, spravovat vaše prostory a skupiny a udělit dalším lidem přístup k vašim botům. Propojujte jen zařízení, která máte pod kontrolou.",
-  "removeDeviceBotNote": "Pokud vám toto zařízení ukradli, nastavte znovu vlastníka u každého svého bota. V zařízení mohl zůstat klíč, který stále umožňuje udělovat přístup k botům."
+  "removeDeviceBotNote": "Odebráním zařízení nezneplatníte kopii podpisového klíče, kterou si mohlo ponechat. Pokud vám zařízení ukradli, nastavte znovu vlastníka u každého svého bota, aby tímto klíčem už nikdo nemohl udělovat přístup.",
+  "deleteAccountKeysNotHandedOver": "Toto zařízení má klíče prostorů, které se nepodařilo předat vašim ostatním zařízením. Když ho teď smažete, můžete o tyto prostory přijít. Připojte se k internetu a zkuste to znovu.",
+  "deleteAccountAnyway": "Smazat přesto",
+  "delegationCannotVerify": "Nepodařilo se ověřit, že je toto zařízení stále propojené. Připojte se k internetu a zkuste to znovu."
 }

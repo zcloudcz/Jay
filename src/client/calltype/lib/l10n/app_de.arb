@@ -1324,5 +1324,8 @@
   "spaceInviteOtherDevice": "Auf einem deiner anderen Geräte erstellt. Teile die Einladung von dort aus.",
   "delegationKeyNotHere": "Dieses Gerät hat deinen Signaturschlüssel noch nicht erhalten. Öffne Jay auf einem deiner anderen Geräte und versuche es erneut.",
   "linkDeviceFullAccess": "Ein verknüpftes Gerät kann deine Chats lesen, deine Bereiche und Gruppen verwalten und anderen Zugriff auf deine Bots gewähren. Verknüpfe nur Geräte, die du kontrollierst.",
-  "removeDeviceBotNote": "Falls dieses Gerät gestohlen wurde, setze auch den Besitzer jedes deiner Bots zurück. Das Gerät könnte noch einen Schlüssel haben, mit dem sich Zugriff auf die Bots gewähren lässt."
+  "removeDeviceBotNote": "Falls dieses Gerät gestohlen wurde, setze auch den Besitzer jedes deiner Bots zurück. Das Gerät könnte noch einen Schlüssel haben, mit dem sich Zugriff auf die Bots gewähren lässt.",
+  "deleteAccountKeysNotHandedOver": "Dieses Gerät konnte nicht alle Schlüssel für deine Bereiche an deine anderen Geräte senden. Wenn du es jetzt löschst, verlierst du möglicherweise den Zugriff auf diese Bereiche. Stelle eine Internetverbindung her und versuche es erneut.",
+  "deleteAccountAnyway": "Trotzdem löschen",
+  "delegationCannotVerify": "Es konnte nicht überprüft werden, ob dieses Gerät noch verknüpft ist. Stelle eine Internetverbindung her und versuche es erneut."
 }

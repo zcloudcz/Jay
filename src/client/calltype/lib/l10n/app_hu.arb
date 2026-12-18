@@ -1324,5 +1324,8 @@
   "spaceInviteOtherDevice": "A meghívó egy másik eszközödön készült. Onnan oszd meg.",
   "delegationKeyNotHere": "Ez az eszköz még nem kapta meg az aláírókulcsodat. Nyisd meg a Jayt egy másik eszközödön, majd próbáld újra.",
   "linkDeviceFullAccess": "Egy összekapcsolt eszköz elolvashatja a beszélgetéseidet, kezelheti a tereidet és csoportjaidat, és másoknak hozzáférést adhat a botjaidhoz. Csak olyan eszközt kapcsolj össze, amelyet te felügyelsz.",
-  "removeDeviceBotNote": "Ha ellopták ezt az eszközt, állítsd be újra minden botod tulajdonosát is. Az eszközön maradhatott egy kulcs, amellyel továbbra is hozzáférést lehet adni a botjaidhoz."
+  "removeDeviceBotNote": "Ha ellopták ezt az eszközt, állítsd be újra minden botod tulajdonosát is. Az eszközön maradhatott egy kulcs, amellyel továbbra is hozzáférést lehet adni a botjaidhoz.",
+  "deleteAccountKeysNotHandedOver": "Ez az eszköz nem tudta elküldeni a terek összes kulcsát a többi eszközödnek. Ha most törlöd, elveszítheted a hozzáférést ezekhez a terekhez. Csatlakozz az internethez, és próbáld újra.",
+  "deleteAccountAnyway": "Törlés mégis",
+  "delegationCannotVerify": "Nem sikerült ellenőrizni, hogy ez az eszköz még össze van-e kapcsolva. Csatlakozz az internethez, és próbáld újra."
 }

@@ -1324,5 +1324,8 @@
   "spaceInviteOtherDevice": "Invitation créée sur un autre de vos appareils. Partagez-la depuis cet appareil.",
   "delegationKeyNotHere": "Cet appareil n’a pas encore reçu votre clé de signature. Ouvrez Jay sur un autre de vos appareils, puis réessayez.",
   "linkDeviceFullAccess": "Un appareil associé peut lire vos discussions, gérer vos espaces et vos groupes et donner à d’autres personnes accès à vos bots. N’associez que des appareils que vous contrôlez.",
-  "removeDeviceBotNote": "Si cet appareil a été volé, réinitialisez aussi le propriétaire de chacun de vos bots. L’appareil peut avoir conservé une clé qui permet encore d’en accorder l’accès."
+  "removeDeviceBotNote": "Si cet appareil a été volé, réinitialisez aussi le propriétaire de chacun de vos bots. L’appareil peut avoir conservé une clé qui permet encore d’en accorder l’accès.",
+  "deleteAccountKeysNotHandedOver": "Cet appareil n’a pas pu transmettre toutes les clés de vos espaces à vos autres appareils. Si vous le supprimez maintenant, vous risquez de perdre l’accès à ces espaces. Connectez-vous à Internet et réessayez.",
+  "deleteAccountAnyway": "Supprimer quand même",
+  "delegationCannotVerify": "Impossible de vérifier si cet appareil est toujours associé. Connectez-vous à Internet et réessayez."
 }
