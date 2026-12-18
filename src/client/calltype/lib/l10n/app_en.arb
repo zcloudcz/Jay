@@ -868,6 +868,10 @@
       }
     }
   },
+  "groupDeviceLimit": "This group would exceed the device limit.",
+  "@groupDeviceLimit": {
+    "description": "Creating a group, adding a member or linking a device would exceed the group device limit."
+  },
   "devicesLinkLastAdmin": "The device you’re linking is the only admin of a group. Appoint another admin first.",
   "@devicesLinkLastAdmin": {
     "description": "Linking was refused because the incoming device would leave a group without an admin."

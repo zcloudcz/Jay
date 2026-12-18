@@ -2,6 +2,7 @@ import 'package:calltype_core/network/api_client.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/network/conflict_code.dart';
 import '../../l10n/l10n.dart';
 import '../../shared/widgets/avatar.dart';
 import '../contacts/member_picker.dart';
@@ -82,8 +83,11 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
       } else {
         await api.removeGroupMember(controller.groupId, id);
       }
-    } catch (_) {
-      if (mounted) _snack(l.backupErrorUnknown);
+    } catch (error) {
+      if (!mounted) return;
+      final full =
+          remove == null && conflictCode(error) == 'group_device_limit';
+      _snack(full ? l.groupDeviceLimit : l.backupErrorUnknown);
     } finally {
       if (mounted) await controller.load();
       if (mounted) setState(() => _changingMembers = false);

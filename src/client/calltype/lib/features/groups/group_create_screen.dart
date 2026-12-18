@@ -385,13 +385,13 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
       // so the user can't go "back" to the creation form.
       context.go('/chats/$groupId');
     } else if (_controller.error != null && mounted) {
-      // The controller's error is raw exception text meant for developers;
-      // the user gets a localized, actionable line instead. W2-F: a dead
-      // auditor gets its own message — retrying later can actually help,
-      // unlike the generic failure case.
-      final message = _controller.auditorUnavailable
-          ? context.l10n.hubErrorAuditorUnavailable
-          : context.l10n.groupCreateFailed;
+      final l = context.l10n;
+      final message = switch (_controller) {
+        GroupController(deviceLimitExceeded: true) => l.groupDeviceLimit,
+        GroupController(auditorUnavailable: true) =>
+          l.hubErrorAuditorUnavailable,
+        _ => l.groupCreateFailed,
+      };
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text(message)));

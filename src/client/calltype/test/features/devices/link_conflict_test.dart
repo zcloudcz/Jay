@@ -40,7 +40,11 @@ class _ConflictApi extends FakeDeviceApi {
 }
 
 void main() {
-  for (final code in ['companion_last_admin', 'device_list_member_conflict']) {
+  for (final (code, message) in [
+    ('companion_last_admin', l10nEn.devicesLinkLastAdmin),
+    ('group_device_limit', l10nEn.groupDeviceLimit),
+    ('device_list_member_conflict', l10nEn.devicesLinkFailed),
+  ]) {
     testWidgets('link dialog explains $code after consent', (tester) async {
       final server = FakeMultiDeviceServer();
       final api = _ConflictApi(server, code);
@@ -102,15 +106,10 @@ void main() {
           ),
         ),
       );
-      final lastAdmin = code == 'companion_last_admin';
-      expect(
-        find.text(l10nEn.devicesLinkLastAdmin),
-        lastAdmin ? findsOneWidget : findsNothing,
-      );
-      expect(
-        find.text(l10nEn.devicesLinkFailed),
-        lastAdmin ? findsNothing : findsOneWidget,
-      );
+      expect(find.text(message), findsOneWidget);
+      if (message != l10nEn.devicesLinkFailed) {
+        expect(find.text(l10nEn.devicesLinkFailed), findsNothing);
+      }
       expect(find.textContaining('private-group-id'), findsNothing);
     });
   }

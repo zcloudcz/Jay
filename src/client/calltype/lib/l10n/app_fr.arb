@@ -493,6 +493,7 @@
   "devicesScanHint": "Scannez le code affiché sur le nouvel appareil",
   "devicesFingerprintMismatch": "Ce code ne correspond pas aux clés de l'appareil. Ne l'associez pas.",
   "devicesWaitingConsent": "Le nouvel appareil doit afficher {handle}. Confirmez l'association là-bas.",
+  "groupDeviceLimit": "Le groupe dépasserait la limite d’appareils.",
   "devicesLinkLastAdmin": "L’appareil que vous souhaitez associer est le seul administrateur d’un groupe. Nommez d’abord un autre administrateur.",
   "devicesLinkFailed": "L'association a échoué. Réessayez.",
   "devicesLinkedTo": "Cet appareil est associé à {handle}. Les appareils associés se gèrent là-bas.",

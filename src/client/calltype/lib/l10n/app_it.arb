@@ -493,6 +493,7 @@
   "devicesScanHint": "Scansiona il codice mostrato sul nuovo dispositivo",
   "devicesFingerprintMismatch": "Questo codice non corrisponde alle chiavi del dispositivo. Non collegarlo.",
   "devicesWaitingConsent": "Il nuovo dispositivo deve mostrare {handle}. Conferma il collegamento lì.",
+  "groupDeviceLimit": "Il gruppo supererebbe il limite di dispositivi.",
   "devicesLinkLastAdmin": "Il dispositivo che vuoi collegare è l’unico amministratore di un gruppo. Nomina prima un altro amministratore.",
   "devicesLinkFailed": "Collegamento non riuscito. Riprova.",
   "devicesLinkedTo": "Questo dispositivo è collegato a {handle}. I dispositivi collegati si gestiscono lì.",

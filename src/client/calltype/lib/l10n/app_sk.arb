@@ -493,6 +493,7 @@
   "devicesScanHint": "Naskenujte kód zobrazený na novom zariadení",
   "devicesFingerprintMismatch": "Tento kód nezodpovedá kľúčom zariadenia. Zariadenie neprepájajte.",
   "devicesWaitingConsent": "Nové zariadenie musí zobraziť {handle}. Potvrďte prepojenie tam.",
+  "groupDeviceLimit": "Skupina by prekročila povolený počet zariadení.",
   "devicesLinkLastAdmin": "Zariadenie, ktoré chcete prepojiť, je jediným správcom skupiny. Najprv vymenujte ďalšieho správcu.",
   "devicesLinkFailed": "Prepojenie zlyhalo. Skúste to znova.",
   "devicesLinkedTo": "Toto zariadenie je prepojené s {handle}. Prepojené zariadenia sa spravujú tam.",

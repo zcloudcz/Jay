@@ -267,6 +267,7 @@ class PrimaryLinkDialog extends StatelessWidget {
     final message = switch (state) {
       PrimaryLinkState.waitingForConsent => l10n.devicesWaitingConsent(handle),
       PrimaryLinkState.mismatch => l10n.devicesFingerprintMismatch,
+      PrimaryLinkState.groupDeviceLimit => l10n.groupDeviceLimit,
       PrimaryLinkState.companionLastAdmin => l10n.devicesLinkLastAdmin,
       PrimaryLinkState.failed => l10n.devicesLinkFailed,
       _ => null,

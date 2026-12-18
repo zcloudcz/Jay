@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import 'package:calltype_core/crypto/key_manager.dart';
 import 'package:calltype_core/network/api_client.dart';
+import '../../core/network/conflict_code.dart';
 import '../../core/network/signalr_client.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'device_service.dart';
@@ -25,6 +26,7 @@ enum PrimaryLinkState {
   linked,
   mismatch,
   companionLastAdmin,
+  groupDeviceLimit,
   failed,
 }
 
@@ -130,12 +132,11 @@ class PrimaryLinkController extends ChangeNotifier {
       _set(PrimaryLinkState.linked);
     } on DioException catch (error) {
       if (_cancelled) return;
-      final response = error.response;
-      final data = response?.data;
-      final lastAdmin = response?.statusCode == 409 &&
-          data is Map &&
-          data['code'] == 'companion_last_admin';
-      _set(lastAdmin ? PrimaryLinkState.companionLastAdmin : PrimaryLinkState.failed);
+      _set(switch (conflictCode(error)) {
+        'companion_last_admin' => PrimaryLinkState.companionLastAdmin,
+        'group_device_limit' => PrimaryLinkState.groupDeviceLimit,
+        _ => PrimaryLinkState.failed,
+      });
     } catch (_) {
       if (!_cancelled) _set(PrimaryLinkState.failed);
     } finally {

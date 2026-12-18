@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/storage/database.dart';
 
+import '../../core/network/conflict_code.dart';
+
 /// Manages group creation and persists group conversations locally.
 ///
 /// Bridges the server-side group API with the local database. The flow is:
@@ -38,6 +40,8 @@ class GroupController extends ChangeNotifier {
   }
 
   String? _error;
+  bool _deviceLimitExceeded = false;
+  bool get deviceLimitExceeded => _deviceLimitExceeded;
 
   /// Whether a group creation request is in flight.
   bool get isLoading => _isLoading;
@@ -74,6 +78,8 @@ class GroupController extends ChangeNotifier {
     String? organizationName,
   }) async {
     if (_isLoading || _disposed) return null;
+    _deviceLimitExceeded = false;
+    _auditorUnavailable = false;
     if (name.trim().isEmpty || memberDeviceIds.isEmpty) {
       _error = 'Group name and at least one member are required';
       notifyListeners();
@@ -82,7 +88,6 @@ class GroupController extends ChangeNotifier {
 
     _isLoading = true;
     _error = null;
-    _auditorUnavailable = false;
     notifyListeners();
 
     try {
@@ -111,9 +116,7 @@ class GroupController extends ChangeNotifier {
 
       return groupId;
     } catch (e) {
-      // W2-F: distinguish "auditor is dead" (503, actionable, retryable)
-      // from every other failure (generic message) so the user isn't told
-      // to retry a validation error that will never succeed.
+      _deviceLimitExceeded = conflictCode(e) == 'group_device_limit';
       if (e is DioException &&
           e.response?.statusCode == 503 &&
           (e.response?.data is Map &&
