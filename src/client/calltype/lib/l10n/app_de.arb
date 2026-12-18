@@ -659,7 +659,7 @@
   "disconnectAndLinkBackupHint": "Möchtest du sie behalten? Erstelle zuerst ein Backup.",
   "disconnectAndLinkBackup": "Zuerst sichern",
   "disconnectAndLinkConfirm": "Löschen und verknüpfen",
-  "disconnectAndLinkRefusedSpaces": "Dieses Gerät gehört zu einem Arbeitsbereich und kann daher noch nicht mit einem anderen Handy verknüpft werden. Verlasse zuerst alle Arbeitsbereiche. Übertrage bei deinen eigenen Arbeitsbereichen vorher die Inhaberschaft auf ein anderes Mitglied.",
+  "disconnectAndLinkRefusedSpaces": "Dieses Gerät kann noch nicht mit einem anderen Handy verknüpft werden. Falls ein Arbeitsbereich noch eingerichtet wird, geh online, um die Einrichtung abzuschließen. Verlasse vor dem Verknüpfen alle Arbeitsbereiche. Übertrage bei eigenen Arbeitsbereichen zuerst die Inhaberschaft auf ein anderes Mitglied.",
   "disconnectAndLinkRefused": "Dieses Gerät ist das Hauptgerät anderer verknüpfter Geräte und kann daher nicht mit einem anderen Handy verknüpft werden. Entferne zuerst seine verknüpften Geräte (Einstellungen, Verknüpfte Geräte).",
   "disconnectAndLinkFailed": "Das Gerät konnte nicht zurückgesetzt werden. Es wurde nichts verknüpft. Versuche es erneut.",
   "accountNoChatsTitle": "Wo sind meine Chats?",

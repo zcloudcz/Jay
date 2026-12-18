@@ -659,7 +659,7 @@
   "disconnectAndLinkBackupHint": "Chcete je zachovat? Nejdřív si udělejte zálohu.",
   "disconnectAndLinkBackup": "Nejdřív zálohovat",
   "disconnectAndLinkConfirm": "Smazat a propojit",
-  "disconnectAndLinkRefusedSpaces": "Toto zařízení je členem prostoru, takže ho zatím nejde propojit s jiným telefonem. Nejdřív opusťte všechny prostory. Pokud některý vlastníte, před odchodem převeďte vlastnictví na jiného člena.",
+  "disconnectAndLinkRefusedSpaces": "Toto zařízení zatím nejde propojit s jiným telefonem. Pokud se některý prostor ještě vytváří, připojte se k internetu a počkejte na dokončení. Před propojením opusťte všechny prostory. U těch, které vlastníte, nejdřív převeďte vlastnictví na jiného člena.",
   "disconnectAndLinkRefused": "Toto zařízení je hlavní zařízení jiných propojených zařízení, proto ho nejde propojit s jiným telefonem. Nejdřív odeberte jeho propojená zařízení (Nastavení, Propojená zařízení).",
   "disconnectAndLinkFailed": "Zařízení se nepodařilo vynulovat. Nic se nepropojilo. Zkuste to znovu.",
   "accountNoChatsTitle": "Kde jsou moje chaty?",

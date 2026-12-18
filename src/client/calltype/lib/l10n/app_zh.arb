@@ -659,7 +659,7 @@
   "disconnectAndLinkBackupHint": "想保留它们？请先备份。",
   "disconnectAndLinkBackup": "先备份",
   "disconnectAndLinkConfirm": "删除并关联",
-  "disconnectAndLinkRefusedSpaces": "此设备已加入工作区，暂时无法关联到另一部手机。请先退出所有工作区。如果你是工作区的所有者，请在退出前将所有权转交给其他成员。",
+  "disconnectAndLinkRefusedSpaces": "此设备暂时无法关联到另一部手机。如果有工作区仍在创建中，请连接网络以完成创建。关联前请退出所有工作区。如果你是工作区的所有者，请先将所有权转交给其他成员。",
   "disconnectAndLinkRefused": "此设备是其他已关联设备的主设备，因此不能关联到另一部手机。请先移除它的已关联设备（设置、已关联的设备）。",
   "disconnectAndLinkFailed": "无法重置此设备。没有关联任何设备。请重试。",
   "accountNoChatsTitle": "我的聊天在哪里？",

@@ -659,7 +659,7 @@
   "disconnectAndLinkBackupHint": "¿Quieres conservarlos? Haz antes una copia de seguridad.",
   "disconnectAndLinkBackup": "Hacer copia primero",
   "disconnectAndLinkConfirm": "Eliminar y vincular",
-  "disconnectAndLinkRefusedSpaces": "Este dispositivo pertenece a un espacio de trabajo y aún no se puede vincular a otro teléfono. Primero sal de todos tus espacios de trabajo. Si alguno es tuyo, transfiere la propiedad a otro miembro antes de salir.",
+  "disconnectAndLinkRefusedSpaces": "Aún no puedes vincular este dispositivo a otro teléfono. Si se está creando un espacio de trabajo, conéctate a internet para terminar de crearlo. Antes de vincular el dispositivo, sal de todos tus espacios de trabajo. Si alguno es tuyo, transfiere primero la propiedad a otro miembro.",
   "disconnectAndLinkRefused": "Este dispositivo es el principal de otros dispositivos vinculados, así que no se puede vincular a otro teléfono. Quita primero sus dispositivos vinculados (Ajustes, Dispositivos vinculados).",
   "disconnectAndLinkFailed": "No se pudo restablecer el dispositivo. No se vinculó nada. Inténtalo de nuevo.",
   "accountNoChatsTitle": "¿Dónde están mis chats?",

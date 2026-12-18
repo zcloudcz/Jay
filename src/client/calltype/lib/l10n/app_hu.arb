@@ -659,7 +659,7 @@
   "disconnectAndLinkBackupHint": "Meg szeretnéd tartani őket? Előbb készíts biztonsági mentést.",
   "disconnectAndLinkBackup": "Előbb mentés",
   "disconnectAndLinkConfirm": "Törlés és összekapcsolás",
-  "disconnectAndLinkRefusedSpaces": "Ez az eszköz egy munkaterülethez tartozik, ezért még nem kapcsolható össze másik telefonnal. Először lépj ki minden munkaterületről. Ha valamelyiknek te vagy a tulajdonosa, kilépés előtt add át a tulajdonjogot egy másik tagnak.",
+  "disconnectAndLinkRefusedSpaces": "Ez az eszköz még nem kapcsolható össze másik telefonnal. Ha egy munkaterület létrehozása még folyamatban van, csatlakozz az internethez a befejezéshez. Összekapcsolás előtt lépj ki minden munkaterületről. A saját munkaterületeid tulajdonjogát előbb add át egy másik tagnak.",
   "disconnectAndLinkRefused": "Ez az eszköz más összekapcsolt eszközök fő eszköze, ezért nem kapcsolható össze másik telefonnal. Előbb távolítsd el az összekapcsolt eszközeit (Beállítások, Összekapcsolt eszközök).",
   "disconnectAndLinkFailed": "Az eszközt nem sikerült visszaállítani. Semmi sem lett összekapcsolva. Próbáld újra.",
   "accountNoChatsTitle": "Hol vannak a csevegéseim?",

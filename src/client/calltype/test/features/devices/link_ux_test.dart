@@ -289,6 +289,40 @@ void main() {
       await tearDownDevices(tester);
     });
 
+    testWidgets(
+      'pending space setup blocks linking before a space is visible',
+      (tester) async {
+        await setUpDevices(tester);
+        await pumpDevicesScreen(tester);
+        await tester.runAsync(
+          () => web.db
+              .into(web.db.spaceOutbox)
+              .insert(
+                SpaceOutboxCompanion.insert(
+                  id: 'op',
+                  spaceId: 'space',
+                  kind: 'create',
+                  payload: '{}',
+                  createdAt: DateTime.now().toUtc(),
+                ),
+              ),
+        );
+
+        await tester.tap(find.text(l10nEn.disconnectAndLinkAction));
+        await waitFor(tester, find.text(l10nEn.disconnectAndLinkRefusedSpaces));
+        expect(find.textContaining('go online'), findsOneWidget);
+        expect(find.text(l10nEn.disconnectAndLinkConfirm), findsNothing);
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+        expect(
+          await tester.runAsync(() => web.db.select(web.db.spaceOutbox).get()),
+          hasLength(1),
+        );
+        expect(await tester.runAsync(() => rows(web)), 2);
+        await tearDownDevices(tester);
+      },
+    );
+
     for (final duringConfirmation in [false, true]) {
       testWidgets(
         'space membership blocks reset ${duringConfirmation ? "at confirmation" : "before confirmation"}',

@@ -659,7 +659,7 @@
   "disconnectAndLinkBackupHint": "Chcesz je zachować? Najpierw zrób kopię zapasową.",
   "disconnectAndLinkBackup": "Najpierw kopia",
   "disconnectAndLinkConfirm": "Usuń i połącz",
-  "disconnectAndLinkRefusedSpaces": "To urządzenie należy do obszaru roboczego, więc nie można go jeszcze połączyć z innym telefonem. Najpierw opuść wszystkie obszary robocze. Jeśli któryś z nich należy do Ciebie, przed wyjściem przekaż go innemu członkowi.",
+  "disconnectAndLinkRefusedSpaces": "Nie można jeszcze połączyć tego urządzenia z innym telefonem. Jeśli trwa tworzenie obszaru roboczego, połącz się z internetem, aby je dokończyć. Przed połączeniem urządzenia opuść wszystkie obszary robocze. Jeśli któryś należy do Ciebie, najpierw przekaż jego własność innemu członkowi.",
   "disconnectAndLinkRefused": "To urządzenie jest urządzeniem głównym innych połączonych urządzeń, więc nie można go połączyć z innym telefonem. Najpierw usuń jego połączone urządzenia (Ustawienia, Połączone urządzenia).",
   "disconnectAndLinkFailed": "Nie udało się zresetować urządzenia. Nic nie zostało połączone. Spróbuj ponownie.",
   "accountNoChatsTitle": "Gdzie są moje czaty?",

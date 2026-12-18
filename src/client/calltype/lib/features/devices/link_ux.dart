@@ -69,6 +69,7 @@ Future<bool> confirmDisconnectAndLink(BuildContext context) async {
   Future<void> refuse(LinkResetRefusal reason) => showDialog<void>(
     context: context,
     builder: (dialogContext) => AlertDialog(
+      scrollable: true,
       title: Text(l10n.disconnectAndLinkTitle),
       content: Text(switch (reason) {
         LinkResetRefusal.linkedDevices => l10n.disconnectAndLinkRefused,
