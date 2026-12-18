@@ -494,6 +494,7 @@
   "devicesFingerprintMismatch": "Tento kód nezodpovedá kľúčom zariadenia. Zariadenie neprepájajte.",
   "devicesWaitingConsent": "Nové zariadenie musí zobraziť {handle}. Potvrďte prepojenie tam.",
   "groupDeviceLimit": "Skupina by prekročila povolený počet zariadení.",
+  "devicesLinkBusinessGroup": "Vaša organizácia vyžaduje pracovný čet s niekým zo skupiny na pripájanom zariadení. Najprv na tomto zariadení opustite danú skupinu.",
   "devicesLinkLastAdmin": "Zariadenie, ktoré chcete prepojiť, je jediným správcom skupiny. Najprv vymenujte ďalšieho správcu.",
   "devicesLinkFailed": "Prepojenie zlyhalo. Skúste to znova.",
   "devicesLinkedTo": "Toto zariadenie je prepojené s {handle}. Prepojené zariadenia sa spravujú tam.",

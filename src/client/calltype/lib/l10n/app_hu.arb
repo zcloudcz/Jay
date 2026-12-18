@@ -494,6 +494,7 @@
   "devicesFingerprintMismatch": "Ez a kód nem egyezik az eszköz kulcsaival. Ne kapcsold össze.",
   "devicesWaitingConsent": "Az új eszköznek ezt kell mutatnia: {handle}. Ott erősítsd meg az összekapcsolást.",
   "groupDeviceLimit": "A csoport túllépné az eszközök megengedett számát.",
+  "devicesLinkBusinessGroup": "A szervezeted üzleti csevegést ír elő az összekapcsolni kívánt eszköz egyik csoportjának egy tagjával. Először lépj ki abból a csoportból azon az eszközön.",
   "devicesLinkLastAdmin": "A kapcsolni kívánt eszköz egy csoport egyetlen adminisztrátora. Előbb nevezz ki egy másik adminisztrátort.",
   "devicesLinkFailed": "Az összekapcsolás nem sikerült. Próbáld újra.",
   "devicesLinkedTo": "Ez az eszköz ehhez van kapcsolva: {handle}. Az összekapcsolt eszközöket ott kezelheted.",

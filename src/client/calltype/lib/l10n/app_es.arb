@@ -494,6 +494,7 @@
   "devicesFingerprintMismatch": "Este código no coincide con las claves del dispositivo. No lo vincules.",
   "devicesWaitingConsent": "El nuevo dispositivo debe mostrar {handle}. Confirma la vinculación allí.",
   "groupDeviceLimit": "El grupo superaría el límite de dispositivos.",
+  "devicesLinkBusinessGroup": "Tu organización exige usar un chat de trabajo con alguien de un grupo del dispositivo que quieres vincular. Primero sal de ese grupo en ese dispositivo.",
   "devicesLinkLastAdmin": "El dispositivo que quieres vincular es el único administrador de un grupo. Nombra primero a otro administrador.",
   "devicesLinkFailed": "La vinculación falló. Inténtalo de nuevo.",
   "devicesLinkedTo": "Este dispositivo está vinculado a {handle}. Los dispositivos vinculados se gestionan allí.",

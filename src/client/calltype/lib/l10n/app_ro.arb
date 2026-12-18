@@ -494,6 +494,7 @@
   "devicesFingerprintMismatch": "Acest cod nu se potrivește cu cheile dispozitivului. Nu îl asocia.",
   "devicesWaitingConsent": "Noul dispozitiv trebuie să afișeze {handle}. Confirmă asocierea acolo.",
   "groupDeviceLimit": "Grupul ar depăși limita de dispozitive.",
+  "devicesLinkBusinessGroup": "Organizația ta impune folosirea unui chat de serviciu cu un membru al unui grup de pe dispozitivul pe care vrei să îl conectezi. Mai întâi, ieși din acel grup de pe acel dispozitiv.",
   "devicesLinkLastAdmin": "Dispozitivul pe care vrei să îl conectezi este singurul administrator al unui grup. Numește mai întâi un alt administrator.",
   "devicesLinkFailed": "Asocierea a eșuat. Încearcă din nou.",
   "devicesLinkedTo": "Acest dispozitiv este asociat cu {handle}. Dispozitivele asociate se gestionează acolo.",

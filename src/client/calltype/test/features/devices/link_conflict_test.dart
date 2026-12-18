@@ -42,6 +42,7 @@ class _ConflictApi extends FakeDeviceApi {
 void main() {
   for (final (code, message) in [
     ('companion_last_admin', l10nEn.devicesLinkLastAdmin),
+    ('business_conversation_required', l10nEn.devicesLinkBusinessGroup),
     ('group_device_limit', l10nEn.groupDeviceLimit),
     ('device_list_member_conflict', l10nEn.devicesLinkFailed),
   ]) {

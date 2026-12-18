@@ -494,6 +494,7 @@
   "devicesFingerprintMismatch": "Ten kod nie pasuje do kluczy urządzenia. Nie łącz go.",
   "devicesWaitingConsent": "Nowe urządzenie musi wyświetlić {handle}. Potwierdź tam połączenie.",
   "groupDeviceLimit": "Grupa przekroczyłaby limit urządzeń.",
+  "devicesLinkBusinessGroup": "Twoja organizacja wymaga czatu służbowego z jednym z członków grupy na urządzeniu, które chcesz połączyć. Najpierw opuść tę grupę na tamtym urządzeniu.",
   "devicesLinkLastAdmin": "Urządzenie, które chcesz połączyć, jest jedynym administratorem grupy. Najpierw wyznacz innego administratora.",
   "devicesLinkFailed": "Nie udało się połączyć. Spróbuj ponownie.",
   "devicesLinkedTo": "To urządzenie jest połączone z {handle}. Połączonymi urządzeniami zarządza się tam.",

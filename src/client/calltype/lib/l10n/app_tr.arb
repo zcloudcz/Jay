@@ -494,6 +494,7 @@
   "devicesFingerprintMismatch": "Bu kod cihazın anahtarlarıyla eşleşmiyor. Bağlamayın.",
   "devicesWaitingConsent": "Yeni cihaz {handle} göstermelidir. Bağlantıyı orada onaylayın.",
   "groupDeviceLimit": "Grup, cihaz sınırını aşacak.",
+  "devicesLinkBusinessGroup": "Kuruluşunuz, bağlamak istediğiniz cihazdaki bir grubun üyelerinden biriyle iş sohbeti üzerinden iletişim kurmanızı gerektiriyor. Önce o cihazda ilgili gruptan ayrılın.",
   "devicesLinkLastAdmin": "Bağlamak istediğiniz cihaz bir grubun tek yöneticisi. Önce başka bir yönetici atayın.",
   "devicesLinkFailed": "Bağlama başarısız oldu. Tekrar deneyin.",
   "devicesLinkedTo": "Bu cihaz {handle} ile bağlı. Bağlı cihazlar orada yönetilir.",

@@ -494,6 +494,7 @@
   "devicesFingerprintMismatch": "このコードはデバイスの鍵と一致しません。リンクしないでください。",
   "devicesWaitingConsent": "新しいデバイスに {handle} が表示されている必要があります。そこでリンクを確認してください。",
   "groupDeviceLimit": "グループの端末数が上限を超えてしまいます。",
+  "devicesLinkBusinessGroup": "連携する端末にあるグループのメンバーとのやり取りには、組織の規定によりビジネスチャットが必要です。先にその端末で該当のグループから退出してください。",
   "devicesLinkLastAdmin": "リンクしようとしている端末は、あるグループの唯一の管理者です。先に別の管理者を追加してください。",
   "devicesLinkFailed": "リンクに失敗しました。もう一度お試しください。",
   "devicesLinkedTo": "このデバイスは {handle} にリンクされています。リンク済みデバイスはそちらで管理します。",

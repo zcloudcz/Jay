@@ -494,6 +494,7 @@
   "devicesFingerprintMismatch": "Dieser Code passt nicht zu den Schlüsseln des Geräts. Nicht verknüpfen.",
   "devicesWaitingConsent": "Das neue Gerät muss {handle} anzeigen. Bestätige die Verknüpfung dort.",
   "groupDeviceLimit": "Die Gruppe würde das Gerätelimit überschreiten.",
+  "devicesLinkBusinessGroup": "Deine Organisation schreibt für den Kontakt mit einem Gruppenmitglied einen geschäftlichen Chat vor. Verlasse die Gruppe zuerst auf dem Gerät, das du verknüpfen möchtest.",
   "devicesLinkLastAdmin": "Das Gerät, das du verknüpfen möchtest, ist der einzige Admin einer Gruppe. Ernenne zuerst einen weiteren Admin.",
   "devicesLinkFailed": "Verknüpfen fehlgeschlagen. Versuche es erneut.",
   "devicesLinkedTo": "Dieses Gerät ist mit {handle} verknüpft. Verknüpfte Geräte werden dort verwaltet.",

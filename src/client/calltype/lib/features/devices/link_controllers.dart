@@ -26,6 +26,7 @@ enum PrimaryLinkState {
   linked,
   mismatch,
   companionLastAdmin,
+  businessConversationRequired,
   groupDeviceLimit,
   failed,
 }
@@ -134,6 +135,8 @@ class PrimaryLinkController extends ChangeNotifier {
       if (_cancelled) return;
       _set(switch (conflictCode(error)) {
         'companion_last_admin' => PrimaryLinkState.companionLastAdmin,
+        'business_conversation_required' =>
+          PrimaryLinkState.businessConversationRequired,
         'group_device_limit' => PrimaryLinkState.groupDeviceLimit,
         _ => PrimaryLinkState.failed,
       });

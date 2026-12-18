@@ -494,6 +494,7 @@
   "devicesFingerprintMismatch": "此二维码与该设备的密钥不匹配。请勿关联。",
   "devicesWaitingConsent": "新设备必须显示 {handle}。请在新设备上确认关联。",
   "groupDeviceLimit": "群组中的设备数量将超过上限。",
+  "devicesLinkBusinessGroup": "你的组织要求你与待关联设备上某个群组中的成员使用工作聊天。请先在该设备上退出该群组。",
   "devicesLinkLastAdmin": "要关联的设备是某个群组的唯一管理员。请先指定另一位管理员。",
   "devicesLinkFailed": "关联失败。请重试。",
   "devicesLinkedTo": "此设备已关联到 {handle}。已关联的设备在那里管理。",

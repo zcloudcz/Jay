@@ -872,6 +872,10 @@
   "@groupDeviceLimit": {
     "description": "Creating a group, adding a member or linking a device would exceed the group device limit."
   },
+  "devicesLinkBusinessGroup": "Your organization requires business chats with someone in a group on the device you’re linking. Leave that group on that device first.",
+  "@devicesLinkBusinessGroup": {
+    "description": "Link refused because organization policy requires a business conversation with a member of an ordinary group on the incoming device."
+  },
   "devicesLinkLastAdmin": "The device you’re linking is the only admin of a group. Appoint another admin first.",
   "@devicesLinkLastAdmin": {
     "description": "Linking was refused because the incoming device would leave a group without an admin."

@@ -494,6 +494,7 @@
   "devicesFingerprintMismatch": "Deze code past niet bij de sleutels van het apparaat. Koppel het niet.",
   "devicesWaitingConsent": "Het nieuwe apparaat moet {handle} tonen. Bevestig daar de koppeling.",
   "groupDeviceLimit": "De groep zou het maximumaantal apparaten overschrijden.",
+  "devicesLinkBusinessGroup": "Je organisatie vereist een zakelijke chat met iemand uit een groep op het apparaat dat je wilt koppelen. Verlaat die groep eerst op dat apparaat.",
   "devicesLinkLastAdmin": "Het apparaat dat je wilt koppelen is de enige beheerder van een groep. Stel eerst een andere beheerder aan.",
   "devicesLinkFailed": "Koppelen mislukt. Probeer het opnieuw.",
   "devicesLinkedTo": "Dit apparaat is gekoppeld aan {handle}. Gekoppelde apparaten beheer je daar.",
