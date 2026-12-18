@@ -93,6 +93,32 @@ Future<void> purgeIdentityKeyCopy({
   )..where((r) => r.key.like('$identityKeyServedPrefix%'))).go();
 }
 
+/// The server rejected this device's stored credentials (AuthService
+/// `onCredentialsRejected`): the device was deleted there, for example by
+/// a primary that deleted the whole identity while this companion was
+/// offline. Deletes the copy of the identity key and its transit key.
+///
+/// WHY not only [IdentitySigningKey.reconcile] (review 2 of 1.6.0): that
+/// check reads the STORED device list, and a deleted device is never sent
+/// a newer one. Its list names it for ever.
+///
+/// WHY twice: the token exchange can be awaited by work that runs INSIDE
+/// the message queue, so waiting for the queue here could wait for
+/// itself. The copy is deleted at once, and once more in [inQueue] (the
+/// queue received keys are accepted in), after whatever acceptance was
+/// running (it may have stored the seed after the first delete).
+Future<void> clearIdentityKeyCopyOnRejection({
+  required KeyManager keys,
+  required Future<void> Function(Future<void> Function() action) inQueue,
+}) async {
+  await keys.clearSyncedIdentitySigningSeed();
+  unawaited(
+    inQueue(
+      keys.clearSyncedIdentitySigningSeed,
+    ).then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+  );
+}
+
 /// `backup_state` key prefix: `<prefix><deviceId>` = the base64 public key
 /// of the identity key that device was sent, `|`, and when it was sent (ms
 /// since epoch). Not exported by backups (a restored device serves from

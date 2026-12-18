@@ -5,6 +5,9 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:test/test.dart';
 import 'package:calltype_core/auth/auth_service.dart';
+import 'package:calltype_core/devices/identity_key_sync.dart'
+    show clearIdentityKeyCopyOnRejection;
+import 'package:calltype_protocol/crypto/key_manager.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/storage/secret_store.dart';
 
@@ -57,6 +60,75 @@ void main() {
       // Second call must come from the cache — the token is valid for
       // 24 hours and the auth endpoint is rate-limited to 10 req/min.
       expect(adapter.requestCount, 1);
+    });
+
+    // Review 2 of 1.6.0: a companion that was offline while its primary
+    // deleted the whole identity is never sent a list that removes it.
+    // The rejected exchange of its stored credentials is the only answer
+    // it gets, and the copy of the identity signing key must go on it.
+    group('a device the server deleted while it was offline', () {
+      Future<(KeyManager, String, AuthService)> companion(int status) async {
+        final storage = _registeredStorage();
+        final keys = KeyManager(secureStorage: storage);
+        await keys.storeSyncedIdentitySigningSeed(List.filled(32, 7));
+        final waiting = await keys.sealIdentityKeyInTransit('{"seed":1}');
+        final queued = <Future<void> Function()>[];
+        final service = AuthService(
+          secureStorage: storage,
+          baseUrl: 'https://api.test',
+          dio: _dioWith(
+            _FakeAdapter(
+              (_) => _jsonResponse({
+                'error': 'Invalid credentials.',
+              }, statusCode: status),
+            ),
+          ),
+          onCredentialsRejected: () => clearIdentityKeyCopyOnRejection(
+            keys: keys,
+            // A queue that is busy (it may be the caller of this very
+            // exchange): the copy must be gone without waiting for it.
+            inQueue: (action) async => queued.add(action),
+          ),
+        );
+        return (keys, waiting, service);
+      }
+
+      test('401 for the stored credentials deletes the identity key copy '
+          'and the key that seals a waiting one', () async {
+        final (keys, waiting, service) = await companion(401);
+        await expectLater(service.getToken(), throwsA(isA<DioException>()));
+        expect(await keys.getSyncedIdentitySigningKeyPair(), isNull);
+        expect(await keys.openIdentityKeyInTransit(waiting), isNull);
+      });
+
+      test('an answer that says nothing about the device keeps it', () async {
+        for (final status in [429, 500, 503]) {
+          final (keys, waiting, service) = await companion(status);
+          await expectLater(service.getToken(), throwsA(isA<DioException>()));
+          expect(
+            await keys.getSyncedIdentitySigningKeyPair(),
+            isNotNull,
+            reason: '$status',
+          );
+          expect(
+            await keys.openIdentityKeyInTransit(waiting),
+            isNotNull,
+            reason: '$status',
+          );
+        }
+      });
+
+      test('a hook that fails still reports the rejection', () async {
+        final service = AuthService(
+          secureStorage: _registeredStorage(),
+          baseUrl: 'https://api.test',
+          dio: _dioWith(
+            _FakeAdapter((_) => _jsonResponse({}, statusCode: 401)),
+          ),
+          onCredentialsRejected: () async => throw StateError('secret store'),
+        );
+        await expectLater(service.getToken(), throwsA(isA<DioException>()));
+      });
     });
 
     test('concurrent callers share one in-flight token exchange', () async {

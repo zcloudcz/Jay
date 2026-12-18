@@ -272,6 +272,49 @@ void main() {
     }
   });
 
+  // Review 2 of 1.6.0: a silent return looked like a send, so the caller
+  // never re-read the bot's list and kept waiting for that device.
+  test('a delegation list or request for a bot device whose bundle is gone '
+      'is reported as undelivered; other types keep skipping it', () async {
+    await serveBobList(1, [bobWeb]);
+    await sender.encrypt([bob], payload); // pins bob
+    await directory.refresh(bob, ensurePinned: (_) async {});
+    api.gone.add(bobWeb);
+    final control = HubSpaceControlSender(
+      fanout: sender,
+      // Never reached: nothing was encrypted, so nothing may be relayed.
+      hub: SignalRClient(
+        baseUrl: 'http://unused',
+        deviceId: me,
+        transportFactory: (_, _) => throw StateError('hub used'),
+      ),
+    );
+    for (final type in [botDelegationType, botDelegationRequestType]) {
+      await expectLater(
+        control.send(
+          deviceId: bobWeb,
+          toIdentity: bob,
+          type: type,
+          body: '{}',
+        ),
+        throwsA(
+          isA<SpaceControlUndelivered>().having(
+            (e) => e.deviceId,
+            'deviceId',
+            bobWeb,
+          ),
+        ),
+        reason: type,
+      );
+    }
+    await control.send(
+      deviceId: bobWeb,
+      toIdentity: bob,
+      type: spaceKeyType,
+      body: '{}',
+    );
+  });
+
   // Spec 2026-12-17-any-device-management "Keys for other members": the
   // sender is the one place every key send passes, so the choice of relay
   // is made (and tested) here.

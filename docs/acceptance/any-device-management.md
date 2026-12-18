@@ -5,7 +5,7 @@ Spec: `docs/superpowers/specs/2026-12-17-any-device-management.md`. Větev `feat
 
 **Jay 1.6.0: C2 je zapnuté.** Klíč identity dostane každé ověřené propojené zařízení, takže přístup
 k botům (delegace) jde udělit i odebrat z kteréhokoli z nich. 1.5.0 vyšla bez C2 (delegace jen na P).
-Scénáře, které C2 potřebují, mají status NOT_RUN: nikdo je zatím ručně neprošel. Scénáře AD-32 až AD-38
+Scénáře, které C2 potřebují, mají status NOT_RUN: nikdo je zatím ručně neprošel. Scénáře AD-32 až AD-39
 jsou nové pro 1.6.0. 1.6.0 nemá žádnou migraci databáze.
 Dvě migrace databáze (`AddQueuedMessageBoundIdentity`, `MoveCompanionGroupRowsToIdentity`): před nasazením je nutná záloha DB.
 
@@ -65,6 +65,7 @@ A, B = další lidé, AW = web propojený s A, BOT = bot, jehož vlastníkem je 
 | AD-36 | P je vypnutý; na W založit prostor; W smazat, když je W bez spojení se serverem zpráv: aplikace řekne, že klíče prostorů nejsou předané, a nabídne zkusit znovu nebo smazat přesto | NOT_RUN |
 | AD-37 | P je vypnutý; na W založit prostor (D je zapnuté); P zapnout a hned na něm odebrat W ze seznamu zařízení: prostor je na P čitelný se jménem a jde v něm psát | NOT_RUN |
 | AD-38 | Na W "smazat toto zařízení" a při odeslání vypnout síť (odpověď serveru nedojde); W znovu spustit: přístup k BOT na W nejde upravit (zařízení už klíč identity nemá); smazání jde zopakovat a doběhne | NOT_RUN |
+| AD-39 | W je vypnuté; na P "smazat účet" (celá identita i s W); W zapnout s připojením: W se nepřihlásí a kopie klíče identity na W je smazaná (přístup k BOT z W nejde upravit ani po obnovení spojení) | NOT_RUN |
 
 Známé limity 1.5.0 (nejsou chybou přejímky): firemní konverzace jdou z companionu jen číst; odkaz
 pozvánky jde znovu zobrazit a po otočení klíče obnovit jen na zařízení, které ji vytvořilo; přístup

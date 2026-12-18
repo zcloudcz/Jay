@@ -8,6 +8,7 @@ import 'package:calltype/features/backup/backup_controller.dart'
 import 'package:calltype/features/backup/backup_import.dart';
 import 'package:calltype/features/bots/bot_delegation_service.dart';
 import 'package:calltype_core/crypto/bot_delegation.dart';
+import 'package:calltype_core/devices/device_directory.dart';
 import 'package:calltype_core/messaging/bot_delegation.dart';
 import 'package:calltype_core/network/signalr_client.dart'
     show NotIdentityDevice;
@@ -36,6 +37,9 @@ class RecordingSender implements SpaceControlSender {
   /// Devices the server says are no longer the bot's.
   final notOfIdentity = <String>{};
 
+  /// Devices whose key bundle is gone: nothing can be encrypted for them.
+  final noBundle = <String>{};
+
   @override
   Future<void> send({
     required String deviceId,
@@ -45,8 +49,34 @@ class RecordingSender implements SpaceControlSender {
   }) async {
     if (fail) throw StateError('offline');
     if (notOfIdentity.contains(deviceId)) throw const NotIdentityDevice();
+    if (noBundle.contains(deviceId)) throw SpaceControlUndelivered(deviceId);
     sent.add((deviceId: deviceId, type: type, body: body));
     onSend?.call(deviceId, type, body);
+  }
+}
+
+/// A directory over [device]'s database that records which identities
+/// were re-read from the server.
+class RefreshRecordingDirectory extends DeviceDirectory {
+  RefreshRecordingDirectory(TestDevice device)
+    : super(
+        database: device.db,
+        apiClient: NoDeviceListsApi(),
+        selfDeviceId: device.id,
+        selfSigningKey: () async =>
+            (await device.keys.getSignedIdentityBundle())['signingKey']!,
+        selfIdentityKey: device.keys.getPublicIdentityKey,
+      );
+
+  final refreshed = <String>[];
+
+  @override
+  Future<DeviceListChange?> refresh(
+    String deviceId, {
+    required Future<void> Function(String primaryDeviceId) ensurePinned,
+  }) {
+    refreshed.add(deviceId);
+    return super.refresh(deviceId, ensurePinned: ensurePinned);
   }
 }
 
@@ -68,11 +98,12 @@ void main() {
   BotDelegationService build(
     TestDevice device, {
     bool identityKeyCopy = identityKeyCopyEnabled,
+    DeviceDirectory? directory,
   }) => BotDelegationService(
     identityKeyCopy: identityKeyCopy,
     verifiedOwnDevices: () => ownList(),
     database: device.db,
-    directory: () => device.directory,
+    directory: () => directory ?? device.directory,
     keyManager: device.keys,
     sender: () => sender,
     resolveHandle: (h) async => switch (h) {
@@ -1311,6 +1342,38 @@ void main() {
           .map((m) => m.deviceId)
           .toSet(),
       {botId},
+    );
+  });
+
+  test('a bot device without a key bundle makes the service re-read the '
+      "bot's device list, like a device the server refused", () async {
+    await owner.db
+        .into(owner.db.knownDeviceListMembers)
+        .insert(
+          KnownDeviceListMembersCompanion.insert(
+            deviceId: bot2,
+            primaryDeviceId: botId,
+          ),
+        );
+    final directory = RefreshRecordingDirectory(owner);
+    service = build(owner, directory: directory);
+    await loadAnswered([botId]);
+    directory.refreshed.clear();
+    sender.noBundle.add(bot2);
+    await service.publish(
+      botId,
+      policy: const BotDelegationPolicy(groupMembers: false, publicDm: false),
+      grants: const [],
+    );
+    // The server was asked for the bot's list again, so a device that
+    // vanished stops counting as one that owes an answer.
+    expect(directory.refreshed, isNotEmpty);
+    expect(directory.refreshed.toSet(), {botId});
+    expect(
+      sender.sent
+          .where((m) => m.type == botDelegationType)
+          .map((m) => m.deviceId),
+      [botId],
     );
   });
 

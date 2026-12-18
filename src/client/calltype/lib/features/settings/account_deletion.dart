@@ -156,6 +156,13 @@ class AccountDeletionService {
         AccountDeletionError.wrongPassphrase,
       );
     }
+    // A marker that is already there belongs to an EARLIER attempt whose
+    // outcome is still unknown (review 2 of 1.6.0): that attempt may have
+    // deleted the device although its answer was lost. A refusal of this
+    // retry (401 because the device is gone, 429) says nothing about it,
+    // so it must not take that marker away; only a start that deletes the
+    // identity key copy does (resolveInterruptedDeletion).
+    final unresolved = await _storage.read(deletionPendingKey) != null;
     // Before the first request that can delete anything on the server.
     await _storage.write(deletionPendingKey, '1');
     if (accountId != null) {
@@ -167,7 +174,7 @@ class AccountDeletionService {
         final status = e.response?.statusCode;
         // 404: already gone (an earlier attempt that lost its answer).
         if (status != 404) {
-          await _refused(e);
+          await _refused(e, unresolved);
           throw AccountDeletionException(switch (status) {
             403 => AccountDeletionError.wrongPassphrase,
             409 => AccountDeletionError.ownsOrganization,
@@ -185,7 +192,7 @@ class AccountDeletionService {
       await _api.deleteDevice(deviceId, includeCompanions: !_isCompanion());
     } on DioException catch (e) {
       if (e.response?.statusCode != 404) {
-        await _refused(e);
+        await _refused(e, unresolved);
         throw AccountDeletionException(
           apiErrorCode(e) == 'device_is_auditor'
               ? AccountDeletionError.auditor
@@ -210,9 +217,12 @@ class AccountDeletionService {
   /// clearly refused (a 4xx answer: it deleted nothing). No answer at all
   /// or a server error can hide a deletion that went through, so the
   /// marker stays and the next start deletes the identity key copy.
-  Future<void> _refused(DioException e) async {
+  ///
+  /// [unresolved]: an earlier attempt left the marker; it stays whatever
+  /// this one was answered (see [deleteEverything]).
+  Future<void> _refused(DioException e, bool unresolved) async {
     final status = e.response?.statusCode;
-    if (status == null || status >= 500) return;
+    if (unresolved || status == null || status >= 500) return;
     try {
       await _storage.delete(deletionPendingKey);
     } on Object {

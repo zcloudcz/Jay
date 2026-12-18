@@ -27,7 +27,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:calltype_protocol/messaging/bot_delegation.dart'
-    show botDelegationType;
+    show botDelegationRequestType, botDelegationType;
 import 'package:calltype_protocol/messaging/identity_key.dart'
     show identityKeyType;
 import 'package:calltype_protocol/messaging/space_key.dart' show spaceKeyType;
@@ -177,7 +177,18 @@ class HubSpaceControlSender implements SpaceControlSender {
       // served marker and never tries again once the bundle is back.
       // Messages to other members keep the old rule (a vanished device is
       // skipped; it asks for its keys itself when it returns).
-      if (own) throw SpaceControlUndelivered(deviceId);
+      //
+      // A delegation list or request for a bot device is no such message
+      // (review 2 of 1.6.0): nothing asks again for it. Returning here
+      // looked like a send, the bound relay that would have answered
+      // NotIdentityDevice was never reached, and the caller kept waiting
+      // for an answer of a device that no longer exists. The caller is
+      // told and re-reads the bot's device list.
+      if (own ||
+          type == botDelegationType ||
+          type == botDelegationRequestType) {
+        throw SpaceControlUndelivered(deviceId);
+      }
       return;
     }
     if (own) {
@@ -214,9 +225,9 @@ class HubSpaceControlSender implements SpaceControlSender {
   }
 }
 
-/// A key message for an own device could not be encrypted (no key bundle
-/// for it), so nothing reached the hub. The caller must not record the
-/// device as served.
+/// A key message for an own device, or a delegation message for a bot
+/// device, could not be encrypted (no key bundle for it), so nothing
+/// reached the hub. The caller must not record the device as served.
 class SpaceControlUndelivered implements Exception {
   const SpaceControlUndelivered(this.deviceId);
   final String deviceId;

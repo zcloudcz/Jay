@@ -15,7 +15,7 @@ import 'package:calltype_core/auth/auth_service.dart';
 import 'package:calltype_core/crypto/key_manager.dart';
 import 'package:calltype_core/crypto/session_manager.dart';
 import 'package:calltype_core/devices/identity_key_sync.dart'
-    show purgeIdentityKeyCopy;
+    show clearIdentityKeyCopyOnRejection, purgeIdentityKeyCopy;
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/spaces/space_api.dart' show SpaceApiClient;
 import 'package:calltype_core/storage/drift_protocol_store.dart';
@@ -117,9 +117,19 @@ Future<void> _start() async {
   // short-lived JWTs. ApiClient attaches them as Bearer headers; SignalR
   // passes them as access_token during the WebSocket handshake. Without
   // this, every protected endpoint returns 401.
+  // KeyManager wraps secure storage (identity + pre-keys); created here
+  // because the rejected-credentials hook below needs it.
+  final keyManager = KeyManager(secureStorage: secureStorage);
   final authService = AuthService(
     secureStorage: secureStorage,
     baseUrl: baseUrl,
+    // The server no longer knows this device (deleted, for example with
+    // its whole identity while it was offline): no list will ever tell it
+    // so, and the copy of the identity signing key must not stay.
+    onCredentialsRejected: () => clearIdentityKeyCopyOnRejection(
+      keys: keyManager,
+      inQueue: MessageProcessingQueue.forDatabase(db).run,
+    ),
   );
 
   final apiClient = ApiClient(baseUrl: baseUrl, authService: authService);
@@ -135,10 +145,9 @@ Future<void> _start() async {
     authService: authService,
   );
 
-  // E2E crypto services. Single instances app-wide: KeyManager wraps secure
-  // storage (identity + pre-keys), SessionManager owns Double Ratchet session
-  // state in the local DB. Both are needed by every chat screen.
-  final keyManager = KeyManager(secureStorage: secureStorage);
+  // E2E crypto services. Single instances app-wide: KeyManager (created
+  // above), SessionManager owns Double Ratchet session state in the local
+  // DB. Both are needed by every chat screen.
   // The copy of the identity signing key on a linked device (C2, on since
   // 1.6.0) is checked before any service can read it: DeviceService.open
   // below deletes a copy that does not belong to a current companion. With

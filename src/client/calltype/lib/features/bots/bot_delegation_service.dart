@@ -735,6 +735,9 @@ class BotDelegationService {
       } on NotIdentityDevice {
         // No longer a device of the bot: see [_sendList].
         await _refreshBotDevices(id);
+      } on SpaceControlUndelivered {
+        // Its key bundle is gone: see [_sendList].
+        await _refreshBotDevices(id);
       } catch (_) {
         // An unreachable device simply does not answer; the local copy
         // stays what the screen shows.
@@ -1131,6 +1134,12 @@ class BotDelegationService {
         // behind. It was sent nothing (the sender binds every message to
         // the bot's CURRENT devices), and it must stop counting as a
         // device that still owes an answer.
+        await _refreshBotDevices(botId);
+      } on SpaceControlUndelivered {
+        // The device has no key bundle any more (deleted, or it left the
+        // bot): nothing was encrypted, so the bound relay never got to
+        // refuse it. Same recovery: without the re-read the status waited
+        // for an answer of a device that is gone.
         await _refreshBotDevices(botId);
       } catch (_) {
         // Stays pending; [resend] / [resendPending] repeats the same bytes.

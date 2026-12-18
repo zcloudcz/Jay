@@ -57,7 +57,17 @@ for a crash in between); every path that skipped the event kept the copy.
   When the answer was lost or was a 5xx, the next start deletes the copy
   (`resolveInterruptedDeletion`): the server may have deleted the device, and a deleted device cannot
   sign in to find out. A device that turns out to be still linked gets the key again when the holders'
-  served markers expire.
+  served markers expire. A marker left by an EARLIER attempt is never removed by a later refusal
+  (review 2): the retry of a deletion that went through is answered 401, which says nothing about the
+  first attempt.
+- A device the server no longer knows (review 2): a companion that was offline while its primary
+  deleted the whole identity is never sent a list that removes it, so the checked rule above (which
+  reads the stored list) kept its copy for good. `AuthService.onCredentialsRejected` fires when
+  `POST /auth/token` answers 401 for the STORED device id and secret (not for 429, 5xx or no answer);
+  the app then deletes the copy and the transit key at once and once more in the message processing
+  queue (`clearIdentityKeyCopyOnRejection`; the exchange can be awaited from inside that queue, so it
+  does not wait for it). Fail closed: a device rejected by mistake is sent the key again like any device
+  without a copy. Tests: `auth_service_test` "a device the server deleted while it was offline".
 
 ### One delivery rule (V1b, V2d)
 
@@ -75,6 +85,11 @@ So a device a bot removed from its list gets no grant list, live or from the que
 with `not_identity_device`, deletes bound rows at the revocation and re-checks at replay). The app then
 re-reads the bot's list so the removed device stops counting as one that owes an answer. A key request
 skips a device that is no longer its member's and goes on with the rest.
+
+A bot device whose key bundle is gone (404) never reaches that relay: nothing can be encrypted for it.
+For `bot-delegation` and `bot-delegation-request` the sender reports this as `SpaceControlUndelivered`
+instead of returning like a send (review 2), and the app re-reads the bot's list in the same way. Other
+types for other identities keep skipping such a device (it asks for its keys when it returns).
 
 The server cannot tell message types apart on this relay. A bot in mode `owners` admits its owners,
 `ownerIds`, members of its `directSpaceIds` and (this relay only, review 8) identities it shares a space

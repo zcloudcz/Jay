@@ -27,8 +27,10 @@ class AuthService {
     required String baseUrl,
     Dio? dio,
     Duration exchangeTimeout = const Duration(seconds: 15),
+    Future<void> Function()? onCredentialsRejected,
   })  : _secureStorage = secureStorage,
         _exchangeTimeout = exchangeTimeout,
+        _onCredentialsRejected = onCredentialsRejected,
         _dio = dio ?? Dio(BaseOptions(baseUrl: baseUrl));
 
   final SecretStore _secureStorage;
@@ -41,6 +43,21 @@ class AuthService {
   /// them for ever, also after the network is back: each new caller only
   /// joins the hung one (spec 2026-12-15-send-reliability C2b).
   final Duration _exchangeTimeout;
+
+  /// Called when the server answered the exchange of the STORED device
+  /// credentials with 401: this device does not exist there any more (or
+  /// its secret is not valid). Not called for anything else (no answer, a
+  /// server error, 429), where nothing is known.
+  ///
+  /// WHY (review 2 of 1.6.0): everything a linked device checks about
+  /// itself comes from device lists, and a deleted device gets no list
+  /// any more. A companion that was offline while its primary deleted the
+  /// whole identity kept the copy of the identity signing key for good:
+  /// its stored list still named it, and no removal ever reached it. The
+  /// rejected exchange is the one definitive answer such a device still
+  /// gets, so the app deletes the copy on it (fail closed: a device the
+  /// server rejected by mistake is sent the key again once it is back).
+  final Future<void> Function()? _onCredentialsRejected;
 
   /// Refresh this long before actual expiry so an outgoing request never
   /// carries a token that dies mid-flight.
@@ -123,11 +140,23 @@ class AuthService {
     // endpoints work without a token).
     if (deviceId == null || deviceSecret == null) return null;
 
-    final response = await _dio.post<Map<String, dynamic>>(
-      '/auth/token',
-      data: {'deviceId': deviceId, 'deviceSecret': deviceSecret},
-      cancelToken: cancel,
-    );
+    final Response<Map<String, dynamic>> response;
+    try {
+      response = await _dio.post<Map<String, dynamic>>(
+        '/auth/token',
+        data: {'deviceId': deviceId, 'deviceSecret': deviceSecret},
+        cancelToken: cancel,
+      );
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 401) {
+        try {
+          await _onCredentialsRejected?.call();
+        } on Object {
+          // The caller still gets the 401; the next exchange tries again.
+        }
+      }
+      rethrow;
+    }
 
     final token = response.data!['token'] as String;
     _cachedToken = token;

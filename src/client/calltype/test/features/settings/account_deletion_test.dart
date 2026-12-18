@@ -336,6 +336,48 @@ void main() {
         expect(await atNextStart(), isEmpty);
       });
 
+      // Review 2 of 1.6.0: the first attempt may have deleted the device;
+      // the retry is then refused (401: the device is gone) and that
+      // refusal must not take the evidence away.
+      test('a refused retry keeps the marker of an earlier attempt that got '
+          'no answer', () async {
+        for (final refusal in [401, 429]) {
+          FlutterSecureStorage.setMockInitialValues({'ct_device_id': device});
+          await expectLater(
+            service(
+              FakeServer({'DELETE /devices/$device': (500, null)}),
+              companion: true,
+            ).deleteEverything(force: true),
+            throwsA(isA<AccountDeletionException>()),
+          );
+          await expectLater(
+            service(
+              FakeServer({'DELETE /devices/$device': (refusal, null)}),
+              companion: true,
+            ).deleteEverything(force: true),
+            throwsA(isA<AccountDeletionException>()),
+          );
+          expect(
+            await storage.read(deletionPendingKey),
+            '1',
+            reason: '$refusal',
+          );
+          expect(await atNextStart(), ['seed'], reason: '$refusal');
+        }
+      });
+
+      test('a refusal of a first attempt still forgets the marker', () async {
+        FlutterSecureStorage.setMockInitialValues({'ct_device_id': device});
+        await expectLater(
+          service(
+            FakeServer({'DELETE /devices/$device': (409, null)}),
+            companion: true,
+          ).deleteEverything(force: true),
+          throwsA(isA<AccountDeletionException>()),
+        );
+        expect(await storage.read(deletionPendingKey), isNull);
+      });
+
       test('a secret store that fails at the start keeps the marker', () async {
         FlutterSecureStorage.setMockInitialValues({
           'ct_device_id': device,
