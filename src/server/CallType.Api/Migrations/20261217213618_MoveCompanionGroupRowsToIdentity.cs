@@ -101,6 +101,11 @@ namespace CallType.Api.Migrations
                   AND g."OrganizationId" IS NULL AND m."Role" <> 'auditor'
                   AND m."GroupId" NOT IN (SELECT s."GroupId" FROM "_MoveSkipGroups" s));
 
+            -- The device keeps the mark when its list row goes (review 16).
+            UPDATE "Devices" d SET "FormerIdentity" = TRUE
+            FROM "DeviceListMembers" l
+            WHERE l."DeviceId" = d."DeviceId" AND l."FormerIdentity" AND NOT d."FormerIdentity";
+
             INSERT INTO "GroupMembers" ("GroupId", "DeviceId", "Role", "JoinedAt")
             SELECT m."GroupId", l."PrimaryDeviceId", 'member', MIN(m."JoinedAt")
             FROM "GroupMembers" m
@@ -170,6 +175,14 @@ namespace CallType.Api.Migrations
                 type: "boolean",
                 nullable: false,
                 defaultValue: false);
+            // The same mark on the device, which outlives the list row
+            // (review 16, see Device.FormerIdentity).
+            migrationBuilder.AddColumn<bool>(
+                name: "FormerIdentity",
+                table: "Devices",
+                type: "boolean",
+                nullable: false,
+                defaultValue: false);
             migrationBuilder.Sql(MoveSql);
         }
 
@@ -179,6 +192,7 @@ namespace CallType.Api.Migrations
             // The rows are not moved back: which device a row used to name is
             // not kept, and the older code reads identity rows as well.
             migrationBuilder.DropColumn(name: "FormerIdentity", table: "DeviceListMembers");
+            migrationBuilder.DropColumn(name: "FormerIdentity", table: "Devices");
         }
     }
 }

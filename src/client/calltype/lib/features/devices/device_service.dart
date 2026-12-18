@@ -565,6 +565,10 @@ class DeviceService extends ChangeNotifier {
       await _db.transaction(() async {
         // Again inside the queue: a space this device was added to while
         // the user read the warning (the inbox runs in this queue too).
+        // Inside the transaction for a space being CREATED: its key and
+        // outbox entry are written in one transaction (SpaceService.create),
+        // so this one sees both or neither, never a key it would delete
+        // without the entry that refuses the reset.
         if (await _hasSpaces()) {
           throw const LinkResetRefused(LinkResetRefusal.spaces);
         }
@@ -628,6 +632,17 @@ class DeviceService extends ChangeNotifier {
   /// Decided from the local rows on purpose: they are what the reset
   /// would destroy, they are there offline, and a space this device has
   /// no row of has no key here to lose.
+  ///
+  /// An unfinished space operation counts as a space (review 16 of
+  /// 1.5.0): `SpaceService.create` stores the key and its outbox entry
+  /// first, and the space row only appears with the server's answer. When
+  /// that answer is lost the server has the space, this device holds its
+  /// only key and the entry that would finish the creation, and there is
+  /// no row yet. The reset deleted both and the link was then refused
+  /// (the device owns a space). Only a `create` entry counts, and not for
+  /// a space the user has left since (a tombstone row): the other kinds
+  /// belong to a space with a row, and a leftover entry of a space that
+  /// is gone must not refuse the reset for good.
   Future<LinkResetRefusal?> linkResetRefusal() async {
     if (directory.isCompanion || (await companions()).isNotEmpty) {
       return LinkResetRefusal.linkedDevices;
@@ -640,7 +655,22 @@ class DeviceService extends ChangeNotifier {
                 ..where((s) => s.deleted.equals(false))
                 ..limit(1))
               .get())
-          .isNotEmpty;
+          .isNotEmpty ||
+      await _hasUnfinishedSpaceCreation();
+
+  Future<bool> _hasUnfinishedSpaceCreation() async {
+    final creating = await (_db.select(
+      _db.spaceOutbox,
+    )..where((o) => o.kind.equals('create'))).get();
+    if (creating.isEmpty) return false;
+    final left = {
+      for (final s in await (_db.select(
+        _db.spaces,
+      )..where((s) => s.deleted.equals(true))).get())
+        s.id,
+    };
+    return creating.any((o) => !left.contains(o.spaceId));
+  }
 
   /// Account deletion (spec 2026-11-14-go-live D12): forgets the deleted
   /// identity so the onboarding route can [open] a new one in the same app

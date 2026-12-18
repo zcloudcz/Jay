@@ -512,27 +512,33 @@ class SpaceService {
       scopeKey: await deriveOpenChannelKey(spaceKey: key, groupId: channelId),
       content: ChannelState(name: defaultChannelName).toJson(),
     );
-    await keys.store.put(
-      _keyRow(spaceId, 1, key, proof.commitment, SpaceKeyStatus.pending),
-    );
     final opId = _uuid();
-    await _db
-        .into(_db.spaceOutbox)
-        .insert(
-          SpaceOutboxCompanion.insert(
-            id: opId,
-            spaceId: spaceId,
-            kind: 'create',
-            payload: jsonEncode({
-              'defaultChannelId': channelId,
-              'commitment': base64Encode(proof.commitment),
-              'signature': base64Encode(proof.signature),
-              'state': base64Encode(stateCt),
-              'defaultChannelState': base64Encode(channelCt),
-            }),
-            createdAt: _now().toUtc(),
-          ),
-        );
+    // One transaction (review 16 of 1.5.0): the outbox entry is what tells
+    // the rest of the app that a space is being created ("disconnect and
+    // link" refuses while one exists). A key stored without it could be
+    // deleted by a reset that then let the creation go on without its key.
+    await _db.transaction(() async {
+      await keys.store.put(
+        _keyRow(spaceId, 1, key, proof.commitment, SpaceKeyStatus.pending),
+      );
+      await _db
+          .into(_db.spaceOutbox)
+          .insert(
+            SpaceOutboxCompanion.insert(
+              id: opId,
+              spaceId: spaceId,
+              kind: 'create',
+              payload: jsonEncode({
+                'defaultChannelId': channelId,
+                'commitment': base64Encode(proof.commitment),
+                'signature': base64Encode(proof.signature),
+                'state': base64Encode(stateCt),
+                'defaultChannelState': base64Encode(channelCt),
+              }),
+              createdAt: _now().toUtc(),
+            ),
+          );
+    });
     _step('create:a');
     await _runCreate(opId);
     return spaceId;

@@ -487,6 +487,9 @@ namespace CallType.Api.Migrations
                         .HasMaxLength(60)
                         .HasColumnType("character varying(60)");
 
+                    b.Property<bool>("FormerIdentity")
+                        .HasColumnType("boolean");
+
                     b.Property<byte[]>("IdentityKey")
                         .IsRequired()
                         .HasColumnType("bytea");

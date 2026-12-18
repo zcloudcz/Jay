@@ -145,8 +145,9 @@ class DeviceDirectory {
   /// serialized, so a nested refresh would wait for itself forever.
   ///
   /// A device attributed to identity A moves to B only after A's list was
-  /// refreshed without it; a caller that hits
-  /// `device_claimed_by_other_identity` should refresh the old owner first.
+  /// refreshed without it; that refresh is part of this call
+  /// ([_settleFormerOwners]), and `device_claimed_by_other_identity` means
+  /// A's current list still names the device or could not be read.
   /// A standalone identity we know (a contact) moves by its own consent
   /// under the keys we pinned for it, see [_isClaimedElsewhere].
   ///
@@ -298,6 +299,7 @@ class DeviceDirectory {
     if (primary != deviceId && primary != fetchId && !after.contains(deviceId)) {
       throw const DeviceListException('unrelated_list');
     }
+    await _settleFormerOwners(list, primary, ensurePinned);
     final pinnedNow = await _pinKnownStandalones(list, primary, ensurePinned);
     await _settleFormerPrimaries(list, primary, ensurePinned);
     await _db.transaction(() async {
@@ -349,10 +351,7 @@ class DeviceDirectory {
               ),
             );
       }
-      await _retireSessionsOf(
-        after.difference(before).difference(pinnedNow),
-        primary,
-      );
+      await _retireSessionsOf(after.difference(before).difference(pinnedNow));
     });
     // Our own membership may just have changed (linked or removed).
     if (before.contains(selfDeviceId) || after.contains(selfDeviceId)) {
@@ -370,11 +369,10 @@ class DeviceDirectory {
     return change;
   }
 
-  /// Forgets which session we SEND on for every device in [added] that we
-  /// may hold an older session with: a device that just entered our own
-  /// identity, or one we knew as a standalone identity (a contact, a
-  /// stored list of its own). The next message to it starts a new
-  /// handshake. Runs in the transaction that stores the list, so nothing
+  /// Forgets which session we SEND on for every device in [added]: a
+  /// session we hold with a device at the moment a list first attributes
+  /// it to an identity was made before we knew it there. The next message
+  /// to it starts a new handshake. Runs in the transaction that stores the list, so nothing
   /// is encrypted for the device under its new identity before this.
   ///
   /// WHY (review 14 of 1.5.0): a used device is emptied before it is
@@ -396,26 +394,87 @@ class DeviceDirectory {
   /// dead archive is never chosen again (only a session that was just
   /// used can become the active one). Cost: one extra handshake.
   ///
-  /// WHY not every added device: a companion we first hear of through its
-  /// own first message has a session that is minutes old, and dropping it
-  /// for every list would spend a one-time pre-key per new device.
-  Future<void> _retireSessionsOf(Set<String> added, String primary) async {
+  /// WHY every added device, whether we "know" it or not (review 16 of
+  /// 1.5.0; until then only a contact or a device with a stored list): a
+  /// session needs neither. A former group peer has one with a device it
+  /// never saved as a contact, and it kept encrypting group copies for
+  /// the emptied device on it. Nothing stored here tells such a session
+  /// from a young one, so none is trusted.
+  ///
+  /// WHY that costs almost nothing: the inbox reads the list of an
+  /// unknown sender BEFORE it decrypts its first message, and a sender
+  /// starts its session after the refresh that named the device, so a
+  /// companion met the usual way has no session yet when its list is
+  /// stored. Left is a companion whose list could not be verified at its
+  /// first message (one extra handshake when it finally is), and the
+  /// session [_pinKnownStandalones] started a moment ago, which the
+  /// caller leaves out.
+  Future<void> _retireSessionsOf(Set<String> added) async {
     for (final device in added) {
       if (device == selfDeviceId) continue;
-      if (primary != _selfIdentityId && primary != selfDeviceId) {
-        final list = await (_db.select(
-          _db.knownDeviceLists,
-        )..where((l) => l.primaryDeviceId.equals(device))).getSingleOrNull();
-        final contact = await (_db.select(
-          _db.contacts,
-        )..where((c) => c.deviceId.equals(device))).getSingleOrNull();
-        if (list == null && contact == null) continue;
-      }
       await (_db.delete(
         _db.signalSessions,
       )..where((s) => s.address.equals(device))).go();
     }
   }
+
+  /// Before a list that names a device we hold as a COMPANION OF ANOTHER
+  /// identity is judged: reads that identity's current list through the
+  /// normal path ([_apply]: verified under its pinned key, newer than the
+  /// stored one, with the change event). When it signed the device out,
+  /// the stale row is gone and the transaction judges the new list on its
+  /// own merits.
+  ///
+  /// WHY (review 16 of 1.5.0): "a device moves only after its old owner's
+  /// list was refreshed without it" was left to the caller, and no caller
+  /// did it. A primary that had learned device D as a companion of A
+  /// refused its OWN new list for good once A removed D and D was linked
+  /// here: the server had accepted the link, and this primary could
+  /// neither see the device nor send it the identity signing key and the
+  /// space keys. The same for any peer that still held A's old list.
+  ///
+  /// WHY this does not weaken the refusal: only a list A signed, newer
+  /// than the stored one, can remove the row. Nothing served, an old
+  /// list, a list that still names the device or one that does not verify
+  /// leave it, and the transaction refuses as before.
+  ///
+  /// An owner that became a companion itself is answered with its new
+  /// identity's list; the list it signed last is asked for then
+  /// ([_applyOwnListOf], a 1.5.0 server).
+  ///
+  /// [_settlingOwners] stops two stale lists that name each other's
+  /// devices from asking for each other without end.
+  ///
+  /// Never an error of its own (offline, 429, a lie): see above.
+  Future<void> _settleFormerOwners(
+    DeviceList list,
+    String primary,
+    Future<void> Function(String primaryDeviceId) ensurePinned,
+  ) async {
+    for (final entry in list.devices) {
+      final member = await (_db.select(
+        _db.knownDeviceListMembers,
+      )..where((m) => m.deviceId.equals(entry.deviceId))).getSingleOrNull();
+      if (member == null || member.primaryDeviceId == primary) continue;
+      final owner = member.primaryDeviceId;
+      if (!_settlingOwners.add(owner)) continue;
+      try {
+        final raw = await _api.getDeviceList(owner);
+        if (raw != null &&
+            (raw['primaryDeviceId'] as String).toLowerCase() == owner) {
+          await _apply(raw, owner, owner, ensurePinned);
+        } else {
+          await _applyOwnListOf(owner, ensurePinned);
+        }
+      } catch (_) {
+        // The stored attribution stays; see the method comment.
+      } finally {
+        _settlingOwners.remove(owner);
+      }
+    }
+  }
+
+  final _settlingOwners = <String>{};
 
   /// Before a list that names a device we know as a PRIMARY WITH
   /// COMPANIONS is judged: asks the server for the list that device signed

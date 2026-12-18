@@ -81,6 +81,22 @@ public class Device
     /// </summary>
     public bool PushRingCalls { get; set; }
 
+    /// <summary>
+    /// True once member rows of ordinary groups this device held as an
+    /// identity of its own moved to an identity it was linked to
+    /// (DeviceListEndpoints.MoveGroupRowsToIdentityAsync, or the 1.5.0 data
+    /// migration). Never cleared: peers of those groups may know the device
+    /// as a standalone contact for as long as they keep it.
+    ///
+    /// WHY next to <see cref="DeviceListMember.FormerIdentity"/> (review 16
+    /// of 1.5.0): that mark is gone with the list row at unlink, and at the
+    /// next link there are no rows left to move, so nothing set it again.
+    /// The apps before 1.5.0 that have the device as a contact still refuse
+    /// the list naming it, and their sends to the group failed for good.
+    /// Every new list row of the device copies this value.
+    /// </summary>
+    public bool FormerIdentity { get; set; }
+
     // -----------------------------------------------------------------
     // Private push (arch-private-push.md section 4). Each channel (alert =
     // PushToken, VoIP) is EITHER legacy (raw token) OR sealed, never both;

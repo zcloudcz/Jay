@@ -470,10 +470,55 @@ public class SpaceAdmissionCapacityTests : SpaceTestBase
         await FluentActions.Awaiting(() => SendAsync(hub, Guid.NewGuid(), phone.Id, tablet.Id))
             .Should().ThrowAsync<HubException>().WithMessage($"*device_list_stale*{web.Id}*");
 
-        // Unlinked and linked again without rows to move: no mark.
-        (await PutListAsync(phone, 2, web.Id)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+    }
+
+    [Fact]
+    public async Task A_device_unlinked_and_linked_again_stays_optional_for_an_app_before_1_5_0()
+    {
+        var bob = await DeviceAsync();
+        var phone = await DeviceAsync();
+        var web = await DeviceAsync();
+        var tablet = await DeviceAsync();
+        var group = await CreateGroupAsync(bob, tablet.Id);
+        (await PutListAsync(phone, 1, tablet.Id)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        // Unlinked: the list row and its mark are gone, the group row
+        // already names the phone. Linked again: nothing left to move.
+        (await PutListAsync(phone, 2)).StatusCode.Should().Be(HttpStatusCode.NoContent);
         (await PutListAsync(phone, 3, web.Id, tablet.Id)).StatusCode.Should().Be(HttpStatusCode.NoContent);
-        (await QueryDbAsync(db => db.DeviceListMembers.Where(m => m.DeviceId == tablet.Id).Select(m => m.FormerIdentity)
-            .SingleAsync())).Should().BeFalse();
+        (await ChannelMembersAsync(group)).Select(m => m.DeviceId).Should().BeEquivalentTo(new[] { bob.Id, phone.Id });
+        (await QueryDbAsync(db => db.DeviceListMembers.Where(m => m.PrimaryDeviceId == phone.Id)
+                .ToDictionaryAsync(m => m.DeviceId, m => m.FormerIdentity)))
+            .Should().BeEquivalentTo(new Dictionary<Guid, bool> { [tablet.Id] = true, [web.Id] = false },
+                "the device keeps its history (review 16)");
+
+        // Bob's app is older than 1.5.0 and still has the tablet as a
+        // contact: it refuses the list, so the primary alone must do.
+        await using var hub = Hub(bob.Token);
+        await hub.StartAsync();
+        Task SendAsync(Guid id, params Guid[] targets) => hub.InvokeAsync(
+            "SendReliableGroupFanout", group, id, targets, targets.ToDictionary(t => t, _ => Payload));
+        var sent = Guid.NewGuid();
+        await SendAsync(sent, phone.Id);
+        (await QueryDbAsync(db => db.QueuedMessages.Where(m => m.MessageId == sent).Select(m => m.RecipientId)
+            .ToListAsync())).Should().BeEquivalentTo(new[] { phone.Id });
+        // A 1.5.0 app verifies the transition and sends to everybody.
+        (await bob.Http.PutAsJsonAsync($"/devices/{bob.Id}/capabilities", new { capabilities = new[] { "idmove1" } }))
+            .StatusCode.Should().Be(HttpStatusCode.NoContent);
+        await FluentActions.Awaiting(() => SendAsync(Guid.NewGuid(), phone.Id))
+            .Should().ThrowAsync<HubException>().WithMessage("*device_list_stale*");
+
+        // The migration leaves the same mark on the device.
+        var old = await DeviceAsync();
+        var oldPhone = await DeviceAsync();
+        await CreateGroupAsync(old, bob.Id);
+        await AddCompanionRowsAsync(oldPhone.Id, 1);
+        await WithDbAsync(async db =>
+        {
+            var list = await db.DeviceLists.Include(l => l.Members).SingleAsync(l => l.PrimaryDeviceId == oldPhone.Id);
+            list.Members.Add(new Models.DeviceListMember { DeviceId = old.Id, PrimaryDeviceId = oldPhone.Id });
+        });
+        await WithDbAsync(db => db.Database.ExecuteSqlRawAsync(Migrations.MoveCompanionGroupRowsToIdentity.MoveSql));
+        (await QueryDbAsync(db => db.Devices.Where(d => d.DeviceId == old.Id).Select(d => d.FormerIdentity).SingleAsync()))
+            .Should().BeTrue();
     }
 }

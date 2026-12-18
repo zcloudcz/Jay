@@ -39,7 +39,9 @@ public class DeviceListMember
     /// sender of those groups; a sender on an app before 1.5.0 that knows
     /// the device as a contact cannot verify the list that names it and
     /// would be refused for good. The hub lets such a sender leave the
-    /// device out (MessengerHub.FanoutAsync). Gone with the row at unlink.
+    /// device out (MessengerHub.FanoutAsync). Gone with the row at unlink
+    /// and set again at the next link from <see cref="Device.FormerIdentity"/>,
+    /// which keeps the history (review 16).
     /// </summary>
     public bool FormerIdentity { get; set; }
 }

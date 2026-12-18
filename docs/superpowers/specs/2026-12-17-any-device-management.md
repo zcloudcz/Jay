@@ -513,7 +513,8 @@ commits while the request waits is seen by the check.
   (`device_list_stale`, then its own refusal). Now:
   - `DeviceListMembers.FormerIdentity` (bool): set at the link for a device whose ordinary-group rows
     moved, and by the migration (first statement, before the rows are deleted) for stored companions
-    with such rows. Gone with the list row at unlink; a later link without rows to move sets nothing.
+    with such rows. Gone with the list row at unlink; a later link sets it again from
+    `Devices.FormerIdentity` (review 16).
   - Capability `idmove1`: published by 1.5.0 apps and the 1.5.0 bot runtime (both verify the
     transition).
   - Hub, both fan-out methods: when the declared set is not complete, a required device that is
@@ -801,6 +802,34 @@ commits while the request waits is seen by the check.
   outside the identity stored, a wrong key from it dropped). Server `SpaceChannelsTests` (answer
   names the identity for a companion id).
 
+### Review 16
+
+- "Disconnect and link" and a space that is being created (app). `SpaceService.create` writes the
+  key and its outbox entry first; the space row appears with the server's answer. When that answer
+  was lost, the reset found no space row, deleted the only key and the entry that would finish the
+  creation, and the server then refused the link (the device owns a space). Now a `create` entry in
+  the space outbox refuses the reset like a space does (`LinkResetRefusal.spaces`), except for a
+  space the user has left since. Key and entry are written in ONE database transaction, and the
+  reset checks inside its own, so it sees both or neither.
+- Sessions with a moved device, every peer (core, replaces the contact rule of review 14):
+  `DeviceDirectory` drops the active session of EVERY device a list newly attributes to an
+  identity, except one it started in the same refresh. A former group peer has a session with a
+  device it never saved as a contact and kept encrypting group copies on it for the emptied
+  device. Cost: a companion whose list could only be verified after its first message gets one
+  more handshake. The usual first contact has no session yet when the list is stored (the inbox
+  reads the list before it decrypts).
+- A stale attribution to another identity (core). Before a list is judged, `DeviceDirectory` reads
+  the CURRENT list of every identity that a listed device is still attributed to, through the
+  normal verified path (newer, signed by that identity), or the list that identity signed last when
+  it has become a companion itself (`?own=true`). A primary that had learned device D as a
+  companion of A no longer refuses its own list after A removed D and D was linked to it. The
+  refusal stays when A's list still names the device, does not verify, or cannot be read.
+- `Devices.FormerIdentity` (server, P2; column in the unreleased data migration, still two EF
+  migrations): set with `DeviceListMembers.FormerIdentity` at the link and by the migration, never
+  cleared. A device that is unlinked and linked again has no rows left to move; its new list row
+  takes the mark from the device, so apps before 1.5.0 that know it as a contact can still leave it
+  out of a fan-out.
+
 ## Limits
 
 - "Disconnect and link" still deletes the device's messages, contacts and sessions BEFORE the server
@@ -879,10 +908,15 @@ commits while the request waits is seen by the check.
   a server with `?own=true` (1.5.0). There is still no request for the identity signing key: a
   linked device whose copy was lost in the server queue (30 days) waits for the served markers of
   the holders to expire (30 days).
-- Sessions with a moved device (review 14) are renewed by peers that knew it as a contact or stored
-  a list of it, and inside its new identity. A peer that only had a session with it (no contact row,
-  no stored list, e.g. a former group peer that deleted the contact) keeps sending on the old
-  session; an emptied device cannot read those copies until that peer's session is replaced.
+- Sessions with a moved device are renewed by every peer when it stores the list that names the
+  device (review 16). A peer that has not read that list yet (offline, or its refresh failed) still
+  sends on the old session until then.
+- A device attributed to another identity moves only when that identity's newer list can be read
+  and verified at that moment (review 16); offline or rate limited, the list is refused and the next
+  refresh tries again.
+- A space creation that never finishes (the device stays offline, or the server keeps failing)
+  refuses "disconnect and link" until it is finished or abandoned; the text shown is the one for
+  spaces (ui-todo).
 - Old apps (no `idmove1`) and an identity with a marked device: the companions they leave out miss
   that sender's messages until the sender updates; nothing tells the old app to refresh that
   identity's list.

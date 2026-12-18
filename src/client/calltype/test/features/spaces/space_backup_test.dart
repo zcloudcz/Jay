@@ -273,6 +273,58 @@ void main() {
     await old.close();
   });
 
+  // Review 16 of 1.5.0: the server accepted the creation and its answer
+  // was lost. There is no space row yet, only the key and the outbox entry
+  // that finishes the creation.
+  test('resetForLinking refuses while a space creation is unfinished and '
+      'keeps its key and outbox entry', () async {
+    final server = FakeMultiDeviceServer();
+    final device = await TestDevice.create(
+      'a0000000-0000-4000-8000-00000000000a',
+    );
+    server.add(device);
+    final service = await server.deviceServiceFor(device);
+    await seed(device.db);
+    final db = device.db;
+    await db.delete(db.spaces).go();
+    await db.delete(db.spaceOutbox).go();
+    expect(await service.linkResetRefusal(), isNull);
+    await db
+        .into(db.spaceOutbox)
+        .insert(
+          SpaceOutboxCompanion.insert(
+            id: 'op',
+            spaceId: 's-new',
+            kind: 'create',
+            payload: '{}',
+            createdAt: DateTime.now().toUtc(),
+          ),
+        );
+    final keys = (await db.select(db.spaceKeys).get()).length;
+    expect(keys, greaterThan(0));
+    expect(await service.linkResetRefusal(), LinkResetRefusal.spaces);
+    await expectLater(
+      service.resetForLinking(),
+      throwsA(
+        isA<LinkResetRefused>().having(
+          (e) => e.reason,
+          'reason',
+          LinkResetRefusal.spaces,
+        ),
+      ),
+    );
+    expect(await db.select(db.spaceKeys).get(), hasLength(keys));
+    expect(await db.select(db.spaceOutbox).get(), hasLength(1));
+    expect(await db.select(db.conversations).get(), isNotEmpty);
+
+    // Another kind of entry is not a creation.
+    await db
+        .update(db.spaceOutbox)
+        .write(const SpaceOutboxCompanion(kind: Value('rotate')));
+    expect(await service.linkResetRefusal(), isNull);
+    await device.close();
+  });
+
   test(
     'resetForLinking refuses while the device is in a space and deletes '
     'nothing; after it left, every space row and queued key message goes',

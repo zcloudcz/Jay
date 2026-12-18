@@ -219,6 +219,18 @@ public static class DeviceListEndpoints
             return Results.Json(new { error = "companion_last_admin", code = "companion_last_admin", groupId = stuck },
                 statusCode: StatusCodes.Status409Conflict);
 
+        // The mark outlives the list row (review 16, see Device.FormerIdentity):
+        // kept on the device for the rows that just moved, and read back for
+        // a device that is linked AGAIN, when there is nothing left to move.
+        // In this transaction: a refused or failed PUT leaves no mark.
+        if (formerIdentities.Count > 0)
+            await db.Devices.Where(d => formerIdentities.Contains(d.DeviceId) && !d.FormerIdentity)
+                .ExecuteUpdateAsync(s => s.SetProperty(d => d.FormerIdentity, true), ct);
+        if (newCompanions.Count > 0)
+            formerIdentities.UnionWith(await db.Devices
+                .Where(d => newCompanions.Contains(d.DeviceId) && d.FormerIdentity)
+                .Select(d => d.DeviceId).ToListAsync(ct));
+
         if (existing is null)
         {
             existing = new DeviceList { PrimaryDeviceId = primaryId };
@@ -281,7 +293,8 @@ public static class DeviceListEndpoints
     /// it has none (as `member`, with the device's join time), it becomes
     /// `admin` when the device was one, and the device's row is deleted.
     /// Returns the groups that changed and the devices whose rows moved
-    /// (the caller marks them `FormerIdentity`, review 11).
+    /// (the caller marks them `FormerIdentity`, review 11, on the list row
+    /// and for good on the device, review 16).
     ///
     /// WHY (review 8): groups are managed by IDENTITY since 1.5.0, and a
     /// member row of a companion was a second source of rights next to it.

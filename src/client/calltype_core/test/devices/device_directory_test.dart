@@ -464,14 +464,37 @@ void main() {
         await send(self, carolDevice, 'identity key');
       });
 
-      test('a companion we only know from its own first message keeps its '
-          'session', () async {
+      // Review 16 of 1.5.0: a session needs no contact row. Nothing tells
+      // this one from the session of a former group peer, so it is renewed
+      // too (one handshake) and both directions keep working.
+      test('a companion whose list is stored only after its first message '
+          'is reached on a new session', () async {
         await send(bobCompanion, self, 'first');
         await send(self, bobCompanion, 'reply');
         api.served[bobWeb] = await bobList(1, [bobCompanion]);
         await directory.refresh(bobWeb, ensurePinned: pinBob);
         expect(await directory.identityOf(bobWeb), bob);
-        expect(await self.sessions.hasSession(bobWeb), isTrue);
+        await send(bobCompanion, self, 'second');
+        await send(self, bobCompanion, 'reply');
+        await send(bobCompanion, self, 'third');
+      });
+
+      test('review 16: a former group peer (no contact row, no stored list) '
+          'stops using the session with a device that was emptied and '
+          'linked', () async {
+        await self.db.delete(self.db.contacts).go();
+        await empty(carolDevice);
+        api.served[carol] = await listBy(bobPhone, bob, 1, [
+          (carol, carolDevice),
+        ]);
+        await directory.refresh(carol, ensurePinned: pinBob);
+        expect(await directory.identityOf(carol), bob);
+        expect(await self.sessions.hasSession(carol), isFalse);
+        // What the group fan-out does next: a handshake, and the emptied
+        // device reads the copy.
+        await send(self, carolDevice, 'group copy');
+        await send(carolDevice, self, 'answer');
+        await send(self, carolDevice, 'again');
       });
     });
 
@@ -527,6 +550,55 @@ void main() {
       await pumpEventQueue();
       expect(changes.first.identityId, carol);
       expect(changes.first.removed, {rogue});
+    });
+
+    // Review 16 of 1.5.0 (P1): we hold Bob's old list with his web device;
+    // Bob removed it and it was linked to US. Nobody refreshed Bob's list.
+    test('review 16: a device still attributed to another identity moves '
+        'once that identity\'s current list is read without it; the '
+        'refusal stays while it cannot be', () async {
+      api.served[bob] = await bobList(1, [bobCompanion]);
+      await directory.refresh(bob, ensurePinned: pinBob);
+      expect(await directory.identityOf(bobWeb), bob);
+      await self.sessions.initiateSession(
+        bobWeb,
+        await bobCompanion.keyBundle(),
+      );
+
+      api.served[me] = await listBy(self, me, 1, [(bobWeb, bobCompanion)]);
+      Future<void> refused() async {
+        await expectLater(
+          directory.refresh(me, ensurePinned: pinBob),
+          refusedWith('device_claimed_by_other_identity'),
+        );
+        expect(await directory.identityOf(bobWeb), bob);
+        expect(await directory.devicesOf(me), [me]);
+      }
+
+      // Bob's list still names it; a newer one too; one he did not sign.
+      await refused();
+      api.served[bob] = await bobList(2, [bobCompanion]);
+      await refused();
+      api.served[bob] = await bobList(3, [], signer: mal);
+      await refused();
+      api.served.remove(bob);
+      await refused();
+
+      final changes = <DeviceListChange>[];
+      final sub = directory.changes.listen(changes.add);
+      addTearDown(sub.cancel);
+      api.served[bob] = await bobList(3, []);
+      final change = await directory.refresh(me, ensurePinned: pinBob);
+      expect(change!.identityId, me);
+      expect(change.added, {bobWeb});
+      expect(await directory.identityOf(bobWeb), me);
+      expect(await directory.devicesOf(bob), [bob]);
+      // The session from its time with Bob is not the one the identity
+      // signing key and the space keys leave on.
+      expect(await self.sessions.hasSession(bobWeb), isFalse);
+      await pumpEventQueue();
+      expect(changes.first.identityId, bob);
+      expect(changes.first.removed, {bobWeb});
     });
 
     // Review 15 of 1.5.0 (P1): THIS device is the companion that missed
