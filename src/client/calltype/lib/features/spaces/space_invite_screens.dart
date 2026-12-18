@@ -77,9 +77,13 @@ class _SpaceJoinScreenState extends State<SpaceJoinScreen> {
     final nick = _names.nickname(id);
     if (nick != null) return nick;
     final profile = contacts?.peerProfile(id);
+    // Older contacts can have a blank display name instead of null.
+    // Never render an empty attribution or expose the raw identity id.
+    final local = preview.inviterName?.trim();
     return _names.name(id, profile?.displayName) ??
-        preview.inviterName ??
-        profile?.handle;
+        (local != null && local.isNotEmpty ? local : null) ??
+        profile?.handle ??
+        contacts?.contactOf(id)?.userHandle;
   }
 
   @override

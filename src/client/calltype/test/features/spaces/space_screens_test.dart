@@ -1,3 +1,4 @@
+import 'package:calltype/features/contacts/contacts_controller.dart';
 import 'package:calltype/features/spaces/migration_recovery_screen.dart';
 import 'package:calltype/features/spaces/space_controller.dart';
 import 'package:calltype/features/spaces/space_directory.dart';
@@ -24,9 +25,35 @@ const _general = 'general';
 const _private = 'private';
 const _bot = 'reviewer';
 
-class ScreenSpaces extends ChangeNotifier implements SpaceController {
-  ScreenSpaces({this.role = 'owner', this.previewError});
+class _InviterProfiles extends ChangeNotifier implements ContactsController {
+  PeerProfile? profile;
 
+  @override
+  PeerProfile? peerProfile(String deviceId) =>
+      deviceId == 'owner' ? profile : null;
+
+  void update(String? name) {
+    profile = PeerProfile(
+      handle: 'CT-OWNER',
+      displayName: name,
+      isBot: false,
+      fetchedAt: DateTime.utc(2026),
+    );
+    notifyListeners();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class ScreenSpaces extends ChangeNotifier implements SpaceController {
+  ScreenSpaces({
+    this.role = 'owner',
+    this.previewError,
+    this.inviterName = 'Pat',
+  });
+
+  final String? inviterName;
   final String role;
   final SpaceFailure? previewError;
   final link = SpaceInviteLink.generate().toUri();
@@ -130,12 +157,12 @@ class ScreenSpaces extends ChangeNotifier implements SpaceController {
     if (SpaceInviteLink.parse(link) == null) {
       throw const SpaceFailure(SpaceError.invalidLink);
     }
-    return const SpaceJoinPreviewData(
+    return SpaceJoinPreviewData(
       spaceId: _space,
       memberCount: 2,
       inviterId: 'owner',
-      inviterName: 'Pat',
-      state: SpaceState(name: 'Studio'),
+      inviterName: inviterName,
+      state: const SpaceState(name: 'Studio'),
     );
   }
 
@@ -518,6 +545,47 @@ void main() {
       );
     });
   }
+
+  testWidgets(
+    'blank inviter name falls back to the handle until a profile arrives',
+    (tester) async {
+      final controller = ScreenSpaces(inviterName: '  ');
+      final profiles = _InviterProfiles()..update(null);
+      addTearDown(controller.dispose);
+      addTearDown(profiles.dispose);
+      await _pump(
+        tester,
+        ChangeNotifierProvider<ContactsController>.value(
+          value: profiles,
+          child: SpaceJoinScreen(incomingLink: controller.link),
+        ),
+        controller,
+        locale: const Locale('en'),
+        width: 390,
+      );
+      expect(find.text(l10nEn.spaceInvitedBy('CT-OWNER')), findsOneWidget);
+      profiles.update('Pat');
+      await tester.pumpAndSettle();
+      expect(find.text(l10nEn.spaceInvitedBy('Pat')), findsOneWidget);
+      expect(find.textContaining('CT-OWNER'), findsNothing);
+    },
+  );
+
+  testWidgets('an unknown inviter leaves no empty attribution or raw id', (
+    tester,
+  ) async {
+    final controller = ScreenSpaces(inviterName: '  ');
+    addTearDown(controller.dispose);
+    await _pump(
+      tester,
+      SpaceJoinScreen(incomingLink: controller.link),
+      controller,
+      locale: const Locale('en'),
+      width: 390,
+    );
+    expect(find.textContaining(l10nEn.spaceInvitedBy('').trim()), findsNothing);
+    expect(find.widgetWithText(FilledButton, l10nEn.spaceJoin), findsOneWidget);
+  });
 
   testWidgets('linked device can join from an invite preview', (tester) async {
     final controller = ScreenSpaces();
