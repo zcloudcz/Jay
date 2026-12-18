@@ -50,11 +50,14 @@ import 'space_models.dart';
 // `runs1`: the inbox handles `bot-run-state` (arch-steering-model.md 2.3).
 // `idkey1`: the inbox accepts `identity-key` from own devices (spec
 // 2026-12-17-any-device-management C2).
+// `idmove1`: DeviceDirectory verifies a known identity that became a
+// companion, so the hub requires every device from this app (review 11).
 const appCapabilities = [
   capabilitySpaces,
   capabilityDelegation,
   capabilityRuns,
   capabilityIdentityKey,
+  capabilityIdentityMove,
 ];
 
 /// The objects one opened device needs for spaces.

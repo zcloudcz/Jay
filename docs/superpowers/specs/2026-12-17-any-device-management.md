@@ -68,7 +68,8 @@ showed one person twice. Now only the identity's row gives rights, and such rows
   `{code: "companion_last_admin", groupId}`, nothing changed. It happens when the device is the only
   admin and its new identity is a bot (`bot_cannot_be_admin`). The way out is the one of `last_admin`:
   appoint another admin first. An old app shows its generic linking error.
-- Migration `MoveCompanionGroupRowsToIdentity` (data only, idempotent) applies the same rule to stored
+- Migration `MoveCompanionGroupRowsToIdentity` (idempotent data move, plus the marker column
+  `DeviceListMembers.FormerIdentity` of review 11) applies the same rule to stored
   rows. It needs the DB backup like every migration. Where the link would now be refused (the only admin
   is a companion of a bot identity), it keeps that admin row instead of deleting it: nobody manages such
   a group while the device is linked (as before 1.5.0), and the row counts again once it is unlinked.
@@ -500,6 +501,46 @@ commits while the request waits is seen by the check.
   removes from the bot-talk allowlist of ordinary groups every companion id that has no member row in
   the group afterwards, like the live link does. A row the migration keeps keeps its entry.
 
+### Review 11
+
+- Apps before 1.5.0 keep sending to a group a linked device brought along. The row move makes the hub
+  require every device of the identity, and an app before 1.5.0 that has the device as a contact
+  cannot verify the list naming it (no identity transition there), so its sends failed for good
+  (`device_list_stale`, then its own refusal). Now:
+  - `DeviceListMembers.FormerIdentity` (bool): set at the link for a device whose ordinary-group rows
+    moved, and by the migration (first statement, before the rows are deleted) for stored companions
+    with such rows. Gone with the list row at unlink; a later link without rows to move sets nothing.
+  - Capability `idmove1`: published by 1.5.0 apps and the 1.5.0 bot runtime (both verify the
+    transition).
+  - Hub, both fan-out methods: when the declared set is not complete, a required device that is
+    marked, belongs to ANOTHER identity than the sender's, and whose sender has not published
+    `idmove1` is taken out of the required set. Everything else is unchanged (`device_list_stale` for
+    any other missing device, also for an unmarked companion of the same identity). The check is about
+    completeness, not secrecy: the message reaches the identity's other devices; the marked device
+    misses that sender's messages until the sender updates. A complete declaration costs no query.
+  - WHY a marker and not "any companion": an old app with a stale list must still be told to refresh
+    it, or devices linked the usual way would silently miss its messages.
+- A saved contact that was never written to has no pinned keys (adding a contact stores none). When it
+  is listed as a companion, `DeviceDirectory.refresh` first takes the pin through the normal session
+  start (`ensurePinned`, the callback that pins a primary: key bundle, X3DH), then applies the review
+  10 rule. Trust is that of a first message to the contact: the keys come from the server's bundle for
+  that device id, and a list whose entry carries other keys is still refused. A session that cannot
+  start leaves the list refused, as before.
+- Ordinary-group admission (`POST /groups`, `PUT /groups/{id}/members`) decides the business policy for
+  the IDENTITIES resolved under the fence, without the pair cache (`IsAllowedBetweenIdentitiesAsync`,
+  the review 10 rule of the identity-bound relay). The cache is keyed by raw device ids, so an
+  allowance from before the caller's device was linked admitted a member the identity's organization
+  forbids. The send paths without a list lock keep the cached check (`Business:PolicyCacheSeconds`).
+- Device cap of ordinary groups: 409 `group_device_limit` (`groupId` when the group exists) from
+  `POST /groups`, `PUT /groups/{id}/members` and `PUT /devices/{id}/device-list` when the devices of
+  the members (companions included) would exceed 256, the hub's fan-out cap. The link counts the
+  groups the identity is in and those whose rows move to it, as they are after the move; nothing is
+  changed when it refuses. Before, only channels of a space were checked, and a group over the cap
+  could not be written to by anybody (`fanout_too_many_devices`). Business groups are not counted
+  (primary-only send path). An old app shows its generic error.
+- Not done: the migration does not look for groups that are over the cap already or get over it by the
+  move (see Limits). Invite secrets between own devices (see Limits).
+
 - Server (Testcontainers): `GroupEndpointsTests` (companion of an admin manages, creates for its identity,
   group rows of a linked device, see review 8), `SpaceEndpointsTests.Companion_manages_everything_its_identity_may_and_nothing_more`,
   `SpaceRekeyTests.Companion_of_the_owner_rotates_the_space_key_and_signs_as_itself`, adjusted cases in
@@ -566,11 +607,25 @@ commits while the request waits is seen by the check.
   the next start). Server `FanoutHubTests` (identity-bound send: business policy for the identities
   after a link in flight), `GroupEndpointsTests` (migration prunes the allowlists; a re-added device is
   not allowed again).
+- Review 11: server `SpaceAdmissionCapacityTests` (group add and create decide the policy for the
+  identity against a cached pre-link allowance; link, add and create over 256 devices of an ordinary
+  group; a device whose rows moved is optional for a sender without `idmove1` only, never an unmarked
+  companion, never for its own identity, marker not set by a link without rows),
+  `GroupEndpointsTests` (migration marks). Core `device_directory_test` (never messaged contact:
+  pinned by the refresh and moved; refused when the session cannot start or the served keys differ).
+  App `multi_device_flow_test` (saved, never messaged contact linked to another identity: the group
+  send passes the real fan-out and reaches every device).
 
 ## Limits
 
 - Business conversations stay primary-only for sending.
-- An invite's secret is not synced between devices.
+- An invite's secret is not synced between devices: every device creates, lists and revokes invites
+  of its identity, but only the creating device can show the link again or re-wrap it after a
+  rotation (review 11 P2, declined: a new own-device control message with its registration points and
+  the secret's storage on every device; owner item).
+- The 1.5.0 migration moves rows without counting devices: a group that ends over 256 devices (about
+  100 members with several devices each) fails sends with `fanout_too_many_devices` until a member
+  leaves. From 1.5.0 on, create, add and link refuse to get there.
 - No rotation of the identity signing key (see the security consequence).
 - A companion linked to a primary that runs an older app cannot sign delegations.
 - Revoking a companion does not rotate space keys FOR SECRECY: the device keeps every key it was handed
@@ -606,8 +661,13 @@ commits while the request waits is seen by the check.
   next start, reconnect or manual resend finds the bot online.
 - Nothing here was run by hand on real devices; see `docs/acceptance/any-device-management.md`.
 - Identity transition (review 10) needs the peer's app at 1.5.0. A peer on an older app that has the
-  linked device as a contact still refuses the list: its messages to a group that device brought along
-  wait (transient error) until the app is updated. The 1:1 conversation with the former standalone
+  linked device as a contact still refuses the list. Since review 11 its messages to a group that
+  device brought along are delivered to the identity's OTHER devices; the linked device itself misses
+  that peer's messages until the peer updates. An old peer whose stored list of that identity is only
+  stale (it could verify the device) is not told to refresh it for that one device either; it learns
+  the device from its first message. Not covered: a device that brought no group rows (it is not
+  marked) and joins an identity the old peer already shares a group or 1:1 chat with; that peer's
+  sends to this identity fail as on master. The 1:1 conversation with the former standalone
   identity is not moved or merged: it stays in the peer's list and sends to it are refused
   (`recipient_is_not_primary`), as before 1.5.0.
 - A known primary whose STORED list still has companions cannot be moved by another identity's list,

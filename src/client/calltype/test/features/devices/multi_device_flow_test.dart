@@ -325,6 +325,52 @@ void main() {
       );
     }
   });
+
+  // Review 11 of 1.5.0. Adding a contact stores no keys before the first
+  // handshake, so bob has no pin for the tablet when it is linked. The
+  // refresh takes the pin through the normal session start; without that
+  // the list stayed refused and bob's group sends failed for good.
+  test('a saved contact bob never wrote to is linked to A: bob sends to the '
+      'group, every device of A gets it', () async {
+    final tablet = await TestDevice.create('c0000000-0000-4000-8000-000000000002');
+    server.add(tablet);
+    final tabletNode = _Node(tablet, server);
+    addTearDown(() async {
+      await tabletNode.close();
+      await tablet.close();
+    });
+    await bob.device.db
+        .into(bob.device.db.conversations)
+        .insert(ConversationsCompanion.insert(id: 'g2', type: 'group'));
+    await bob.device.db.into(bob.device.db.contacts).insert(
+      ContactsCompanion.insert(
+        deviceId: tablet.id,
+        userHandle: 'CT-TABL-0002',
+        identityKey: Uint8List(0),
+        addedAt: DateTime.now(),
+      ),
+    );
+    expect(await bob.device.sessions.hasSession(tablet.id), isFalse);
+
+    await server.link(aPhone.device, [aWeb.device, tablet], version: 2);
+    server.groups['g2'] = [bobId, aPhoneId];
+
+    final fromBob = bob.chat('g2');
+    addTearDown(fromBob.dispose);
+    await fromBob.sendMessage('first');
+    await settle();
+    await tabletNode.settle();
+
+    expect((await bob.messages()).single.status, 'sent');
+    expect(await bob.directory.identityOf(tablet.id), aPhoneId);
+    for (final node in [aPhone, aWeb, tabletNode]) {
+      expect(
+        (await node.messages()).where((m) => m.body == 'first'),
+        hasLength(1),
+        reason: node.device.id,
+      );
+    }
+  });
 }
 
 /// The key bundle of [gone] answers 404, like a device that deleted itself.

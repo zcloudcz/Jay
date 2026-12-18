@@ -32,6 +32,15 @@ const capabilityCanvas = 'canvas1';
 /// (`identity-key`, spec 2026-12-17-any-device-management C2).
 const capabilityIdentityKey = 'idkey1';
 
+/// The device's [DeviceDirectory] accepts a device list that names a
+/// standalone identity it knows as a companion (verified identity
+/// transition, spec 2026-12-17-any-device-management, reviews 10 and 11).
+/// The hub reads it: a sender WITHOUT it (an app before 1.5.0) may leave a
+/// device that brought group rows into its identity out of a fan-out,
+/// because it cannot verify the list that names it. With it every device
+/// is required, as always.
+const capabilityIdentityMove = 'idmove1';
+
 class CapabilityDirectory {
   CapabilityDirectory({
     required SpaceApi api,

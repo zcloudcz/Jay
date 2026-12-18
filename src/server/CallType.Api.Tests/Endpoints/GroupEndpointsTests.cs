@@ -253,6 +253,14 @@ public class GroupEndpointsTests : IntegrationTestBase
             // Idempotent.
             await db.Database.ExecuteSqlRawAsync(MoveCompanionGroupRowsToIdentity.MoveSql);
         }
+        // Review 11: both companions had rows, both are marked for the hub.
+        using (var scope = Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            (await db.DeviceListMembers.Where(m => m.PrimaryDeviceId == phone.DeviceId)
+                .ToDictionaryAsync(m => m.DeviceId, m => m.FormerIdentity)).Should().BeEquivalentTo(
+                    new Dictionary<Guid, bool> { [web.DeviceId] = true, [web2.DeviceId] = true });
+        }
         // Two companion rows of one identity became ONE admin row.
         (await RolesAsync(group)).Should().BeEquivalentTo(new Dictionary<Guid, string>
             { [phone.DeviceId] = "admin", [other.DeviceId] = "member" });

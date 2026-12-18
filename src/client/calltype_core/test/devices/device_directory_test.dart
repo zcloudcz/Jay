@@ -326,8 +326,7 @@ void main() {
     });
 
     test('review 10: a contact we pinned moves to the identity it consented '
-        'to; without the pin, with other keys or with companions of its '
-        'own it stays where it is', () async {
+        'to', () async {
       final carolDevice = await TestDevice.create(carol);
       addTearDown(carolDevice.close);
       await self.db.into(self.db.contacts).insert(
@@ -344,13 +343,6 @@ void main() {
       // "the list of carol" with Bob's list.
       api.served[carol] = await listBy(bobPhone, bob, 1, [(carol, carolDevice)]);
 
-      // Never messaged: no pin, the consent proves nothing.
-      await expectLater(
-        directory.refresh(carol, ensurePinned: pinBob),
-        refusedWith('device_claimed_by_other_identity'),
-      );
-      expect(await directory.identityOf(carol), carol);
-
       // Pinned by a session (a group message to her): the entry carries
       // exactly those keys and her consent to Bob.
       await self.sessions.initiateSession(carol, await carolDevice.keyBundle());
@@ -359,6 +351,81 @@ void main() {
       expect(change.added, {carol});
       expect(await directory.identityOf(carol), bob);
       expect((await directory.devicesOf(bob)).toSet(), {bob, carol});
+    });
+
+    // Review 11 of 1.5.0: a saved contact has no pin until the first
+    // handshake. The refresh takes it through the session start.
+    test('review 11: a saved, never messaged contact is pinned by the '
+        'refresh and moves; it stays where it is when the session cannot '
+        'start or the served keys are not the listed ones', () async {
+      final carolDevice = await TestDevice.create(carol);
+      addTearDown(carolDevice.close);
+      await self.db.into(self.db.contacts).insert(
+        ContactsCompanion.insert(
+          deviceId: carol,
+          userHandle: 'CT-AAAA-BBBB',
+          // What adding a contact stores before the first handshake.
+          identityKey: Uint8List(0),
+          addedAt: DateTime.now(),
+        ),
+      );
+      api.served[carol] = await listBy(bobPhone, bob, 1, [(carol, carolDevice)]);
+      final asked = <String>[];
+      Future<void> Function(String) pins(TestDevice carolKeys, {bool fail = false}) =>
+          (id) async {
+            asked.add(id);
+            if (id == bob) return pinBob(id);
+            if (fail) throw StateError('no key bundle');
+            await self.sessions.initiateSession(id, await carolKeys.keyBundle());
+          };
+
+      // The session cannot start (no bundle, offline): refused, as before.
+      await expectLater(
+        directory.refresh(carol, ensurePinned: pins(carolDevice, fail: true)),
+        refusedWith('device_claimed_by_other_identity'),
+      );
+      expect(asked, contains(carol));
+      expect(await directory.identityOf(carol), carol);
+
+      // The normal session start pins her real keys: the entry matches.
+      final change = await directory.refresh(
+        carol,
+        ensurePinned: pins(carolDevice),
+      );
+      expect(change!.identityId, bob);
+      expect(await directory.identityOf(carol), bob);
+      expect((await directory.devicesOf(bob)).toSet(), {bob, carol});
+    });
+
+    test('review 11: a never messaged contact whose served keys are not the '
+        'listed ones is not moved', () async {
+      await self.db.into(self.db.contacts).insert(
+        ContactsCompanion.insert(
+          deviceId: carol,
+          userHandle: 'CT-AAAA-BBBB',
+          identityKey: Uint8List(0),
+          addedAt: DateTime.now(),
+        ),
+      );
+      // Mallory lists carol's id with keys of her own; the server serves
+      // carol's real bundle (here: bobCompanion's keys stand for them).
+      await pinOf(mal)(mallory);
+      api.served[carol] = await listBy(mal, mallory, 1, [(carol, mal)]);
+      await expectLater(
+        directory.refresh(
+          carol,
+          ensurePinned: (id) async {
+            if (id == carol) {
+              await self.sessions.initiateSession(
+                id,
+                await bobCompanion.keyBundle(),
+              );
+            }
+          },
+        ),
+        refusedWith('device_claimed_by_other_identity'),
+      );
+      expect(await directory.identityOf(carol), carol);
     });
 
     test('review 10: a pinned contact is not moved by a list that names it '

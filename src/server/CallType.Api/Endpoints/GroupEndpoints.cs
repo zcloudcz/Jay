@@ -28,6 +28,68 @@ public static class GroupEndpoints
         return app;
     }
 
+    // -----------------------------------------------------------------------
+    // Device cap of an ORDINARY group (review 11 of 1.5.0)
+    // -----------------------------------------------------------------------
+    // The hub refuses a fan-out to more than 256 devices
+    // (fanout_too_many_devices), and a group over it cannot be written to by
+    // anybody. Channels of a space enforce the cap where the number grows
+    // (arch-spaces-channels.md 3.4); ordinary groups only had the 100 MEMBER
+    // limit, so identities with several devices could pass it. Since 1.5.0 a
+    // link also moves group rows to the identity, which makes one device
+    // count as all devices of that identity. Same rule as for channels now:
+    // create, add and link answer 409 `group_device_limit` (+ `groupId` when
+    // there is one). Business groups are not counted: they stay on the
+    // primary-only send path.
+
+    private static IResult DeviceLimit(Guid? groupId) =>
+        Results.Json(new { error = "group_device_limit", code = "group_device_limit", groupId },
+            statusCode: StatusCodes.Status409Conflict);
+
+    /// <summary>True when the devices of these member ids exceed the fan-out cap.</summary>
+    private static async Task<bool> OverDeviceLimitAsync(HttpContext http, IReadOnlyCollection<Guid> members,
+        CancellationToken ct)
+    {
+        var channels = http.RequestServices.GetRequiredService<ChannelMutationService>();
+        return (await channels.DevicesPerIdentityAsync(members, ct)).Values.Sum()
+            > ChannelMutationService.MaxDevicesPerChannel;
+    }
+
+    /// <summary>
+    /// PUT device-list: the first ordinary group that would exceed the cap
+    /// once <paramref name="newCompanions"/> are devices of
+    /// <paramref name="primaryId"/> (which then has
+    /// <paramref name="newDeviceCount"/> devices), or null. Counts the
+    /// groups the identity is in AND those whose rows the link moves to it
+    /// (DeviceListEndpoints.MoveGroupRowsToIdentityAsync), with the member
+    /// sets as they are after the move. The caller holds the list write
+    /// lock exclusively and every group mutation takes it shared first, so
+    /// no member can be added between this read and the commit.
+    /// </summary>
+    internal static async Task<Guid?> GroupOverDeviceLimitAfterLinkAsync(AppDbContext db,
+        ChannelMutationService channels, Guid primaryId, IReadOnlyCollection<Guid> newCompanions, int newDeviceCount,
+        CancellationToken ct)
+    {
+        var groupIds = await db.GroupMembers
+            .Where(m => (m.DeviceId == primaryId || newCompanions.Contains(m.DeviceId))
+                && m.Group.SpaceId == null && m.Group.OrganizationId == null)
+            .Select(m => m.GroupId).Distinct().ToListAsync(ct);
+        if (groupIds.Count == 0) return null;
+        var rows = await db.GroupMembers.Where(m => groupIds.Contains(m.GroupId))
+            .Select(m => new { m.GroupId, m.DeviceId }).ToListAsync(ct);
+        var devices = await channels.DevicesPerIdentityAsync(
+            rows.Select(r => r.DeviceId).Append(primaryId).Distinct().ToList(), ct);
+        devices[primaryId] = newDeviceCount;
+        // Ordered: the same request names the same group every time.
+        foreach (var groupId in groupIds.OrderBy(id => id))
+        {
+            var after = rows.Where(r => r.GroupId == groupId && !newCompanions.Contains(r.DeviceId))
+                .Select(r => r.DeviceId).Append(primaryId).Distinct();
+            if (after.Sum(id => devices[id]) > ChannelMutationService.MaxDevicesPerChannel) return groupId;
+        }
+        return null;
+    }
+
     private static Guid Caller(ClaimsPrincipal user) => Guid.TryParse(
         user.FindFirstValue(ClaimTypes.NameIdentifier) ?? user.FindFirstValue("sub"), out var id) ? id : Guid.Empty;
 
@@ -57,8 +119,11 @@ public static class GroupEndpoints
         // P1: this is an anonymous group — creator vs each new member.
         var communicationPolicy = http.RequestServices.GetRequiredService<OrgCommunicationPolicy>();
         foreach (var member in members.Where(id => id != creator))
-            if (!await communicationPolicy.IsAllowedAsync(creator, member, ct))
+            // Uncached: identities resolved under the fence (see AddMember).
+            if (!await communicationPolicy.IsAllowedBetweenIdentitiesAsync(creator, member, ct))
                 return Results.Json(new { error = "business_conversation_required", code = "business_conversation_required" }, statusCode: 409);
+        if (await OverDeviceLimitAsync(http, members, ct))
+            return DeviceLimit(null);
 
         var now = DateTimeOffset.UtcNow;
         var group = new Group { GroupId = Guid.NewGuid(), CreatedBy = creator, CreatedAt = now };
@@ -537,8 +602,16 @@ public static class GroupEndpoints
                 // P1: adding a member to an ANONYMOUS group is one of the paths
                 // RequireBusinessConversations covers: adder vs the new member.
                 var communicationPolicy = http.RequestServices.GetRequiredService<OrgCommunicationPolicy>();
-                if (!await communicationPolicy.IsAllowedAsync(Caller(user), target, ct))
+                // Uncached, over the identities resolved under the fence
+                // (review 11): the cached check is keyed by raw device ids,
+                // so an answer from before the caller's device was linked
+                // would admit somebody the identity's organization forbids.
+                if (!await communicationPolicy.IsAllowedBetweenIdentitiesAsync(callerIdentity, target, ct))
                     return (Results.Json(new { error = "business_conversation_required", code = "business_conversation_required" }, statusCode: 409), null);
+                // The hub caps a fan-out at 256 devices, companions included.
+                var memberIds = await db.GroupMembers.Where(m => m.GroupId == groupId).Select(m => m.DeviceId).ToListAsync(ct);
+                if (await OverDeviceLimitAsync(http, [.. memberIds, target], ct))
+                    return (DeviceLimit(groupId), null);
             }
 
             db.GroupMembers.Add(new GroupMember { GroupId = groupId, DeviceId = target,

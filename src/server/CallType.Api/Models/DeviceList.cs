@@ -30,4 +30,16 @@ public class DeviceListMember
     public Guid DeviceId { get; set; }
 
     public Guid PrimaryDeviceId { get; set; }
+
+    /// <summary>
+    /// True when this device held member rows of ordinary groups as an
+    /// identity of its own and they moved to the identity at the link
+    /// (DeviceListEndpoints.MoveGroupRowsToIdentityAsync, or the 1.5.0 data
+    /// migration). The move made the hub require this device from every
+    /// sender of those groups; a sender on an app before 1.5.0 that knows
+    /// the device as a contact cannot verify the list that names it and
+    /// would be refused for good. The hub lets such a sender leave the
+    /// device out (MessengerHub.FanoutAsync). Gone with the row at unlink.
+    /// </summary>
+    public bool FormerIdentity { get; set; }
 }

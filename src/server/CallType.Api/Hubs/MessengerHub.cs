@@ -326,6 +326,12 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
         // Completeness is checked on the declared set, not on the payloads of
         // this call: an attachment for several devices does not fit one 1 MiB
         // frame, so a client may split the payloads over several calls.
+        // Review 11 of 1.5.0, compatibility with apps before 1.5.0: see
+        // the method. Only asked when the declaration is not complete, so
+        // a normal send costs nothing.
+        var left = required.Where(id => !allRecipients.Contains(id)).ToList();
+        if (left.Count > 0)
+            required.ExceptWith(await OmittableFormerIdentitiesAsync(sender, senderPrimary, left));
         if (!required.SetEquals(allRecipients))
             throw new HubException("device_list_stale:" + string.Join(',', required));
         // Spec 2026-12-15-send-reliability B1: the sender is the only member
@@ -364,6 +370,45 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
         foreach (var message in messages)
             await DeliverAsync(message, senderPrimary,
                 push: !silent && !own.Contains(message.RecipientId) && !silenced.Contains(message.RecipientId));
+    }
+
+    /// <summary>The capability an app publishes when its DeviceDirectory
+    /// accepts a known standalone identity as a companion (1.5.0).</summary>
+    public const string IdentityMoveCapability = "idmove1";
+
+    /// <summary>
+    /// The devices among <paramref name="left"/> (required, not declared)
+    /// that this sender may leave out: companions of ANOTHER identity that
+    /// are marked `FormerIdentity`, when the sender has not published
+    /// `idmove1`.
+    ///
+    /// WHY (review 11 of 1.5.0): linking a device that was used on its own
+    /// moves its group rows to the identity, so the hub requires every
+    /// device of that identity where it required that one device. An app
+    /// before 1.5.0 that has the device as a contact refuses the list that
+    /// names it (device_claimed_by_other_identity), can never declare it,
+    /// and every send of it to that group would fail for good. The check
+    /// above is about completeness, not secrecy (a sender picks its readers
+    /// anyway), so for such a sender the device is optional: the message
+    /// reaches the identity's other devices, and the marked device misses
+    /// this sender's messages until the sender updates.
+    ///
+    /// Narrow on purpose: only marked devices (a companion linked the usual
+    /// way stays required, or an old app with a stale list would never be
+    /// told to refresh it), never a device of the sender's own identity
+    /// (its own list is its own signature), and never for a 1.5.0 app,
+    /// which can verify the transition and must send to everybody.
+    /// </summary>
+    private async Task<List<Guid>> OmittableFormerIdentitiesAsync(Guid sender, Guid senderPrimary, List<Guid> left)
+    {
+        var ct = Context.ConnectionAborted;
+        var marked = await db.DeviceListMembers
+            .Where(m => left.Contains(m.DeviceId) && m.FormerIdentity && m.PrimaryDeviceId != senderPrimary)
+            .Select(m => m.DeviceId).ToListAsync(ct);
+        if (marked.Count == 0) return marked;
+        var capabilities = await db.Devices.Where(d => d.DeviceId == sender).Select(d => d.Capabilities)
+            .SingleOrDefaultAsync(ct);
+        return capabilities?.Contains(IdentityMoveCapability) == true ? [] : marked;
     }
 
     /// <summary>

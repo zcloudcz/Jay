@@ -296,7 +296,10 @@ and the stored state stays as it was):
   this device knows (a contact, no companions in its stored list) may be
   named as a companion when the entry carries exactly the keys pinned for
   it, because its consent is then signed by the key the device itself
-  showed us. Without a pin it stays refused;
+  showed us. A known device that has no pin yet (a saved contact never
+  written to) is pinned first through the normal session start (review
+  11); when that fails, or the pinned keys are not the entry's, it stays
+  refused;
 - for a companion whose keys this device already pinned, the entry carries
   exactly those keys (`listed_keys_mismatch`, checked in the write
   transaction), so a hostile list cannot attribute a known contact to

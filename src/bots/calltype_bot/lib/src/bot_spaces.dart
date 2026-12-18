@@ -45,6 +45,9 @@ const botRuntimeCapabilities = {
   capabilitySpaces,
   capabilityThreads,
   capabilityCanvas,
+  // The runtime shares DeviceDirectory with the app (verified identity
+  // transition), so the hub requires every device from it.
+  capabilityIdentityMove,
 };
 
 /// [SpaceKeyStore] in the bot's encrypted store: one entry per scope,

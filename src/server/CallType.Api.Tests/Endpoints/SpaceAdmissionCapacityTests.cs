@@ -6,6 +6,10 @@
 // row written. AC-A22: an add and a device link that would raise a channel
 // above 256 devices answer 409 space_device_limit. AC-A3: a fan-out that
 // omits a newly added member's devices fails with device_list_stale.
+// Review 11 of 1.5.0, ordinary groups: the same cap (409 group_device_limit)
+// at create, add and link; the add decides the business policy for the
+// identities, uncached; a device whose group rows moved at its link may be
+// left out of a fan-out by an app before 1.5.0 (no `idmove1`).
 // ---------------------------------------------------------------------------
 
 using System.Net;
@@ -225,5 +229,151 @@ public class SpaceAdmissionCapacityTests : SpaceTestBase
         (added || linked).Should().BeTrue();
         if (added) await ShouldBeErrorAsync(results[1], HttpStatusCode.Conflict, "space_device_limit");
         else await ShouldBeErrorAsync(results[0], HttpStatusCode.Conflict, "space_device_limit");
+    }
+
+    // ----- review 11 of 1.5.0: ordinary groups -----
+
+    private Task<HttpResponseMessage> PutListAsync(TestDevice primary, int version, params Guid[] companions)
+    {
+        var cache = Factory.Services.GetRequiredService<IMemoryCache>();
+        foreach (var c in companions)
+            cache.Set(DeviceListEndpoints.ConsentKey(c, primary.Id), true, TimeSpan.FromMinutes(10));
+        return primary.Http.PutAsJsonAsync($"/devices/{primary.Id}/device-list", new
+        {
+            payload = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                primaryDeviceId = primary.Id, version, devices = companions.Select(d => new { deviceId = d })
+            })),
+            signature = Convert.ToBase64String(new byte[64])
+        });
+    }
+
+    private static async Task<Guid> CreateGroupAsync(TestDevice creator, params Guid[] members)
+    {
+        var created = await creator.Http.PostAsJsonAsync("/groups", new { memberDeviceIds = members });
+        created.StatusCode.Should().Be(HttpStatusCode.Created, await created.Content.ReadAsStringAsync());
+        return (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid();
+    }
+
+    [Fact]
+    public async Task Group_add_decides_the_business_policy_for_the_identity_not_from_a_decision_cached_before_the_link()
+    {
+        var phone = await DeviceAsync();
+        var web = await DeviceAsync();
+        var bob = await DeviceAsync();
+        // The phone and Bob are employees of a strict organization; the web
+        // device is still on its own and may talk to Bob.
+        await EnrollStrictAsync(phone.Id, bob.Id);
+        var group = await CreateGroupAsync(phone);
+        // The allowance from before the link, as the cached check keeps it
+        // (keyed by the RAW device pair, Business:PolicyCacheSeconds).
+        var (low, high) = web.Id.CompareTo(bob.Id) <= 0 ? (web.Id, bob.Id) : (bob.Id, web.Id);
+        Factory.Services.GetRequiredService<IMemoryCache>()
+            .Set($"org-comm-policy:{low}:{high}", true, TimeSpan.FromMinutes(10));
+
+        (await PutListAsync(phone, 1, web.Id)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+        // The web device acts for the phone's identity now.
+        await ShouldBeErrorAsync(await web.Http.PutAsJsonAsync($"/groups/{group}/members", new { deviceId = bob.Id }),
+            HttpStatusCode.Conflict, "business_conversation_required");
+        (await ChannelMembersAsync(group)).Select(m => m.DeviceId).Should().Equal(phone.Id);
+        // Creating a group with him is the same decision.
+        var created = await web.Http.PostAsJsonAsync("/groups", new { memberDeviceIds = new[] { bob.Id } });
+        await ShouldBeErrorAsync(created, HttpStatusCode.Conflict, "business_conversation_required");
+    }
+
+    [Fact]
+    public async Task Link_add_and_create_that_would_exceed_256_devices_in_an_ordinary_group_are_refused()
+    {
+        var big = await DeviceAsync();
+        var tablet = await DeviceAsync();
+        var phone = await DeviceAsync();
+        var other = await DeviceAsync();
+        var newcomer = await DeviceAsync();
+        await AddCompanionRowsAsync(big.Id, 253); // 254 devices
+        var group = await CreateGroupAsync(tablet, big.Id); // 255 devices
+        var seeded = await AddCompanionRowsAsync(phone.Id, 2); // the phone identity: 3 devices
+
+        // The tablet's row would become the phone identity: 254 + 4 = 258.
+        var refused = await PutListAsync(phone, 2, [.. seeded, tablet.Id]);
+        await ShouldBeErrorAsync(refused, HttpStatusCode.Conflict, "group_device_limit");
+        (await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid().Should().Be(group);
+        (await ChannelMembersAsync(group)).Select(m => m.DeviceId).Should().BeEquivalentTo(new[] { tablet.Id, big.Id });
+        (await QueryDbAsync(db => db.DeviceListMembers.AnyAsync(m => m.DeviceId == tablet.Id))).Should().BeFalse();
+
+        // An identity with no other device fits exactly: 254 + 2 = 256.
+        (await PutListAsync(other, 1, tablet.Id)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await ChannelMembersAsync(group)).Select(m => m.DeviceId).Should().BeEquivalentTo(new[] { other.Id, big.Id });
+
+        // One more member is one device too many, by add and by create.
+        var add = await other.Http.PutAsJsonAsync($"/groups/{group}/members", new { deviceId = newcomer.Id });
+        await ShouldBeErrorAsync(add, HttpStatusCode.Conflict, "group_device_limit");
+        (await add.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid().Should().Be(group);
+        (await ChannelMembersAsync(group)).Should().HaveCount(2);
+        var create = await other.Http.PostAsJsonAsync("/groups", new { memberDeviceIds = new[] { big.Id, newcomer.Id } });
+        await ShouldBeErrorAsync(create, HttpStatusCode.Conflict, "group_device_limit");
+
+        // A link of an identity that is ALREADY in the group counts too
+        // (no row moves): one more device of `other` is 257.
+        var extra = await DeviceAsync();
+        await ShouldBeErrorAsync(await PutListAsync(other, 2, tablet.Id, extra.Id),
+            HttpStatusCode.Conflict, "group_device_limit");
+    }
+
+    [Fact]
+    public async Task A_device_whose_group_rows_moved_at_its_link_may_be_left_out_by_an_app_before_1_5_0_only()
+    {
+        var bob = await DeviceAsync();
+        var phone = await DeviceAsync();
+        var web = await DeviceAsync();
+        var tablet = await DeviceAsync();
+        // The tablet was used on its own: a group with Bob. Then it is
+        // linked to the phone, with a web device that has no history.
+        var group = await CreateGroupAsync(bob, tablet.Id);
+        (await PutListAsync(phone, 1, tablet.Id, web.Id)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await ChannelMembersAsync(group)).Select(m => m.DeviceId).Should().BeEquivalentTo(new[] { bob.Id, phone.Id });
+        (await QueryDbAsync(db => db.DeviceListMembers.Where(m => m.PrimaryDeviceId == phone.Id)
+                .ToDictionaryAsync(m => m.DeviceId, m => m.FormerIdentity)))
+            .Should().BeEquivalentTo(new Dictionary<Guid, bool> { [tablet.Id] = true, [web.Id] = false });
+
+        await using var hub = Hub(bob.Token);
+        await hub.StartAsync();
+        Task SendAsync(HubConnection from, Guid id, params Guid[] targets) => from.InvokeAsync(
+            "SendReliableGroupFanout", group, id, targets, targets.ToDictionary(t => t, _ => Payload));
+        Task<List<Guid>> QueuedAsync(Guid id) => QueryDbAsync(db => db.QueuedMessages
+            .Where(m => m.MessageId == id).Select(m => m.RecipientId).ToListAsync());
+
+        // Bob's app is older than 1.5.0 (no `idmove1`): it has the tablet
+        // as a contact and cannot verify the list that names it. Without
+        // the tablet the send is accepted; the ordinary companion stays
+        // required.
+        var first = Guid.NewGuid();
+        await SendAsync(hub, first, phone.Id, web.Id);
+        (await QueuedAsync(first)).Should().BeEquivalentTo(new[] { phone.Id, web.Id });
+        await FluentActions.Awaiting(() => SendAsync(hub, Guid.NewGuid(), phone.Id))
+            .Should().ThrowAsync<HubException>().WithMessage($"*device_list_stale*{web.Id}*");
+        // It may still name the tablet.
+        var full = Guid.NewGuid();
+        await SendAsync(hub, full, phone.Id, web.Id, tablet.Id);
+        (await QueuedAsync(full)).Should().HaveCount(3);
+
+        // The phone's own identity never leaves its own device out.
+        await using var own = Hub(phone.Token);
+        await own.StartAsync();
+        await FluentActions.Awaiting(() => SendAsync(own, Guid.NewGuid(), bob.Id, web.Id))
+            .Should().ThrowAsync<HubException>().WithMessage($"*device_list_stale*{tablet.Id}*");
+
+        // Bob updates: a 1.5.0 app verifies the transition and must send
+        // to every device.
+        (await bob.Http.PutAsJsonAsync($"/devices/{bob.Id}/capabilities", new { capabilities = new[] { "spaces1", "idmove1" } }))
+            .StatusCode.Should().Be(HttpStatusCode.NoContent);
+        await FluentActions.Awaiting(() => SendAsync(hub, Guid.NewGuid(), phone.Id, web.Id))
+            .Should().ThrowAsync<HubException>().WithMessage($"*device_list_stale*{tablet.Id}*");
+
+        // Unlinked and linked again without rows to move: no mark.
+        (await PutListAsync(phone, 2, web.Id)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await PutListAsync(phone, 3, web.Id, tablet.Id)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await QueryDbAsync(db => db.DeviceListMembers.Where(m => m.DeviceId == tablet.Id).Select(m => m.FormerIdentity)
+            .SingleAsync())).Should().BeFalse();
     }
 }

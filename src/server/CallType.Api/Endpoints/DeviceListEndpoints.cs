@@ -189,7 +189,16 @@ public static class DeviceListEndpoints
 
         // Group rows of a device that becomes a companion move to the
         // identity, in this transaction (see the method).
-        var (movedGroups, lastAdminGroup) = await MoveGroupRowsToIdentityAsync(db, primaryId, newCompanions, ct);
+        // Ordinary groups have the same fan-out cap as channels (the check
+        // above covers spaces only). Before the move, with the member sets
+        // as they will be after it.
+        if (newCompanions.Count > 0 && await GroupEndpoints.GroupOverDeviceLimitAfterLinkAsync(
+                db, channels, primaryId, newCompanions, 1 + companions.Count, ct) is { } fullGroup)
+            return Results.Json(new { error = "group_device_limit", code = "group_device_limit", groupId = fullGroup },
+                statusCode: StatusCodes.Status409Conflict);
+
+        var (movedGroups, lastAdminGroup, formerIdentities) =
+            await MoveGroupRowsToIdentityAsync(db, primaryId, newCompanions, ct);
         // Nothing was changed for this answer (the method checks first).
         // An old app shows its generic linking error; the way out is the
         // same as for last_admin on leaving: appoint another admin first.
@@ -206,7 +215,13 @@ public static class DeviceListEndpoints
         // added row with the same key in one SaveChanges.
         existing.Members.RemoveAll(m => !companions.Contains(m.DeviceId));
         foreach (var id in companions.Where(id => existing.Members.All(m => m.DeviceId != id)))
-            existing.Members.Add(new DeviceListMember { DeviceId = id, PrimaryDeviceId = primaryId });
+            existing.Members.Add(new DeviceListMember
+            {
+                DeviceId = id, PrimaryDeviceId = primaryId,
+                // Peers of its groups may know it as an identity of its own
+                // (see the model): old apps may leave it out of a fan-out.
+                FormerIdentity = formerIdentities.Contains(id),
+            });
         existing.Version = parsed.Version;
         existing.Payload = payload;
         existing.Signature = signature;
@@ -252,7 +267,8 @@ public static class DeviceListEndpoints
     /// the row of the identity it joins: the identity's row is created when
     /// it has none (as `member`, with the device's join time), it becomes
     /// `admin` when the device was one, and the device's row is deleted.
-    /// Returns the groups that changed.
+    /// Returns the groups that changed and the devices whose rows moved
+    /// (the caller marks them `FormerIdentity`, review 11).
     ///
     /// WHY (review 8): groups are managed by IDENTITY since 1.5.0, and a
     /// member row of a companion was a second source of rights next to it.
@@ -266,7 +282,10 @@ public static class DeviceListEndpoints
     /// the identity is required, the former standalone device among them
     /// as a companion. A peer must therefore be able to verify the new
     /// list even when it knows that device as a contact; the client rule
-    /// for that is DeviceDirectory's verified identity transition.
+    /// for that is DeviceDirectory's verified identity transition. An app
+    /// before 1.5.0 has no such rule, so the moved device is marked
+    /// (`DeviceListMember.FormerIdentity`) and the hub lets a sender that
+    /// has not published `idmove1` leave it out (review 11).
     ///
     /// WHY the higher role wins instead of dropping the device's: the link
     /// is the user's own act on both sides (the primary signs the list, the
@@ -296,15 +315,15 @@ public static class DeviceListEndpoints
     /// Safe without group row locks: the caller holds the list write lock
     /// exclusively, and every group mutation starts by taking it shared.
     /// </summary>
-    internal static async Task<(List<Guid> Moved, Guid? LastAdminGroup)> MoveGroupRowsToIdentityAsync(
+    internal static async Task<(List<Guid> Moved, Guid? LastAdminGroup, HashSet<Guid> Devices)> MoveGroupRowsToIdentityAsync(
         AppDbContext db, Guid primaryId, IReadOnlyCollection<Guid> newCompanions, CancellationToken ct)
     {
-        if (newCompanions.Count == 0) return ([], null);
+        if (newCompanions.Count == 0) return ([], null, []);
         var rows = await db.GroupMembers
             .Where(m => newCompanions.Contains(m.DeviceId) && m.Group.SpaceId == null
                 && m.Group.OrganizationId == null && m.Role != "auditor")
             .ToListAsync(ct);
-        if (rows.Count == 0) return ([], null);
+        if (rows.Count == 0) return ([], null, []);
         var groupIds = rows.Select(r => r.GroupId).Distinct().ToList();
         var own = await db.GroupMembers.Where(m => m.DeviceId == primaryId && groupIds.Contains(m.GroupId))
             .ToDictionaryAsync(m => m.GroupId, ct);
@@ -320,7 +339,7 @@ public static class DeviceListEndpoints
                 .Select(m => m.GroupId).Distinct().ToListAsync(ct);
             // Ordered: the same request names the same group every time.
             var stuck = adminLost.Except(kept).OrderBy(g => g).ToList();
-            if (stuck.Count > 0) return ([], stuck[0]);
+            if (stuck.Count > 0) return ([], stuck[0], []);
         }
 
         foreach (var group in rows.GroupBy(r => r.GroupId))
@@ -341,7 +360,7 @@ public static class DeviceListEndpoints
             foreach (var row in group)
                 await GroupBotTalkPruning.PruneAsync(db, row.DeviceId, [group.Key], ct);
         }
-        return (groupIds, null);
+        return (groupIds, null, rows.Select(r => r.DeviceId).ToHashSet());
     }
 
     private static async Task<IResult> GetDeviceList(Guid id, AppDbContext db, CancellationToken ct)

@@ -90,11 +90,12 @@ void main() {
   );
 
   test(
-    'publishes spaces1, threads1, canvas1 and delegation1 at connect',
+    'publishes spaces1, threads1, canvas1, delegation1 and idmove1 at connect',
     () async {
       expect(api.capabilities[bot.deviceId], [
         'canvas1',
         'delegation1',
+        'idmove1',
         'spaces1',
         'threads1',
       ]);

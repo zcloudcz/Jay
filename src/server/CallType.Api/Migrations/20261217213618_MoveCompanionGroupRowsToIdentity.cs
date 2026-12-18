@@ -5,7 +5,8 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace CallType.Api.Migrations
 {
     /// <summary>
-    /// Data only, no schema change (review 8 of 1.5.0). Until 1.5.0 a device
+    /// A data move (review 8 of 1.5.0) plus one marker column (review 11,
+    /// see below). Until 1.5.0 a device
     /// could be linked as a companion while it held member rows of ordinary
     /// groups. Groups are authorized by IDENTITY now and only the identity's
     /// row counts (GroupEndpoints.AuthorizeIdentityAsync), so the stored
@@ -34,6 +35,15 @@ namespace CallType.Api.Migrations
     /// The bot-talk allowlist of a group loses the ids of companions that
     /// have no row in it afterwards (review 10), like at a live link.
     ///
+    /// `DeviceListMembers.FormerIdentity` (review 11): the companions whose
+    /// rows move are marked, first, while the rows still tell which ones
+    /// they are. The move makes the hub require the whole identity where
+    /// it required that one device, and a sender on an app before 1.5.0
+    /// that has the device as a contact cannot verify the list naming it.
+    /// The hub lets such a sender leave a marked device out (see the
+    /// model). The column is added here and not in a migration of its own
+    /// because the mark must be taken before the rows are deleted.
+    ///
     /// WHY separate statements and not one with data-modifying CTEs: the
     /// parts of one statement all read the snapshot from before it, so the
     /// UPDATE would not see the rows the INSERT just made.
@@ -46,6 +56,14 @@ namespace CallType.Api.Migrations
     {
         /// <summary>Public for the test that runs it against seeded rows.</summary>
         public const string MoveSql = """
+            -- First: after the DELETE nothing tells which companions had rows.
+            UPDATE "DeviceListMembers" l SET "FormerIdentity" = TRUE
+            WHERE NOT l."FormerIdentity" AND EXISTS (
+                SELECT 1 FROM "GroupMembers" m
+                JOIN "Groups" g ON g."GroupId" = m."GroupId"
+                WHERE m."DeviceId" = l."DeviceId" AND g."SpaceId" IS NULL
+                  AND g."OrganizationId" IS NULL AND m."Role" <> 'auditor');
+
             INSERT INTO "GroupMembers" ("GroupId", "DeviceId", "Role", "JoinedAt")
             SELECT m."GroupId", l."PrimaryDeviceId", 'member', MIN(m."JoinedAt")
             FROM "GroupMembers" m
@@ -104,14 +122,21 @@ namespace CallType.Api.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.AddColumn<bool>(
+                name: "FormerIdentity",
+                table: "DeviceListMembers",
+                type: "boolean",
+                nullable: false,
+                defaultValue: false);
             migrationBuilder.Sql(MoveSql);
         }
 
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            // Nothing to undo: which device a row used to name is not kept,
-            // and the older code reads identity rows as well.
+            // The rows are not moved back: which device a row used to name is
+            // not kept, and the older code reads identity rows as well.
+            migrationBuilder.DropColumn(name: "FormerIdentity", table: "DeviceListMembers");
         }
     }
 }

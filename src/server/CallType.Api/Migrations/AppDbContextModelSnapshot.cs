@@ -587,6 +587,9 @@ namespace CallType.Api.Migrations
                     b.Property<Guid>("DeviceId")
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("FormerIdentity")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid>("PrimaryDeviceId")
                         .HasColumnType("uuid");
 

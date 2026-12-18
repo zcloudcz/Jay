@@ -248,6 +248,7 @@ class DeviceDirectory {
     if (primary != deviceId && primary != fetchId && !after.contains(deviceId)) {
       throw const DeviceListException('unrelated_list');
     }
+    await _pinKnownStandalones(list, primary, ensurePinned);
     await _db.transaction(() async {
       final current = await (_db.select(
         _db.knownDeviceLists,
@@ -331,7 +332,8 @@ class DeviceDirectory {
   /// showed us in its own sessions, so the device's holder agreed to join
   /// exactly this primary; the list's author cannot make that signature.
   /// Without a pin the consent proves nothing (the author picks the key),
-  /// so an unpinned contact stays refused.
+  /// so an unpinned contact stays refused. [_pinKnownStandalones] takes
+  /// the missing pin first, the way a first message would.
   ///
   /// WHY it is needed: a device that was used on its own (it has contacts
   /// and group rows) can be linked after its user emptied it. The server
@@ -368,6 +370,59 @@ class DeviceDirectory {
     final pinned = await _pinOf(device);
     return pinned == null ||
         pinned != '${entry.identityKey}|${entry.signingKey}';
+  }
+
+  /// Takes the missing pin of every listed device that we know as a
+  /// STANDALONE identity (a contact, a stored empty list) but never had a
+  /// session with, through the normal session start ([ensurePinned], the
+  /// same callback that pins a primary). Runs before the write transaction
+  /// (it is network work); the transaction then compares the pin with the
+  /// entry, see [_isClaimedElsewhere].
+  ///
+  /// WHY (review 11 of 1.5.0): adding a contact stores no keys until the
+  /// first handshake. When such a contact was linked to another identity
+  /// before we ever wrote to it, the transition could not be verified, the
+  /// list was refused for good and every group send that requires the
+  /// device failed.
+  ///
+  /// WHY this is not weaker than the pin rule: the pin comes from the key
+  /// bundle the server serves for that device id, exactly the trust a
+  /// first message to the contact has always had. A list whose author
+  /// wrote other keys into the entry still fails against it. Only a server
+  /// that works together with the author can pass, and that server could
+  /// hand us wrong keys for a never-messaged contact anyway.
+  ///
+  /// A failure here (no bundle, network) is not an error of its own: the
+  /// device stays unpinned and the transaction refuses the list as before.
+  Future<void> _pinKnownStandalones(
+    DeviceList list,
+    String primary,
+    Future<void> Function(String) ensurePinned,
+  ) async {
+    for (final entry in list.devices) {
+      final device = entry.deviceId;
+      if (device == selfDeviceId || device == primary) continue;
+      if (await _pinOf(device) != null) continue;
+      // A companion we already hold in a list is not a standalone
+      // identity: under this primary it is pinned at its session start,
+      // under another one the list is refused whatever the pin says.
+      final member = await (_db.select(
+        _db.knownDeviceListMembers,
+      )..where((m) => m.deviceId.equals(device))).getSingleOrNull();
+      if (member != null) continue;
+      final own = await (_db.select(
+        _db.knownDeviceLists,
+      )..where((l) => l.primaryDeviceId.equals(device))).getSingleOrNull();
+      final contact = await (_db.select(
+        _db.contacts,
+      )..where((c) => c.deviceId.equals(device))).getSingleOrNull();
+      if (own == null && contact == null) continue;
+      try {
+        await ensurePinned(device);
+      } catch (_) {
+        // Left unpinned: refused by the transaction.
+      }
+    }
   }
 
   /// Decides the conversation and the stored sender for an incoming message.
