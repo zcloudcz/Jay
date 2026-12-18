@@ -160,7 +160,11 @@ Widget _app(Widget home, [String locale = 'en']) => MaterialApp(
   home: home,
 );
 
-Future<void> _open(WidgetTester tester, _Service service) async {
+Future<void> _open(
+  WidgetTester tester,
+  _Service service, {
+  String locale = 'en',
+}) async {
   addTearDown(service.close);
   await tester.binding.setSurfaceSize(const Size(900, 1600));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -175,29 +179,39 @@ Future<void> _open(WidgetTester tester, _Service service) async {
           BotRunModel(id: 'studio', label: 'Studio model'),
         ],
       ),
+      locale,
     ),
   );
   await tester.pumpAndSettle();
 }
 
 void main() {
-  testWidgets(
-    'explains when Jay cannot verify the device link before signing',
-    (tester) async {
-      final service = _Service(_state(isPrimary: false))
-        ..refusal = BotDelegationRefusal.cannotVerify;
-      await _open(tester, service);
-      await tester.tap(find.text('Review proposed first list'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Sign and send list'));
-      await tester.pumpAndSettle();
-      expect(
-        find.textContaining('verify that this device is still linked'),
-        findsOneWidget,
-      );
-      expect(service.submissions, isEmpty);
-    },
-  );
+  for (final locale in ['en', 'cs']) {
+    testWidgets(
+      'explains when Jay cannot verify the device link before signing in $locale',
+      (tester) async {
+        final service = _Service(_state(isPrimary: false))
+          ..refusal = BotDelegationRefusal.cannotVerify;
+        await _open(tester, service, locale: locale);
+        final strings = AppLocalizations.of(
+          tester.element(find.byType(BotDelegationScreen)),
+        );
+        await tester.tap(find.text(strings.delegationReview));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(strings.delegationSign));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining(
+            locale == 'cs'
+                ? 'ověřit, že je toto zařízení stále propojené'
+                : 'verify that this device is still linked',
+          ),
+          findsOneWidget,
+        );
+        expect(service.submissions, isEmpty);
+      },
+    );
+  }
 
   testWidgets('a policy tap before repaint cannot restore revoked grants', (
     tester,

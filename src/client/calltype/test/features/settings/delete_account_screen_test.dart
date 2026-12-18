@@ -33,12 +33,13 @@ class _Deletion extends Fake implements AccountDeletionService {
 }
 
 void main() {
-  testWidgets(
-    'only Delete anyway skips key handover and keeps the passphrase',
-    (tester) async {
+  for (final (locale, passphrase) in [('en', 'secret'), ('cs', null)]) {
+    testWidgets('only Delete anyway skips key handover in $locale', (
+      tester,
+    ) async {
       FlutterSecureStorage.setMockInitialValues({
         'ct_user_handle': 'CT-ABCD-EFGH',
-        'ct_account_id': 'account',
+        if (passphrase != null) 'ct_account_id': 'account',
       });
       final service = _Deletion();
       await tester.pumpWidget(
@@ -49,7 +50,7 @@ void main() {
             Provider<AccountDeletionService>.value(value: service),
           ],
           child: MaterialApp(
-            locale: const Locale('en'),
+            locale: Locale(locale),
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: DeleteAccountScreen(reauth: (_) async => true),
@@ -64,45 +65,61 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      expect(
-        find.textContaining('Your other devices stay linked'),
-        findsOneWidget,
+      final strings = AppLocalizations.of(
+        tester.element(find.byType(DeleteAccountScreen)),
       );
-      expect(find.textContaining('account and cloud backups'), findsOneWidget);
-      expect(find.textContaining('your identity CT-ABCD-EFGH'), findsNothing);
-      await press('Continue');
+      if (locale == 'en') {
+        expect(
+          find.textContaining('Your other devices stay linked'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('account and cloud backups'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('your identity CT-ABCD-EFGH'), findsNothing);
+      }
+      await press(strings.deleteAccountContinue);
       await tester.enterText(
         find.byKey(const ValueKey('delete-account-handle')),
         'CT-ABCD-EFGH',
       );
-      await tester.enterText(
-        find.byKey(const ValueKey('delete-account-passphrase')),
-        'secret',
+      final phraseField = find.byKey(
+        const ValueKey('delete-account-passphrase'),
       );
+      if (passphrase != null) {
+        await tester.enterText(phraseField, passphrase);
+      } else {
+        expect(phraseField, findsNothing);
+      }
       await tester.pumpAndSettle();
-      expect(find.text('Delete anyway'), findsNothing);
-      await press('Delete');
+      expect(find.text(strings.deleteAccountAnyway), findsNothing);
+      await press(strings.commonDelete);
       await tester.scrollUntilVisible(
-        find.text('Delete anyway'),
+        find.text(strings.deleteAccountAnyway),
         150,
         scrollable: find.byType(Scrollable).first,
       );
       expect(
-        find.textContaining('may lose access to those spaces'),
+        find.textContaining(
+          locale == 'cs'
+              ? 'můžete o tyto prostory přijít'
+              : 'may lose access to those spaces',
+        ),
         findsOneWidget,
       );
       expect(
-        find.widgetWithText(FilledButton, 'Delete anyway'),
+        find.widgetWithText(FilledButton, strings.deleteAccountAnyway),
         findsOneWidget,
       );
-      await press('Retry');
-      await press('Delete anyway');
+      await press(locale == 'cs' ? 'Zkusit znovu' : 'Retry');
+      await press(locale == 'cs' ? 'Smazat přesto' : 'Delete anyway');
       expect(service.attempts, [
-        ('secret', false),
-        ('secret', false),
-        ('secret', true),
+        (passphrase, false),
+        (passphrase, false),
+        (passphrase, true),
       ]);
-      expect(find.text('Delete anyway'), findsNothing);
-    },
-  );
+      expect(find.text(strings.deleteAccountAnyway), findsNothing);
+    });
+  }
 }
