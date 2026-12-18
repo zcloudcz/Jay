@@ -52,13 +52,17 @@ void main() {
     });
   }
 
-  Future<void> settle(WidgetTester tester) async {
-    for (var i = 0; i < 5; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
+  // Drift runs outside the fake widget clock. Give it event loop turns
+  // until the UI reflects the result, then finish the route animation.
+  Future<void> waitFor(WidgetTester tester, Finder target) async {
+    final timer = Stopwatch()..start();
+    while (target.evaluate().isEmpty &&
+        timer.elapsed < const Duration(seconds: 5)) {
+      await tester.runAsync(() => Future<void>(() {}));
       await tester.pump();
     }
+    await tester.pumpAndSettle();
+    expect(target, findsWidgets);
   }
 
   /// A device that already has a contact and a chat with Bob.
@@ -189,7 +193,7 @@ void main() {
       await tester.pumpWidget(
         providers(web, devices, localizedApp(router: router)),
       );
-      await settle(tester);
+      await waitFor(tester, find.text(l10nEn.disconnectAndLinkAction));
       return (devices, router);
     }
 
@@ -200,14 +204,14 @@ void main() {
       // A device with chats is not offered the plain "link" any more...
       expect(find.text(l10nEn.linkDeviceAction), findsNothing);
       await tester.tap(find.text(l10nEn.disconnectAndLinkAction));
-      await settle(tester);
+      await waitFor(tester, find.text(l10nEn.disconnectAndLinkConfirm));
       // ...but the warning that says what is lost.
       expect(find.text(l10nEn.disconnectAndLinkWarning), findsOneWidget);
       expect(find.text(l10nEn.linkDeviceFullAccess), findsWidgets);
       expect(find.text(l10nEn.disconnectAndLinkBackup), findsOneWidget);
 
       await tester.tap(find.text(l10nEn.commonCancel));
-      await settle(tester);
+      await tester.pumpAndSettle();
 
       expect(find.text(l10nEn.disconnectAndLinkWarning), findsNothing);
       expect(await tester.runAsync(() => rows(web)), 2);
@@ -225,9 +229,9 @@ void main() {
       final (devices, router) = await pumpDevicesScreen(tester);
 
       await tester.tap(find.text(l10nEn.disconnectAndLinkAction));
-      await settle(tester);
+      await waitFor(tester, find.text(l10nEn.disconnectAndLinkConfirm));
       await tester.tap(find.text(l10nEn.disconnectAndLinkConfirm));
-      await settle(tester);
+      await waitFor(tester, find.byType(Placeholder));
 
       expect(await tester.runAsync(() => rows(web)), 0);
       expect(await tester.runAsync(() => isEmptyDevice(web.db)), isTrue);
@@ -273,9 +277,9 @@ void main() {
       await tester.pump();
 
       await tester.tap(find.text(l10nEn.disconnectAndLinkAction));
-      await settle(tester);
+      await waitFor(tester, find.text(l10nEn.disconnectAndLinkConfirm));
       await tester.tap(find.text(l10nEn.disconnectAndLinkConfirm));
-      await settle(tester);
+      await waitFor(tester, find.byType(QrImageView));
 
       expect(controller.state, CompanionLinkState.showingCode);
       expect(find.byType(QrImageView), findsOneWidget);
@@ -284,6 +288,56 @@ void main() {
       controller.dispose();
       await tearDownDevices(tester);
     });
+
+    for (final duringConfirmation in [false, true]) {
+      testWidgets(
+        'space membership blocks reset ${duringConfirmation ? "at confirmation" : "before confirmation"}',
+        (tester) async {
+          await setUpDevices(tester);
+          final (_, router) = await pumpDevicesScreen(tester);
+          Future<void> joinSpace() async {
+            await tester.runAsync(
+              () => web.db
+                  .into(web.db.spaces)
+                  .insert(SpacesCompanion.insert(id: 'space', role: 'owner')),
+            );
+          }
+
+          if (!duringConfirmation) await joinSpace();
+          await tester.tap(find.text(l10nEn.disconnectAndLinkAction));
+          if (duringConfirmation) {
+            final confirm = find.text(l10nEn.disconnectAndLinkConfirm);
+            await waitFor(tester, confirm);
+            // A sync can add membership while the warning is open.
+            await joinSpace();
+            await tester.tap(confirm);
+          }
+
+          await waitFor(
+            tester,
+            find.text(l10nEn.disconnectAndLinkRefusedSpaces),
+          );
+          expect(find.text(l10nEn.disconnectAndLinkRefused), findsNothing);
+          expect(find.text(l10nEn.disconnectAndLinkConfirm), findsNothing);
+          await tester.tap(find.text('OK'));
+          await tester.pumpAndSettle();
+          expect(
+            router.routerDelegate.currentConfiguration.uri.path,
+            '/settings/devices',
+          );
+          expect(await tester.runAsync(() => rows(web)), 2);
+          expect(
+            await tester.runAsync(() => web.db.select(web.db.spaces).get()),
+            hasLength(1),
+          );
+          expect(
+            await tester.runAsync(() => web.secureStorage.read(linkPendingKey)),
+            isNull,
+          );
+          await tearDownDevices(tester);
+        },
+      );
+    }
 
     testWidgets('a primary with companions is refused and keeps its data', (
       tester,
@@ -314,13 +368,13 @@ void main() {
         ),
       );
       await tester.tap(find.text('go'));
-      await settle(tester);
+      await waitFor(tester, find.text(l10nEn.disconnectAndLinkRefused));
 
       expect(find.text(l10nEn.disconnectAndLinkRefused), findsOneWidget);
       // Refused before asking: there is nothing to confirm.
       expect(find.text(l10nEn.disconnectAndLinkConfirm), findsNothing);
       await tester.tap(find.text('OK'));
-      await settle(tester);
+      await tester.pumpAndSettle();
       expect(result, isFalse);
       expect(await tester.runAsync(() => rows(phone)), 2);
       final error = await tester.runAsync(() async {

@@ -659,6 +659,7 @@
   "disconnectAndLinkBackupHint": "Vrei să le păstrezi? Fă întâi un backup.",
   "disconnectAndLinkBackup": "Întâi backup",
   "disconnectAndLinkConfirm": "Șterge și asociază",
+  "disconnectAndLinkRefusedSpaces": "Acest dispozitiv face parte dintr-un spațiu de lucru și încă nu poate fi asociat cu alt telefon. Mai întâi, părăsește toate spațiile de lucru. Dacă deții un spațiu, transferă dreptul de proprietate unui alt membru înainte de a-l părăsi.",
   "disconnectAndLinkRefused": "Acest dispozitiv este dispozitivul principal al altor dispozitive asociate, așa că nu poate fi asociat cu alt telefon. Elimină mai întâi dispozitivele asociate (Setări, Dispozitive asociate).",
   "disconnectAndLinkFailed": "Dispozitivul nu a putut fi resetat. Nu s-a asociat nimic. Încearcă din nou.",
   "accountNoChatsTitle": "Unde sunt conversațiile mele?",

@@ -659,6 +659,7 @@
   "disconnectAndLinkBackupHint": "Chcete ich zachovať? Najprv si urobte zálohu.",
   "disconnectAndLinkBackup": "Najprv zálohovať",
   "disconnectAndLinkConfirm": "Vymazať a prepojiť",
+  "disconnectAndLinkRefusedSpaces": "Toto zariadenie je členom pracovného priestoru, preto ho zatiaľ nemožno prepojiť s iným telefónom. Najprv opustite všetky pracovné priestory. Ak niektorý vlastníte, pred odchodom preveďte vlastníctvo na iného člena.",
   "disconnectAndLinkRefused": "Toto zariadenie je hlavné zariadenie iných prepojených zariadení, preto ho nemožno prepojiť s iným telefónom. Najprv odoberte jeho prepojené zariadenia (Nastavenia, Prepojené zariadenia).",
   "disconnectAndLinkFailed": "Zariadenie sa nepodarilo vynulovať. Nič sa neprepojilo. Skúste to znova.",
   "accountNoChatsTitle": "Kde sú moje chaty?",

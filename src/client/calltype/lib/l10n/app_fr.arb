@@ -659,6 +659,7 @@
   "disconnectAndLinkBackupHint": "Vous voulez les garder ? Faites d'abord une sauvegarde.",
   "disconnectAndLinkBackup": "Sauvegarder d'abord",
   "disconnectAndLinkConfirm": "Supprimer et associer",
+  "disconnectAndLinkRefusedSpaces": "Cet appareil fait partie d’un espace de travail et ne peut pas encore être associé à un autre téléphone. Quittez d’abord tous vos espaces de travail. Si vous en possédez un, transférez-en la propriété à un autre membre avant de le quitter.",
   "disconnectAndLinkRefused": "Cet appareil est l'appareil principal d'autres appareils associés, il ne peut donc pas être associé à un autre téléphone. Retirez d'abord ses appareils associés (Paramètres, Appareils associés).",
   "disconnectAndLinkFailed": "L'appareil n'a pas pu être réinitialisé. Rien n'a été associé. Réessayez.",
   "accountNoChatsTitle": "Où sont mes discussions ?",

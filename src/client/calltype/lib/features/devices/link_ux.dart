@@ -60,17 +60,20 @@ enum _DisconnectChoice { backup, confirm }
 /// confirmation deletes this device's chats, contacts and sessions
 /// ([DeviceService.resetForLinking]) and marks the device as waiting for the
 /// link. Returns true only when the reset happened; the caller then shows the
-/// link code. A primary with companions is refused with an explanation.
+/// link code. Explain any refusal before deleting local data.
 Future<bool> confirmDisconnectAndLink(BuildContext context) async {
   final devices = context.read<DeviceService>();
   final storage = context.read<SecureStorage>();
   final l10n = context.l10n;
   final messenger = ScaffoldMessenger.maybeOf(context);
-  Future<void> refuse() => showDialog<void>(
+  Future<void> refuse(LinkResetRefusal reason) => showDialog<void>(
     context: context,
     builder: (dialogContext) => AlertDialog(
       title: Text(l10n.disconnectAndLinkTitle),
-      content: Text(l10n.disconnectAndLinkRefused),
+      content: Text(switch (reason) {
+        LinkResetRefusal.linkedDevices => l10n.disconnectAndLinkRefused,
+        LinkResetRefusal.spaces => l10n.disconnectAndLinkRefusedSpaces,
+      }),
       actions: [
         TextButton(
           onPressed: () => Navigator.of(dialogContext).pop(),
@@ -82,8 +85,9 @@ Future<bool> confirmDisconnectAndLink(BuildContext context) async {
 
   // Checked before asking: the user should not confirm a deletion that is
   // then refused.
-  if (await devices.linkResetRefusal() != null) {
-    if (context.mounted) await refuse();
+  final refusal = await devices.linkResetRefusal();
+  if (refusal != null) {
+    if (context.mounted) await refuse(refusal);
     return false;
   }
   if (!context.mounted) return false;
@@ -137,8 +141,8 @@ Future<bool> confirmDisconnectAndLink(BuildContext context) async {
   if (choice != _DisconnectChoice.confirm) return false;
   try {
     await devices.resetForLinking();
-  } on LinkResetRefused {
-    if (context.mounted) await refuse();
+  } on LinkResetRefused catch (error) {
+    if (context.mounted) await refuse(error.reason);
     return false;
   } catch (_) {
     messenger?.showSnackBar(

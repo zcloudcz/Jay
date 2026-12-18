@@ -659,6 +659,7 @@
   "disconnectAndLinkBackupHint": "Saklamak mı istiyorsunuz? Önce yedek alın.",
   "disconnectAndLinkBackup": "Önce yedekle",
   "disconnectAndLinkConfirm": "Sil ve bağla",
+  "disconnectAndLinkRefusedSpaces": "Bu cihaz bir çalışma alanına üye olduğu için henüz başka bir telefona bağlanamaz. Önce tüm çalışma alanlarınızdan ayrılın. Sahibi olduğunuz alanlardan ayrılmadan önce sahipliği başka bir üyeye devredin.",
   "disconnectAndLinkRefused": "Bu cihaz diğer bağlı cihazların ana cihazı olduğu için başka bir telefona bağlanamaz. Önce bağlı cihazlarını kaldırın (Ayarlar, Bağlı cihazlar).",
   "disconnectAndLinkFailed": "Cihaz sıfırlanamadı. Hiçbir şey bağlanmadı. Tekrar deneyin.",
   "accountNoChatsTitle": "Sohbetlerim nerede?",

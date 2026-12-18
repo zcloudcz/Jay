@@ -1316,6 +1316,10 @@
   "@disconnectAndLinkConfirm": {
     "description": "Destructive dialog button that deletes local data and shows the link code."
   },
+  "disconnectAndLinkRefusedSpaces": "This device belongs to a space, so it cannot be linked to another phone yet. Leave all your spaces first. For any space you own, transfer ownership to another member before leaving.",
+  "@disconnectAndLinkRefusedSpaces": {
+    "description": "Explains how to leave active spaces before resetting this device for linking."
+  },
   "disconnectAndLinkRefused": "This device is the main device of other linked devices, so it cannot be linked to another phone. Remove its linked devices first (Settings, Linked devices).",
   "@disconnectAndLinkRefused": {
     "description": "Explanation when a primary device with companions tries to disconnect itself."

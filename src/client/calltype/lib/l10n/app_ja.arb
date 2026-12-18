@@ -659,6 +659,7 @@
   "disconnectAndLinkBackupHint": "残しておきたい場合は、先にバックアップしてください。",
   "disconnectAndLinkBackup": "先にバックアップ",
   "disconnectAndLinkConfirm": "削除してリンク",
+  "disconnectAndLinkRefusedSpaces": "このデバイスはワークスペースに参加しているため、まだ別のスマートフォンにリンクできません。まずすべてのワークスペースから退出してください。自分がオーナーの場合は、退出する前に別のメンバーに所有権を譲渡してください。",
   "disconnectAndLinkRefused": "このデバイスは他のリンク済みデバイスのメインデバイスなので、別のスマートフォンにはリンクできません。先にリンク済みデバイスを削除してください（設定、リンク済みデバイス）。",
   "disconnectAndLinkFailed": "デバイスをリセットできませんでした。何もリンクされていません。もう一度お試しください。",
   "accountNoChatsTitle": "チャットはどこ？",
