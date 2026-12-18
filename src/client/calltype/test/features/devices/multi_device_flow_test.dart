@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:calltype_core/storage/database.dart';
 import 'package:calltype/features/chat/chat_controller.dart';
@@ -270,6 +271,59 @@ void main() {
     expect((await bob.messages()).single.status, 'sent');
     expect((await carolNode.messages()).single.body, 'welcome');
     expect((await aWeb.messages()).single.body, 'welcome');
+  });
+
+  // Review 10 of 1.5.0. The server moves the group rows of a device that
+  // is linked to the identity it joins, so the hub requires every device
+  // of that identity. A peer that knew the device as a contact used to
+  // refuse the list that names it (device_claimed_by_other_identity) and
+  // could never send to the group again.
+  test('a device bob knows as a contact is linked to A: bob still sends to '
+      'the group they share, now to every device of A', () async {
+    final tablet = await TestDevice.create('c0000000-0000-4000-8000-000000000001');
+    server.add(tablet);
+    final tabletNode = _Node(tablet, server);
+    addTearDown(() async {
+      await tabletNode.close();
+      await tablet.close();
+    });
+    server.groups['g'] = [bobId, tablet.id];
+    await bob.device.db
+        .into(bob.device.db.conversations)
+        .insert(ConversationsCompanion.insert(id: 'g', type: 'group'));
+    await bob.device.db.into(bob.device.db.contacts).insert(
+      ContactsCompanion.insert(
+        deviceId: tablet.id,
+        userHandle: 'CT-TABL-0000',
+        identityKey: base64Decode(await tablet.keys.getPublicIdentityKey()),
+        addedAt: DateTime.now(),
+      ),
+    );
+    final fromBob = bob.chat('g');
+    addTearDown(fromBob.dispose);
+    await fromBob.sendMessage('before');
+    await settle();
+    await tabletNode.settle();
+    expect((await tabletNode.messages()).single.body, 'before');
+
+    // The link: A's list names the tablet, the group row is A's now.
+    await server.link(aPhone.device, [aWeb.device, tablet], version: 2);
+    server.groups['g'] = [bobId, aPhoneId];
+
+    await fromBob.sendMessage('after');
+    await settle();
+    await tabletNode.settle();
+
+    final sent = (await bob.messages()).firstWhere((m) => m.body == 'after');
+    expect(sent.status, 'sent');
+    expect(await bob.directory.identityOf(tablet.id), aPhoneId);
+    for (final node in [aPhone, aWeb, tabletNode]) {
+      expect(
+        (await node.messages()).where((m) => m.body == 'after'),
+        hasLength(1),
+        reason: node.device.id,
+      );
+    }
   });
 }
 

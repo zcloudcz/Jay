@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:calltype_core/crypto/device_list.dart';
 import 'package:calltype_core/devices/device_directory.dart';
 import 'package:calltype_core/network/api_client.dart';
@@ -321,6 +323,74 @@ void main() {
         refusedWith('device_claimed_by_other_identity'),
       );
       expect(await directory.identityOf(carol), carol);
+    });
+
+    test('review 10: a contact we pinned moves to the identity it consented '
+        'to; without the pin, with other keys or with companions of its '
+        'own it stays where it is', () async {
+      final carolDevice = await TestDevice.create(carol);
+      addTearDown(carolDevice.close);
+      await self.db.into(self.db.contacts).insert(
+        ContactsCompanion.insert(
+          deviceId: carol,
+          userHandle: 'CT-AAAA-BBBB',
+          identityKey: base64Decode(
+            await carolDevice.keys.getPublicIdentityKey(),
+          ),
+          addedAt: DateTime.now(),
+        ),
+      );
+      // Carol was used on her own, then linked to Bob. The server answers
+      // "the list of carol" with Bob's list.
+      api.served[carol] = await listBy(bobPhone, bob, 1, [(carol, carolDevice)]);
+
+      // Never messaged: no pin, the consent proves nothing.
+      await expectLater(
+        directory.refresh(carol, ensurePinned: pinBob),
+        refusedWith('device_claimed_by_other_identity'),
+      );
+      expect(await directory.identityOf(carol), carol);
+
+      // Pinned by a session (a group message to her): the entry carries
+      // exactly those keys and her consent to Bob.
+      await self.sessions.initiateSession(carol, await carolDevice.keyBundle());
+      final change = await directory.refresh(carol, ensurePinned: pinBob);
+      expect(change!.identityId, bob);
+      expect(change.added, {carol});
+      expect(await directory.identityOf(carol), bob);
+      expect((await directory.devicesOf(bob)).toSet(), {bob, carol});
+    });
+
+    test('review 10: a pinned contact is not moved by a list that names it '
+        'with other keys, nor while it has companions of its own', () async {
+      // Bob is pinned and a contact; Mallory lists his id with her keys.
+      await pinBob(bob);
+      await self.db.into(self.db.contacts).insert(
+        ContactsCompanion.insert(
+          deviceId: bob,
+          userHandle: 'CT-AAAA-CCCC',
+          identityKey: Uint8List(32),
+          addedAt: DateTime.now(),
+        ),
+      );
+      api.served[bob] = await listBy(mal, mallory, 1, [(bob, mal)]);
+      await expectLater(
+        directory.refresh(bob, ensurePinned: pinOf(mal)),
+        refusedWith('device_claimed_by_other_identity'),
+      );
+      expect(await directory.identityOf(bob), bob);
+
+      // With his real keys and consent, but his own stored list still
+      // has a companion: refused, the companion would be left behind.
+      api.served[bob] = await bobList(1, [bobCompanion]);
+      await directory.refresh(bob, ensurePinned: pinBob);
+      api.served[bob] = await listBy(mal, mallory, 1, [(bob, bobPhone)]);
+      await expectLater(
+        directory.refresh(bob, ensurePinned: pinOf(mal)),
+        refusedWith('device_claimed_by_other_identity'),
+      );
+      expect(await directory.identityOf(bob), bob);
+      expect(await directory.identityOf(bobWeb), bob);
     });
   });
 

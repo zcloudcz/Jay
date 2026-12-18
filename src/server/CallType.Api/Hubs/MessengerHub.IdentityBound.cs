@@ -52,8 +52,6 @@ public partial class MessengerHub
     {
         var ct = Context.ConnectionAborted;
         var sender = GetCallerDeviceId() ?? throw new HubException("Invalid device identity");
-        if (!await communicationPolicy.IsAllowedAsync(sender, recipientDeviceId, ct))
-            throw new HubException("business_conversation_required");
         var body = DecodePayload(encryptedBodyBase64);
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         // First statement of the transaction (lock order, see ShareListLockAsync).
@@ -72,6 +70,20 @@ public partial class MessengerHub
                     recipientDeviceId, recipientIdentityId, sender);
             throw new HubException("not_identity_device");
         }
+        // Business policy, over the two identities resolved ABOVE, under the
+        // lock, and without the pair cache.
+        //
+        // WHY here and not as the first statement of the method (review 10):
+        // before the lock the check saw the identities of that moment. A
+        // link that committed while this call waited for the lock could
+        // turn the sender (or the recipient) into a device of an enrolled
+        // employee, and the key was then stored for a pair the organization
+        // forbids. Everything this relay decides about "who is who" comes
+        // from the one mapping the lock holds still. The cache is keyed by
+        // raw device pair and may be older than the link, so it is skipped;
+        // key messages are rare.
+        if (!await communicationPolicy.IsAllowedBetweenIdentitiesAsync(senderPrimary, recipientPrimary, ct))
+            throw new HubException("business_conversation_required");
         // Bot inbound policy and user block: not stored, not delivered, same
         // ack as a success (no oracle), like the plain relay, with ONE
         // difference: a bot in mode "owners" also takes this send from an

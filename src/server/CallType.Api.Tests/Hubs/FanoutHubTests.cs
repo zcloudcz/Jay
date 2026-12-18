@@ -1346,6 +1346,57 @@ public class FanoutHubTests : IntegrationTestBase
         (await QueuedForAsync(id)).Should().BeEmpty();
     }
 
+    // Review 10 of 1.5.0: the business policy is decided for the identities
+    // the list lock holds still, not for the ones from before the wait.
+    [Fact]
+    public async Task Identity_bound_send_applies_the_business_policy_to_the_identities_after_a_link_in_flight()
+    {
+        var alicePhone = await RegisterAndAuthenticateAsync();
+        var aliceWeb = await RegisterAndAuthenticateAsync();
+        var bob = await RegisterAndAuthenticateAsync();
+        // Alice's phone and Bob are employees; the web device is still a
+        // device of its own, an outsider the policy says nothing about.
+        await EnrollAsync(alicePhone.DeviceId, bob.DeviceId);
+        await using var hub = Hub(aliceWeb.Token);
+        await hub.StartAsync();
+        var allowed = Guid.NewGuid();
+        await hub.InvokeAsync(BoundSend, bob.DeviceId, bob.DeviceId, allowed, Body);
+        (await QueuedForAsync(allowed)).Should().Equal(bob.DeviceId);
+
+        // The link of the web device to Alice's phone is in flight.
+        using var scope = Factory.Services.CreateScope();
+        var writer = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await using var tx = await writer.Database.BeginTransactionAsync();
+        await writer.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(7261014)");
+        var id = Guid.NewGuid();
+        var pending = hub.InvokeAsync(BoundSend, bob.DeviceId, bob.DeviceId, id, Body);
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (true)
+        {
+            using var probeScope = Factory.Services.CreateScope();
+            var probe = probeScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            if (await probe.Database.SqlQuery<int>(
+                    $"SELECT count(*)::int AS \"Value\" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                    .SingleAsync() > 0) break;
+            pending.IsCompleted.Should().BeFalse("the send must wait for the device-list write lock");
+            DateTime.UtcNow.Should().BeBefore(deadline);
+            await Task.Delay(20);
+        }
+        writer.DeviceLists.Add(new DeviceList
+        {
+            PrimaryDeviceId = alicePhone.DeviceId, Version = 1, Payload = [1], Signature = new byte[64],
+            UpdatedAt = DateTimeOffset.UtcNow,
+            Members = [new DeviceListMember { DeviceId = aliceWeb.DeviceId, PrimaryDeviceId = alicePhone.DeviceId }]
+        });
+        await writer.SaveChangesAsync();
+        await tx.CommitAsync();
+
+        // The sender is a device of an enrolled employee now.
+        await FluentActions.Awaiting(() => pending)
+            .Should().ThrowAsync<HubException>().WithMessage("*business_conversation_required*");
+        (await QueuedForAsync(id)).Should().BeEmpty();
+    }
+
     // ----- review 5 of 1.5.0: bound copies and sequential or concurrent revocations -----
 
     private async Task PutListAsync((Guid DeviceId, string Token, string UserHandle) primary, int version,

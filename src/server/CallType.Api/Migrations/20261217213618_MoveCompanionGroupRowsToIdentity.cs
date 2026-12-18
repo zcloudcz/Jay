@@ -31,12 +31,16 @@ namespace CallType.Api.Migrations
     /// all) and counts again once the device is unlinked. The bot identity
     /// still gets its member row, like every other identity here.
     ///
-    /// WHY three statements and not one with data-modifying CTEs: the
+    /// The bot-talk allowlist of a group loses the ids of companions that
+    /// have no row in it afterwards (review 10), like at a live link.
+    ///
+    /// WHY separate statements and not one with data-modifying CTEs: the
     /// parts of one statement all read the snapshot from before it, so the
     /// UPDATE would not see the rows the INSERT just made.
     ///
     /// Idempotent: a second run finds no companion row left to move (a
-    /// kept row is kept again, its identity row already exists).
+    /// kept row is kept again, its identity row already exists, the
+    /// allowlists hold no such id any more).
     /// </summary>
     public partial class MoveCompanionGroupRowsToIdentity : Migration
     {
@@ -76,6 +80,25 @@ namespace CallType.Api.Migrations
                     SELECT 1 FROM "DeviceListMembers" la
                     JOIN "Devices" da ON da."DeviceId" = la."PrimaryDeviceId"
                     WHERE la."DeviceId" = a."DeviceId" AND da."IsBot")));
+
+            -- Bot-talk allowlists (review 10): a companion that has no member
+            -- row in the group any more must not stay "allowed" there, the
+            -- rule the live link applies (GroupBotTalkPruning). Otherwise a
+            -- bot device that is unlinked and added again later would be
+            -- allowed without any admin choosing it. After the DELETE, so a
+            -- kept row keeps its entry; the order of the others is kept.
+            UPDATE "Groups" g SET "BotTalkAllowedBotDeviceIds" = ARRAY(
+                SELECT u.id FROM unnest(g."BotTalkAllowedBotDeviceIds") WITH ORDINALITY AS u(id, n)
+                WHERE NOT EXISTS (SELECT 1 FROM "DeviceListMembers" l WHERE l."DeviceId" = u.id)
+                   OR EXISTS (SELECT 1 FROM "GroupMembers" m
+                              WHERE m."GroupId" = g."GroupId" AND m."DeviceId" = u.id)
+                ORDER BY u.n)
+            WHERE g."SpaceId" IS NULL AND g."OrganizationId" IS NULL
+              AND EXISTS (
+                SELECT 1 FROM unnest(g."BotTalkAllowedBotDeviceIds") AS x(id)
+                JOIN "DeviceListMembers" l ON l."DeviceId" = x.id
+                WHERE NOT EXISTS (SELECT 1 FROM "GroupMembers" m
+                                  WHERE m."GroupId" = g."GroupId" AND m."DeviceId" = x.id));
             """;
 
         /// <inheritdoc />

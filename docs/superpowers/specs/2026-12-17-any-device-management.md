@@ -466,6 +466,40 @@ commits while the request waits is seen by the check.
 
 ## Tests
 
+### Review 10
+
+- A key-request answer ends with "nothing sent" for every refusal of the sender, also for a request of
+  an OWN device: `not_own_device` (removed from the list after it asked), a server without the checked
+  own-device relay, and a device without a key bundle. These used to leave `handleKeyRequest` as an
+  error; the app's control queue keeps a row whose handler throws and stops, so one such request held
+  back every later control message of the device, the identity signing key included.
+- A device that was used on its own and is then linked (its user emptied it first, link UX A3) may be
+  a contact of other people and a member of groups with them. The server lists those groups under the
+  identity it joined ("Rows that name a companion"), and the hub requires every device of that
+  identity. A peer that knew the device as a contact refused the list that names it
+  (`device_claimed_by_other_identity`) and could not send to the group any more. Verified identity
+  transition (`DeviceDirectory`, multi-device spec "A fetched list is stored only if"): a list may name
+  a STANDALONE identity the peer knows when the entry carries exactly the keys the peer pinned for that
+  device. The entry's consent is then a signature of the device's own key over (primary, device), which
+  the list's author cannot make. Still refused: no pin, other keys, a device listed by another
+  identity, a primary whose stored list has companions.
+- Identity-bound relay: the business policy is evaluated AFTER the device-list lock is taken, for the
+  two identities resolved under it, without the pair cache. Before, a link that committed while the
+  send waited for the lock could turn the sender into a device of an enrolled employee and the key was
+  still stored.
+- Wipe of a removed companion (and the reset before linking): the database transaction writes a marker
+  (`identity_seed_clear`) that is deleted only after the secret store deleted the copy of the identity
+  signing key. A crash or a failing secret store between the two leaves the marker; the next start of
+  a device that is not linked deletes the copy (only the copy: the wipe does not run again). A failed
+  deletion no longer stops the wipe before it reloads and reports the removal.
+- Capabilities: a publication that fails with a transient error (offline, 408, 429, 5xx, transport) is
+  retried by a bounded timer (5 times, the interval of the own-device retry), so a newly linked device
+  becomes "capable" for the phone's identity key retries without a reconnect. Any error of the
+  publication no longer ends the sync.
+- Migration `MoveCompanionGroupRowsToIdentity` (edited again, not yet released): a fourth statement
+  removes from the bot-talk allowlist of ordinary groups every companion id that has no member row in
+  the group afterwards, like the live link does. A row the migration keeps keeps its entry.
+
 - Server (Testcontainers): `GroupEndpointsTests` (companion of an admin manages, creates for its identity,
   group rows of a linked device, see review 8), `SpaceEndpointsTests.Companion_manages_everything_its_identity_may_and_nothing_more`,
   `SpaceRekeyTests.Companion_of_the_owner_rotates_the_space_key_and_signs_as_itself`, adjusted cases in
@@ -523,6 +557,15 @@ commits while the request waits is seen by the check.
   `delegation_flow_test`: the state leaves only through the identity-bound relay (a companion the
   server refuses gets nothing, old server = primary only). Core `space_service_test`: a rotation whose
   last refetch fails after the commit still runs the tracked own-device pass.
+- Review 10: core `space_service_test` (own-device key request refused by the server or an old server
+  answers nothing), `device_directory_test` (a pinned contact moves by its consent; no pin, other keys
+  or own companions refuse). App `companion_link_sync_test` (such a request leaves the control queue
+  and the next row is handled; a refused capability publication is repeated without a reconnect),
+  `multi_device_flow_test` (a contact linked to another identity: the peer's group send passes the real
+  fan-out and reaches every device), `device_service_test` (failed key deletion at a wipe, finished at
+  the next start). Server `FanoutHubTests` (identity-bound send: business policy for the identities
+  after a link in flight), `GroupEndpointsTests` (migration prunes the allowlists; a re-added device is
+  not allowed again).
 
 ## Limits
 
@@ -562,3 +605,13 @@ commits while the request waits is seen by the check.
 - A draft whose send failed is not resent while the bot does not answer; it stays `pending` until the
   next start, reconnect or manual resend finds the bot online.
 - Nothing here was run by hand on real devices; see `docs/acceptance/any-device-management.md`.
+- Identity transition (review 10) needs the peer's app at 1.5.0. A peer on an older app that has the
+  linked device as a contact still refuses the list: its messages to a group that device brought along
+  wait (transient error) until the app is updated. The 1:1 conversation with the former standalone
+  identity is not moved or merged: it stays in the peer's list and sends to it are refused
+  (`recipient_is_not_primary`), as before 1.5.0.
+- A known primary whose STORED list still has companions cannot be moved by another identity's list,
+  also when it removed them since (the server answers its list request with the new identity's list).
+- The transition trusts the device's signing key like everything else it signs: whoever holds a copy
+  of an identity's signing key (its linked devices, C2) could, together with a server that lists it,
+  make peers attribute that identity's primary to another identity.

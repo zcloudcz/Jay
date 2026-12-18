@@ -783,6 +783,37 @@ void main() {
       expect(net.refused.map((m) => m.to), [bobWeb.id, daveWeb.id]);
     });
 
+    test('review 10: a key request of an OWN device the server refuses '
+        '(removed since, or no checked relay) is answered with nothing '
+        'instead of an error that would hold the control queue', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      final ownerWeb = await client(primary: owner.id);
+      await deliverAll([bob, carol]);
+      Future<int> ask() => owner.svc.handleKeyRequest(
+        senderDeviceId: ownerWeb.id,
+        senderIdentityId: owner.id,
+        body: SpaceKeyRequestPayload(
+          spaceId: spaceId,
+          want: [SpaceKeyWant(scopeId: spaceId, epoch: 1)],
+        ).encode(),
+      );
+      // While listed, the own device is answered.
+      net.queue.clear();
+      expect(await ask(), 1);
+      expect(ownerWeb.queuedKeys().single.epoch, 1);
+
+      // An old server: no checked relay, and no unchecked fallback.
+      net.queue.clear();
+      net.ownRelay = false;
+      expect(await ask(), 0);
+      net.ownRelay = true;
+
+      // Removed from the list after it asked; our attribution is behind.
+      server.devices[ownerWeb.id]!.identity = ownerWeb.id;
+      expect(await ask(), 0);
+      expect(net.queue, isEmpty);
+    });
+
     test('a server without the identity-bound relay: a member gets the key '
         'on the primary only, its companion from its own identity', () async {
       final (owner, bob, carol, spaceId) = await threeMembers();

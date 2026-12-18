@@ -258,9 +258,15 @@ public static class DeviceListEndpoints
     /// member row of a companion was a second source of rights next to it.
     /// While the row authorized "that device and only it", an admin device
     /// stayed an admin whatever happened to the role of its identity, and
-    /// the member list showed one person twice. Messages already went to
-    /// the whole identity for such a row (fan-out resolves members to
-    /// identities), so the move changes who MANAGES, not who reads.
+    /// the member list showed one person twice.
+    ///
+    /// The move also changes who READS (corrected in review 10): the hub
+    /// requires the devices of the listed member ids, and a companion's
+    /// own row named that one device only. After the move every device of
+    /// the identity is required, the former standalone device among them
+    /// as a companion. A peer must therefore be able to verify the new
+    /// list even when it knows that device as a contact; the client rule
+    /// for that is DeviceDirectory's verified identity transition.
     ///
     /// WHY the higher role wins instead of dropping the device's: the link
     /// is the user's own act on both sides (the primary signs the list, the

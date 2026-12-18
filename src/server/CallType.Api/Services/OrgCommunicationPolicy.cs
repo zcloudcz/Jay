@@ -76,6 +76,20 @@ public class OrgCommunicationPolicy(
     }
 
     /// <summary>
+    /// The same rule as <see cref="IsAllowedAsync"/> for two IDENTITIES the
+    /// caller already resolved (primary device ids), with no cache and no
+    /// mapping of its own. For a caller that holds the device-list write
+    /// lock: its answer must be about the identities the lock holds still,
+    /// while the cached path may answer for the pair as it was before a
+    /// link (the cache is keyed by raw device ids).
+    /// </summary>
+    public async Task<bool> IsAllowedBetweenIdentitiesAsync(Guid identityA, Guid identityB, CancellationToken ct)
+    {
+        if (!businessMode.Enabled || identityA == identityB) return true;
+        return await ComputeAllowedAsync(identityA, identityB, ct);
+    }
+
+    /// <summary>
     /// Admission check of spaces (arch-spaces-channels.md 3.5): true when ANY
     /// pair (a, b) with a from <paramref name="entering"/> and b from
     /// <paramref name="entering"/> or <paramref name="present"/> (a != b) may

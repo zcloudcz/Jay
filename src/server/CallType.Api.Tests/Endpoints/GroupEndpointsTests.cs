@@ -235,6 +235,9 @@ public class GroupEndpointsTests : IntegrationTestBase
                     new DeviceListMember { DeviceId = web2.DeviceId, PrimaryDeviceId = phone.DeviceId },
                 ]
             });
+            // Review 10: both were chosen for bot talk in this group.
+            (await db.Groups.SingleAsync(g => g.GroupId == group)).BotTalk.AllowedBotDeviceIds =
+                [web2.DeviceId, other.DeviceId];
             await db.SaveChangesAsync();
         }
 
@@ -257,6 +260,24 @@ public class GroupEndpointsTests : IntegrationTestBase
         (await RolesAsync(mine)).Should().BeEquivalentTo(new Dictionary<Guid, string> { [phone.DeviceId] = "admin" });
         (await As(web.Token).PutAsJsonAsync($"/groups/{group}/topic", new { })).StatusCode.Should().Be(HttpStatusCode.OK);
         (await As(phone.Token).PutAsJsonAsync($"/groups/{mixed}/topic", new { })).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Review 10: the moved device is no longer "allowed" for bot talk,
+        // like after a live link; the entry of a device that kept its row
+        // stays. Unlinked and added again later, it does not get the
+        // permission back by itself.
+        (await AllowedBotsAsync(group)).Should().Equal(other.DeviceId);
+        await UpdateAsync(db => db.DeviceListMembers.Where(m => m.DeviceId == web2.DeviceId).ExecuteDeleteAsync());
+        (await As(phone.Token).PutAsJsonAsync($"/groups/{group}/members", new { deviceId = web2.DeviceId }))
+            .IsSuccessStatusCode.Should().BeTrue();
+        (await RolesAsync(group)).Should().ContainKey(web2.DeviceId);
+        (await AllowedBotsAsync(group)).Should().Equal(other.DeviceId);
+    }
+
+    private async Task<List<Guid>> AllowedBotsAsync(Guid group)
+    {
+        using var scope = Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        return (await db.Groups.AsNoTracking().SingleAsync(g => g.GroupId == group)).BotTalk.AllowedBotDeviceIds;
     }
 
     private async Task<HttpResponseMessage> PutListAsync((Guid DeviceId, string Token, string UserHandle) primary,
@@ -390,6 +411,9 @@ public class GroupEndpointsTests : IntegrationTestBase
                     UpdatedAt = DateTimeOffset.UtcNow,
                     Members = [new DeviceListMember { DeviceId = companion, PrimaryDeviceId = primary }]
                 });
+            foreach (var g in await db.Groups.Where(g => g.GroupId == soleAdmin || g.GroupId == twoAdmins
+                         || g.GroupId == business).ToListAsync())
+                g.BotTalk.AllowedBotDeviceIds = [g.GroupId == business ? web.DeviceId : botWeb.DeviceId];
             await db.SaveChangesAsync();
         });
 
@@ -410,6 +434,10 @@ public class GroupEndpointsTests : IntegrationTestBase
             { [bot.DeviceId] = "member", [other.DeviceId] = "admin" });
         (await RolesAsync(memberOnly)).Should().BeEquivalentTo(new Dictionary<Guid, string>
             { [bot.DeviceId] = "member", [other.DeviceId] = "admin" });
+        // Review 10, bot-talk allowlists: an entry goes with its row only.
+        (await AllowedBotsAsync(business)).Should().Equal(web.DeviceId);
+        (await AllowedBotsAsync(soleAdmin)).Should().Equal(botWeb.DeviceId);
+        (await AllowedBotsAsync(twoAdmins)).Should().BeEmpty();
     }
 
     [Fact]

@@ -52,6 +52,20 @@ const linkedPrimaryHandleKey = 'linked_primary_handle';
 /// the removal is already stored and a refresh reports no change.
 const companionOfKey = 'companion_of';
 
+/// BackupState key: the copy of a former identity's signing key may still
+/// be in the secret store. Written INSIDE the transaction of a wipe (or of
+/// the reset before linking), deleted only after the secret store confirmed
+/// the deletion.
+///
+/// WHY a marker of its own (review 10): the secret store is outside the
+/// database transaction. The wipe deletes [companionOfKey] in it, so after
+/// a crash, or a secret store that failed, between the two steps nothing
+/// was left to say "the key of the identity this device left is still
+/// here", and no later start cleaned it up. [companionOfKey] itself cannot
+/// stay for that: at the next start it would run the whole wipe again and
+/// delete what the user created since.
+const identitySeedClearPendingKey = 'identity_seed_clear';
+
 /// BackupState key: JSON list of our companions the server claims no longer
 /// exist, waiting for the user's decision (see [DeviceService.reportVanishedCompanions]).
 const vanishedCompanionsKey = 'vanished_companions';
@@ -290,8 +304,44 @@ class DeviceService extends ChangeNotifier {
         BackupStateCompanion.insert(key: companionOfKey, value: primaryId),
       );
 
+  Future<void> _markIdentitySeedClearPending() => _db
+      .into(_db.backupState)
+      .insertOnConflictUpdate(
+        BackupStateCompanion.insert(
+          key: identitySeedClearPendingKey,
+          value: '1',
+        ),
+      );
+
+  /// Second half of [identitySeedClearPendingKey]: the marker goes only
+  /// after the secret store deleted the copy. A failure keeps the marker
+  /// (the next start tries again) and is not passed on: the database half
+  /// of the wipe is done and its caller must still finish (reload, status).
+  /// Until then the copy cannot sign: IdentitySigningKey compares it with
+  /// the current identity on every use.
+  Future<void> _clearFormerIdentitySeed() async {
+    try {
+      await _keys.clearSyncedIdentitySigningSeed();
+    } on Object {
+      return;
+    }
+    await (_db.delete(
+      _db.backupState,
+    )..where((s) => s.key.equals(identitySeedClearPendingKey))).go();
+  }
+
   /// Startup half of the wipe's crash safety (see [companionOfKey]).
   Future<void> _finishInterruptedWipe(DeviceDirectory directory) async {
+    // A key deletion that did not finish. Not while linked: this device
+    // may have been handed the key of its CURRENT identity since (a copy
+    // of a former one is refused and deleted on use). The marker waits.
+    if (!directory.isCompanion) {
+      final pending =
+          await (_db.select(_db.backupState)
+                ..where((s) => s.key.equals(identitySeedClearPendingKey)))
+              .getSingleOrNull();
+      if (pending != null) await _clearFormerIdentitySeed();
+    }
     final marker = await (_db.select(
       _db.backupState,
     )..where((s) => s.key.equals(companionOfKey))).getSingleOrNull();
@@ -351,13 +401,15 @@ class DeviceService extends ChangeNotifier {
                 s.key.equals(linkedPrimaryHandleKey),
           ))
           .go();
+      await _markIdentitySeedClearPending();
     });
     // The identity signing key this companion was handed (spec
     // 2026-12-17-any-device-management C2) belongs to the identity it just
-    // left. It lives in the secret store, outside the transaction above;
-    // IdentitySigningKey also refuses a copy that does not match the
-    // current identity, should a crash land between the two.
-    await _keys.clearSyncedIdentitySigningSeed();
+    // left. It lives in the secret store, outside the transaction above:
+    // the marker written in it survives a crash or a failed deletion here
+    // and the next start finishes the job. IdentitySigningKey also refuses
+    // a copy that does not match the current identity.
+    await _clearFormerIdentitySeed();
     await _directory!.load();
     _setStatus(CompanionStatus.removed);
   });
@@ -411,9 +463,10 @@ class DeviceService extends ChangeNotifier {
                   s.key.equals(vanishedCompanionsKey),
             ))
             .go();
+        await _markIdentitySeedClearPending();
       });
       // A copy from an earlier link (see _wipe) must not meet a new one.
-      await _keys.clearSyncedIdentitySigningSeed();
+      await _clearFormerIdentitySeed();
       await directory.load();
     });
     _pendingPrimary = null;

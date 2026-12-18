@@ -330,6 +330,49 @@ void main() {
     expect(await web.db.select(web.db.backupState).get(), isEmpty);
   });
 
+  test('review 10: a wipe whose key deletion fails still finishes and keeps '
+      'a marker; the next start deletes the copy of the former identity\'s '
+      'signing key and nothing else', () async {
+    final storage = _FailingDeleteStorage();
+    final tab = await TestDevice.createWithSecureStorage(
+      'a0000000-0000-4000-8000-000000000003',
+      storage,
+    );
+    server.add(tab);
+    addTearDown(tab.close);
+    await server.link(phone, [tab], version: 1);
+    final service = await server.deviceServiceFor(tab);
+    service.expectLink(phoneId);
+    await service.checkOwnList(phoneId);
+    expect(service.isCompanion, isTrue);
+    // The identity signing key the phone handed over (C2).
+    await tab.keys.storeSyncedIdentitySigningSeed(List.filled(32, 7));
+    await addChat(tab, bobId);
+    Future<List<BackupStateData>> marker() => (tab.db.select(
+      tab.db.backupState,
+    )..where((s) => s.key.equals(identitySeedClearPendingKey))).get();
+
+    storage.failDeletes = true;
+    await server.link(phone, [], version: 2);
+    await service.checkOwnList();
+    await until(() => service.status == CompanionStatus.removed);
+    expect(await tab.db.select(tab.db.messages).get(), isEmpty);
+    expect(await tab.keys.getSyncedIdentitySigningKeyPair(), isNotNull);
+    expect(await marker(), hasLength(1), reason: 'the deletion is still owed');
+
+    // The user goes on with the now standalone device; the app restarts.
+    await addChat(tab, bobId);
+    storage.failDeletes = false;
+    await server.deviceServiceFor(tab);
+    expect(await tab.keys.getSyncedIdentitySigningKeyPair(), isNull);
+    expect(await marker(), isEmpty);
+    expect(
+      await tab.db.select(tab.db.messages).get(),
+      hasLength(1),
+      reason: 'only the key is deleted, the wipe does not run again',
+    );
+  });
+
   test('a device waiting to be linked finds the link without a hint', () async {
     await server.link(phone, [web], version: 1);
     final service = await server.deviceServiceFor(web);
@@ -376,4 +419,15 @@ void main() {
       expect((await service.companions()).map((d) => d.deviceId), [webId]);
     },
   );
+}
+
+/// A secret store whose deletions can be made to fail (a locked keychain).
+class _FailingDeleteStorage extends InMemorySecureStorage {
+  bool failDeletes = false;
+
+  @override
+  Future<void> delete(String key) async {
+    if (failDeletes) throw StateError('secret store unavailable');
+    await super.delete(key);
+  }
 }

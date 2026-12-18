@@ -291,7 +291,12 @@ and the stored state stays as it was):
   alone is signed with a key the list author chooses);
 - none of its companions is already attributed to another identity, is a
   known primary or a contact (`device_claimed_by_other_identity`). Attribution
-  never moves silently;
+  never moves silently. One move is accepted since 1.5.0 (spec
+  `2026-12-17-any-device-management.md`, review 10): a standalone identity
+  this device knows (a contact, no companions in its stored list) may be
+  named as a companion when the entry carries exactly the keys pinned for
+  it, because its consent is then signed by the key the device itself
+  showed us. Without a pin it stays refused;
 - for a companion whose keys this device already pinned, the entry carries
   exactly those keys (`listed_keys_mismatch`, checked in the write
   transaction), so a hostile list cannot attribute a known contact to

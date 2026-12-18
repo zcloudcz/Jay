@@ -6,7 +6,11 @@
 import 'dart:convert';
 
 import 'package:calltype_core/network/signalr_client.dart'
-    show IdentityRelayUnsupported, NotIdentityDevice, NotOwnDevice;
+    show
+        IdentityRelayUnsupported,
+        NotIdentityDevice,
+        NotOwnDevice,
+        OwnDeviceRelayUnsupported;
 import 'package:calltype_core/spaces/capabilities.dart';
 import 'package:calltype_core/spaces/signer_resolver.dart';
 import 'package:calltype_core/spaces/space_control_sender.dart';
@@ -44,6 +48,9 @@ class Net {
   /// [DioException] with status 429, not a `SpaceApiException`. Off by
   /// default: most tests are not about the budget.
   bool sessionBundles = false;
+
+  /// False = a server without the checked own-device relay.
+  bool ownRelay = true;
 
   /// Devices each sender has a session with (kept across a rebuilt
   /// service: sessions live in the database).
@@ -93,10 +100,9 @@ class _NetSender implements SpaceControlSender {
     // for a `space-key` to the sender's own identity): refused unless the
     // SERVER has both devices in one identity at this moment.
     final self = server.identityOf(from);
-    if (type == spaceKeyType &&
-        toIdentity.toLowerCase() == self &&
-        server.identityOf(deviceId) != self) {
-      throw const NotOwnDevice();
+    if (type == spaceKeyType && toIdentity.toLowerCase() == self) {
+      if (!net.ownRelay) throw const OwnDeviceRelayUnsupported();
+      if (server.identityOf(deviceId) != self) throw const NotOwnDevice();
     }
     // The hub's identity-bound relay (HubSpaceControlSender picks it for a
     // `space-key` to ANOTHER identity): refused unless the SERVER has the

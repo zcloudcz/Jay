@@ -17,6 +17,7 @@ import 'package:calltype/features/spaces/space_control_queue.dart';
 import 'package:calltype_core/crypto/device_list.dart';
 import 'package:calltype_core/spaces/capabilities.dart';
 import 'package:calltype_core/spaces/space_api.dart';
+import 'package:calltype_core/messaging/space_key.dart';
 import 'package:calltype_core/spaces/lost_channels.dart';
 import 'package:calltype_core/spaces/space_service.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
@@ -541,6 +542,45 @@ void main() {
     );
   });
 
+  test('review 10: the web\'s publication of its capabilities at the link '
+      'meets a busy server; it publishes again by itself, with no '
+      'reconnect, and the phone\'s retry then hands it the identity '
+      'key', () async {
+    final phone = await node(phoneId);
+    phone.ownDeviceRetryAfter = const Duration(milliseconds: 500);
+    await phone.start(withInbox: false);
+    await phone.spaces.sync();
+    await phoneSpaces(phone);
+    final web = await node(webId);
+    web.ownDeviceRetryAfter = const Duration(milliseconds: 500);
+    await web.start();
+    await web.spaces.sync();
+
+    // The server lost `idkey1` of the web, and the publication of the
+    // sync that follows the link is answered 503, once.
+    final listed = server.spaceServer.devices[webId]!;
+    listed.capabilities = [
+      for (final c in listed.capabilities)
+        if (c != capabilityIdentityKey) c,
+    ];
+    var refused = 0;
+    server.spaceServer.beforeCall = (device, method) {
+      if (device == webId && method == 'putCapabilities' && refused == 0) {
+        refused++;
+        throw const SpaceApiException(503, 'http_503');
+      }
+    };
+    await link(phone, web);
+
+    // Nothing else happens: no sync, no reconnect, no second link.
+    await until(() => listed.capabilities.contains(capabilityIdentityKey));
+    expect(refused, 1);
+    await until(
+      () async =>
+          await web.device.keys.getSyncedIdentitySigningKeyPair() != null,
+    );
+  });
+
   test('review 8: a link the phone only sees at its next sync (it was away) '
       'and a space key push that ends unserved there (the web has not '
       'published spaces1 yet): the phone tries again by itself', () async {
@@ -584,6 +624,48 @@ void main() {
     await until(() => sent(phone, webId) > 1);
     await settleAll([web]);
     await expectReady(web, ids);
+  });
+
+  test('review 10: a key request of an own device the server no longer '
+      'lists, or on a server without the checked relay, is dropped from '
+      'the control queue and the rows behind it are handled', () async {
+    final phone = await node(phoneId);
+    await phone.start();
+    await phone.spaces.sync();
+    final (first, _, _) = await phoneSpaces(phone);
+    // A device that was ours when it asked (the row says so) and is not
+    // in our list now.
+    await node(webId);
+    final request = SpaceKeyRequestPayload(
+      spaceId: first,
+      want: [SpaceKeyWant(scopeId: first, epoch: 1)],
+    ).encode();
+    Future<void> enqueue(String id) => phone.controls.enqueue(
+      messageId: id,
+      type: spaceKeyRequestType,
+      body: request,
+      senderDeviceId: webId,
+      senderIdentityId: phoneId,
+    );
+    Future<List<String>> queued() async => [
+      for (final r in await (phone.db.select(
+        phone.db.backupState,
+      )..where((s) => s.key.like('$spaceControlKeyPrefix%'))).get())
+        r.key,
+    ];
+
+    await enqueue('removed-1');
+    await enqueue('removed-2');
+    expect(await queued(), hasLength(2));
+    await phone.controls.drain();
+    expect(await queued(), isEmpty, reason: 'not_own_device is final');
+
+    phone.hub.noOwnDeviceRelay = true;
+    await enqueue('old-server-1');
+    await enqueue('old-server-2');
+    await phone.controls.drain();
+    expect(await queued(), isEmpty, reason: 'no relay, no fallback: final');
+    expect(sent(phone, webId), 0);
   });
 
   test('a companion that is removed and linked again is served again, and a '

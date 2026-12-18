@@ -147,6 +147,8 @@ class DeviceDirectory {
   /// A device attributed to identity A moves to B only after A's list was
   /// refreshed without it; a caller that hits
   /// `device_claimed_by_other_identity` should refresh the old owner first.
+  /// A standalone identity we know (a contact) moves by its own consent
+  /// under the keys we pinned for it, see [_isClaimedElsewhere].
   ///
   /// Throws [DeviceListException] when the server serves something that does
   /// not verify. What was stored before stays untouched in that case, and a
@@ -256,8 +258,8 @@ class DeviceDirectory {
       // Attribution to another identity must never be forced by a list that
       // other identity did not sign. A device may move between identities
       // only after its old owner's list was refreshed without it.
-      for (final device in after) {
-        if (await _isClaimedElsewhere(device, primary)) {
+      for (final entry in list.devices) {
+        if (await _isClaimedElsewhere(entry, primary)) {
           throw const DeviceListException('device_claimed_by_other_identity');
         }
       }
@@ -312,24 +314,60 @@ class DeviceDirectory {
     return change;
   }
 
-  /// True when [device] already belongs to an identity other than [primary]:
-  /// it is a companion of someone else, or it is itself a primary we know
-  /// (a stored list, a contact, or our own identity when we are a companion).
-  Future<bool> _isClaimedElsewhere(String device, String primary) async {
+  /// True when the device of [entry] already belongs to an identity other
+  /// than [primary] and this list does not prove that it moved: it is a
+  /// companion of someone else, a primary with companions of its own, our
+  /// own identity (when we are a companion), or a standalone identity we
+  /// know (a contact, a stored empty list) whose keys we cannot match.
+  ///
+  /// The one move a list may make by itself (review 10 of 1.5.0): a
+  /// STANDALONE identity we know becomes a companion, when the entry
+  /// carries exactly the keys we pinned for that device.
+  ///
+  /// WHY that is a proof and not the "silent move" this check exists to
+  /// stop: the entry's consent is a signature over (primary, device) that
+  /// [verifyDeviceList] checked against the entry's signing key. With the
+  /// entry's keys equal to our pin, that key is the one the device itself
+  /// showed us in its own sessions, so the device's holder agreed to join
+  /// exactly this primary; the list's author cannot make that signature.
+  /// Without a pin the consent proves nothing (the author picks the key),
+  /// so an unpinned contact stays refused.
+  ///
+  /// WHY it is needed: a device that was used on its own (it has contacts
+  /// and group rows) can be linked after its user emptied it. The server
+  /// then lists its groups under the new identity and the hub requires
+  /// every device of that identity, the former standalone device among
+  /// them. A group peer that had it as a contact refused the list for
+  /// good, could never verify the required device, and no message of that
+  /// peer reached the group any more (`server_requires_unverified_device`).
+  ///
+  /// Still refused: a device listed by ANOTHER identity (that owner's
+  /// newer list must drop it first), and a primary that has companions in
+  /// its stored list (they would be left attributed to a companion).
+  Future<bool> _isClaimedElsewhere(DeviceListEntry entry, String primary) async {
+    final device = entry.deviceId;
     if (device == primary) return true;
     final member = await (_db.select(
       _db.knownDeviceListMembers,
     )..where((m) => m.deviceId.equals(device))).getSingleOrNull();
     if (member != null && member.primaryDeviceId != primary) return true;
+    if (isCompanion && device == _selfIdentityId) return true;
+    final companions =
+        await (_db.select(_db.knownDeviceListMembers)
+              ..where((m) => m.primaryDeviceId.equals(device))
+              ..limit(1))
+            .get();
+    if (companions.isNotEmpty) return true;
     final list = await (_db.select(
       _db.knownDeviceLists,
     )..where((l) => l.primaryDeviceId.equals(device))).getSingleOrNull();
-    if (list != null) return true;
     final contact = await (_db.select(
       _db.contacts,
     )..where((c) => c.deviceId.equals(device))).getSingleOrNull();
-    if (contact != null) return true;
-    return isCompanion && device == _selfIdentityId;
+    if (list == null && contact == null) return false;
+    final pinned = await _pinOf(device);
+    return pinned == null ||
+        pinned != '${entry.identityKey}|${entry.signingKey}';
   }
 
   /// Decides the conversation and the stored sender for an incoming message.

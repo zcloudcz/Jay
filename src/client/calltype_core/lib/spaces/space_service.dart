@@ -2494,6 +2494,25 @@ class SpaceService {
     } on IdentityRelayUnsupported {
       // An old server cannot check a companion; it asks its own devices.
       return 0;
+    } on NotOwnDevice {
+      // The same refusal for a request of one of OUR devices (the sender
+      // picks the own-device relay for it): the device was removed from
+      // our list after it asked. It gets no key.
+      //
+      // WHY every refusal of the sender ends here with "nothing sent"
+      // (review 10): the app runs this from its control queue, which keeps
+      // a row whose handler throws and stops. These answers never change
+      // for this request, so the row would block every later control
+      // message of the device for good, the identity signing key included.
+      return 0;
+    } on OwnDeviceRelayUnsupported {
+      // An old server has no checked relay for own devices and there is
+      // no unchecked fallback for a key (section 5.4).
+      return 0;
+    } on SpaceControlUndelivered {
+      // The asking own device has no key bundle (deleted since): nothing
+      // was encrypted. A device that still exists asks again.
+      return 0;
     }
     return answer.length;
   }

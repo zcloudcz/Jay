@@ -498,6 +498,56 @@ class SpaceController extends ChangeNotifier {
     });
   }
 
+  /// Publishes this device's capability list. False = the server has no
+  /// such route (it predates spaces); null = it failed for now and a
+  /// bounded retry is scheduled.
+  ///
+  /// WHY a retry of its own (review 10): a failed publication used to
+  /// wait for the next connect. A device that was just linked publishes
+  /// `idkey1` in the sync of the link, exactly when the API budget is
+  /// used up; after one 429 or 5xx its capability stayed unknown while
+  /// both devices remained online, the phone's bounded retries of the
+  /// identity key push all found "not capable", and delegations could not
+  /// be issued from the new device with no hint why. Same timer length
+  /// and bound as the own-device pushes (longer than the rate window).
+  Future<bool?> _publishCapabilities(SpaceRuntime runtime) async {
+    try {
+      await runtime.capabilities.publish(
+        runtime.service.selfDeviceId,
+        _capabilities,
+      );
+      _capabilityRetries = 0;
+      return true;
+    } on SpaceApiException catch (e) {
+      if (e.status == 404) return false;
+      // A refusal that will not change (400, 403) is not asked again.
+      if (!e.isOffline &&
+          e.status != 408 &&
+          e.status != 429 &&
+          e.status < 500) {
+        return null;
+      }
+    } on Object {
+      // A transport error outside the API layer: transient as well.
+    }
+    if (_disposed ||
+        _capabilityRetry != null ||
+        _capabilityRetries >= _maxOwnDeviceRetries) {
+      return null;
+    }
+    _capabilityRetries++;
+    _capabilityRetry = Timer(ownDeviceRetryAfter, () {
+      _capabilityRetry = null;
+      final current = _runtime;
+      if (_disposed || current == null) return;
+      unawaited(_publishCapabilities(current));
+    });
+    return null;
+  }
+
+  Timer? _capabilityRetry;
+  int _capabilityRetries = 0;
+
   /// A failure that outlasts these (offline for minutes) is picked up by
   /// the sync of the next connect, which starts the count again.
   static const _maxOwnDeviceRetries = 5;
@@ -546,12 +596,12 @@ class SpaceController extends ChangeNotifier {
     final runtime = _ensureRuntime();
     if (runtime == null) return;
     final svc = runtime.service;
-    try {
-      await runtime.capabilities.publish(svc.selfDeviceId, _capabilities);
-    } on SpaceApiException catch (e) {
-      if (e.status == 404) return _unsupported();
-      // Publishing again at the next connect is enough.
-    }
+    // A sync starts the retry count of the publication again, like the
+    // one of the own-device pushes below.
+    _capabilityRetry?.cancel();
+    _capabilityRetry = null;
+    _capabilityRetries = 0;
+    if (await _publishCapabilities(runtime) == false) return _unsupported();
     var snapshotStale = false;
     try {
       // The push to own devices is ours (below): the one inside
@@ -1202,6 +1252,8 @@ class SpaceController extends ChangeNotifier {
     _serviceChanges = null;
     _ownDeviceRetry?.cancel();
     _ownDeviceRetry = null;
+    _capabilityRetry?.cancel();
+    _capabilityRetry = null;
     _ownDeviceRetries = 0;
     _runtime?.service.dispose();
     _runtime?.canvas?.dispose();
@@ -1228,6 +1280,7 @@ class SpaceController extends ChangeNotifier {
     }
     _serviceChanges?.cancel();
     _ownDeviceRetry?.cancel();
+    _capabilityRetry?.cancel();
     _runtime?.service.dispose();
     _runtime?.canvas?.dispose();
     super.dispose();
