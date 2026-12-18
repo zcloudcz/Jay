@@ -108,6 +108,10 @@ void main() {
         ),
       );
       expect(find.text(message), findsOneWidget);
+      expect(
+        find.text(l10nEn.devicesLinkGroupRecovery(l10nEn.linkShowGroups)),
+        code == 'device_list_member_conflict' ? findsNothing : findsOneWidget,
+      );
       if (message != l10nEn.devicesLinkFailed) {
         expect(find.text(l10nEn.devicesLinkFailed), findsNothing);
       }

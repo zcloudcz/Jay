@@ -295,6 +295,15 @@ class PrimaryLinkDialog extends StatelessWidget {
           if (message != null) ...[
             const SizedBox(height: 16),
             Text(message, textAlign: TextAlign.center),
+            if (state == PrimaryLinkState.companionLastAdmin ||
+                state == PrimaryLinkState.businessConversationRequired ||
+                state == PrimaryLinkState.groupDeviceLimit) ...[
+              const SizedBox(height: 12),
+              Text(
+                l10n.devicesLinkGroupRecovery(l10n.linkShowGroups),
+                textAlign: TextAlign.center,
+              ),
+            ],
             if (state == PrimaryLinkState.waitingForConsent)
               Text(l10n.linkDeviceFullAccess, textAlign: TextAlign.center),
           ],

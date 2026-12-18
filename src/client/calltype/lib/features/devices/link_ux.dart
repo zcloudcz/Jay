@@ -100,6 +100,8 @@ Future<bool> confirmDisconnectAndLink(BuildContext context) async {
           children: [
             Text(l10n.disconnectAndLinkWarning),
             const SizedBox(height: 12),
+            Text(l10n.disconnectAndLinkGroups),
+            const SizedBox(height: 12),
             Text(l10n.disconnectAndLinkBackupHint),
             const SizedBox(height: 12),
             Text(l10n.linkDeviceFullAccess),

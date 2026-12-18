@@ -53,6 +53,7 @@ void main() {
   var abandoned = 0;
 
   Future<void> setUpWeb(WidgetTester tester) async {
+    abandoned = 0;
     await tester.runAsync(() async {
       driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
       server = FakeMultiDeviceServer();
@@ -72,7 +73,10 @@ void main() {
         secureStorage: web.secureStorage,
         keyManager: web.keys,
         onRegistered: devices.open,
-        onLinkAbandoned: () async => abandoned++,
+        onLinkAbandoned: () async {
+          await devices.restoreLinkStash();
+          abandoned++;
+        },
       );
     });
   }
@@ -96,11 +100,12 @@ void main() {
         child: localizedApp(home: OnboardingScreen(linkFirst: linkFirst)),
       ),
     );
-    await settle(tester);
+    if (linkFirst) await pumpUntil(tester, find.byType(QrImageView));
   }
 
   Future<void> tearDownWeb(WidgetTester tester) async {
     await tester.pumpWidget(const SizedBox());
+    await tester.pump(Duration.zero); // Drain the cancelled Drift watch.
     await tester.runAsync(() async {
       controller.dispose();
       devices.dispose();
@@ -143,7 +148,7 @@ void main() {
     await pump(tester, linkFirst: true);
 
     await tester.tap(find.text(l10nEn.linkFirstStandalone));
-    await settle(tester);
+    await pumpUntil(tester, find.text(l10nEn.onboardingYourIdentity));
 
     expect(find.text(l10nEn.onboardingYourIdentity), findsOneWidget);
     expect(find.text(webHandle), findsOneWidget);
@@ -174,6 +179,56 @@ void main() {
     },
   );
 
+  for (final timeout in [false, true]) {
+    testWidgets('recover saved groups after consent (timeout: $timeout)', (
+      tester,
+    ) async {
+      await setUpWeb(tester);
+      await tester.runAsync(() async {
+        await devices.open(webId);
+        await web.db
+            .into(web.db.conversations)
+            .insert(
+              ConversationsCompanion.insert(
+                id: 'group-one',
+                type: 'group',
+                title: const Value('Book club'),
+              ),
+            );
+        await devices.resetForLinking();
+      });
+      await pump(tester, linkFirst: true);
+      await pumpUntil(tester, find.text(l10nEn.linkShowGroups));
+      expect(find.text(l10nEn.linkFirstStandalone), findsNothing);
+      final hub = server.hubs[webId]!;
+      hub.offers.add({
+        'primaryDeviceId': 'a0000000-0000-4000-8000-000000000001',
+        'userHandle': 'CT-AAAA-0001',
+      });
+      await pumpUntil(tester, find.text(l10nEn.linkDeviceConfirm));
+      await tester.tap(find.text(l10nEn.linkDeviceConfirm));
+      await pumpUntil(tester, find.text(l10nEn.linkDeviceWaiting));
+      await pumpUntilCondition(tester, () => hub.sentConsents.isNotEmpty);
+      if (timeout) {
+        await tester.pump(const Duration(minutes: 4));
+        expect(find.text(l10nEn.devicesLinkFailed), findsOneWidget);
+      }
+      expect(find.text(l10nEn.linkGroupConflictHint), findsOneWidget);
+      await tester.tap(find.text(l10nEn.linkShowGroups));
+      await pumpUntil(tester, find.text(l10nEn.onboardingYourIdentity));
+      final group = await tester.runAsync(
+        () => web.db.select(web.db.conversations).getSingle(),
+      );
+      expect(group?.title, 'Book club');
+      expect(
+        devices.expectsLinkTo('a0000000-0000-4000-8000-000000000001'),
+        isFalse,
+      );
+      expect(abandoned, 1);
+      await tearDownWeb(tester);
+    });
+  }
+
   testWidgets('mobile keeps "Get started"', (tester) async {
     await setUpWeb(tester);
     await pump(tester, linkFirst: false);
@@ -185,13 +240,19 @@ void main() {
   });
 }
 
-/// Lets the real-time futures (in-memory DB, fake server) finish, then
-/// rebuilds; repeated because each step starts the next one.
-Future<void> settle(WidgetTester tester) async {
-  for (var i = 0; i < 5; i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 50)),
-    );
+Future<void> pumpUntil(WidgetTester tester, Finder target) =>
+    pumpUntilCondition(tester, () => target.evaluate().isNotEmpty);
+
+Future<void> pumpUntilCondition(
+  WidgetTester tester,
+  bool Function() ready,
+) async {
+  final clock = Stopwatch()..start();
+  while (!ready()) {
+    if (clock.elapsed > const Duration(seconds: 10)) {
+      fail('Timed out waiting for the link flow');
+    }
+    await tester.runAsync(() => Future<void>(() {}));
     await tester.pump();
   }
 }

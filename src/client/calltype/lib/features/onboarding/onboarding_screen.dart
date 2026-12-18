@@ -195,11 +195,8 @@ class _LinkFirstContent extends StatelessWidget {
             const SizedBox(height: 16),
             Text(l10n.onboardingSettingUp),
           ],
-          const SizedBox(height: 32),
-          TextButton(
-            onPressed: controller.startStandalone,
-            child: Text(l10n.linkFirstStandalone, textAlign: TextAlign.center),
-          ),
+          if (controller.deviceId == null || controller.error != null)
+            const _StandaloneAction(),
           const SizedBox(height: 16),
           const LegalConsentLine(),
         ],
@@ -217,9 +214,53 @@ class _OnboardingLinkPanel extends StatefulWidget {
   State<_OnboardingLinkPanel> createState() => _OnboardingLinkPanelState();
 }
 
+class _StandaloneAction extends StatelessWidget {
+  const _StandaloneAction({this.hasGroups = false});
+
+  final bool hasGroups;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final link = context.watch<CompanionLinkController?>();
+    if (link?.state == CompanionLinkState.linked) {
+      return const SizedBox.shrink();
+    }
+    return Column(
+      children: [
+        const SizedBox(height: 32),
+        if (hasGroups &&
+            (link?.state == CompanionLinkState.waiting ||
+                link?.state == CompanionLinkState.failed))
+          Text(l10n.linkGroupConflictHint, textAlign: TextAlign.center),
+        TextButton(
+          onPressed: () {
+            // Stop the pending consent before restoring the standalone groups.
+            if (link?.state == CompanionLinkState.failed) {
+              context.read<DeviceService>().cancelExpectedLink();
+            }
+            link?.reject();
+            context.read<OnboardingController>().startStandalone();
+          },
+          child: Text(
+            hasGroups ? l10n.linkShowGroups : l10n.linkFirstStandalone,
+            textAlign: TextAlign.center,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _OnboardingLinkPanelState extends State<_OnboardingLinkPanel> {
+  // A reset can also happen inside LinkCodeView after a message arrives.
+  late final _db = context.read<AppDatabase>();
+  late final _stash = (_db.select(
+    _db.backupState,
+  )..where((row) => row.key.equals(linkStashKey))).watchSingleOrNull();
+
   late final CompanionLinkController _controller = CompanionLinkController(
-    database: context.read<AppDatabase>(),
+    database: _db,
     devices: context.read<DeviceService>(),
     keyManager: context.read<KeyManager>(),
     signalRClient: context.read<SignalRClient>(),
@@ -240,7 +281,16 @@ class _OnboardingLinkPanelState extends State<_OnboardingLinkPanel> {
   @override
   Widget build(BuildContext context) => ChangeNotifierProvider.value(
     value: _controller,
-    child: const LinkCodeView(),
+    child: Column(
+      children: [
+        const LinkCodeView(),
+        StreamBuilder(
+          stream: _stash,
+          builder: (_, snapshot) =>
+              _StandaloneAction(hasGroups: snapshot.hasData),
+        ),
+      ],
+    ),
   );
 }
 

@@ -151,6 +151,16 @@ void main() {
       expect(l.spaceRekeyHint, arb['spaceRekeyHint']);
       expect(l.linkDeviceFullAccess, arb['linkDeviceFullAccess']);
       expect(l.groupDeviceLimit, arb['groupDeviceLimit']);
+      expect(l.disconnectAndLinkGroups, arb['disconnectAndLinkGroups']);
+      expect(l.linkShowGroups, arb['linkShowGroups']);
+      expect(l.linkGroupConflictHint, arb['linkGroupConflictHint']);
+      expect(
+        l.devicesLinkGroupRecovery(l.linkShowGroups),
+        (arb['devicesLinkGroupRecovery'] as String).replaceAll(
+          '{action}',
+          l.linkShowGroups,
+        ),
+      );
       expect(l.devicesLinkLastAdmin, arb['devicesLinkLastAdmin']);
       expect(l.removeDeviceBotNote, arb['removeDeviceBotNote']);
       expect(l.delegationKeyNotHere, arb['delegationKeyNotHere']);

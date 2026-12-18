@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -18,7 +19,7 @@ class LinkDeviceScreen extends StatelessWidget {
       body: const Center(
         child: SingleChildScrollView(
           padding: EdgeInsets.all(24),
-          child: LinkCodeView(),
+          child: LinkCodeView(fromSettings: true),
         ),
       ),
     );
@@ -29,7 +30,9 @@ class LinkDeviceScreen extends StatelessWidget {
 /// [LinkDeviceScreen] and the link-first onboarding (link UX, A1), so both
 /// show the same code, steps and questions.
 class LinkCodeView extends StatefulWidget {
-  const LinkCodeView({super.key});
+  const LinkCodeView({super.key, this.fromSettings = false});
+
+  final bool fromSettings;
 
   @override
   State<LinkCodeView> createState() => _LinkCodeViewState();
@@ -40,7 +43,13 @@ class _LinkCodeViewState extends State<LinkCodeView> {
 
   Future<void> _disconnect(CompanionLinkController controller) async {
     if (await confirmDisconnectAndLink(context) && mounted) {
-      // The device is empty now: the same screen shows its code.
+      // A settings screen can become nonempty between entry and consent.
+      // Use onboarding after a reset so giving up restores the group list.
+      final router = GoRouter.maybeOf(context);
+      if (widget.fromSettings && router != null) {
+        router.go(linkFirstRoute);
+        return;
+      }
       await controller.start();
     }
   }

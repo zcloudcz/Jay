@@ -1250,6 +1250,27 @@
   "@linkFirstBody": {
     "description": "Explanation under the link-first heading."
   },
+  "linkShowGroups": "Stop linking and show my groups",
+  "@linkShowGroups": {
+    "description": "Stop linking and return to the standalone identity with its saved ordinary group headers."
+  },
+  "devicesLinkGroupRecovery": "On the other device, choose “{action}”. Resolve the issue in your chat list, then try linking again.",
+  "@devicesLinkGroupRecovery": {
+    "description": "Phone guidance after a group blocks linking. The action is the linkShowGroups button label.",
+    "placeholders": {
+      "action": {
+        "type": "String"
+      }
+    }
+  },
+  "linkGroupConflictHint": "If your phone reported a group issue, open your groups here to fix it.",
+  "@linkGroupConflictHint": {
+    "description": "Shown on the incoming device while waiting or after failure when it has saved groups."
+  },
+  "disconnectAndLinkGroups": "Messages on this device are deleted even if linking fails. If linking succeeds, your phone takes over your membership in ordinary groups.",
+  "@disconnectAndLinkGroups": {
+    "description": "Warn that local messages are lost regardless of the outcome and ordinary group membership transfers on success."
+  },
   "linkFirstStandalone": "I don't have Jay on a phone, start here",
   "@linkFirstStandalone": {
     "description": "Small secondary button on the link-first screen that creates a standalone identity instead."
