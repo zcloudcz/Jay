@@ -50,6 +50,46 @@ public class PushPayloadsTests
             "\"type\":\"incoming_call\",\"conversationId\":\"" + Conv + "\",\"v\":\"1\"}");
     }
 
+    [Theory]
+    [InlineData(PushTypes.Message, "New message")]
+    [InlineData(PushTypes.GroupMessage, "New message in a group")]
+    public void Apns_chat_alert_for_a_background_sync_app_adds_only_content_available(string type, string text)
+    {
+        // Spec 2026-12-19-background-sync B2/B3: ONE constant flag, the
+        // visible alert and every other key stay exactly as before.
+        var json = PushPayloads.Serialize(PushPayloads.Apns(
+            new PushNotification(type, Conv) { BackgroundSync = true }, "en"));
+
+        json.Should().Be(
+            "{\"aps\":{\"alert\":{\"title\":\"Jay\",\"body\":\"" + text + "\"},\"sound\":\"default\"," +
+            "\"thread-id\":\"" + Conv + "\",\"mutable-content\":1,\"content-available\":1}," +
+            "\"type\":\"" + type + "\",\"conversationId\":\"" + Conv + "\",\"v\":\"1\"}");
+    }
+
+    [Theory]
+    [InlineData(PushTypes.IncomingCall)]
+    [InlineData(PushTypes.ChannelPost)]
+    public void Apns_never_wakes_the_app_for_a_call_or_a_channel_post(string type)
+    {
+        var json = PushPayloads.Serialize(PushPayloads.Apns(
+            new PushNotification(type, Conv) { BackgroundSync = true }, "en"));
+        json.Should().NotContain("content-available");
+    }
+
+    [Fact]
+    public void Background_sync_changes_no_other_provider_body()
+    {
+        // B3: Android is woken by the unchanged visible FCM message, the
+        // browser by its service worker; nothing new goes to Google.
+        var plain = new PushNotification(PushTypes.Message, Conv);
+        var flagged = plain with { BackgroundSync = true };
+        PushPayloads.Serialize(PushPayloads.Fcm("tok", flagged, "cs"))
+            .Should().Be(PushPayloads.Serialize(PushPayloads.Fcm("tok", plain, "cs")));
+        PushPayloads.Serialize(PushPayloads.WebPush(flagged, "cs"))
+            .Should().Be(PushPayloads.Serialize(PushPayloads.WebPush(plain, "cs")));
+        PushPayloads.Serialize(PushPayloads.Apns(plain, "cs")).Should().NotContain("content-available");
+    }
+
     [Fact]
     public void WebPush_plaintext_has_texts_route_and_tag()
     {

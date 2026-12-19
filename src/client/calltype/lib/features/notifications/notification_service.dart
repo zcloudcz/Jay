@@ -99,7 +99,9 @@ class NotificationService extends ChangeNotifier {
     bool ringCalls = false,
     VoipTokenSource? voip,
     PushSealing? pushSealing,
+    Future<bool> Function()? contentLocked,
   }) : _notifier = notifier,
+       _contentLocked = contentLocked,
        _prefs = prefs,
        _strings = strings,
        _directory = directory,
@@ -134,6 +136,28 @@ class NotificationService extends ChangeNotifier {
 
   /// Private push (arch-private-push.md 6.1); null = legacy registration.
   final PushSealing? _pushSealing;
+
+  /// Whether the app lock (PIN) is set. Then a message notification names
+  /// nobody and shows no text, whatever the preview setting says (spec
+  /// 2026-12-19-background-sync, notification rules): the user locked the
+  /// app, so the lock screen must not show what the app hides.
+  final Future<bool> Function()? _contentLocked;
+
+  /// True while a push wake runs on iOS: the APNs alert for these very
+  /// messages is already on screen and made the sound, a local one next
+  /// to it would be a duplicate (iOS cannot remove a delivered push).
+  bool suppressMessages = false;
+
+  Future<bool> _locked() async {
+    final locked = _contentLocked;
+    if (locked == null) return false;
+    try {
+      return await locked();
+    } on Object {
+      // An unreadable secret store must not turn into a shown preview.
+      return true;
+    }
+  }
 
   /// How the alert token is registered right now (sealed through the
   /// gateway or standard), for the settings surface (package S30).
@@ -237,6 +261,30 @@ class NotificationService extends ChangeNotifier {
     final push = _ensurePush();
     if (push != null) unawaited(push.startOpening());
     _changed();
+  }
+
+  /// The part of [start] a push wake without the app needs (Android
+  /// background isolate): settings, platform channels, permission. No tap
+  /// handling, no launch tap, no push registration: those belong to the
+  /// running app.
+  Future<void> prepareForBackground() async {
+    _enabled = await _readBool(_keyEnabled, true);
+    _previews = await _readBool(_keyPreviews, true);
+    try {
+      final l10n = _strings();
+      await _notifier.initialize(
+        NotificationChannelNames(
+          messages: l10n.notificationChannelMessages,
+          calls: l10n.notificationChannelCalls,
+          channels: l10n.notificationChannelChannels,
+          openAction: l10n.notificationOpenAction,
+        ),
+      );
+      _permission = await _notifier.permission();
+    } catch (_) {
+      _supported = false;
+      _permission = NotifierPermission.unsupported;
+    }
   }
 
   /// Called on every (re)connect of the hub: the device is surely
@@ -344,6 +392,7 @@ class NotificationService extends ChangeNotifier {
     if (message.deleted || message.type == 'call-event') return;
     if (message.type == threadEventMessageType) return;
     if (message.threadRootId != null && !(thread?.show ?? false)) return;
+    if (suppressMessages) return;
     try {
       final conversation = await _directory.conversation(
         message.conversationId,
@@ -365,16 +414,19 @@ class NotificationService extends ChangeNotifier {
       )) {
         return;
       }
+      final locked = await _locked();
       final text = notificationText(
         l10n: _strings(),
         kind: kind,
-        title: conversation.title,
-        previews: _previews,
+        // Locked: "Jay" and the generic text, like a server push.
+        title: locked ? null : conversation.title,
+        previews: _previews && !locked,
         preview: _previewOf(message),
         senderName: sender.name,
         isThread: target.threadRoot != null,
       );
       await _show(target, text);
+      await _replaceServerPush(target);
     } catch (_) {
       // A notification must never break message processing.
     }
@@ -393,6 +445,7 @@ class NotificationService extends ChangeNotifier {
     if (reaction.emoji.isEmpty || reaction.replaced) return;
     if (target == null || self == null) return;
     if (target.senderId.toLowerCase() != self.toLowerCase()) return;
+    if (suppressMessages) return;
     try {
       final conversation = await _directory.conversation(
         reaction.conversationId,
@@ -411,8 +464,11 @@ class NotificationService extends ChangeNotifier {
         return;
       }
       final l10n = _strings();
+      final locked = await _locked();
       final heading =
-          conversation.title == null || conversation.title!.trim().isEmpty
+          locked ||
+              conversation.title == null ||
+              conversation.title!.trim().isEmpty
           ? 'Jay'
           : conversation.title!;
       final preview = _previewOf(target);
@@ -421,7 +477,7 @@ class NotificationService extends ChangeNotifier {
         PreviewKind.file => l10n.notificationFile,
         _ => truncatePreview(preview?.text ?? ''),
       };
-      final body = _previews
+      final body = _previews && !locked
           ? l10n.notificationReaction(
               sender.name ?? heading,
               reaction.emoji,
@@ -429,6 +485,7 @@ class NotificationService extends ChangeNotifier {
             )
           : genericNotificationBody(l10n, kind);
       await _show(where, NotificationText(heading, body));
+      await _replaceServerPush(where);
     } catch (_) {
       // Best effort, like every notification.
     }
@@ -616,6 +673,27 @@ class NotificationService extends ChangeNotifier {
       _notifier.show(
         LocalNotification(target: target, title: text.title, body: text.body),
       );
+
+  /// The local notification just shown says more than the generic one the
+  /// OS posted for the server push of the same chat: that one goes, so the
+  /// user does not see two for one message (Android; a no-op elsewhere).
+  Future<void> _replaceServerPush(NotificationTarget target) async {
+    try {
+      await _notifier.cancelServerPush(target.conversationId);
+    } catch (_) {
+      // Best effort: at worst both stay.
+    }
+  }
+
+  /// Withdraws the OS-shown generic notification of [conversationId] when
+  /// a sync proved there is nothing to show for it (spec
+  /// 2026-12-19-background-sync: a muted chat, a control message).
+  Future<void> withdrawServerPush(String conversationId) async {
+    if (!_supported) return;
+    try {
+      await _notifier.cancelServerPush(conversationId);
+    } catch (_) {}
+  }
 
   static MessagePreview? _previewOf(Message message) {
     final body = message.body;

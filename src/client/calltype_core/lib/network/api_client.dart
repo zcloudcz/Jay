@@ -226,6 +226,44 @@ class ApiClient {
     ];
   }
 
+  // -- Background sync (spec 2026-12-19-background-sync) -----------------------
+
+  /// GET /messages/pending: one page of this device's queued messages, in
+  /// the shape of the hub's `ReceiveMessage` plus an opaque `cursor`. Reads
+  /// only: the device does not become online for the hub. An older server
+  /// answers 404 (DioException); the caller then leaves the sync alone.
+  Future<PendingMessagesPage> getPendingMessages({
+    String? after,
+    int limit = 50,
+  }) async {
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/messages/pending',
+      queryParameters: {'after': ?after, 'limit': limit},
+    );
+    final data = response.data ?? const {};
+    return PendingMessagesPage(
+      messages: [
+        for (final row in data['messages'] as List? ?? const [])
+          if (row is Map) Map<String, dynamic>.from(row),
+      ],
+      more: data['more'] == true,
+    );
+  }
+
+  /// POST /messages/ack -> 204: acknowledges stored messages (1..100 per
+  /// call, idempotent), exactly like the hub's `AcknowledgeMessage`.
+  Future<void> acknowledgeMessages(
+    List<({String senderId, String messageId})> items,
+  ) => _dio.post<void>(
+    '/messages/ack',
+    data: {
+      'items': [
+        for (final i in items)
+          {'senderId': i.senderId, 'messageId': i.messageId},
+      ],
+    },
+  );
+
   // -- Bot commands (2026-11-05 agent messaging contract) ---------------------
 
   /// GET /devices/{id}/bot-commands: the "/" commands a bot published. Empty
@@ -1137,4 +1175,16 @@ class GroupMemberInfo {
   /// The member's own (server-side) profile name, not a local contact rename.
   final String? displayName;
   final bool isBot;
+}
+
+/// One page of `GET /messages/pending`. Each message is the map the hub's
+/// `ReceiveMessage` carries (`messageId`, `senderId`, `senderPrimaryId`,
+/// `encryptedBody`, `createdAt`, `groupId`) plus `cursor`.
+class PendingMessagesPage {
+  const PendingMessagesPage({required this.messages, required this.more});
+
+  final List<Map<String, dynamic>> messages;
+
+  /// The server cut the page; ask again after the last `cursor`.
+  final bool more;
 }

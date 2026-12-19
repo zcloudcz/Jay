@@ -179,6 +179,7 @@ class PluginLocalNotifier implements LocalNotifier {
               : AndroidNotificationCategory.message,
           // A newer notification replaces the earlier one for this target.
           tag: target?.tag,
+          silent: notification.silent,
           styleInformation: BigTextStyleInformation(notification.body),
         ),
         iOS: darwin,
@@ -199,6 +200,12 @@ class PluginLocalNotifier implements LocalNotifier {
     if (_android != null && target.threadRoot == null) {
       await _plugin.cancel(id: 0, tag: target.conversationId);
     }
+  }
+
+  @override
+  Future<void> cancelServerPush(String conversationId) async {
+    if (_android == null) return;
+    await _plugin.cancel(id: 0, tag: conversationId);
   }
 
   @override

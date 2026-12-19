@@ -551,10 +551,19 @@ class FcmPushProvider implements PushProvider {
 /// Native APNs token from AppDelegate.swift over a method channel, NOT
 /// Firebase (spec section 2, iOS): the server talks to APNs directly.
 class ApnsPushProvider implements PushProvider, PushKeyMirror {
-  ApnsPushProvider({MethodChannel? channel})
-    : _channel = channel ?? const MethodChannel('cz.zcloud.jay/apns') {
+  ApnsPushProvider({
+    MethodChannel? channel,
+    Future<String> Function()? onBackgroundPush,
+  }) : _channel = channel ?? const MethodChannel('cz.zcloud.jay/apns'),
+       _onBackgroundPush = onBackgroundPush {
     _channel.setMethodCallHandler(_onCall);
   }
+
+  /// Runs the background sync when a `content-available` alert woke the
+  /// app (AppDelegate `didReceiveRemoteNotification`, spec
+  /// 2026-12-19-background-sync B2). Answers `newData`, `noData` or
+  /// `failed` for the native completion handler.
+  final Future<String> Function()? _onBackgroundPush;
 
   final MethodChannel _channel;
   final _tokens = StreamController<String>.broadcast();
@@ -596,6 +605,14 @@ class ApnsPushProvider implements PushProvider, PushKeyMirror {
       case 'onNotificationTap':
         final data = _stringMap(call.arguments);
         if (data != null) _opened.add(data);
+      case 'backgroundPush':
+        // The payload is not needed: the sync fetches everything pending,
+        // whatever chat the push named.
+        try {
+          return await _onBackgroundPush?.call() ?? 'noData';
+        } on Object {
+          return 'failed';
+        }
     }
     return null;
   }

@@ -232,6 +232,16 @@ class KeyManager {
     return keyPair;
   }
 
+  /// Whether an identity key pair is stored, WITHOUT creating one.
+  ///
+  /// WHY: every other accessor here is "get or create". A background start
+  /// (push wake, spec 2026-12-19-background-sync) that cannot read the
+  /// secret store, for example on a locked phone, must stop instead of
+  /// silently generating a new identity over the real one.
+  Future<bool> hasIdentityKeyPair() async =>
+      await _secureStorage.read(_publicKeyKey) != null &&
+      await _secureStorage.read(_privateKeyKey) != null;
+
   /// Convenience method to get just the public identity key (base64).
   ///
   /// Used when registering the device with the server or when a peer

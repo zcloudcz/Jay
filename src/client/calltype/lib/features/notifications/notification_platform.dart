@@ -31,7 +31,14 @@ LocalNotifier createLocalNotifier() {
 
 /// The server push channel of the running platform, or null where there is
 /// none (desktop: no OS push channel without a store app, spec N7).
-PushProvider? createPushProvider(ApiClient apiClient) {
+///
+/// [onBackgroundPush] (iOS): runs the background sync for a
+/// `content-available` alert and answers `newData`, `noData` or `failed`
+/// (spec 2026-12-19-background-sync B2).
+PushProvider? createPushProvider(
+  ApiClient apiClient, {
+  Future<String> Function()? onBackgroundPush,
+}) {
   if (kIsWeb) {
     return WebPlatform.instance.pushSupported
         ? WebPushProvider(apiClient: apiClient)
@@ -44,7 +51,7 @@ PushProvider? createPushProvider(ApiClient apiClient) {
       backgroundHandler: ringPushBackgroundHandler,
     ),
     // Native APNs token, not Firebase (spec section 2, iOS).
-    TargetPlatform.iOS => ApnsPushProvider(),
+    TargetPlatform.iOS => ApnsPushProvider(onBackgroundPush: onBackgroundPush),
     _ => null,
   };
 }

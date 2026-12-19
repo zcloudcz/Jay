@@ -80,9 +80,9 @@ public static class GatewayPayloads
         },
     };
 
-    public static JsonObject ApnsAlert(GatewayRequest r) => new()
+    public static JsonObject ApnsAlert(GatewayRequest r)
     {
-        ["aps"] = new JsonObject
+        var aps = new JsonObject
         {
             ["alert"] = new JsonObject
             {
@@ -92,10 +92,18 @@ public static class GatewayPayloads
             ["sound"] = "default",
             ["thread-id"] = r.Collapse,
             ["mutable-content"] = 1,
-        },
-        ["v"] = Version,
-        ["d"] = r.D,
-    };
+        };
+        // Same rule as the direct path (PushPayloads.Apns): only a chat
+        // message to an app that syncs in the background.
+        if (r.Bg && r.Kind is GatewayKinds.Message or GatewayKinds.GroupMessage)
+            aps["content-available"] = 1;
+        return new JsonObject
+        {
+            ["aps"] = aps,
+            ["v"] = Version,
+            ["d"] = r.D,
+        };
+    }
 
     /// <summary>PushKit body: empty aps, the app reports to CallKit from the clear callId.</summary>
     public static JsonObject ApnsVoip(GatewayRequest r)

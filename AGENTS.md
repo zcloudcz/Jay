@@ -106,6 +106,13 @@ leaves the server (E2E; names would be metadata for Apple/Google). Data keys:
 `apns-collapse-id`/`thread-id`, Web Push `Topic` (SHA-256 of the id, 32 chars).
 A silent send (`SendReliable...Silent`, spec `2026-11-11-bot-ack-reactions` N1)
 never pushes; bots use it for their reactions.
+Background sync (spec `2026-12-19-background-sync`, Jay 1.8.0): a message push
+also wakes the app, which fetches its queue over `GET /messages/pending`, stores
+it through the normal inbox and replaces the generic notification with a local
+one (Android). The FCM body is unchanged. The APNs alert of `message` /
+`group_message` gains `"content-available": 1` ONLY for a device that published
+capability `bgsync1` (the iOS app from 1.8.0); nothing else new leaves the
+server. The gateway route passes the same flag as `"bg": true`.
 An `offer` call signal to an offline device sends `incoming_call` (muted only by
 a 1:1 mute in mode `all`), unless the device can RING (iOS VoIP token, or
 Android registered with `ringCalls`): then the hub keeps a pending call (offer +
@@ -296,6 +303,7 @@ All timestamps are `DateTimeOffset` (UTC). Server never stores plaintext content
 | `PUT /groups/{id}/members/{deviceId}/role` | Promote/demote admin (`deviceId` may be any device of the member, the row is its identity; admin; `last_admin`, `bot_cannot_be_admin`, `auditor_immutable`, `not_a_member`, `invalid_role`), sends `GroupChanged` (spec 2026-11-13-group-topics S1) | ✅ Done |
 | `PUT /groups/{id}/topic` | Record a new topic version (admin by identity, `updatedBy` = the identity also when a companion sets it; content stays E2E; `business_group` 409), sends `GroupChanged`; `GET /groups/{id}` returns `topic` (S2/S3) | ✅ Done |
 | `PUT /groups/{id}/mute`, `PUT /mutes/direct/{id}`, `GET /mutes` | Per-device mute (push skip) | ✅ Done |
+| `GET /messages/pending`, `POST /messages/ack` | Background sync (spec `2026-12-19-background-sync`), self only (device from the JWT), rate policy `api`: `GET ?after=<cursor>&limit=<1..50>` -> `{"messages":[{cursor,messageId,senderId,senderPrimaryId,encryptedBody,createdAt,groupId}],"more"}` in queue row order, hub `ReceiveMessage` field names plus an opaque `cursor`, at most 50 rows / about 4 MiB per page; read only (no delete, the device does NOT become online, pushes keep coming); identity-bound rows (space keys) are never returned and leave only over the hub. `POST {"items":[{senderId,messageId}]}` (1..100) -> 204, same as the hub's `AcknowledgeMessage`, idempotent. 400 `invalid_request`. An app before 1.8.0 does not call them | ✅ Done |
 | `POST /backups` | Upload backup metadata | ✅ Done |
 | `GET /backups/{accountId}` | List backups | ✅ Done |
 | `GET /turn/credentials` | Time-limited TURN credentials | ✅ Done |

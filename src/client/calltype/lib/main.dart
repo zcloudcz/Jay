@@ -60,6 +60,8 @@ import 'package:calltype_core/spaces/capabilities.dart'
 import 'package:calltype_core/spaces/space_control_sender.dart'
     show HubSpaceControlSender;
 import 'features/spaces/space_controller.dart';
+import 'features/background/inbox_ownership.dart';
+import 'features/background/ui_push_sync.dart';
 import 'features/notifications/notification_directory.dart';
 import 'features/notifications/notification_platform.dart';
 import 'features/notifications/notification_service.dart';
@@ -84,7 +86,20 @@ Future<void> main() async {
   await _start();
 }
 
+/// Single writer across isolates (spec 2026-12-19-background-sync): on
+/// Android a message push can be handled by a background isolate with its
+/// own database connection. One owner for the app's lifetime; [_start] may
+/// run again (migration retry).
+final _inboxOwner = UiInboxOwner();
+
 Future<void> _start() async {
+  // BEFORE the database is opened: a background sync that holds the inbox
+  // right now is asked to stop, and this waits (bounded) until it closed
+  // its connection. From here on every message push is handed to this
+  // isolate. Android only: nothing else has a second isolate.
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    await _inboxOwner.claim();
+  }
   // Resolve the migration before any service reads from the database.
   final result = await openAppDatabase('calltype');
   if (result is MigrationFailure) {
@@ -283,6 +298,9 @@ Future<void> _start() async {
     // A link changes which spaces this device may read (a new companion)
     // or who needs the keys (the primary); neither reconnects the hub.
     linkEvents: devices.ownLinkEvents,
+    capabilities: appCapabilitiesFor(
+      ios: !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS,
+    ),
   );
   await spaces.start();
 
@@ -384,6 +402,9 @@ Future<void> _start() async {
     directory: () => devices.directory,
     controls: inbox.ownControls,
   )..start();
+  // Own-device requests a background sync stored while nobody listened
+  // (spec 2026-12-19-background-sync): both consumers listen now.
+  unawaited(inbox.replayOwnControls().catchError((Object _) {}));
 
   // Automatic resend of failed own messages (spec
   // 2026-11-09-auto-resend-read-sync, part 1): app-wide, so a message that
@@ -494,7 +515,11 @@ Future<void> _start() async {
   await channels.load();
   // Conversation mutes (spec D6) live on the server per device; this is
   // only the cache behind the list icons and the Chats badge.
-  final mutes = MuteController(apiClient: apiClient);
+  // The snapshot is what a push wake without the app falls back to.
+  final mutes = MuteController(
+    apiClient: apiClient,
+    snapshot: MuteSnapshot(db),
+  );
   // Blocked people (spec 2026-11-14-go-live D5): the server enforces the
   // block, this is the cache that hides their chats, refreshed on connect.
   final blocks = BlockController(database: db, apiClient: apiClient);
@@ -509,6 +534,9 @@ Future<void> _start() async {
   final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   final isIos = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
   CallRingCoordinator? ringCoordinator;
+  // Set once the notification service exists (it is suppressed during an
+  // iOS push wake); the APNs channel may call earlier and gets `noData`.
+  Future<String> Function()? iosBackgroundPush;
 
   // Local notifications for messages, calls and channel posts, plus the
   // server push registration (spec 2026-11-06). App-wide and subscribed
@@ -542,7 +570,11 @@ Future<void> _start() async {
     openRoute: (route) => pendingNotificationRoute.value = route,
     muteOf: mutes.modeOf,
     apiClient: apiClient,
-    pushProvider: createPushProvider(apiClient),
+    pushProvider: createPushProvider(
+      apiClient,
+      onBackgroundPush: () =>
+          iosBackgroundPush?.call() ?? Future.value('noData'),
+    ),
     deviceId: () => devices.isOpen ? devices.directory.selfDeviceId : null,
     // Contract 1.1: the server localizes its generic push texts by this.
     locale: () => _appLocale().toLanguageTag(),
@@ -553,6 +585,11 @@ Future<void> _start() async {
       if (data['type'] == 'channel_post') {
         unawaited(channels.sync().catchError((Object _) {}));
       }
+      // A message push while the app is visible means the hub was down:
+      // look at the connection now, the hub replay brings the messages.
+      if (data['type'] == 'message' || data['type'] == 'group_message') {
+        unawaited(signalRClient.reconnectNow());
+      }
       ringCoordinator?.onForegroundPush(data);
     },
     // R2: this build shows a full-screen call for a data-only ring push.
@@ -560,7 +597,33 @@ Future<void> _start() async {
     voip: isIos ? ringPlatform : null,
     // Private push: sealed only to a gateway key pinned in this build.
     pushSealing: createPushSealing(baseUrl),
+    // App lock set = no names and no text in message notifications.
+    contentLocked: () async => await secureStorage.getPinHash() != null,
   );
+  // Background sync run by THIS isolate (spec 2026-12-19-background-sync):
+  // an Android push handed over by the background isolate, or an iOS
+  // content-available wake. Same inbox, same queue as the hub stream.
+  var hubParked = false;
+  final pushSync = UiPushSync(
+    fetch: (after) => apiClient.getPendingMessages(after: after),
+    acknowledge: apiClient.acknowledgeMessages,
+    inbox: inbox,
+    ready: () => devices.isOpen,
+    resumed: () =>
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
+    parkHub: () async {
+      // Never under a call: its signalling runs over the hub.
+      if (groupCalls.inCall || webrtcManager.state != CallState.idle) return;
+      hubParked = true;
+      await signalRClient.disconnect();
+    },
+    suppressNotifications: (value) => notifications.suppressMessages = value,
+    reconnect: () => unawaited(signalRClient.reconnectNow()),
+  );
+  iosBackgroundPush = pushSync.onIosBackgroundPush;
+  _inboxOwner.onSync = (_) async {
+    await pushSync.run(uiPushSyncBudget);
+  };
   if (ringPlatform != null) {
     ringCoordinator = CallRingCoordinator(
       platform: ringPlatform,
@@ -628,10 +691,19 @@ Future<void> _start() async {
   AppLifecycleListener(
     onResume: () {
       unawaited(notifications.refreshPermission());
-      // Spec 2026-12-15-send-reliability C3: a phone back from sleep often
-      // holds a dead socket that still looks connected. Look now instead
-      // of waiting for the transport's timeout or for the user.
-      unawaited(signalRClient.reconnectNow());
+      if (hubParked) {
+        // An iOS push wake stopped the hub (UiPushSync); reconnectNow does
+        // nothing for a connection nobody wants, so connect again.
+        hubParked = false;
+        if (devices.isOpen) {
+          unawaited(signalRClient.connect().catchError((Object _) {}));
+        }
+      } else {
+        // Spec 2026-12-15-send-reliability C3: a phone back from sleep
+        // often holds a dead socket that still looks connected. Look now
+        // instead of waiting for the transport's timeout or for the user.
+        unawaited(signalRClient.reconnectNow());
+      }
       // Back in the foreground: failed messages get a try now (R2), and
       // the chat on screen counts as read now (S2).
       unawaited(resend.trigger());

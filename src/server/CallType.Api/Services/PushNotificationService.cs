@@ -115,7 +115,21 @@ public class PushNotificationService
     private enum SealedChannel { Alert, Voip }
 
     /// <summary>What one alert dispatch needs from the device row.</summary>
-    private sealed record AlertTarget(Guid DeviceId, string Token, string? Platform, string? Locale, byte[]? PushKey);
+    private sealed record AlertTarget(Guid DeviceId, string Token, string? Platform, string? Locale, byte[]? PushKey,
+        List<string>? Capabilities = null)
+    {
+        /// <summary>
+        /// The app behind this device syncs chat messages in the background
+        /// (spec 2026-12-19-background-sync). WHY a capability and not every
+        /// iOS device: an app before 1.8.0 woken by content-available would
+        /// reconnect its hub, show a local notification NEXT to the alert and
+        /// leave a socket behind that hides the next push.
+        /// </summary>
+        public bool BackgroundSync => Capabilities?.Contains(BackgroundSyncCapability) == true;
+    }
+
+    /// <summary>Capability token of an app with background sync.</summary>
+    public const string BackgroundSyncCapability = "bgsync1";
 
     /// <summary>
     /// Sends one push to a device if it has a registered push token.
@@ -135,7 +149,8 @@ public class PushNotificationService
 
             var device = await db.Devices.AsNoTracking()
                 .Where(d => d.DeviceId == recipientDeviceId && d.PushToken != null)
-                .Select(d => new AlertTarget(d.DeviceId, d.PushToken!, d.PushPlatform, d.PushLocale, d.PushKey))
+                .Select(d => new AlertTarget(d.DeviceId, d.PushToken!, d.PushPlatform, d.PushLocale, d.PushKey,
+                    d.Capabilities))
                 .FirstOrDefaultAsync();
             if (device is null) return;
 
@@ -320,6 +335,8 @@ public class PushNotificationService
 
     private async Task DispatchAsync(AppDbContext db, AlertTarget target, PushNotification notification)
     {
+        if (target.BackgroundSync && notification.IsChatMessage)
+            notification = notification with { BackgroundSync = true };
         if (target.Platform == PushRegistration.GatewayPlatform)
         {
             await DispatchSealedAsync(db, target, notification);

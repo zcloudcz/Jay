@@ -63,10 +63,16 @@ public static class PushPayloads
     /// generic text with a decrypted preview (out of scope now, N7). The data
     /// keys sit at the top level, next to "aps", as Apple prescribes for
     /// custom keys.
+    ///
+    /// content-available (spec 2026-12-19-background-sync B2) is added only
+    /// for a chat message to an app that asked for it: iOS may then wake the
+    /// app for a short background fetch while the visible alert stays as the
+    /// fallback. Still push type "alert", priority 10: a pure background
+    /// push would have to be priority 5 and is throttled much harder.
     /// </summary>
-    public static JsonObject Apns(PushNotification n, string? locale) => new()
+    public static JsonObject Apns(PushNotification n, string? locale)
     {
-        ["aps"] = new JsonObject
+        var aps = new JsonObject
         {
             ["alert"] = new JsonObject
             {
@@ -76,11 +82,16 @@ public static class PushPayloads
             ["sound"] = "default",
             ["thread-id"] = n.ConversationId,
             ["mutable-content"] = 1,
-        },
-        ["type"] = n.Type,
-        ["conversationId"] = n.ConversationId,
-        ["v"] = PushNotification.Version,
-    };
+        };
+        if (n.BackgroundSync && n.IsChatMessage) aps["content-available"] = 1;
+        return new JsonObject
+        {
+            ["aps"] = aps,
+            ["type"] = n.Type,
+            ["conversationId"] = n.ConversationId,
+            ["v"] = PushNotification.Version,
+        };
+    }
 
     /// <summary>
     /// Web Push plaintext (encrypted before it leaves the server). The service

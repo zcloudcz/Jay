@@ -1,0 +1,182 @@
+# Background message sync (Jay 1.8.0)
+
+Status: implemented on `feat/bg-sync` (server, core, app, Android entry, iOS glue). iOS native part
+and every phone scenario are NOT verified yet, see section 9 and
+`docs/acceptance/background-sync.md`.
+
+Owner requirement (2026-12-19): messages must sync in the background, not only when the app is
+opened. Before 1.8.0 the server sent a visible generic push and the app fetched queued messages
+only over its live hub connection.
+
+## 1. Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| D1 | The FCM message is unchanged (`notification` + `data`, high priority). | Android shows the generic "New message" itself and hands the same message to the app's background handler. If the app's code never runs (battery manager, crash), the user still gets the notification. |
+| D2 | The background fetch uses two REST endpoints, never a hub connection. | A hub connection makes the device "online": it would take live messages and call offers away from push and ring, and a socket that dies silently hides the next pushes. REST on an old server is a plain 404 and the feature switches itself off. |
+| D3 | Identity-bound queue rows (space keys and other per-identity secrets) never leave through REST. | They may leave only under the device-list lock held from the membership check until the frame is sent (`MessengerHub.SendPendingAsync`). They are silent sends (no push) and arrive at the next hub connect. |
+| D4 | One inbox path: `MessageInboxService.process`. | Hub stream and background sync share decrypt, ratchet transaction, dedup and acknowledgement rules. |
+| D5 | Single writer across isolates: the UI isolate owns the inbox whenever it lives. | `MessageProcessingQueue` is per isolate; two isolates stepping one ratchet session break it. |
+| D6 | iOS: `content-available: 1` on the visible alert, only for devices with capability `bgsync1`. | An older iOS app woken that way would notify twice and leave a socket behind. No migration needed. |
+| D7 | With an app lock (PIN) a message notification names nobody and shows no text. | The lock screen must not show what the app hides. Applies in the foreground path too. |
+| D8 | iOS push wake: fetch only, no local notification. | The APNs alert is on screen; iOS cannot remove it. |
+| D9 | Nothing new goes to Apple/Google except the constant flag of D6. The sealed push gateway is not required. | B3. |
+
+## 2. Server API
+
+### GET /messages/pending?after=<cursor>&limit=<1..50>
+
+Auth: device JWT (self only, the device comes from the token). Rate policy `api`.
+
+200:
+```json
+{"messages":[{"cursor":"41","messageId":"<uuid>","senderId":"<uuid>","senderPrimaryId":"<uuid>",
+  "encryptedBody":"<base64>","createdAt":"<iso>","groupId":"<uuid>|null"}],"more":false}
+```
+- Field names equal the hub's `ReceiveMessage`; `cursor` is opaque (the queue row id).
+- Order: row id (insertion order). `after` skips everything up to that cursor, also rows the
+  client could not process, so a failing message cannot make a page return itself for ever.
+- Only unacknowledged, unexpired rows of the caller with `BoundIdentityId` null (D3).
+- A page holds at most `limit` rows (default 50) and about 4 MiB of ciphertext, always at least
+  one row; `more` is true when it was cut.
+- Read only: nothing is deleted, the device does not become online, no push is skipped.
+- 400 `invalid_request` (limit, cursor), 401 without auth.
+
+### POST /messages/ack
+
+Body `{"items":[{"senderId":"<uuid>","messageId":"<uuid>"}]}`, 1..100 items. 204. Same effect as
+the hub's `AcknowledgeMessage` per item (ciphertext emptied, receipt kept until TTL), idempotent,
+scoped to the caller. 400 `invalid_request`, 401.
+
+### APNs body
+
+For `message` / `group_message` to a device whose `Capabilities` contain `bgsync1`:
+`aps` gains `"content-available": 1` after `mutable-content`. Push type stays `alert`, priority 10,
+alert, sound, `thread-id` unchanged. Never for `incoming_call` or `channel_post`. FCM, Web Push,
+FCM ring and VoIP bodies are unchanged byte for byte.
+
+Gateway (`CallType.PushGateway`, not deployed): the API adds `"bg": true` to `POST /v1/push` for the
+same case; the gateway adds the same flag to its APNs alert. Only a JSON boolean is accepted. An
+older gateway ignores the field.
+
+## 3. Client: sync run (`BackgroundSync`)
+
+```
+deadline = now + budget - reserve
+loop:
+  stop (incomplete) when deadline passed or the app asked for the inbox
+  page = GET /messages/pending?after=cursor      404 -> unsupported; other error -> incomplete
+  per message: stop check; cursor = message.cursor; outcome = inbox.process(message)
+  POST /messages/ack for what the inbox committed
+until !more
+notification step, result
+```
+- Ordering is the inbox's: decrypt + rows + ratchet step in one transaction, then the
+  acknowledgement. A kill between commit and acknowledgement is a redelivery, recognised by the
+  row or the `control:` marker and acknowledged without decrypting. The budget is checked only
+  between messages.
+- A failing message stays queued (as over the hub) and makes the run `incomplete`.
+- Budgets: Android 10 s with 2 s reserve; iOS 22 s (native completion at 25 s).
+
+## 4. Single writer (`InboxOwnership`)
+
+Named ports in `IsolateNameServer`: `jay.inbox.ui`, `jay.inbox.bg`.
+
+- App start (Android), BEFORE the database is opened: registers `jay.inbox.ui`; if `jay.inbox.bg` is
+  registered it sends `yield` and waits for `released` (at most 15 s, then the registration is
+  treated as stale).
+- Push handler: sends `sync` to `jay.inbox.ui`. The UI answers `accepted` from its port handler at
+  once, runs the same `BackgroundSync` with ITS inbox and queue and answers `done`; the handler
+  only waits. A UI that accepted is never taken over.
+- No answer within 2 s (no UI isolate, or a dead port of a destroyed engine): the handler registers
+  `jay.inbox.bg`, looks for a UI port once more (start race), then works itself. It stops between
+  messages when asked to yield, closes its database, then sends `released`.
+- The database is opened per isolate; the rules above keep the two connections from working at the
+  same time.
+
+Limit (known finding K1): a UI isolate that is alive but blocked for more than 2 s while a push
+arrives. The inbox transaction and redelivery rules keep received messages safe; a send in flight
+at that moment could lose a ratchet step.
+
+## 5. Headless start (Android background isolate)
+
+Entry: the existing top-level `ringPushBackgroundHandler` (same callback handle, so it works after
+an update and after a reboot before the app was opened). `message` / `group_message` (v1, or v2
+after `PushDataDecoder`) start a sync, everything else goes to the ring handler as before.
+
+Fail closed: device id, device secret and the identity key pair are read first
+(`KeyManager.hasIdentityKeyPair`, no get-or-create); anything missing or an unreadable secret store
+ends the run before the database is opened. None of the app start's cleanup branches run here, and
+`AuthService` gets no `onCredentialsRejected`.
+
+Composition: same classes as the app (`SessionManager` on `DriftProtocolStore`, `DeviceDirectory`,
+`MessageInboxService`, `SpaceControlQueue` with the identity-key seal, `BotDelegationStateQueue`,
+`ThreadRoster`, an explicit `MediaService`). The queues have no handler here: key and delegation
+messages are stored in the inbox transaction and wait for the app.
+
+Own-device control messages (`contact-sync-request`, `history-transfer`, `history-transfer-done`)
+are journaled in the inbox transaction (`backup_state` key `owncontrol:<messageId>`). A listener
+takes them at once (row deleted); otherwise `replayOwnControls()` hands them over at the next app
+start. Ephemeral history-transfer keys are never persisted: a transfer whose key is gone needs a
+new pairing, as before.
+
+## 6. Notification rules
+
+All through `NotificationService` (mute, own device, bot rules, previews, thread decision).
+
+| Case | Result |
+|------|--------|
+| Message stored, not muted | Local notification with sender and text, without sound in the headless run (the generic one already alerted); the OS-posted generic one (Android: id 0, tag = conversation) is cancelled. |
+| Previews off | Chat name + generic text (as before). |
+| App lock (PIN) set | "Jay" + generic text, no names. |
+| Muted chat (`all`, or `bots` for a bot sender) | Stored, no notification. |
+| Mutes: fresh `GET /mutes`, else snapshot `mutes:snapshot`, else UNKNOWN | Unknown = no notification with content at all; the generic one stays. |
+| Thread reply | Only with a `show` decision of the inbox (tag per thread). |
+| Run complete, nothing shown for the pushed chat (control message, unfollowed thread) | The generic notification of that chat is withdrawn. |
+| Run incomplete, failed, out of budget, old server, platform refused a notification | The generic notification stays. |
+| Sync run by the UI isolate (Android hand-over) | The app's ordinary listeners notify; nothing is withdrawn. |
+| iOS push wake | No local message notification (D8). |
+
+## 7. iOS
+
+- Capability `bgsync1` is published by the iOS app only (full list at every start, so an older
+  build withdraws it).
+- `AppDelegate.application(_:didReceiveRemoteNotification:fetchCompletionHandler:)`: no channel
+  (no engine) -> `.noData`; else channel method `backgroundPush`; answer `newData` / `noData` /
+  `failed`; a 25 s timer completes when Dart did not; the handler is called exactly once; `super` is
+  not called.
+- Dart (`UiPushSync.onIosBackgroundPush`): resumed -> only a reconnect look; otherwise the hub is
+  stopped until the app is resumed (never during a call), message notifications are suppressed,
+  one sync runs.
+- `UIBackgroundModes` already contains `remote-notification`; no entitlement exists for it.
+
+## 8. Compatibility
+
+| Combination | Behaviour |
+|-------------|-----------|
+| New server, old Android app | FCM body identical; the old handler ignores message pushes. |
+| New server, old iOS app | No capability, no `content-available`. |
+| New Android app, old server | 404 on the first fetch: nothing written, generic notification stays. |
+| New iOS app, old server | Capability ignored; no wake. |
+| Sealed gateway on | v2 data decoded on the device first; `bg` passed through. |
+| Bots, web, desktop | Untouched. |
+
+Database: no server migration, no client `schemaVersion` bump. New local `backup_state` keys
+`owncontrol:<messageId>` and `mutes:snapshot`, never part of a backup (the export is a whitelist).
+Deploy order: server first.
+
+## 9. Limits and what is unverified
+
+- iOS, until a TestFlight build on a phone: the Swift callback compiles and is called exactly once;
+  whether iOS starts the engine on a COLD background launch (expected: no, then `.noData`); locked
+  phone (keychain items are `unlocked` only: a pre-key message or a token refresh fails closed and
+  stays queued); iOS throttling (Low Power Mode, a force-quit app gets no wake).
+- Android: not run on a phone yet (FCM delivery to the background isolate, plugin registration in
+  the background engine, OEM battery managers). Settings > Force stop blocks FCM entirely.
+- Bound key rows wait for the next hub connect (D3).
+- `bot-run-state` handled without the app does not reach the in-memory run store.
+- A future drift schema bump must keep the headless start from running the migration (today
+  nothing is pending in 1.8.0).
+- Known, older and unchanged: the conversation id is visible to Apple/Google on the direct push
+  path; a dead socket keeps a device "online" for up to 30 s; the local database is not encrypted
+  although the stack table says SQLCipher.

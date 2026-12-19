@@ -114,6 +114,46 @@ import flutter_callkit_incoming
     }
   }
 
+  /// Background message sync (spec 2026-12-19-background-sync B2): a chat
+  /// alert with `content-available` wakes the app; Dart fetches and stores
+  /// the queued messages (channel method `backgroundPush`) and answers
+  /// "newData", "noData" or "failed". The visible alert is shown by iOS
+  /// either way, so every failure here only means "no early fetch".
+  ///
+  /// WHY no call to super: FlutterAppDelegate only forwards this callback
+  /// to the plugins. None of them handles Jay's own APNs payload, and one
+  /// that called the completion handler too would call it twice.
+  ///
+  /// The handler is called exactly once: by Dart's answer, or by the timer
+  /// at 25 s (iOS allows about 30 s) when Dart did not answer. Both run on
+  /// the main queue, so the flag needs no lock. Without a Flutter engine
+  /// (a cold background launch before any scene exists) there is no
+  /// channel: answer at once.
+  override func application(
+    _ application: UIApplication,
+    didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+    fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+  ) {
+    guard let channel = apnsChannel else {
+      completionHandler(.noData)
+      return
+    }
+    var finished = false
+    let finish: (UIBackgroundFetchResult) -> Void = { result in
+      if finished { return }
+      finished = true
+      completionHandler(result)
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 25) { finish(.failed) }
+    channel.invokeMethod("backgroundPush", arguments: nil) { answer in
+      switch answer as? String {
+      case "newData": finish(.newData)
+      case "failed": finish(.failed)
+      default: finish(.noData)
+      }
+    }
+  }
+
   override func application(
     _ application: UIApplication,
     didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Foundation.Data

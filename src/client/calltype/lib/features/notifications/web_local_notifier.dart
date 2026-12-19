@@ -33,6 +33,10 @@ class WebLocalNotifier implements LocalNotifier {
   @override
   Future<void> cancel(NotificationTarget target) => _web.close(target);
 
+  /// The service worker replaces a push by its tag itself.
+  @override
+  Future<void> cancelServerPush(String conversationId) async {}
+
   @override
   Stream<Map<String, String>> get taps => _web.taps;
 

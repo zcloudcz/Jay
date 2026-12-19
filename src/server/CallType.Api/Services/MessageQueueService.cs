@@ -71,6 +71,60 @@ public class MessageQueueService(AppDbContext db)
             .ToListAsync(cancellationToken);
     }
 
+    /// <summary>Most ciphertext one pending page carries (base64 grows it by a third on the wire).</summary>
+    public const int PendingPageMaxBytes = 4 * 1024 * 1024;
+
+    /// <summary>
+    /// One page of the device's pending messages for the background sync
+    /// (spec 2026-12-19-background-sync, GET /messages/pending). Read only:
+    /// nothing is deleted, nobody becomes online, no push is skipped.
+    ///
+    /// WHY bound rows are left out: an identity-bound copy (a key for a
+    /// device OF AN IDENTITY) may leave the queue only while the device-list
+    /// lock is held from the membership check until the message has left
+    /// (MessengerHub.SendPendingAsync). An HTTP response body is written
+    /// after the handler returned, so that guarantee cannot be given here.
+    /// Those rows stay queued and arrive over the hub at the next connect.
+    ///
+    /// Ordered by the row id (insertion order) so <paramref name="afterId"/>
+    /// is a stable cursor: a message the client keeps failing on cannot make
+    /// the next page return itself again.
+    /// </summary>
+    public async Task<(List<DequeuedMessage> Messages, bool More)> PendingPageAsync(Guid recipientId, long afterId,
+        int limit, CancellationToken cancellationToken = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+        // Sizes first: a page of 50 rows at the 768 KiB payload limit would
+        // otherwise be read into memory only to be cut down again.
+        var sizes = await db.QueuedMessages.AsNoTracking()
+            .Where(m => m.RecipientId == recipientId && m.AcknowledgedAt == null && m.ExpiresAt > now
+                && m.BoundIdentityId == null && m.Id > afterId)
+            .OrderBy(m => m.Id)
+            .Select(m => new { m.Id, Size = m.EncryptedBody.Length })
+            .Take(limit + 1)
+            .ToListAsync(cancellationToken);
+        var take = 0;
+        long bytes = 0;
+        while (take < sizes.Count && take < limit)
+        {
+            bytes += sizes[take].Size;
+            // Always at least one row, or an oversized first row would stall the cursor.
+            if (take > 0 && bytes > PendingPageMaxBytes) break;
+            take++;
+        }
+        var ids = sizes.Take(take).Select(s => s.Id).ToList();
+        var messages = ids.Count == 0
+            ? []
+            : await db.QueuedMessages.AsNoTracking()
+                .Where(m => ids.Contains(m.Id) && m.RecipientId == recipientId && m.AcknowledgedAt == null)
+                .OrderBy(m => m.Id)
+                .Select(m => new DequeuedMessage { Id = m.Id, MessageId = m.MessageId,
+                    SenderId = m.SenderId, GroupId = m.GroupId, EncryptedBody = m.EncryptedBody,
+                    CreatedAt = m.CreatedAt, BoundIdentityId = m.BoundIdentityId })
+                .ToListAsync(cancellationToken);
+        return (messages, take < sizes.Count);
+    }
+
     /// <summary>
     /// Whether a bound row fetched by <see cref="DequeueAsync"/> may still be
     /// handed to <paramref name="recipientId"/>: it exists, is unread, and

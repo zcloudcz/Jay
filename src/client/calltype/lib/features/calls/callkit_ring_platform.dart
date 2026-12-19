@@ -8,6 +8,7 @@ import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 
 import '../../core/network/push_service.dart';
 import '../../l10n/l10n.dart';
+import '../background/background_entry.dart';
 import 'call_ring.dart';
 
 /// [CallRingPlatform] on flutter_callkit_incoming (pinned in pubspec.yaml):
@@ -238,9 +239,16 @@ Future<void> handleRingPush(
 
 /// The firebase_messaging background entry point (Android). Top level and
 /// kept by the compiler for the background isolate.
+///
+/// Since 1.8.0 it also starts the background message sync (spec
+/// 2026-12-19-background-sync). WHY the name and the library stay: the
+/// plugin stores a handle of THIS function on the device. Keeping it means
+/// an updated app syncs in the background (also after a reboot) before the
+/// user has opened the new version once.
 @pragma('vm:entry-point')
 Future<void> ringPushBackgroundHandler(RemoteMessage message) async {
   try {
+    if (await handleMessagePush(message.data)) return;
     await handleRingPush(message.data);
   } catch (_) {
     // Nothing to report to in a background isolate; the next hub connect

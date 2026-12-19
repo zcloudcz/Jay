@@ -21,6 +21,7 @@ class LocalNotification {
     required this.title,
     required this.body,
     this.kind = NotificationKind.message,
+    this.silent = false,
   });
 
   /// What a tap opens. Null only for the settings test notification, whose
@@ -29,6 +30,21 @@ class LocalNotification {
   final String title;
   final String body;
   final NotificationKind kind;
+
+  /// No sound and no vibration (where the platform can do that). For the
+  /// notification that replaces the generic one of a server push (spec
+  /// 2026-12-19-background-sync): that one already alerted the user, a
+  /// second sound for the same message would be noise.
+  final bool silent;
+
+  /// The same notification without sound.
+  LocalNotification quiet() => LocalNotification(
+    target: target,
+    title: title,
+    body: body,
+    kind: kind,
+    silent: true,
+  );
 
   NotificationKind get effectiveKind => target?.kind ?? kind;
 
@@ -77,6 +93,14 @@ abstract class LocalNotifier {
 
   Future<void> cancel(NotificationTarget target);
 
+  /// Removes the generic notification the OS itself showed for a server
+  /// push of [conversationId] ("New message"), where the platform can name
+  /// it (Android: id 0, tag = conversation, see PushPayloads.Fcm). Called
+  /// when a local notification with sender and text replaces it (spec
+  /// 2026-12-19-background-sync). A no-op elsewhere: iOS cannot remove a
+  /// delivered push it did not create.
+  Future<void> cancelServerPush(String conversationId);
+
   /// Data (`{type, conversationId, v}`) of a notification the user tapped
   /// while the app was running.
   Stream<Map<String, String>> get taps;
@@ -107,6 +131,9 @@ class NoopLocalNotifier implements LocalNotifier {
 
   @override
   Future<void> cancel(NotificationTarget target) async {}
+
+  @override
+  Future<void> cancelServerPush(String conversationId) async {}
 
   @override
   Stream<Map<String, String>> get taps => const Stream.empty();

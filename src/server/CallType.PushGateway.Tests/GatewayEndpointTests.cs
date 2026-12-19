@@ -105,6 +105,52 @@ public class GatewayEndpointTests
         payload["d"]!.GetValue<string>().Should().Be(d);
     }
 
+    [Theory]
+    [InlineData("message", true)]
+    [InlineData("group_message", true)]
+    [InlineData("incoming_call", false)]
+    [InlineData("channel_post", false)]
+    public async Task Apns_bg_flag_adds_content_available_to_chat_alerts_only(string kind, bool expected)
+    {
+        // Spec 2026-12-19-background-sync: one constant flag, same rule as the direct path.
+        using var host = new GatewayTestHost();
+        var body = new
+        {
+            @sealed = host.Seal("apns", GatewayTestHost.NewApnsToken()), kind, locale = "en",
+            collapse = GatewayTestHost.NewCollapse(), d = GatewayTestHost.NewD(), bg = true,
+        };
+
+        var (_, result) = await PostAsync(host, body);
+
+        result.Should().Be("sent");
+        var request = host.Provider.Requests.Should().ContainSingle().Subject;
+        request.Header("apns-push-type").Should().Be("alert");
+        AssertNoClearRouting(request.BodyText);
+        var aps = JsonNode.Parse(request.BodyText)!["aps"]!.AsObject();
+        aps.ContainsKey("content-available").Should().Be(expected);
+        if (expected) aps["content-available"]!.GetValue<int>().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Bg_flag_is_ignored_for_fcm_and_must_be_a_boolean()
+    {
+        using var host = new GatewayTestHost();
+        var fcm = new
+        {
+            @sealed = host.Seal("fcm", GatewayTestHost.NewFcmToken()), kind = "message", locale = "en",
+            collapse = GatewayTestHost.NewCollapse(), d = GatewayTestHost.NewD(), bg = true,
+        };
+        (await PostAsync(host, fcm)).Item2.Should().Be("sent");
+        host.Provider.Requests.Should().ContainSingle().Subject.BodyText.Should().NotContain("content");
+
+        var bad = new
+        {
+            @sealed = host.Seal("apns", GatewayTestHost.NewApnsToken()), kind = "message", locale = "en",
+            collapse = GatewayTestHost.NewCollapse(), d = GatewayTestHost.NewD(), bg = "yes",
+        };
+        (await PostAsync(host, bad)).Item1.Should().Be(HttpStatusCode.BadRequest);
+    }
+
     [Fact]
     public async Task Apns_sandbox_token_goes_to_the_sandbox_host_when_its_tuple_is_allowed()
     {

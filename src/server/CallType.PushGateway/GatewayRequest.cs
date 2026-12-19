@@ -28,7 +28,7 @@ public static class GatewayKinds
 }
 
 public sealed partial record GatewayRequest(string Sealed, string Kind, string? Locale, string? Collapse, string D,
-    int? Ttl, string? CallId)
+    int? Ttl, string? CallId, bool Bg = false)
 {
     /// <summary>Largest accepted body; a real one is about 5 KB (sealed Web Push token).</summary>
     public const int MaxBodyBytes = 16 * 1024;
@@ -87,7 +87,17 @@ public sealed partial record GatewayRequest(string Sealed, string Kind, string? 
                 ttl = t;
             }
 
-            return new GatewayRequest(sealedToken, kind, locale, collapse, d, ttl, callId);
+            // Optional (spec 2026-12-19-background-sync): the app syncs in the
+            // background, add content-available to an APNs chat alert. Only a
+            // JSON boolean is accepted, so nothing else can ride in the field.
+            var bg = false;
+            if (root.TryGetProperty("bg", out var bgEl) && bgEl.ValueKind != JsonValueKind.Null)
+            {
+                if (bgEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
+                bg = bgEl.GetBoolean();
+            }
+
+            return new GatewayRequest(sealedToken, kind, locale, collapse, d, ttl, callId, bg);
         }
         catch (JsonException)
         {

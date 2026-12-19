@@ -1,3 +1,4 @@
+import 'package:calltype_core/devices/device_directory.dart';
 import 'package:calltype_core/storage/database.dart';
 import '../channels/channels_controller.dart';
 import '../devices/device_service.dart';
@@ -14,13 +15,25 @@ class AppNotificationDirectory implements NotificationDirectory {
     required ChannelsController channels,
     Future<bool> Function(String identityId)? remoteIsBot,
   }) : _db = database,
-       _devices = devices,
-       _channels = channels,
+       _directory = (() => devices.isOpen ? devices.directory : null),
+       _channelName = ((id) => channels.channel(id)?.name),
+       _remoteIsBot = remoteIsBot;
+
+  /// For a push wake without the app (spec 2026-12-19-background-sync):
+  /// the same names from the same tables, without the app's controllers.
+  /// Channel posts are not synced in the background, so no channel names.
+  AppNotificationDirectory.headless({
+    required AppDatabase database,
+    required DeviceDirectory directory,
+    Future<bool> Function(String identityId)? remoteIsBot,
+  }) : _db = database,
+       _directory = (() => directory),
+       _channelName = ((_) => null),
        _remoteIsBot = remoteIsBot;
 
   final AppDatabase _db;
-  final DeviceService _devices;
-  final ChannelsController _channels;
+  final DeviceDirectory? Function() _directory;
+  final String? Function(String channelId) _channelName;
 
   /// The server's `isBot` for an identity that is not a contact (e.g. a bot
   /// met in a group), so its reactions stay quiet too (spec
@@ -30,8 +43,7 @@ class AppNotificationDirectory implements NotificationDirectory {
   final _remoteBots = <String, Future<bool>>{};
 
   @override
-  String? get selfIdentityId =>
-      _devices.isOpen ? _devices.directory.selfIdentityId : null;
+  String? get selfIdentityId => _directory()?.selfIdentityId;
 
   @override
   Future<({bool group, String? title})> conversation(
@@ -72,10 +84,9 @@ class AppNotificationDirectory implements NotificationDirectory {
   }
 
   @override
-  Future<String> identityOfDevice(String deviceId) async => _devices.isOpen
-      ? await _devices.directory.identityOf(deviceId)
-      : deviceId.toLowerCase();
+  Future<String> identityOfDevice(String deviceId) async =>
+      await _directory()?.identityOf(deviceId) ?? deviceId.toLowerCase();
 
   @override
-  String? channelName(String channelId) => _channels.channel(channelId)?.name;
+  String? channelName(String channelId) => _channelName(channelId);
 }

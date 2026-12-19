@@ -104,6 +104,36 @@ public class PushDeliveryTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task Apns_content_available_goes_only_to_apps_that_published_background_sync()
+    {
+        // Spec 2026-12-19-background-sync B2: an app before 1.8.0 must not
+        // be woken (it would notify twice and leave a socket behind).
+        var old = await DeviceAsync();
+        var synced = await DeviceAsync();
+        await RegisterPushAsync(old.Http, old.Id, "apns", new string('a', 64), "en");
+        await RegisterPushAsync(synced.Http, synced.Id, "apns", new string('b', 64), "en");
+        (await synced.Http.PutAsJsonAsync($"/devices/{synced.Id}/capabilities",
+            new { capabilities = new[] { "bgsync1" } })).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        _service.Respond = _ => new HttpResponseMessage(HttpStatusCode.OK);
+        await using var factory = PushFactory();
+        var push = factory.Services.GetRequiredService<PushNotificationService>();
+
+        await push.SendPushAsync(old.Id, PushNotification.ForMessage(null, Guid.NewGuid()));
+        await push.SendPushAsync(synced.Id, PushNotification.ForMessage(null, Guid.NewGuid()));
+        await push.SendPushAsync(synced.Id, PushNotification.ForCall(Guid.NewGuid()));
+
+        var requests = _service.Requests.ToList();
+        requests.Should().HaveCount(3);
+        requests[0].BodyText.Should().NotContain("content-available");
+        requests[1].BodyText.Should().Contain("\"mutable-content\":1,\"content-available\":1}");
+        requests[1].BodyText.Should().Contain("\"alert\":{\"title\":\"Jay\",\"body\":\"New message\"}");
+        // Still a visible alert at normal priority, never a silent push.
+        requests[1].Request.Headers.GetValues("apns-push-type").Should().Equal("alert");
+        requests[1].Request.Headers.GetValues("apns-priority").Should().Equal("10");
+        requests[2].BodyText.Should().NotContain("content-available");
+    }
+
+    [Fact]
     public async Task WebPush_404_clears_the_subscription_and_the_body_decrypts_like_a_browser()
     {
         var device = await DeviceAsync();

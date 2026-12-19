@@ -1,10 +1,61 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:calltype_core/network/group_dtos.dart';
 import 'package:flutter/foundation.dart';
 
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/storage/database.dart';
+
+/// The last known mutes of this device, kept in `backup_state` (local only,
+/// never in a backup) for a push wake without the app (spec
+/// 2026-12-19-background-sync): the background sync asks `GET /mutes`
+/// first and falls back to this. WHY it must exist at all: the server only
+/// skips the push of the muted chat itself; a wake for chat A also fetches
+/// the queued messages of muted chat B, and without the mutes those would
+/// notify.
+class MuteSnapshot {
+  MuteSnapshot(this._db);
+
+  final AppDatabase _db;
+
+  static const key = 'mutes:snapshot';
+
+  Future<void> save(Map<String, MuteSetting> mutes) => _db
+      .into(_db.backupState)
+      .insertOnConflictUpdate(
+        BackupStateCompanion.insert(
+          key: key,
+          value: jsonEncode({
+            for (final e in mutes.entries) e.key: e.value.toJson(),
+          }),
+        ),
+      );
+
+  /// Null when no snapshot exists or it is unreadable: the mutes are then
+  /// UNKNOWN, which is not the same as "nothing is muted".
+  Future<Map<String, MuteSetting>?> load() async {
+    final row = await (_db.select(
+      _db.backupState,
+    )..where((s) => s.key.equals(key))).getSingleOrNull();
+    if (row == null) return null;
+    try {
+      final json = jsonDecode(row.value) as Map<String, dynamic>;
+      return {
+        for (final e in json.entries) e.key: MuteSetting.fromJson(e.value),
+      };
+    } on Object {
+      return null;
+    }
+  }
+
+  /// The cache shape of [MuteController] from `GET /mutes`.
+  static Map<String, MuteSetting> fromEntries(Iterable<MuteEntry> entries) => {
+    for (final e in entries)
+      if ((e.groupId ?? e.peerDeviceId) != null)
+        (e.groupId ?? e.peerDeviceId)!.toLowerCase(): e.setting,
+  };
+}
 
 /// How long a mute chosen in the mute dialog lasts.
 enum MuteDuration {
@@ -42,11 +93,18 @@ enum MuteDuration {
 /// `GET /mutes` reports the peer's PRIMARY device, so the two line up without
 /// any mapping table.
 class MuteController extends ChangeNotifier {
-  MuteController({required ApiClient apiClient, DateTime Function()? clock})
-    : _api = apiClient,
-      _clock = clock ?? DateTime.now;
+  MuteController({
+    required ApiClient apiClient,
+    DateTime Function()? clock,
+    MuteSnapshot? snapshot,
+  }) : _api = apiClient,
+       _snapshot = snapshot,
+       _clock = clock ?? DateTime.now;
 
   final ApiClient _api;
+
+  /// Where every change of the cache is mirrored for the background sync.
+  final MuteSnapshot? _snapshot;
   final DateTime Function() _clock;
   final Map<String, MuteSetting> _mutes = {};
   Timer? _expiryTimer;
@@ -59,12 +117,18 @@ class MuteController extends ChangeNotifier {
     if (_disposed) return;
     _mutes
       ..clear()
-      ..addEntries([
-        for (final e in entries)
-          if ((e.groupId ?? e.peerDeviceId) != null)
-            MapEntry((e.groupId ?? e.peerDeviceId)!.toLowerCase(), e.setting),
-      ]);
+      ..addAll(MuteSnapshot.fromEntries(entries));
     _changed();
+    _store();
+  }
+
+  void _store() {
+    final snapshot = _snapshot;
+    if (snapshot == null) return;
+    // Best effort: a failed write only leaves an older snapshot.
+    unawaited(
+      snapshot.save(Map.of(_mutes)).then<void>((_) {}, onError: (Object _) {}),
+    );
   }
 
   /// The stored setting (possibly expired) of [conversationId].
@@ -83,6 +147,7 @@ class MuteController extends ChangeNotifier {
   void applyGroupMute(String groupId, MuteSetting setting) {
     _put(groupId, setting);
     _changed();
+    _store();
   }
 
   /// Stores [setting] on the server, then in the cache. Throws on failure
@@ -101,6 +166,7 @@ class MuteController extends ChangeNotifier {
     if (_disposed) return;
     _put(conversationId, setting);
     _changed();
+    _store();
   }
 
   /// Sum of unread messages over conversations that are not muted: the

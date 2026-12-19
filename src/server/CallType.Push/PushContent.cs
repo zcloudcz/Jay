@@ -42,6 +42,18 @@ public sealed record PushNotification(string Type, string ConversationId, string
     /// <summary>Wire version of the data payload, lets the app evolve the format.</summary>
     public const string Version = "1";
 
+    /// <summary>
+    /// The receiving app syncs in the background (capability <c>bgsync1</c>,
+    /// spec 2026-12-19-background-sync): the APNs alert also carries
+    /// <c>content-available</c> so iOS may wake the app for a short fetch.
+    /// A constant flag, no metadata. Set per device by the dispatcher; the
+    /// other providers ignore it (FCM already wakes the Android handler).
+    /// </summary>
+    public bool BackgroundSync { get; init; }
+
+    /// <summary>Only a chat message is worth a background fetch (not a call, not a channel post).</summary>
+    public bool IsChatMessage => Type is PushTypes.Message or PushTypes.GroupMessage;
+
     public static PushNotification ForMessage(Guid? groupId, Guid senderPrimary) => groupId is { } g
         ? new(PushTypes.GroupMessage, g.ToString())
         : new(PushTypes.Message, senderPrimary.ToString());

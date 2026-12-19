@@ -54,6 +54,8 @@ import 'space_models.dart';
 // `idmove1`: DeviceDirectory verifies a known identity that became a
 // companion, so the hub requires every device from this app (review 11).
 // `gcall1`: group calls; the server rings only devices that publish it.
+// `bgsync1` (iOS only, see [appCapabilitiesFor]): the app syncs chat
+// messages when a push wakes it; the server then adds content-available.
 const appCapabilities = [
   capabilitySpaces,
   capabilityDelegation,
@@ -61,6 +63,16 @@ const appCapabilities = [
   if (identityKeyCopyEnabled) capabilityIdentityKey,
   capabilityIdentityMove,
   capabilityGroupCalls,
+];
+
+/// [appCapabilities] plus what only one platform has. WHY iOS only for
+/// `bgsync1`: the token makes the server add `content-available` to the
+/// APNs alert; Android is woken by the unchanged FCM message and needs no
+/// token, and the full list is published at every start, so a build
+/// without background sync withdraws it by itself.
+List<String> appCapabilitiesFor({required bool ios}) => [
+  ...appCapabilities,
+  if (ios) capabilityBackgroundSync,
 ];
 
 /// The objects one opened device needs for spaces.

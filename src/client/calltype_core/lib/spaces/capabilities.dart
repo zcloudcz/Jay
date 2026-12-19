@@ -50,6 +50,13 @@ const capabilityIdentityMove = 'idmove1';
 /// nothing to join. Apps only, never bots.
 const capabilityGroupCalls = 'gcall1';
 
+/// The app syncs chat messages in the background when a push wakes it
+/// (spec 2026-12-19-background-sync). The server adds `content-available`
+/// to the APNs alert only for devices that publish it: an older iOS app
+/// woken that way would notify twice. Published by the iOS app only;
+/// Android is woken by the unchanged FCM message.
+const capabilityBackgroundSync = 'bgsync1';
+
 class CapabilityDirectory {
   CapabilityDirectory({
     required SpaceApi api,

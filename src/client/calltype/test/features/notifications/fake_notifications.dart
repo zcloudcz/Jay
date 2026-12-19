@@ -29,6 +29,9 @@ class FakeNotifier implements LocalNotifier {
   NotificationChannelNames? names;
   final shown = <LocalNotification>[];
   final cancelled = <NotificationTarget>[];
+
+  /// Conversations whose OS-shown server push was withdrawn.
+  final serverPushCancelled = <String>[];
   final tapController = StreamController<Map<String, String>>.broadcast();
   Map<String, String>? launch;
 
@@ -56,6 +59,10 @@ class FakeNotifier implements LocalNotifier {
 
   @override
   Future<void> cancel(NotificationTarget target) async => cancelled.add(target);
+
+  @override
+  Future<void> cancelServerPush(String conversationId) async =>
+      serverPushCancelled.add(conversationId);
 
   @override
   Stream<Map<String, String>> get taps => tapController.stream;

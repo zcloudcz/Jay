@@ -66,6 +66,41 @@ const ownSyncTypes = {
   formResponseType,
 };
 
+/// `backup_state` prefix of an own-device control message that waits for
+/// its consumer (spec 2026-12-19-background-sync, own-control journal).
+/// Local only: never part of a backup or a history transfer.
+const ownControlJournalPrefix = 'owncontrol:';
+
+/// What [MessageInboxService.process] did with one delivery.
+enum InboxResult {
+  /// A message row was stored (and committed).
+  stored,
+
+  /// Committed without a row: a control message, or a message dropped for
+  /// good (it is acknowledged and never retried).
+  handled,
+
+  /// Seen before (row or `control:` marker); only acknowledged again.
+  duplicate,
+
+  /// Nothing was committed or the acknowledgement failed; the message
+  /// stays queued on the server and comes again.
+  failed,
+}
+
+class InboxOutcome {
+  const InboxOutcome(this.result, {this.message, this.reaction, this.error});
+
+  final InboxResult result;
+
+  /// The stored row of [InboxResult.stored].
+  final Message? message;
+
+  /// A reaction this delivery applied (feeds the notification).
+  final AppliedReaction? reaction;
+  final Object? error;
+}
+
 /// Longest quote kept in a `replyTo` preview.
 const maxReplyPreview = 140;
 
@@ -205,13 +240,58 @@ class MessageInboxService {
 
   void start() {
     _subscription ??= _incoming.listen((data) {
-      _pending = MessageProcessingQueue.forDatabase(
-        _db,
-      ).run(() => _handleIncoming(data));
+      _pending = process(data);
     });
   }
 
-  Future<void> _handleIncoming(Map<String, dynamic> data) async {
+  /// THE entry of every inbound delivery (hub stream, background sync):
+  /// one decrypt path, always inside the database's processing queue, so a
+  /// ratchet step is never taken twice or concurrently with a send.
+  ///
+  /// [acknowledge] replaces the inbox's own acknowledgement for this
+  /// delivery: a message fetched over HTTP while the hub is down is
+  /// acknowledged over HTTP too. Never throws; a failure is the outcome.
+  Future<InboxOutcome> process(
+    Map<String, dynamic> data, {
+    Future<void> Function(String senderId, String messageId)? acknowledge,
+  }) => MessageProcessingQueue.forDatabase(
+    _db,
+  ).run(() => _handleIncoming(data, acknowledge ?? _acknowledge));
+
+  /// Hands own-device control messages that no consumer has taken yet to
+  /// [ownControls] (spec 2026-12-19-background-sync): a request handled
+  /// while nobody listened (a push wake without the app) would otherwise be
+  /// gone, because its `control:` marker is committed and it was
+  /// acknowledged. Call once the consumers listen. A row is deleted when
+  /// it was handed over, like a live one.
+  Future<void> replayOwnControls() async {
+    if (!_ownControls.hasListener) return;
+    final rows = await (_db.select(
+      _db.backupState,
+    )..where((s) => s.key.like('$ownControlJournalPrefix%'))).get();
+    for (final row in rows) {
+      try {
+        final json = jsonDecode(row.value) as Map<String, dynamic>;
+        _ownControls.add(
+          OwnControlMessage(
+            type: json['type'] as String,
+            body: json['body'] as String,
+            senderDeviceId: json['senderDeviceId'] as String,
+          ),
+        );
+      } on Object {
+        // An unreadable row cannot be retried into sense; drop it.
+      }
+      await (_db.delete(
+        _db.backupState,
+      )..where((s) => s.key.equals(row.key))).go();
+    }
+  }
+
+  Future<InboxOutcome> _handleIncoming(
+    Map<String, dynamic> data,
+    Future<void> Function(String, String)? acknowledge,
+  ) async {
     try {
       final senderId = data['senderId'] as String?;
       final messageId = data['messageId'] as String?;
@@ -230,8 +310,8 @@ class MessageInboxService {
         _db.backupState,
       )..where((s) => s.key.equals('control:$messageId'))).getSingleOrNull();
       if (handled != null) {
-        await _acknowledge?.call(senderId, messageId);
-        return;
+        await acknowledge?.call(senderId, messageId);
+        return const InboxOutcome(InboxResult.duplicate);
       }
       final existing = await (_db.select(
         _db.messages,
@@ -247,8 +327,8 @@ class MessageInboxService {
         if (groupId != null && existing.conversationId != groupId) {
           throw const FormatException('Conflicting message identity');
         }
-        await _acknowledge?.call(senderId, messageId);
-        return;
+        await acknowledge?.call(senderId, messageId);
+        return const InboxOutcome(InboxResult.duplicate);
       }
       // Constraint 1: a device we never talked to may be a companion of
       // somebody we know. Look it up once, before decrypting, and only then:
@@ -476,6 +556,22 @@ class MessageInboxService {
                 body: body,
                 senderDeviceId: senderId.toLowerCase(),
               );
+              // Journal: committed with the `control:` marker below, so
+              // the request survives when nobody listens right now (a
+              // push wake without the app) and is replayed at the next
+              // start ([replayOwnControls]).
+              await _db
+                  .into(_db.backupState)
+                  .insertOnConflictUpdate(
+                    BackupStateCompanion.insert(
+                      key: '$ownControlJournalPrefix$messageId',
+                      value: jsonEncode({
+                        'type': type,
+                        'body': body,
+                        'senderDeviceId': senderId.toLowerCase(),
+                      }),
+                    ),
+                  );
             }
           }
           await _db
@@ -788,7 +884,13 @@ class MessageInboxService {
       if (inserted != null) _persisted.add(inserted!);
       if (reacted != null) _reactions.add(reacted!);
       if (contactsChanged) _contactsChanged.add(null);
-      if (ownControl != null) _ownControls.add(ownControl!);
+      if (ownControl != null && _ownControls.hasListener) {
+        _ownControls.add(ownControl!);
+        await (_db.delete(
+              _db.backupState,
+            )..where((s) => s.key.equals('$ownControlJournalPrefix$messageId')))
+            .go();
+      }
       if (readConversation != null) _readElsewhere.add(readConversation!);
       final removedMedia = chatDeletion?.removedMedia ?? const [];
       if (removedMedia.isNotEmpty) {
@@ -799,16 +901,22 @@ class MessageInboxService {
           removedMedia,
         );
       }
-      await _acknowledge?.call(senderId, messageId);
+      await acknowledge?.call(senderId, messageId);
       if (spaceControlQueued) unawaited(_spaceControls!.drain());
       if (delegationQueued) unawaited(_botDelegations!.drain());
       final state = runState;
       if (state != null) {
         _botRuns.apply(state, senderIdentityId: runStateSender!);
       }
+      return InboxOutcome(
+        inserted != null ? InboxResult.stored : InboxResult.handled,
+        message: inserted,
+        reaction: reacted,
+      );
     } catch (error) {
       // Leave failures queued on the server; never report corrupt ciphertext as delivered.
       _errors.add(error);
+      return InboxOutcome(InboxResult.failed, error: error);
     }
   }
 

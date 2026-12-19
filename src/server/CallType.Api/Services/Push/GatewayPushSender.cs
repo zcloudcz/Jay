@@ -111,6 +111,10 @@ public sealed class GatewayPushSender
             ["d"] = PushData.Encrypt(pushKey, notification.Type, notification.ConversationId, null),
             ["ttl"] = AlertTtlSeconds,
         };
+        // Background sync (spec 2026-12-19-background-sync): one constant
+        // flag so the sealed route is not second class. An older gateway
+        // ignores the unknown field and sends the plain alert.
+        if (notification.BackgroundSync && notification.IsChatMessage) body["bg"] = true;
         return PostAsync(body, notification.Type, ct);
     }
 
