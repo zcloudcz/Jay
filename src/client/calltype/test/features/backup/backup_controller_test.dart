@@ -132,6 +132,9 @@ void main() {
       expect(reaction.emoji, '❤️');
       expect(reaction.reactedAt, 1767225600123);
     },
+    // Real key derivation and two databases: ~25 s alone, over 30 s when the
+    // host is loaded (it failed the release gate twice on 2026-12-18/19).
+    timeout: const Timeout(Duration(minutes: 2)),
   );
   test(
     'backup uploads encrypted multipart to the account backup route',
