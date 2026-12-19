@@ -1345,6 +1345,7 @@
   "groupCallElsewhere": "Via een ander apparaat in dit gesprek",
   "groupCallErrorElsewhere": "Je neemt op een ander apparaat deel aan dit gesprek.",
   "groupCallErrorArchived": "Dit kanaal is gearchiveerd. Bellen is uitgeschakeld.",
+  "groupCallCameraOffHint": "Dit is een videogesprek. Je camera staat uit.",
   "groupCallNobodyRung": "Bij de leden ging geen beltoon af. Ze zien het gesprek in de chat.",
   "groupCallErrorNobodyJoined": "Niemand heeft deelgenomen aan het gesprek",
   "callBusyElsewhere": "Beëindig eerst het huidige gesprek",

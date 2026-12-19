@@ -1345,6 +1345,7 @@
   "groupCallElsewhere": "Başka bir cihazdan bu görüşmedesiniz",
   "groupCallErrorElsewhere": "Bu görüşmeye başka bir cihazdan katılıyorsunuz.",
   "groupCallErrorArchived": "Bu kanal arşivlendi, aramalar kapalı.",
+  "groupCallCameraOffHint": "Bu bir görüntülü arama. Kameranız kapalı.",
   "groupCallNobodyRung": "Üyelerin cihazları çalmadı. Aramayı sohbette görebilirler.",
   "groupCallErrorNobodyJoined": "Aramaya kimse katılmadı",
   "callBusyElsewhere": "Önce mevcut aramayı bitirin",

@@ -1345,6 +1345,7 @@
   "groupCallElsewhere": "V tomto hovore ste na inom zariadení",
   "groupCallErrorElsewhere": "Tohto hovoru sa zúčastňujete na inom zariadení.",
   "groupCallErrorArchived": "Tento kanál je archivovaný, hovory sú vypnuté.",
+  "groupCallCameraOffHint": "Toto je videohovor. Vaša kamera je vypnutá.",
   "groupCallNobodyRung": "Ostatným členom hovor nezazvonil. Vidia ho v čete.",
   "groupCallErrorNobodyJoined": "Nikto sa k hovoru nepripojil",
   "callBusyElsewhere": "Najprv ukončite prebiehajúci hovor",

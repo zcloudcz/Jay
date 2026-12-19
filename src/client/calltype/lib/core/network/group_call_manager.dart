@@ -202,8 +202,8 @@ class GroupCallManager extends ChangeNotifier {
   String? _callId;
   bool _video = false;
 
-  /// What the user asked for when entering (the telephone or the camera
-  /// button). The running call's kind wins over it, the camera does not:
+  /// Whether the user requested video on entry or later enabled the
+  /// camera. The running call's kind wins over it, the camera does not:
   /// see [_onJoined].
   bool _askedVideo = false;
   int _maxParticipants = 0;
@@ -228,6 +228,10 @@ class GroupCallManager extends ChangeNotifier {
   GroupCallError? get error => _error;
   bool get isMuted => _isMuted;
   bool get isCameraOff => _isCameraOff;
+
+  /// Only the automatic camera-off choice needs an explanation.
+  bool get cameraOffByDefault => _video && !_askedVideo && _isCameraOff;
+
   bool get isSpeakerMuted => _isSpeakerMuted;
   RTCVideoRenderer? get localRenderer => _localRenderer;
 
@@ -400,6 +404,7 @@ class GroupCallManager extends ChangeNotifier {
 
   void toggleCamera() {
     _isCameraOff = !_isCameraOff;
+    if (!_isCameraOff) _askedVideo = true;
     for (final track in _local?.getVideoTracks() ?? <MediaStreamTrack>[]) {
       track.enabled = !_isCameraOff;
     }

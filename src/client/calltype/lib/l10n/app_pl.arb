@@ -1345,6 +1345,7 @@
   "groupCallElsewhere": "W tym połączeniu na innym urządzeniu",
   "groupCallErrorElsewhere": "Uczestniczysz w tym połączeniu na innym urządzeniu.",
   "groupCallErrorArchived": "Ten kanał jest zarchiwizowany. Połączenia są wyłączone.",
+  "groupCallCameraOffHint": "To rozmowa wideo. Twoja kamera jest wyłączona.",
   "groupCallNobodyRung": "Urządzenia członków nie zadzwoniły. Połączenie jest widoczne na czacie.",
   "groupCallErrorNobodyJoined": "Nikt nie dołączył do połączenia",
   "callBusyElsewhere": "Najpierw zakończ bieżące połączenie",

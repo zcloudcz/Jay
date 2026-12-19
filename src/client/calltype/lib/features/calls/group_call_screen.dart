@@ -211,11 +211,14 @@ class GroupCallScreen extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Text(status, textAlign: TextAlign.center),
         ),
-        if (manager.nobodyRung && peers.isEmpty)
+        for (final hint in [
+          if (manager.cameraOffByDefault) l10n.groupCallCameraOffHint,
+          if (manager.nobodyRung && peers.isEmpty) l10n.groupCallNobodyRung,
+        ])
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Text(
-              l10n.groupCallNobodyRung,
+              hint,
               style: Theme.of(context).textTheme.bodySmall,
               textAlign: TextAlign.center,
             ),

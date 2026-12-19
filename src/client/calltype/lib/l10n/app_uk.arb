@@ -1345,6 +1345,7 @@
   "groupCallElsewhere": "У цьому виклику на іншому пристрої",
   "groupCallErrorElsewhere": "Ви берете участь у цьому виклику на іншому пристрої.",
   "groupCallErrorArchived": "Цей канал в архіві, виклики вимкнено.",
+  "groupCallCameraOffHint": "Це відеодзвінок. Вашу камеру вимкнено.",
   "groupCallNobodyRung": "В учасників не пролунав дзвінок. Вони бачать виклик у чаті.",
   "groupCallErrorNobodyJoined": "Ніхто не приєднався до дзвінка",
   "callBusyElsewhere": "Спочатку завершіть поточний дзвінок",

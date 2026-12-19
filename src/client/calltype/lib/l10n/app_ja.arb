@@ -1345,6 +1345,7 @@
   "groupCallElsewhere": "別の端末でこの通話に参加中",
   "groupCallErrorElsewhere": "別の端末でこの通話に参加しています。",
   "groupCallErrorArchived": "このチャンネルはアーカイブされているため、通話は無効です。",
+  "groupCallCameraOffHint": "ビデオ通話です。カメラはオフです。",
   "groupCallNobodyRung": "メンバーの端末で着信音は鳴りませんでした。通話はチャットに表示されます。",
   "groupCallErrorNobodyJoined": "誰も通話に参加しませんでした",
   "callBusyElsewhere": "先に現在の通話を終了してください",

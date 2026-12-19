@@ -1345,6 +1345,7 @@
   "groupCallElsewhere": "În acest apel pe alt dispozitiv",
   "groupCallErrorElsewhere": "Participi la acest apel de pe alt dispozitiv.",
   "groupCallErrorArchived": "Acest canal este arhivat, iar apelurile sunt dezactivate.",
+  "groupCallCameraOffHint": "Acesta este un apel video. Camera ta este oprită.",
   "groupCallNobodyRung": "Dispozitivele membrilor nu au sunat. Apelul este vizibil în chat.",
   "groupCallErrorNobodyJoined": "Nimeni nu s-a alăturat apelului",
   "callBusyElsewhere": "Încheie mai întâi apelul curent",

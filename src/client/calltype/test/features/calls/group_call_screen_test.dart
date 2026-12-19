@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:calltype/core/network/group_call_manager.dart';
 import 'package:calltype/features/calls/group_call_banner.dart';
 import 'package:calltype/features/calls/group_call_screen.dart';
+import 'package:calltype/shared/widgets/avatar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../../helpers/fake_group_calls.dart';
 import '../../helpers/localized_app.dart';
@@ -14,14 +18,14 @@ void main() {
   // Built inside each test body, not in setUp: widget tests run in a fake
   // async zone, and stream deliveries scheduled from setUp's real zone
   // would never be pumped.
-  void make() {
+  void make({Future<FakeStream>? media}) {
     hub = FakeGroupCallHub();
     manager = GroupCallManager(
       signalRClient: hub,
       apiClient: FakeGroupCallApi(),
       peerFactory: (_) async => FakePeer(),
-      mediaFactory: (_) async => FakeStream(),
-      rendererFactory: FakeRenderer.new,
+      mediaFactory: (_) async => media ?? FakeStream(),
+      rendererFactory: _PreviewRenderer.new,
     );
     addTearDown(() async {
       manager.dispose();
@@ -69,6 +73,78 @@ void main() {
     await tester.pump();
     expect(hub.invocations.last, ['JoinGroupCall', 'g1', 'c1']);
     expect(manager.inCall, isTrue);
+  });
+
+  testWidgets('voice entry into video explains the off camera until enabled', (
+    tester,
+  ) async {
+    final stream = FakeStream(video: true);
+    make(media: Future.value(stream));
+    await manager.start('g1', video: false);
+    hub.events.add({
+      'type': 'joined',
+      'groupId': 'g1',
+      'callId': 'c1',
+      'video': true,
+      'participants': [],
+    });
+    await tester.pump();
+    await pumpScreen(tester);
+
+    expect(manager.localRenderer, isNotNull);
+    expect(find.byIcon(Icons.videocam_off), findsOneWidget);
+    expect(find.text(l10nEn.groupCallCameraOffHint), findsOneWidget);
+    expect(find.byType(LetterAvatar), findsOneWidget);
+    expect(find.byType(RTCVideoView), findsNothing);
+    expect(stream.videoTracks.single.enabled, isFalse);
+
+    await tester.tap(find.byIcon(Icons.videocam_off));
+    await tester.pump();
+    expect(find.byIcon(Icons.videocam), findsOneWidget);
+    expect(find.byType(RTCVideoView), findsOneWidget);
+    expect(stream.videoTracks.single.enabled, isTrue);
+    expect(find.text(l10nEn.groupCallCameraOffHint), findsNothing);
+
+    await tester.tap(find.byIcon(Icons.videocam));
+    await tester.pump();
+    expect(find.text(l10nEn.groupCallCameraOffHint), findsNothing);
+    await manager.leave();
+  });
+
+  testWidgets('mic and camera choices survive joining and pending media', (
+    tester,
+  ) async {
+    final media = Completer<FakeStream>();
+    make(media: media.future);
+    await pumpScreen(tester);
+    await manager.start('g1', video: true);
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.mic));
+    await tester.pump();
+    expect(find.text(l10nEn.callMicOff), findsOneWidget);
+
+    hub.events.add({
+      'type': 'joined',
+      'groupId': 'g1',
+      'callId': 'c1',
+      'video': true,
+      'participants': [],
+    });
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.videocam));
+    await tester.pump();
+    expect(find.byIcon(Icons.videocam_off), findsOneWidget);
+
+    final stream = FakeStream(video: true);
+    media.complete(stream);
+    await tester.pumpAndSettle();
+    expect(manager.localRenderer, isNotNull);
+    expect(stream.audio.single.enabled, isFalse);
+    expect(stream.videoTracks.single.enabled, isFalse);
+    expect(find.text(l10nEn.callMicOff), findsOneWidget);
+    expect(find.text(l10nEn.callCameraOff), findsOneWidget);
+    expect(find.text(l10nEn.groupCallCameraOffHint), findsNothing);
+    await manager.leave();
   });
 
   testWidgets('decline clears the ring and closes the screen', (tester) async {
@@ -245,4 +321,16 @@ void main() {
     expect(allowed(readOnly: true), isFalse);
     expect(allowed(otherHuman: false), isFalse);
   });
+}
+
+/// Let RTCVideoView build without a platform texture or frame updates.
+class _PreviewRenderer extends FakeRenderer {
+  @override
+  bool get renderVideo => false;
+  @override
+  RTCVideoValue get value => RTCVideoValue.empty;
+  @override
+  void addListener(VoidCallback listener) {}
+  @override
+  void removeListener(VoidCallback listener) {}
 }

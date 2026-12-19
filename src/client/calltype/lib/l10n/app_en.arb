@@ -3989,6 +3989,10 @@
   "@groupCallErrorArchived": {
     "description": "Call refused in an archived space channel."
   },
+  "groupCallCameraOffHint": "This is a video call. Your camera is off.",
+  "@groupCallCameraOffHint": {
+    "description": "Shown when a voice request joins an existing video call with the camera off, until the user enables it."
+  },
   "groupCallNobodyRung": "Members weren’t rung. They can see the call in the chat.",
   "@groupCallNobodyRung": {
     "description": "Hint while waiting alone when a large group or channel received no ring."

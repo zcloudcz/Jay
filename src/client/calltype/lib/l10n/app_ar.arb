@@ -1345,6 +1345,7 @@
   "groupCallElsewhere": "تشارك في هذه المكالمة على جهاز آخر",
   "groupCallErrorElsewhere": "أنت في هذه المكالمة على جهاز آخر.",
   "groupCallErrorArchived": "هذه القناة مؤرشفة والمكالمات فيها معطلة.",
+  "groupCallCameraOffHint": "هذه مكالمة فيديو. الكاميرا متوقفة.",
   "groupCallNobodyRung": "لم ترن أجهزة الأعضاء. يمكنهم رؤية المكالمة في الدردشة.",
   "groupCallErrorNobodyJoined": "لم ينضم أحد إلى المكالمة",
   "callBusyElsewhere": "أنهِ المكالمة الحالية أولاً",

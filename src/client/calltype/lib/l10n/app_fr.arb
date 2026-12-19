@@ -1345,6 +1345,7 @@
   "groupCallElsewhere": "En ligne sur un autre appareil",
   "groupCallErrorElsewhere": "Vous participez à cet appel sur un autre appareil.",
   "groupCallErrorArchived": "Ce canal est archivé, les appels sont désactivés.",
+  "groupCallCameraOffHint": "C’est un appel vidéo. Votre caméra est désactivée.",
   "groupCallNobodyRung": "Les appareils des membres n’ont pas sonné. L’appel est visible dans la discussion.",
   "groupCallErrorNobodyJoined": "Personne n’a rejoint l’appel",
   "callBusyElsewhere": "Terminez d’abord l’appel en cours",
