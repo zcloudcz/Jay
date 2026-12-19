@@ -1343,12 +1343,13 @@
   "groupCallErrorEnded": "انتهت المكالمة بالفعل",
   "groupCallErrorRemoved": "لم تعد عضوًا.",
   "groupCallElsewhere": "تشارك في هذه المكالمة على جهاز آخر أو في علامة تبويب أخرى",
-  "groupCallErrorElsewhere": "أنت في هذه المكالمة على جهاز آخر.",
+  "groupCallErrorElsewhere": "تشارك في هذه المكالمة على جهاز آخر أو في علامة تبويب أخرى.",
   "groupCallErrorArchived": "هذه القناة مؤرشفة والمكالمات فيها معطلة.",
   "groupCallCameraUnavailable": "الكاميرا غير متاحة.",
   "groupCallCameraOffHint": "هذه مكالمة فيديو. الكاميرا متوقفة.",
   "groupCallNobodyRung": "لم ترن أجهزة الأعضاء. يمكنهم رؤية المكالمة في الدردشة.",
   "groupCallErrorNobodyJoined": "لم ينضم أحد إلى المكالمة",
   "callBusyElsewhere": "أنهِ المكالمة الحالية أولاً",
-  "groupCallParticipants": "في المكالمة: {count}"
+  "groupCallParticipants": "في المكالمة: {count}",
+  "groupCallMoveHere": "نقل المكالمة إلى هنا ({mode})"
 }

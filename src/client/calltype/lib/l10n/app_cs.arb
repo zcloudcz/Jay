@@ -1343,12 +1343,13 @@
   "groupCallErrorEnded": "Hovor už skončil",
   "groupCallErrorRemoved": "Už nejste členem.",
   "groupCallElsewhere": "V tomto hovoru jste na jiném zařízení nebo v jiné kartě",
-  "groupCallErrorElsewhere": "Tohoto hovoru se účastníte na jiném zařízení.",
+  "groupCallErrorElsewhere": "V tomto hovoru jste na jiném zařízení nebo v jiné kartě.",
   "groupCallErrorArchived": "Tento kanál je archivovaný, hovory jsou vypnuté.",
   "groupCallCameraUnavailable": "Kamera není k dispozici.",
   "groupCallCameraOffHint": "Toto je videohovor. Vaše kamera je vypnutá.",
   "groupCallNobodyRung": "Ostatním členům hovor nezazvonil. Vidí ho v chatu.",
   "groupCallErrorNobodyJoined": "Nikdo se k hovoru nepřipojil",
   "callBusyElsewhere": "Nejdřív ukončete probíhající hovor",
-  "groupCallParticipants": "V hovoru: {count}"
+  "groupCallParticipants": "V hovoru: {count}",
+  "groupCallMoveHere": "Přesunout hovor sem ({mode})"
 }

@@ -1676,6 +1676,15 @@ class ChatScreen extends StatelessWidget {
     final runningCall = groupCallsHere
         ? groupCalls.ongoingIn(contactId)
         : null;
+    final joinedElsewhere = runningCall != null &&
+        groupCalls!.joinedElsewhere(contactId);
+    // Only another tab shares our device id. A linked device keeps its seat.
+    final canMoveHere = joinedElsewhere &&
+        runningCall.participants.contains(
+          context.read<SignalRClient>().deviceId.toLowerCase(),
+        );
+    String callTooltip(String mode) =>
+        canMoveHere ? l10n.groupCallMoveHere(mode) : mode;
     // The sender's language for media fallback texts and quotes.
     controller.localizations = l10n;
     if (controller.takeSpaceSendError() case final code?) {
@@ -1804,12 +1813,12 @@ class ChatScreen extends StatelessWidget {
           if (groupCallsHere) ...[
             IconButton(
               icon: const Icon(Icons.call_rounded),
-              tooltip: l10n.groupCallIncomingVoice,
+              tooltip: callTooltip(l10n.groupCallIncomingVoice),
               onPressed: () => _groupCall(context, video: false),
             ),
             IconButton(
               icon: const Icon(Icons.videocam_rounded),
-              tooltip: l10n.groupCallIncomingVideo,
+              tooltip: callTooltip(l10n.groupCallIncomingVideo),
               onPressed: () => _groupCall(context, video: true),
             ),
           ],
@@ -2005,7 +2014,7 @@ class ChatScreen extends StatelessWidget {
               joined:
                   groupCalls!.inCall &&
                   groupCalls.groupId == runningCall.groupId,
-              joinedElsewhere: groupCalls.joinedElsewhere(contactId),
+              joinedElsewhere: joinedElsewhere,
               onJoin: () => _groupCall(
                 context,
                 video: runningCall.video,

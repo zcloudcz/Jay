@@ -3981,9 +3981,9 @@
   "@groupCallElsewhere": {
     "description": "Banner when the user is in the call on another device or browser tab."
   },
-  "groupCallErrorElsewhere": "You are in this call on another device.",
+  "groupCallErrorElsewhere": "You are in this call on another device or tab.",
   "@groupCallErrorElsewhere": {
-    "description": "Join refused because another device of this user is in the call."
+    "description": "The call moved to another tab or a linked device is already in it."
   },
   "groupCallErrorArchived": "This channel is archived, calls are off.",
   "@groupCallErrorArchived": {
@@ -4015,6 +4015,15 @@
     "placeholders": {
       "count": {
         "type": "int"
+      }
+    }
+  },
+  "groupCallMoveHere": "Move the call here ({mode})",
+  "@groupCallMoveHere": {
+    "description": "Header tooltip when another browser tab has this call. Mode is the localized voice or video call label.",
+    "placeholders": {
+      "mode": {
+        "type": "String"
       }
     }
   }

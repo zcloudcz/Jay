@@ -1343,12 +1343,13 @@
   "groupCallErrorEnded": "Apelul s-a încheiat deja",
   "groupCallErrorRemoved": "Nu mai ești membru.",
   "groupCallElsewhere": "Participi la acest apel de pe alt dispozitiv sau din altă filă",
-  "groupCallErrorElsewhere": "Participi la acest apel de pe alt dispozitiv.",
+  "groupCallErrorElsewhere": "Participi la acest apel de pe alt dispozitiv sau din altă filă.",
   "groupCallErrorArchived": "Acest canal este arhivat, iar apelurile sunt dezactivate.",
   "groupCallCameraUnavailable": "Camera nu este disponibilă.",
   "groupCallCameraOffHint": "Acesta este un apel video. Camera ta este oprită.",
   "groupCallNobodyRung": "Dispozitivele membrilor nu au sunat. Apelul este vizibil în chat.",
   "groupCallErrorNobodyJoined": "Nimeni nu s-a alăturat apelului",
   "callBusyElsewhere": "Încheie mai întâi apelul curent",
-  "groupCallParticipants": "În apel: {count}"
+  "groupCallParticipants": "În apel: {count}",
+  "groupCallMoveHere": "Mută apelul aici ({mode})"
 }

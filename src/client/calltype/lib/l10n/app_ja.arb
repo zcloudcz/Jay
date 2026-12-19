@@ -1343,12 +1343,13 @@
   "groupCallErrorEnded": "通話はすでに終了しています",
   "groupCallErrorRemoved": "メンバーではなくなりました。",
   "groupCallElsewhere": "別の端末またはタブでこの通話に参加中",
-  "groupCallErrorElsewhere": "別の端末でこの通話に参加しています。",
+  "groupCallErrorElsewhere": "別の端末またはタブでこの通話に参加中。",
   "groupCallErrorArchived": "このチャンネルはアーカイブされているため、通話は無効です。",
   "groupCallCameraUnavailable": "カメラを使用できません。",
   "groupCallCameraOffHint": "ビデオ通話です。カメラはオフです。",
   "groupCallNobodyRung": "メンバーの端末で着信音は鳴りませんでした。通話はチャットに表示されます。",
   "groupCallErrorNobodyJoined": "誰も通話に参加しませんでした",
   "callBusyElsewhere": "先に現在の通話を終了してください",
-  "groupCallParticipants": "通話中: {count}"
+  "groupCallParticipants": "通話中: {count}",
+  "groupCallMoveHere": "通話をここに移動 ({mode})"
 }

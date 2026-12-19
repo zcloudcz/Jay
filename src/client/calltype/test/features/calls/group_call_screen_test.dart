@@ -288,31 +288,44 @@ void main() {
     await manager.leave();
   });
 
-  testWidgets('removed from the group: the end state says why', (tester) async {
-    make();
-    await manager.start('g1', video: false);
-    hub.events.add({
-      'type': 'joined',
-      'groupId': 'g1',
-      'callId': 'c1',
-      'video': false,
-      'participants': <String>[],
-      'maxParticipants': 6,
-    });
-    await tester.pump();
-    await pumpScreen(tester);
-    expect(find.text(l10nEn.groupCallWaiting), findsOneWidget);
+  for (final (reason, message) in [
+    ('removed', l10nEn.groupCallErrorRemoved),
+    ('moved', l10nEn.groupCallErrorElsewhere),
+  ]) {
+    testWidgets('the end screen explains $reason without leaving the call', (
+      tester,
+    ) async {
+      make();
+      await manager.start('g1', video: false);
+      hub.events.add({
+        'type': 'joined',
+        'groupId': 'g1',
+        'callId': 'c1',
+        'video': false,
+        'participants': <String>[],
+        'maxParticipants': 6,
+      });
+      await tester.pump();
+      final closed = <String>[];
+      await pumpScreen(tester, closed: closed);
+      expect(find.text(l10nEn.groupCallWaiting), findsOneWidget);
 
-    hub.events.add({
-      'type': 'ended',
-      'groupId': 'g1',
-      'callId': 'c1',
-      'reason': 'removed',
+      hub.events.add({
+        'type': 'ended',
+        'groupId': 'g1',
+        'callId': 'c1',
+        'reason': reason,
+      });
+      await tester.pumpAndSettle();
+      expect(find.text(message), findsOneWidget);
+      await tester.tap(find.text(l10nEn.callClose));
+      await tester.pumpAndSettle();
+      expect(closed, ['closed']);
+      expect(hub.invocations, [
+        ['StartGroupCall', 'g1', false],
+      ]);
     });
-    await tester.pumpAndSettle();
-    expect(find.text(l10nEn.groupCallErrorRemoved), findsOneWidget);
-    expect(find.text(l10nEn.callClose), findsOneWidget);
-  });
+  }
 
   testWidgets(
     'the banner offers Join, Back to call or an other-device notice',

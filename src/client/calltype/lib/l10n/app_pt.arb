@@ -1343,12 +1343,13 @@
   "groupCallErrorEnded": "A chamada já terminou",
   "groupCallErrorRemoved": "Você não é mais membro.",
   "groupCallElsewhere": "Você está nesta chamada em outro dispositivo ou em outra aba",
-  "groupCallErrorElsewhere": "Você está nesta chamada em outro dispositivo.",
+  "groupCallErrorElsewhere": "Você está nesta chamada em outro dispositivo ou em outra aba.",
   "groupCallErrorArchived": "Este canal está arquivado e as chamadas estão desativadas.",
   "groupCallCameraUnavailable": "A câmera não está disponível.",
   "groupCallCameraOffHint": "Esta é uma videochamada. Sua câmera está desligada.",
   "groupCallNobodyRung": "Os dispositivos dos membros não tocaram. A chamada aparece na conversa.",
   "groupCallErrorNobodyJoined": "Ninguém entrou na chamada",
   "callBusyElsewhere": "Termine primeiro a chamada atual",
-  "groupCallParticipants": "Na chamada: {count}"
+  "groupCallParticipants": "Na chamada: {count}",
+  "groupCallMoveHere": "Mover a chamada para cá ({mode})"
 }

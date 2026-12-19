@@ -154,9 +154,11 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      void controls(Matcher matcher) {
-        expect(find.byTooltip(l10nEn.groupCallIncomingVoice), matcher);
-        expect(find.byTooltip(l10nEn.groupCallIncomingVideo), matcher);
+      void controls(Matcher matcher, {bool move = false}) {
+        String tooltip(String mode) =>
+            move ? l10nEn.groupCallMoveHere(mode) : mode;
+        expect(find.byTooltip(tooltip(l10nEn.groupCallIncomingVoice)), matcher);
+        expect(find.byTooltip(tooltip(l10nEn.groupCallIncomingVideo)), matcher);
         expect(find.byType(GroupCallBanner), matcher);
       }
 
@@ -175,7 +177,7 @@ void main() {
           ],
         });
         await showChat();
-        controls(findsOneWidget);
+        controls(findsOneWidget, move: participant == device.id);
         final mine = participant != 'bob';
         expect(
           find.text(l10nEn.groupCallElsewhere),
@@ -197,45 +199,96 @@ void main() {
     },
   );
 
+  Future<({GoRouter router, _DelayedHub hub, GroupCallManager calls})> openChat(
+    WidgetTester tester,
+    VoidCallback onOpen,
+  ) async {
+    final fixture = await _setup(tester);
+    await tester.runAsync(() async {
+      final db = fixture.device.db;
+      await db
+          .into(db.conversations)
+          .insert(ConversationsCompanion.insert(id: 'g1', type: 'group'));
+      await fixture.chats.loadConversations();
+    });
+    final hub = fixture.hub;
+    final calls = fixture.calls;
+
+    final router = GoRouter(
+      routes: [
+        GoRoute(path: '/', builder: (_, _) => const SizedBox()),
+        GoRoute(
+          path: '/chat',
+          builder: (_, _) =>
+              const ChatScreen(contactId: 'g1', spaceChannelTitle: 'General'),
+        ),
+        GoRoute(
+          path: '/group-call/:id',
+          builder: (_, _) {
+            onOpen();
+            return const SizedBox();
+          },
+        ),
+      ],
+    );
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox());
+      router.dispose();
+    });
+    await tester.pumpWidget(fixture.wrap(localizedApp(router: router)));
+    await tester.pumpAndSettle();
+    unawaited(router.push<void>('/chat'));
+    await tester.pumpAndSettle();
+
+    return (router: router, hub: hub, calls: calls);
+  }
+
+  for (final video in [false, true]) {
+    testWidgets('move a call here from another tab with video=$video', (
+      tester,
+    ) async {
+      var opened = false;
+      final (:hub, :calls, router: _) = await openChat(
+        tester,
+        () => opened = true,
+      );
+      final roster = {
+        'groupId': 'g1',
+        'callId': 'c1',
+        'participants': [
+          {'deviceId': hub.deviceId, 'identityId': 'alice'},
+        ],
+      };
+      hub.events.add({...roster, 'type': 'state'});
+      await tester.pumpAndSettle();
+      expect(calls.joinedElsewhere('g1'), isTrue);
+      expect(find.text(l10nEn.groupCallJoin), findsNothing);
+      final mode = video
+          ? l10nEn.groupCallIncomingVideo
+          : l10nEn.groupCallIncomingVoice;
+      // Roster reconciliation may already have sent a stale-seat leave.
+      // The server ignores that while the other tab is connected.
+      final beforeTap = hub.invocations.length;
+      await tester.tap(find.byTooltip(l10nEn.groupCallMoveHere(mode)));
+      expect(hub.invocations.skip(beforeTap), [
+        ['StartGroupCall', 'g1', video],
+      ]);
+      hub.events.add({...roster, 'type': 'joined'});
+      hub.reply.complete();
+      await tester.pumpAndSettle();
+      expect(opened, isTrue);
+      expect(calls.joinedElsewhere('g1'), isFalse);
+      await calls.leave();
+    });
+  }
+
   for (final entry in ['start', 'join', 'return']) {
     testWidgets('leaving chat during group call $entry', (tester) async {
-      final fixture = await _setup(tester);
-      await tester.runAsync(() async {
-        final db = fixture.device.db;
-        await db
-            .into(db.conversations)
-            .insert(ConversationsCompanion.insert(id: 'g1', type: 'group'));
-        await fixture.chats.loadConversations();
-      });
-      final hub = fixture.hub;
-      final calls = fixture.calls;
       var opened = false;
-      final router = GoRouter(
-        routes: [
-          GoRoute(path: '/', builder: (_, _) => const SizedBox()),
-          GoRoute(
-            path: '/chat',
-            builder: (_, _) =>
-                const ChatScreen(contactId: 'g1', spaceChannelTitle: 'General'),
-          ),
-          GoRoute(
-            path: '/group-call/:id',
-            builder: (_, _) {
-              opened = true;
-              return const SizedBox();
-            },
-          ),
-        ],
+      final (:router, :hub, :calls) = await openChat(
+        tester,
+        () => opened = true,
       );
-      addTearDown(() async {
-        await tester.pumpWidget(const SizedBox());
-        router.dispose();
-      });
-      await tester.pumpWidget(fixture.wrap(localizedApp(router: router)));
-      await tester.pumpAndSettle();
-      unawaited(router.push<void>('/chat'));
-      await tester.pumpAndSettle();
-
       void event(String type) => hub.events.add({
         'type': type,
         'groupId': 'g1',

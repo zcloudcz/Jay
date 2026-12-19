@@ -1343,12 +1343,13 @@
   "groupCallErrorEnded": "L’appel est déjà terminé",
   "groupCallErrorRemoved": "Vous n’êtes plus membre.",
   "groupCallElsewhere": "Vous participez à cet appel sur un autre appareil ou dans un autre onglet",
-  "groupCallErrorElsewhere": "Vous participez à cet appel sur un autre appareil.",
+  "groupCallErrorElsewhere": "Vous participez à cet appel sur un autre appareil ou dans un autre onglet.",
   "groupCallErrorArchived": "Ce canal est archivé, les appels sont désactivés.",
   "groupCallCameraUnavailable": "La caméra est indisponible.",
   "groupCallCameraOffHint": "C’est un appel vidéo. Votre caméra est désactivée.",
   "groupCallNobodyRung": "Les appareils des membres n’ont pas sonné. L’appel est visible dans la discussion.",
   "groupCallErrorNobodyJoined": "Personne n’a rejoint l’appel",
   "callBusyElsewhere": "Terminez d’abord l’appel en cours",
-  "groupCallParticipants": "Dans l’appel : {count}"
+  "groupCallParticipants": "Dans l’appel : {count}",
+  "groupCallMoveHere": "Transférer l’appel ici ({mode})"
 }

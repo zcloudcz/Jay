@@ -1343,12 +1343,13 @@
   "groupCallErrorEnded": "Дзвінок уже завершено",
   "groupCallErrorRemoved": "Ви більше не є учасником.",
   "groupCallElsewhere": "Ви берете участь у цьому виклику на іншому пристрої або в іншій вкладці",
-  "groupCallErrorElsewhere": "Ви берете участь у цьому виклику на іншому пристрої.",
+  "groupCallErrorElsewhere": "Ви берете участь у цьому виклику на іншому пристрої або в іншій вкладці.",
   "groupCallErrorArchived": "Цей канал в архіві, виклики вимкнено.",
   "groupCallCameraUnavailable": "Камера недоступна.",
   "groupCallCameraOffHint": "Це відеодзвінок. Вашу камеру вимкнено.",
   "groupCallNobodyRung": "В учасників не пролунав дзвінок. Вони бачать виклик у чаті.",
   "groupCallErrorNobodyJoined": "Ніхто не приєднався до дзвінка",
   "callBusyElsewhere": "Спочатку завершіть поточний дзвінок",
-  "groupCallParticipants": "У дзвінку: {count}"
+  "groupCallParticipants": "У дзвінку: {count}",
+  "groupCallMoveHere": "Перенести виклик сюди ({mode})"
 }

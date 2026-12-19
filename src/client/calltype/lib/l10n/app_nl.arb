@@ -1343,12 +1343,13 @@
   "groupCallErrorEnded": "Het gesprek is al beëindigd",
   "groupCallErrorRemoved": "Je bent geen lid meer.",
   "groupCallElsewhere": "Je neemt deel via een ander apparaat of tabblad",
-  "groupCallErrorElsewhere": "Je neemt op een ander apparaat deel aan dit gesprek.",
+  "groupCallErrorElsewhere": "Je neemt deel via een ander apparaat of tabblad.",
   "groupCallErrorArchived": "Dit kanaal is gearchiveerd. Bellen is uitgeschakeld.",
   "groupCallCameraUnavailable": "De camera is niet beschikbaar.",
   "groupCallCameraOffHint": "Dit is een videogesprek. Je camera staat uit.",
   "groupCallNobodyRung": "Bij de leden ging geen beltoon af. Ze zien het gesprek in de chat.",
   "groupCallErrorNobodyJoined": "Niemand heeft deelgenomen aan het gesprek",
   "callBusyElsewhere": "Beëindig eerst het huidige gesprek",
-  "groupCallParticipants": "In het gesprek: {count}"
+  "groupCallParticipants": "In het gesprek: {count}",
+  "groupCallMoveHere": "Gesprek hierheen verplaatsen ({mode})"
 }

@@ -1343,12 +1343,13 @@
   "groupCallErrorEnded": "A hívás már véget ért",
   "groupCallErrorRemoved": "Már nem vagy tag.",
   "groupCallElsewhere": "Másik eszközön vagy böngészőlapon vagy ebben a hívásban",
-  "groupCallErrorElsewhere": "Másik eszközön már részt veszel ebben a hívásban.",
+  "groupCallErrorElsewhere": "Másik eszközön vagy böngészőlapon vagy ebben a hívásban.",
   "groupCallErrorArchived": "Ez a csatorna archiválva van, a hívások le vannak tiltva.",
   "groupCallCameraUnavailable": "A kamera nem érhető el.",
   "groupCallCameraOffHint": "Ez videóhívás. A kamerád ki van kapcsolva.",
   "groupCallNobodyRung": "A tagok eszközei nem csörögtek. A hívást látják a csevegésben.",
   "groupCallErrorNobodyJoined": "Senki sem csatlakozott a híváshoz",
   "callBusyElsewhere": "Előbb fejezd be a folyamatban lévő hívást",
-  "groupCallParticipants": "A hívásban: {count}"
+  "groupCallParticipants": "A hívásban: {count}",
+  "groupCallMoveHere": "Hívás áthelyezése ide ({mode})"
 }

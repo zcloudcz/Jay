@@ -1343,12 +1343,13 @@
   "groupCallErrorEnded": "Arama zaten sona erdi",
   "groupCallErrorRemoved": "Artık üye değilsiniz.",
   "groupCallElsewhere": "Bu görüşmeye başka bir cihazdan veya sekmeden katılıyorsunuz",
-  "groupCallErrorElsewhere": "Bu görüşmeye başka bir cihazdan katılıyorsunuz.",
+  "groupCallErrorElsewhere": "Bu görüşmeye başka bir cihazdan veya sekmeden katılıyorsunuz.",
   "groupCallErrorArchived": "Bu kanal arşivlendi, aramalar kapalı.",
   "groupCallCameraUnavailable": "Kamera kullanılamıyor.",
   "groupCallCameraOffHint": "Bu bir görüntülü arama. Kameranız kapalı.",
   "groupCallNobodyRung": "Üyelerin cihazları çalmadı. Aramayı sohbette görebilirler.",
   "groupCallErrorNobodyJoined": "Aramaya kimse katılmadı",
   "callBusyElsewhere": "Önce mevcut aramayı bitirin",
-  "groupCallParticipants": "Aramada: {count}"
+  "groupCallParticipants": "Aramada: {count}",
+  "groupCallMoveHere": "Aramayı buraya taşı ({mode})"
 }

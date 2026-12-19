@@ -1343,12 +1343,13 @@
   "groupCallErrorEnded": "La chiamata è già terminata",
   "groupCallErrorRemoved": "Non fai più parte della conversazione.",
   "groupCallElsewhere": "Partecipi alla chiamata da un altro dispositivo o da un’altra scheda",
-  "groupCallErrorElsewhere": "Stai partecipando a questa chiamata su un altro dispositivo.",
+  "groupCallErrorElsewhere": "Partecipi alla chiamata da un altro dispositivo o da un’altra scheda.",
   "groupCallErrorArchived": "Questo canale è archiviato, le chiamate sono disattivate.",
   "groupCallCameraUnavailable": "La videocamera non è disponibile.",
   "groupCallCameraOffHint": "È una videochiamata. La tua videocamera è spenta.",
   "groupCallNobodyRung": "I dispositivi dei membri non hanno squillato. La chiamata è visibile nella chat.",
   "groupCallErrorNobodyJoined": "Nessuno si è unito alla chiamata",
   "callBusyElsewhere": "Termina prima la chiamata in corso",
-  "groupCallParticipants": "Nella chiamata: {count}"
+  "groupCallParticipants": "Nella chiamata: {count}",
+  "groupCallMoveHere": "Sposta qui la chiamata ({mode})"
 }

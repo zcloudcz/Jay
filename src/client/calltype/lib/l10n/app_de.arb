@@ -1343,12 +1343,13 @@
   "groupCallErrorEnded": "Der Anruf ist bereits beendet",
   "groupCallErrorRemoved": "Du bist kein Mitglied mehr.",
   "groupCallElsewhere": "Du bist auf einem anderen Gerät oder in einem anderen Tab im Gespräch",
-  "groupCallErrorElsewhere": "Du nimmst bereits auf einem anderen Gerät an diesem Anruf teil.",
+  "groupCallErrorElsewhere": "Du bist auf einem anderen Gerät oder in einem anderen Tab im Gespräch.",
   "groupCallErrorArchived": "Dieser Kanal ist archiviert. Anrufe sind deaktiviert.",
   "groupCallCameraUnavailable": "Die Kamera ist nicht verfügbar.",
   "groupCallCameraOffHint": "Dies ist ein Videoanruf. Deine Kamera ist aus.",
   "groupCallNobodyRung": "Bei den Mitgliedern hat es nicht geklingelt. Sie sehen den Anruf im Chat.",
   "groupCallErrorNobodyJoined": "Niemand ist dem Anruf beigetreten",
   "callBusyElsewhere": "Beende zuerst den laufenden Anruf",
-  "groupCallParticipants": "Im Anruf: {count}"
+  "groupCallParticipants": "Im Anruf: {count}",
+  "groupCallMoveHere": "Anruf hierher verschieben ({mode})"
 }
