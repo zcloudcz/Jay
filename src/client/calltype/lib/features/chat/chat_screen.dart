@@ -308,41 +308,24 @@ class ChatScreen extends StatelessWidget {
     }
   }
 
-  bool _inGroupCall(GroupCallManager manager) =>
-      manager.inCall && manager.groupId == contactId.toLowerCase();
-
-  /// Starts (or joins the running) call of this group and opens its screen.
-  /// WHY the leave when this chat is gone: the server call takes as long
-  /// as the network does, and the user may have left the chat meanwhile.
-  /// The call would then run (microphone open, a seat taken) with no call
-  /// screen anywhere. An entry nobody is looking at is undone; a call
-  /// that already ran before the tap is left alone.
-  Future<void> _groupCall(BuildContext context, bool video) async {
+  Future<void> _groupCall(
+    BuildContext context, {
+    required bool video,
+    String? callId,
+  }) async {
     final manager = context.read<GroupCallManager>();
-    final already = _inGroupCall(manager);
-    final ok = await manager.start(contactId, video: video);
-    if (!context.mounted) {
-      if (ok && !already) unawaited(manager.leave());
-      return;
-    }
-    if (ok) {
-      await context.push('/group-call/$contactId');
-      return;
-    }
-    final error = manager.error;
-    if (error != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(groupCallErrorText(context.l10n, error))),
-      );
-    }
-  }
-
-  Future<void> _joinGroupCall(BuildContext context, GroupCallInfo info) async {
-    final manager = context.read<GroupCallManager>();
-    final already = _inGroupCall(manager);
-    final ok = already || await manager.join(info.groupId, info.callId);
-    if (!context.mounted) {
-      if (ok && !already) unawaited(manager.leave());
+    final already = manager.inCall && manager.groupId == contactId.toLowerCase();
+    final route = ModalRoute.of(context);
+    final ok = already ||
+        await (callId == null
+            ? manager.start(contactId, video: video)
+            : manager.join(contactId, callId));
+    // A popped chat stays mounted through its exit animation. Release only
+    // a new entry from this chat, never a call the user was returning to.
+    if (!context.mounted || route?.isActive == false) {
+      if (ok && !already && manager.groupId == contactId.toLowerCase()) {
+        unawaited(manager.leave());
+      }
       return;
     }
     if (ok) {
@@ -1822,12 +1805,12 @@ class ChatScreen extends StatelessWidget {
             IconButton(
               icon: const Icon(Icons.call_rounded),
               tooltip: l10n.groupCallIncomingVoice,
-              onPressed: () => _groupCall(context, false),
+              onPressed: () => _groupCall(context, video: false),
             ),
             IconButton(
               icon: const Icon(Icons.videocam_rounded),
               tooltip: l10n.groupCallIncomingVideo,
-              onPressed: () => _groupCall(context, true),
+              onPressed: () => _groupCall(context, video: true),
             ),
           ],
           // A business "1:1" is a GROUP (the two members plus the visible
@@ -2023,7 +2006,11 @@ class ChatScreen extends StatelessWidget {
                   groupCalls!.inCall &&
                   groupCalls.groupId == runningCall.groupId,
               joinedElsewhere: groupCalls.joinedElsewhere(contactId),
-              onJoin: () => _joinGroupCall(context, runningCall),
+              onJoin: () => _groupCall(
+                context,
+                video: runningCall.video,
+                callId: runningCall.callId,
+              ),
             ),
           // Business mode (Jay, KB1): permanent, non-dismissable — see
           // BusinessBanner's doc for why there is no close action.

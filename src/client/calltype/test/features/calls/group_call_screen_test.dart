@@ -236,6 +236,58 @@ void main() {
     expect(manager.phase, GroupCallPhase.idle);
   });
 
+  testWidgets('cut and unanswered video pairs keep a failed avatar tile', (
+    tester,
+  ) async {
+    make();
+    await manager.start('g1', video: false);
+    hub.events.add({
+      'type': 'joined',
+      'groupId': 'g1',
+      'callId': 'c1',
+      'video': true,
+      'participants': [
+        {'deviceId': 'zed', 'identityId': 'bob'},
+      ],
+    });
+    await tester.pump();
+    // Alice arrives later and never offers, so no connection is created.
+    hub.events.add({
+      'type': 'state',
+      'groupId': 'g1',
+      'callId': 'c1',
+      'video': true,
+      'participants': [
+        {'deviceId': 'me', 'identityId': 'me'},
+        {'deviceId': 'alice-laptop', 'identityId': 'alice'},
+        {'deviceId': 'zed', 'identityId': 'bob'},
+      ],
+    });
+    await tester.pump();
+    await pumpScreen(tester);
+    hub.events.add({
+      'type': 'drop',
+      'groupId': 'g1',
+      'callId': 'c1',
+      'deviceId': 'zed',
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Bob · ${l10nEn.groupCallPeerFailed}'), findsOneWidget);
+    expect(find.text('Alice · ${l10nEn.callStateConnecting}'), findsOneWidget);
+    // Advance the fake clock through the initial deadline and three retries.
+    await tester.pump(manager.pairTimeout * 4);
+    await tester.pumpAndSettle();
+    expect(find.text('Alice · ${l10nEn.groupCallPeerFailed}'), findsOneWidget);
+    expect(find.text('Bob · ${l10nEn.groupCallPeerFailed}'), findsOneWidget);
+    expect(find.byType(LetterAvatar), findsNWidgets(3));
+    expect(find.byType(RTCVideoView), findsNothing);
+    for (final peer in manager.peers) {
+      expect(peer.connection, isNull);
+      expect(peer.renderer, isNull);
+    }
+    await manager.leave();
+  });
+
   testWidgets('removed from the group: the end state says why', (tester) async {
     make();
     await manager.start('g1', video: false);
