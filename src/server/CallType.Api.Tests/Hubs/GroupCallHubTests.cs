@@ -1181,4 +1181,55 @@ public class GroupCallHubTests : IntegrationTestBase
         await Task.Delay(500);
         push.Pushed.Should().HaveCount(1, "an alert that was not yet handed over is not sent to a former member");
     }
+
+    [Fact]
+    public async Task A_call_of_another_group_entered_in_a_second_tab_stops_the_tab_of_the_call_it_leaves()
+    {
+        var a = await DeviceAsync(Factory);
+        var b = await DeviceAsync(Factory);
+        var c = await DeviceAsync(Factory);
+        var first = await GroupAsync(a, b.Id);
+        var second = await GroupAsync(a, c.Id);
+        var third = await GroupAsync(a, b.Id, c.Id);
+        await using var tab1 = await ConnectAsync(Factory, a);
+        await using var pb = await ConnectAsync(Factory, b);
+        await using var pc = await ConnectAsync(Factory, c);
+        var firstCall = await StartAsync(tab1, first);
+        await pb.Hub.InvokeAsync("JoinGroupCall", first, firstCall);
+        await tab1.WaitCallAsync(StateWith(a.Id, b.Id));
+        var secondCall = await StartAsync(pc, second);
+
+        // Join in a second tab of the same browser (same device id): one
+        // call per device, so A leaves the first call, which goes on with B.
+        // The first tab holds the microphone and must be told; the roster
+        // alone (without A) stops nothing there.
+        await using var tab2 = await ConnectAsync(Factory, a);
+        await tab2.Hub.InvokeAsync("JoinGroupCall", second, secondCall);
+        await tab2.WaitCallAsync(e => Is(e, "joined") && e.GetProperty("groupId").GetGuid() == second);
+        var switched = await tab1.WaitCallAsync(e => Is(e, "ended"));
+        switched.GetProperty("reason").GetString().Should().Be("switched");
+        switched.GetProperty("groupId").GetGuid().Should().Be(first);
+        switched.GetProperty("callId").GetGuid().Should().Be(firstCall);
+        await pb.WaitCallAsync(StateWith(b.Id));
+        await tab2.SyncAsync();
+        tab2.Calls.Should().NotContain(e => Is(e, "ended"), "only the tab that lost its call stops");
+        await pb.SyncAsync();
+        pb.Calls.Should().NotContain(e => Is(e, "ended"), "the first call goes on for B");
+
+        // The same when the other tab STARTS a call (first tab, third
+        // group): now the second tab is the one that captures.
+        await StartAsync(tab1, third);
+        var back = await tab2.WaitCallAsync(e => Is(e, "ended"));
+        back.GetProperty("reason").GetString().Should().Be("switched");
+        back.GetProperty("callId").GetGuid().Should().Be(secondCall);
+        await pc.WaitCallAsync(e => StateWith(c.Id)(e) && e.GetProperty("groupId").GetGuid() == second);
+
+        // Switching calls inside ONE tab needs no such event: that tab
+        // tore the old call down itself.
+        await tab1.Hub.InvokeAsync("JoinGroupCall", first, firstCall);
+        await tab1.WaitCallAsync(StateWith(a.Id, b.Id));
+        await tab1.SyncAsync();
+        tab1.Calls.Where(e => Is(e, "ended") && e.GetProperty("reason").GetString() == "switched")
+            .Should().HaveCount(1, "only the event of the first switch, sent while tab 2 joined");
+    }
 }

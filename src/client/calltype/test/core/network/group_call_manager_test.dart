@@ -1161,4 +1161,126 @@ void main() {
     await pumpEventQueue();
     expect(manager.nobodyRung, isTrue);
   });
+
+  test('a call first heard of through a roster reports its group once (a new '
+      'member of a group without messages has no conversation row)', () async {
+    final seen = <String>[];
+    manager.groupSeen = seen.add;
+    // Added to the group while the call runs: no ring, only the roster.
+    event({
+      'type': 'state',
+      'version': 2,
+      'participants': ['alice', 'bob'],
+    });
+    await pumpEventQueue();
+    expect(seen, [_group]);
+    expect(manager.ongoingIn(_group), isNotNull);
+    // Later rosters of the same call ask nothing again.
+    event({
+      'type': 'state',
+      'version': 3,
+      'participants': ['alice', 'bob', 'zed'],
+    });
+    await pumpEventQueue();
+    expect(seen, [_group]);
+
+    // App start or reconnect: the known call is not reported again, a call
+    // in a group this device never saw is.
+    hub.events.add({
+      'type': 'sync',
+      'calls': [
+        {
+          'groupId': _group,
+          'callId': _call,
+          'version': 3,
+          'participants': ['alice', 'bob', 'zed'],
+        },
+        {
+          'groupId': 'G7',
+          'callId': 'c7',
+          'version': 1,
+          'participants': ['alice'],
+        },
+      ],
+    });
+    await pumpEventQueue();
+    expect(seen, [_group, 'g7']);
+
+    // A NEW call in the same group is a new discovery (the row may have
+    // been deleted with the chat meanwhile).
+    event({'type': 'ended', 'reason': 'empty', 'version': 4});
+    hub.events.add({
+      'type': 'state',
+      'groupId': _group,
+      'callId': 'c9',
+      'version': 1,
+      'participants': ['alice'],
+    });
+    await pumpEventQueue();
+    expect(seen, [_group, 'g7', _group]);
+  });
+
+  test('a failing group callback does not lose the roster', () async {
+    manager.groupSeen = (_) => throw StateError('no database');
+    event({
+      'type': 'state',
+      'version': 2,
+      'participants': ['alice'],
+    });
+    await pumpEventQueue();
+    expect(manager.ongoingIn(_group), isNotNull);
+  });
+
+  test('another tab entered a call of another group: this tab stops its '
+      'media and shows that it left, the call stays joinable', () async {
+    await manager.start(_group, video: true);
+    event(joined(['alice'], video: true));
+    await pumpEventQueue();
+    expect(manager.inCall, isTrue);
+    expect(media, isNotEmpty);
+    hub.invocations.clear();
+
+    // To this connection only; the others just get a roster without me.
+    event({'type': 'ended', 'reason': 'switched', 'version': 3});
+    event({
+      'type': 'state',
+      'version': 3,
+      'participants': ['alice'],
+    });
+    await pumpEventQueue();
+    expect(manager.inCall, isFalse);
+    expect(manager.phase, GroupCallPhase.ended);
+    expect(manager.error, GroupCallError.switched);
+    expect(
+      media.every((m) => m.disposed),
+      isTrue,
+      reason: 'no live microphone',
+    );
+    expect(peers, isNotEmpty);
+    expect(peers.every((p) => p.closed), isTrue);
+    expect(hub.invocations, isEmpty, reason: 'the seat is already gone');
+    // The call itself is not over.
+    expect(manager.ongoingIn(_group), isNotNull);
+    expect(manager.joinedElsewhere(_group), isFalse);
+
+    // A reconnect must not take the seat back from the other tab.
+    await manager.onConnected();
+    expect(hub.invocations.where((i) => i.first == 'JoinGroupCall'), isEmpty);
+  });
+
+  test('switched of another call than mine changes nothing', () async {
+    await manager.start(_group, video: false);
+    event(joined(['alice']));
+    await pumpEventQueue();
+    hub.events.add({
+      'type': 'ended',
+      'groupId': 'g2',
+      'callId': 'c2',
+      'reason': 'switched',
+      'version': 3,
+    });
+    await pumpEventQueue();
+    expect(manager.inCall, isTrue);
+    expect(manager.error, isNull);
+  });
 }

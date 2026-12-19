@@ -1344,6 +1344,7 @@
   "groupCallErrorRemoved": "Nu mai ești membru.",
   "groupCallElsewhere": "Participi la acest apel de pe alt dispozitiv sau din altă filă",
   "groupCallErrorElsewhere": "Participi la acest apel de pe alt dispozitiv sau din altă filă.",
+  "groupCallErrorSwitched": "Te-ai alăturat altui apel într-o altă filă.",
   "groupCallErrorArchived": "Acest canal este arhivat, iar apelurile sunt dezactivate.",
   "groupCallCameraUnavailable": "Camera nu este disponibilă.",
   "groupCallCameraOffHint": "Acesta este un apel video. Camera ta este oprită.",

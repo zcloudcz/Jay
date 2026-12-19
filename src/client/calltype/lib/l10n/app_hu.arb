@@ -1344,6 +1344,7 @@
   "groupCallErrorRemoved": "Már nem vagy tag.",
   "groupCallElsewhere": "Másik eszközön vagy böngészőlapon vagy ebben a hívásban",
   "groupCallErrorElsewhere": "Másik eszközön vagy böngészőlapon vagy ebben a hívásban.",
+  "groupCallErrorSwitched": "Egy másik böngészőlapon másik híváshoz csatlakoztál.",
   "groupCallErrorArchived": "Ez a csatorna archiválva van, a hívások le vannak tiltva.",
   "groupCallCameraUnavailable": "A kamera nem érhető el.",
   "groupCallCameraOffHint": "Ez videóhívás. A kamerád ki van kapcsolva.",

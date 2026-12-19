@@ -1344,6 +1344,7 @@
   "groupCallErrorRemoved": "Nie należysz już do grona członków.",
   "groupCallElsewhere": "Uczestniczysz w tym połączeniu na innym urządzeniu lub w innej karcie",
   "groupCallErrorElsewhere": "Uczestniczysz w tym połączeniu na innym urządzeniu lub w innej karcie.",
+  "groupCallErrorSwitched": "Dołączono do innego połączenia w innej karcie.",
   "groupCallErrorArchived": "Ten kanał jest zarchiwizowany. Połączenia są wyłączone.",
   "groupCallCameraUnavailable": "Kamera jest niedostępna.",
   "groupCallCameraOffHint": "To rozmowa wideo. Twoja kamera jest wyłączona.",

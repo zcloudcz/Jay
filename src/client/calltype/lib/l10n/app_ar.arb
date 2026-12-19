@@ -1344,6 +1344,7 @@
   "groupCallErrorRemoved": "لم تعد عضوًا.",
   "groupCallElsewhere": "تشارك في هذه المكالمة على جهاز آخر أو في علامة تبويب أخرى",
   "groupCallErrorElsewhere": "تشارك في هذه المكالمة على جهاز آخر أو في علامة تبويب أخرى.",
+  "groupCallErrorSwitched": "انضممت إلى مكالمة أخرى في علامة تبويب أخرى.",
   "groupCallErrorArchived": "هذه القناة مؤرشفة والمكالمات فيها معطلة.",
   "groupCallCameraUnavailable": "الكاميرا غير متاحة.",
   "groupCallCameraOffHint": "هذه مكالمة فيديو. الكاميرا متوقفة.",

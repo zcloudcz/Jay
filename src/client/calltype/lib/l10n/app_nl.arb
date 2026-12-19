@@ -1344,6 +1344,7 @@
   "groupCallErrorRemoved": "Je bent geen lid meer.",
   "groupCallElsewhere": "Je neemt deel via een ander apparaat of tabblad",
   "groupCallErrorElsewhere": "Je neemt deel via een ander apparaat of tabblad.",
+  "groupCallErrorSwitched": "Je neemt in een ander tabblad deel aan een ander gesprek.",
   "groupCallErrorArchived": "Dit kanaal is gearchiveerd. Bellen is uitgeschakeld.",
   "groupCallCameraUnavailable": "De camera is niet beschikbaar.",
   "groupCallCameraOffHint": "Dit is een videogesprek. Je camera staat uit.",

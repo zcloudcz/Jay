@@ -1344,6 +1344,7 @@
   "groupCallErrorRemoved": "Ви більше не є учасником.",
   "groupCallElsewhere": "Ви берете участь у цьому виклику на іншому пристрої або в іншій вкладці",
   "groupCallErrorElsewhere": "Ви берете участь у цьому виклику на іншому пристрої або в іншій вкладці.",
+  "groupCallErrorSwitched": "Ви приєдналися до іншого виклику в іншій вкладці.",
   "groupCallErrorArchived": "Цей канал в архіві, виклики вимкнено.",
   "groupCallCameraUnavailable": "Камера недоступна.",
   "groupCallCameraOffHint": "Це відеодзвінок. Вашу камеру вимкнено.",

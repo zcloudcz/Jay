@@ -18,6 +18,7 @@ String groupCallErrorText(AppLocalizations l10n, GroupCallError error) =>
       GroupCallError.busy => l10n.callBusyElsewhere,
       GroupCallError.elsewhere => l10n.groupCallErrorElsewhere,
       GroupCallError.archived => l10n.groupCallErrorArchived,
+      GroupCallError.switched => l10n.groupCallErrorSwitched,
     };
 
 /// `/group-call/<groupId>`: the incoming ring (Join / Decline), the in-call

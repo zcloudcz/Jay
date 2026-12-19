@@ -72,9 +72,12 @@ public enum GroupCallJoinStatus { Joined, NotFound, Full, Elsewhere }
 /// reconnect inside the grace), so the others kept their connections to it.
 /// <see cref="Displaced"/>: the seat was taken over from this other
 /// connection of the device, which was not known to be gone.
+/// <see cref="LeftSeat"/>: the connection the calls in <see cref="Left"/>
+/// lived on, when it is another one than the connection that asked.
 /// </summary>
 public sealed record GroupCallJoinResult(GroupCallJoinStatus Status, GroupCallSnapshot? Snapshot, bool Created,
-    IReadOnlyList<GroupCallSnapshot> Left, bool Rejoined = false, string? Displaced = null);
+    IReadOnlyList<GroupCallSnapshot> Left, bool Rejoined = false, string? Displaced = null,
+    string? LeftSeat = null);
 
 public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScopeFactory scopes,
     IOptions<GroupCallOptions> options, TimeProvider time, PushNotificationService push,
@@ -211,7 +214,7 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
         {
             if (_calls.TryGetValue(groupId, out var running))
                 return JoinLocked(running, device, identity, connection);
-            var left = LeaveOthersLocked(device, groupId);
+            var left = LeaveOthersLocked(device, groupId, connection, out var leftSeat);
             var call = new Call
             {
                 GroupId = groupId,
@@ -224,7 +227,8 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
             };
             _calls[groupId] = call;
             AddLocked(call, device, identity, connection);
-            return new GroupCallJoinResult(GroupCallJoinStatus.Joined, call.Snapshot(), true, left);
+            return new GroupCallJoinResult(GroupCallJoinStatus.Joined, call.Snapshot(), true, left,
+                LeftSeat: leftSeat);
         }
     }
 
@@ -268,10 +272,16 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
             return new GroupCallJoinResult(GroupCallJoinStatus.Elsewhere, call.Snapshot(), false, []);
         if (call.Participants.Count - replaced.Count >= call.Max)
             return new GroupCallJoinResult(GroupCallJoinStatus.Full, call.Snapshot(), false, []);
+        // This device under an older identity, on another connection that
+        // was not known to be gone: that tab still captures (same rule as
+        // the rejoin above).
+        var moved = call.Participants.TryGetValue(device, out var stale) && stale.Connection != connection
+            && stale.Grace is null ? stale.Connection : null;
         foreach (var old in replaced) RemoveLocked(call, old, keepEmpty: true);
-        var left = LeaveOthersLocked(device, call.GroupId);
+        var left = LeaveOthersLocked(device, call.GroupId, connection, out var leftSeat);
         AddLocked(call, device, identity, connection);
-        return new GroupCallJoinResult(GroupCallJoinStatus.Joined, call.Snapshot(), false, left);
+        return new GroupCallJoinResult(GroupCallJoinStatus.Joined, call.Snapshot(), false, left, Displaced: moved,
+            LeftSeat: leftSeat);
     }
 
     private void AddLocked(Call call, Guid device, Guid identity, string connection)
@@ -283,10 +293,25 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
     }
 
     /// <summary>One call per device: joining another group's call leaves the old one.</summary>
-    private List<GroupCallSnapshot> LeaveOthersLocked(Guid device, Guid keepGroup)
+    /// <param name="leftSeat">
+    /// The connection the old call lived on, when it is not
+    /// <paramref name="connection"/> (the one that asks). WHY: that is
+    /// another browser tab of the device (tabs share a device id), it still
+    /// captures the microphone and the camera, and when other people stay
+    /// in the old call all it would hear is a roster without itself, which
+    /// stops nothing. It is told directly ("ended switched"). Also when it
+    /// is in its grace: a connection that is really gone does not receive
+    /// it, one that only looks gone must still stop.
+    /// </param>
+    private List<GroupCallSnapshot> LeaveOthersLocked(Guid device, Guid keepGroup, string connection,
+        out string? leftSeat)
     {
+        leftSeat = null;
         if (!_groupOfDevice.TryGetValue(device, out var other) || other == keepGroup) return [];
-        return _calls.TryGetValue(other, out var call) ? [RemoveLocked(call, device)] : [];
+        if (!_calls.TryGetValue(other, out var call)) return [];
+        if (call.Participants.TryGetValue(device, out var seat) && seat.Connection != connection)
+            leftSeat = seat.Connection;
+        return [RemoveLocked(call, device)];
     }
 
     /// <param name="keepEmpty">The caller adds a participant right after, so an empty call must survive.</param>
@@ -798,6 +823,15 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
     /// the banner.
     /// </summary>
     public static object MovedEvent(GroupCallSnapshot s) => EndedEvent(s.GroupId, s.CallId, "moved", s.Version);
+
+    /// <summary>
+    /// "ended" with reason "switched", to ONE connection: this device left
+    /// the call because another of its connections (a second tab) entered a
+    /// call of another group. The call may go on for the others; the
+    /// receiver stops its media and shows that it left.
+    /// </summary>
+    public static object SwitchedEvent(GroupCallSnapshot s) =>
+        EndedEvent(s.GroupId, s.CallId, "switched", s.Version);
 
     /// <summary>
     /// To EVERY live connection of the device and to the connection its

@@ -1344,6 +1344,7 @@
   "groupCallErrorRemoved": "Вы больше не участник.",
   "groupCallElsewhere": "Вы участвуете в этом звонке на другом устройстве или в другой вкладке",
   "groupCallErrorElsewhere": "Вы участвуете в этом звонке на другом устройстве или в другой вкладке.",
+  "groupCallErrorSwitched": "Вы присоединились к другому звонку в другой вкладке.",
   "groupCallErrorArchived": "Канал в архиве, звонки отключены.",
   "groupCallCameraUnavailable": "Камера недоступна.",
   "groupCallCameraOffHint": "Это видеозвонок. Ваша камера выключена.",

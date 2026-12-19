@@ -3985,6 +3985,10 @@
   "@groupCallErrorElsewhere": {
     "description": "The call moved to another tab or a linked device is already in it."
   },
+  "groupCallErrorSwitched": "You joined another call in a different tab.",
+  "@groupCallErrorSwitched": {
+    "description": "Shown in a browser tab whose group call was stopped because another tab of the same device joined a call of another group."
+  },
   "groupCallErrorArchived": "This channel is archived, calls are off.",
   "@groupCallErrorArchived": {
     "description": "Call refused in an archived space channel."

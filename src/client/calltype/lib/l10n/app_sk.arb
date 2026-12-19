@@ -1344,6 +1344,7 @@
   "groupCallErrorRemoved": "Už nie ste členom.",
   "groupCallElsewhere": "V tomto hovore ste na inom zariadení alebo na inej karte",
   "groupCallErrorElsewhere": "V tomto hovore ste na inom zariadení alebo na inej karte.",
+  "groupCallErrorSwitched": "Pripojili ste sa k inému hovoru na inej karte.",
   "groupCallErrorArchived": "Tento kanál je archivovaný, hovory sú vypnuté.",
   "groupCallCameraUnavailable": "Kamera nie je k dispozícii.",
   "groupCallCameraOffHint": "Toto je videohovor. Vaša kamera je vypnutá.",

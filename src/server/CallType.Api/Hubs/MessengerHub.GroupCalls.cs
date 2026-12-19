@@ -117,6 +117,14 @@ public partial class MessengerHub
         if (result.Displaced is { } displaced)
             await Clients.Client(displaced).SendAsync(GroupCallService.EventName,
                 GroupCallService.MovedEvent(snapshot), CancellationToken.None);
+        // The same for a call of ANOTHER group this device was in on another
+        // connection: joining here took it out of that call (one call per
+        // device), and the roster the others get does not stop that tab's
+        // microphone. Told first, so both tabs never capture for long.
+        if (result.LeftSeat is { } leftSeat)
+            foreach (var left in result.Left)
+                await Clients.Client(leftSeat).SendAsync(GroupCallService.EventName,
+                    GroupCallService.SwitchedEvent(left), CancellationToken.None);
         await Clients.Caller.SendAsync(GroupCallService.EventName,
             GroupCallService.StateEvent("joined", snapshot, snapshot.Participants.Where(p => p.Device != caller),
                 result.Rejoined, rang),

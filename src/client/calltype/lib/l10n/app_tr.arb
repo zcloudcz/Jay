@@ -1344,6 +1344,7 @@
   "groupCallErrorRemoved": "Artık üye değilsiniz.",
   "groupCallElsewhere": "Bu görüşmeye başka bir cihazdan veya sekmeden katılıyorsunuz",
   "groupCallErrorElsewhere": "Bu görüşmeye başka bir cihazdan veya sekmeden katılıyorsunuz.",
+  "groupCallErrorSwitched": "Başka bir sekmede başka bir görüşmeye katıldınız.",
   "groupCallErrorArchived": "Bu kanal arşivlendi, aramalar kapalı.",
   "groupCallCameraUnavailable": "Kamera kullanılamıyor.",
   "groupCallCameraOffHint": "Bu bir görüntülü arama. Kameranız kapalı.",

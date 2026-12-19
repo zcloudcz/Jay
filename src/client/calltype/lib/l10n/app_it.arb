@@ -1344,6 +1344,7 @@
   "groupCallErrorRemoved": "Non fai più parte della conversazione.",
   "groupCallElsewhere": "Partecipi alla chiamata da un altro dispositivo o da un’altra scheda",
   "groupCallErrorElsewhere": "Partecipi alla chiamata da un altro dispositivo o da un’altra scheda.",
+  "groupCallErrorSwitched": "Sei entrato in un’altra chiamata da un’altra scheda.",
   "groupCallErrorArchived": "Questo canale è archiviato, le chiamate sono disattivate.",
   "groupCallCameraUnavailable": "La videocamera non è disponibile.",
   "groupCallCameraOffHint": "È una videochiamata. La tua videocamera è spenta.",

@@ -1344,6 +1344,7 @@
   "groupCallErrorRemoved": "अब आप सदस्य नहीं हैं।",
   "groupCallElsewhere": "आप किसी दूसरे डिवाइस या टैब पर इस कॉल में शामिल हैं",
   "groupCallErrorElsewhere": "आप किसी दूसरे डिवाइस या टैब पर इस कॉल में शामिल हैं।",
+  "groupCallErrorSwitched": "आप किसी दूसरे टैब में दूसरी कॉल में शामिल हो गए हैं।",
   "groupCallErrorArchived": "यह चैनल संग्रहित है और कॉल बंद हैं।",
   "groupCallCameraUnavailable": "कैमरा उपलब्ध नहीं है।",
   "groupCallCameraOffHint": "यह वीडियो कॉल है। आपका कैमरा बंद है।",

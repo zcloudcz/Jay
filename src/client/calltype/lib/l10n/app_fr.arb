@@ -1344,6 +1344,7 @@
   "groupCallErrorRemoved": "Vous n’êtes plus membre.",
   "groupCallElsewhere": "Vous participez à cet appel sur un autre appareil ou dans un autre onglet",
   "groupCallErrorElsewhere": "Vous participez à cet appel sur un autre appareil ou dans un autre onglet.",
+  "groupCallErrorSwitched": "Vous avez rejoint un autre appel dans un autre onglet.",
   "groupCallErrorArchived": "Ce canal est archivé, les appels sont désactivés.",
   "groupCallCameraUnavailable": "La caméra est indisponible.",
   "groupCallCameraOffHint": "C’est un appel vidéo. Votre caméra est désactivée.",

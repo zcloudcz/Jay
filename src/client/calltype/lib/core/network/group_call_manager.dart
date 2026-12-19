@@ -58,6 +58,10 @@ enum GroupCallError {
 
   /// The channel was archived: read only, no calls (`channel_archived`).
   archived,
+
+  /// Another tab of this device entered a call of ANOTHER group, which took
+  /// this device out of the call here (`ended` with reason `switched`).
+  switched,
 }
 
 /// A call running in a group, as the last `state` event described it.
@@ -177,10 +181,14 @@ class GroupCallManager extends ChangeNotifier {
   String get _myIdentity =>
       (selfIdentity?.call() ?? _signalR.deviceId).toLowerCase();
 
-  /// Called with the group id when a call of it rings here or is entered.
+  /// Called with the group id when a call of it rings here, is entered or
+  /// is first heard of through a roster (`state`, `sync`).
   /// WHY: a call stores no message, so a group created a moment ago (no
   /// message yet) has no local conversation row; the app creates one, or
   /// the chat behind the call screen and the chat list do not know it.
+  /// WHY rosters too: somebody just added to a group nobody wrote in, and
+  /// every member of a group too big to ring, gets nothing but the roster;
+  /// without a row there is no chat to show the banner and its Join in.
   void Function(String groupId)? groupSeen;
 
   final Duration ringTimeout;
@@ -703,9 +711,15 @@ class GroupCallManager extends ChangeNotifier {
       _noteVersion(id, call);
       running[info.groupId] = info;
     }
+    // Before the replace: only calls this device had not heard of.
+    final discovered = [
+      for (final info in running.values)
+        if (_ongoing[info.groupId]?.callId != info.callId) info.groupId,
+    ];
     _ongoing
       ..clear()
       ..addAll(running);
+    discovered.forEach(_reportGroup);
     final ring = _incoming;
     if (ring != null && running[ring.groupId]?.callId != ring.callId) {
       _clearIncoming();
@@ -797,12 +811,22 @@ class GroupCallManager extends ChangeNotifier {
 
   void _onState(Map<String, dynamic> e, String groupId, String callId) {
     final info = _info(e, groupId, callId);
+    // Once per call, not per roster event: the app answers with a request.
+    final discovered = _ongoing[groupId]?.callId != callId;
     _ongoing[groupId] = info;
+    if (discovered) _reportGroup(groupId);
     _afterRoster(info);
     if (_phase == GroupCallPhase.active && _callId == callId) {
       _applyRoster(info.participants);
     }
     notifyListeners();
+  }
+
+  /// A callback of the app must never break the handling of a roster.
+  void _reportGroup(String groupId) {
+    try {
+      groupSeen?.call(groupId);
+    } catch (_) {}
   }
 
   /// Drops the connection to everyone who left the roster (leave, removal,
@@ -1007,6 +1031,22 @@ class GroupCallManager extends ChangeNotifier {
       // ("in this call elsewhere", from the next roster).
       if (_callId == callId) {
         _error = GroupCallError.elsewhere;
+        await _teardown();
+      }
+      return;
+    }
+    if (e['reason'] == 'switched') {
+      // Sent to this connection only: another tab of this device entered a
+      // call of ANOTHER group, and one device is in one call, so the server
+      // took it out of this one. The call goes on for the others (its
+      // banner stays and offers Join again), but the roster that follows
+      // only lacks this device, which stops nothing: without this event
+      // the tab would keep its microphone, camera and peer connections
+      // open in a call it is no longer part of. No leave: the seat is gone.
+      final joiningHere =
+          _phase == GroupCallPhase.joining && _groupId == groupId;
+      if (_callId == callId || joiningHere) {
+        _error = GroupCallError.switched;
         await _teardown();
       }
       return;

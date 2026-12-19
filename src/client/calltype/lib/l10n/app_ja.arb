@@ -1344,6 +1344,7 @@
   "groupCallErrorRemoved": "メンバーではなくなりました。",
   "groupCallElsewhere": "別の端末またはタブでこの通話に参加中",
   "groupCallErrorElsewhere": "別の端末またはタブでこの通話に参加中。",
+  "groupCallErrorSwitched": "別のタブで別の通話に参加しました。",
   "groupCallErrorArchived": "このチャンネルはアーカイブされているため、通話は無効です。",
   "groupCallCameraUnavailable": "カメラを使用できません。",
   "groupCallCameraOffHint": "ビデオ通話です。カメラはオフです。",
