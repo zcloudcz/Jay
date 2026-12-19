@@ -3,6 +3,10 @@ import 'dart:typed_data';
 import 'package:calltype/app/notification_routes.dart';
 import 'package:calltype/core/network/push_service.dart';
 import 'package:calltype/features/notifications/notification_service.dart';
+import 'package:calltype/features/spaces/space_controller.dart';
+import 'package:calltype/features/spaces/space_models.dart';
+import 'package:calltype_core/spaces/space_api.dart';
+import 'package:calltype_core/spaces/space_service.dart';
 import 'package:calltype_core/crypto/push_seal.dart';
 import 'package:calltype_core/network/group_dtos.dart';
 import 'package:calltype_core/storage/database.dart';
@@ -40,6 +44,7 @@ void main() {
       routes: [
         GoRoute(path: '/chats', builder: page),
         GoRoute(path: '/chats/:id', builder: page),
+        GoRoute(path: '/spaces/:space/channels/:id', builder: page),
       ],
     );
     addTearDown(router.dispose);
@@ -73,9 +78,14 @@ void main() {
     addTearDown(service.dispose);
     addTearDown(notifier.tapController.close);
     addTearDown(push.openedController.close);
+    final spaces = _Spaces(db);
+    addTearDown(spaces.dispose);
     await tester.pumpWidget(
-      Provider<AppDatabase>.value(
-        value: db,
+      MultiProvider(
+        providers: [
+          Provider<AppDatabase>.value(value: db),
+          ChangeNotifierProvider<SpaceController>.value(value: spaces),
+        ],
         child: localizedApp(router: router),
       ),
     );
@@ -102,6 +112,27 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('/chats/peer'), findsOneWidget);
 
+    // A group call alert for a channel nobody wrote in yet: no conversation
+    // row exists (a call stores no message) and the spaces were not built
+    // (cold start). It opens the channel, where the banner offers Join.
+    push.openedController.add({
+      'type': 'incoming_call',
+      'conversationId': 'quiet',
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('/spaces/space/channels/quiet'), findsOneWidget);
+    expect(spaces.loaded, isTrue);
+
+    // A private channel of the space this identity is not a member of.
+    push.openedController.add({
+      'type': 'incoming_call',
+      'conversationId': 'foreign',
+    });
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(find.text('/chats?notificationUnavailable=1'), findsOneWidget);
+
     push.openedController.add({'v': '2', 'd': 'unreadable'});
     await tester.pumpAndSettle();
     expect(find.text('/chats?notificationUnavailable=1'), findsOneWidget);
@@ -115,6 +146,60 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('/chats?notificationUnavailable=1'), findsOneWidget);
   });
+}
+
+/// A space controller that knows one space with one channel, without a
+/// service behind it: what a device holds after the space synced.
+class _Spaces extends SpaceController {
+  _Spaces(AppDatabase db) : super(database: db, runtime: () => null);
+
+  /// False until [load]: a cold start from the notification.
+  bool loaded = false;
+
+  @override
+  List<SpaceListItem> get spaces => [
+    if (loaded)
+      const SpaceListItem(
+        spaceId: 'space',
+        role: 'member',
+        keyState: SpaceKeyState.listed,
+        sortOrder: 0,
+        memberCount: 2,
+      ),
+  ];
+
+  @override
+  List<SpaceListItem> get removedSpaces => const [];
+
+  SpaceDetail? _detail;
+
+  @override
+  SpaceDetail? detail(String spaceId) => _detail;
+
+  @override
+  Future<void> load() async => loaded = true;
+
+  @override
+  Future<SpaceDetail?> loadDetail(String spaceId, {bool refresh = true}) async {
+    return _detail = const SpaceDetail(
+      spaceId: 'space',
+      role: 'member',
+      keyState: SpaceKeyState.listed,
+      settings: SpaceSettings(),
+      channels: [
+        SpaceChannelRow(groupId: 'quiet', visibility: 'open', isMember: true),
+        SpaceChannelRow(
+          groupId: 'foreign',
+          visibility: 'private',
+          isMember: false,
+        ),
+      ],
+      people: [],
+      bots: [],
+      capacity: SpaceCapacity(members: 2, devices: 2, channels: 1),
+      fresh: false,
+    );
+  }
 }
 
 class _Keys implements PushKeyStore {

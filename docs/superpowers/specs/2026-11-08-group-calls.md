@@ -1,4 +1,4 @@
-| G11 | **Join late**: every online device of the audience gets `GroupCall {type:"state"}` on each roster change. `RequestGroupCalls()` (app start, every reconnect) answers with ONE `sync` event listing every running call of the caller's groups and channels; the client REPLACES what it knew with it (an empty list too). The chat shows "Group call in progress" with **Join**. | Missing the ring must not mean missing the call, and a call that ended while the device was offline (or died with a server restart, i.e. every deploy) must not leave a banner for ever. |
+# Group calls (voice + video, groups and channels) - design + contract
 
 Status: v2 of the contract, for release 1.7.0. Ported on branch `feat/group-calls-v2` to master of 1.6.0 (identities
 with several devices, spaces and channels, call ringing, send reliability). Not deployed, never run on real devices.
@@ -21,17 +21,17 @@ group calls in groups. `chat_screen.dart` said "a larger group has no group call
 | G4 | **Only members of the group** may start, join, see or receive anything of its call. Signals are relayed only between two current participants of the same call. Removing a member (`DELETE /groups/{id}/members/{deviceId}`) removes them from the call at once. | Server-enforced membership like group messages. |
 | G5 | **Regular (anonymous) groups only.** Business groups (`OrganizationId != null`) keep the existing per-member `BusinessCallSignal` path, untouched; `StartGroupCall` on one fails with `group_call_business_unsupported`. | KB2/H1 auditor archive rules are defined per call between two members; a group call needs its own archive design. |
 | G6 | **Bots never ring and never take part**: no `ring`/`state`/`ended` event and no push to a bot member, a bot cannot start or join (`group_call_bot`). | Bots have no WebRTC stack. |
-| G7 | **Primary devices only** (multi-device v1 rule): group membership rows are primaries, so a companion is never a member, never rings, cannot join (`not_a_group_member`) and shows no call button. | Keeps "calls ring the primary only". |
+| G7 | **Any device of a member identity** (since 1.5.0 a member row is an identity and every device of it has its rights): the phone and every linked device (web, desktop) may start, join, ring and see the banner. **One device per identity in a call** (`group_call_elsewhere`; a sibling whose connection is in its disconnect grace is replaced). The starter's own other devices are never rung; a ring stops on the other devices of an identity once one of them joined (G11 `state`). 1:1 calls on linked devices are a separate, deferred topic (G19). | The owner wants no "primary only" rule. One seat and one tile per person keeps the caps (G2) meaningful. |
 | G8 | **New hub methods and new event names**; `CallSignal`/`BusinessCallSignal` and their events are unchanged. | Old clients have no handler for `GroupCall` / `GroupCallSignal`; SignalR clients log and ignore unknown methods, so an old client never breaks and never sees a half-understood 1:1 call. |
 | G9 | **Glare-free offer rule: the newcomer offers.** On join the server tells the joiner who is already in the call; the joiner sends an `offer` to each of them; existing participants never offer to a newcomer. An `offer` from a peer always replaces any existing connection with that peer. | The server serializes joins, so for every pair exactly one side offers. Rejoining after an app restart is the same path. |
-| G10 | **Ringing**: online human members get a `GroupCall {type:"ring"}` event; offline ones get the existing generic `incoming_call` alert push with `conversationId` = group id. A group mute in mode `all` suppresses both ring and push for that member (they still see the "call in progress" banner). | Notifications N2/N5: no group name or caller leaves the server. |
-| G11 | **Join late**: every online member gets `GroupCall {type:"state"}` on each roster change, and `RequestGroupCalls()` replays the state of every running call in the caller's groups (app start, reconnect). The chat shows "Group call in progress" with **Join**. | Missing the ring must not mean missing the call. |
+| G10 | **Ringing**: online human members get a `GroupCall {type:"ring"}` event; offline ones get the existing generic `incoming_call` alert push with `conversationId` = group id. A group mute in mode `all` suppresses both ring and push for that member (they still see the "call in progress" banner). Online devices are rung first, all at once and without waiting for any push; the pushes go out at most `PushConcurrency` at a time, and one that is still waiting when the call ended or the person joined on another device is not sent. | Notifications N2/N5: no group name or caller leaves the server. A stalled push provider (10 s and more per request) must not cost an online member the ring. |
+| G11 | **Join late**: every online device of the audience gets `GroupCall {type:"state"}` on each roster change, and on every membership change of the group, channel or space while a call runs (somebody just added, or added back, sees the banner without waiting for the next join or leave). `RequestGroupCalls()` (app start, every reconnect) answers with ONE `sync` event listing every running call of the caller's groups and channels; the client REPLACES what it knew with it (an empty list too). The chat shows "Group call in progress" with **Join**. | Missing the ring must not mean missing the call, and a call that ended while the device was offline (or died with a server restart, i.e. every deploy) must not leave a banner for ever. |
 | G12 | **Reconnect grace 20 s**: when a participant's SignalR connection drops, it stays in the roster for `ReconnectGraceSeconds`; a `JoinGroupCall` within that time keeps it in (peer connections may have survived). After that it is removed like a leave. | Mobile networks blip; WebRTC media can survive a SignalR reconnect. |
 | G13 | **No call-event line in the chat.** 1:1 anonymous calls have none either (only business calls write `call-event`, for the archive). | Consistency; a group line would be a new message type old clients do not render (they throw on unknown types and the message would stay queued 30 days). |
 | G14 | **One call at a time per device across kinds**: during a group call an incoming 1:1 `offer` is answered with the existing `hangup` "busy"; a group ring is ignored while a 1:1 call runs; starting one kind while the other is active is refused locally ("Finish the current call first"). | One microphone, one call screen. |
 | G15 | **Channels of a space are groups**: a call follows the CHANNEL's member rows. An open channel = every human of the space, a private channel = its members only (a space owner or admin who is not in it gets `not_a_group_member` and sees nothing). An archived channel is read only: `channel_archived`, a running call ends with reason `closed`. Deleting the channel or the space ends its calls the same way. | No space-specific code in the call path: the audience function reads `GroupMembers`, which is authoritative for both kinds. |
-| G16 | **Versions**: every call has a `version` that grows with each roster change; `joined`, `state`, `ended` and the `sync` entries carry it. A client drops a `state` older than the last one it applied for that call, and never lets an ended call come back. The server always broadcasts the roster as it is at send time. | Two people answering a ring at the same moment is the normal case; their two broadcasts can overtake each other, and a client that applied the older one last closed a live peer connection for good. |
-| G17 | **Blocks**: no ring and no push to somebody who blocked the starter; an `offer` or `answer` from a blocked identity to the one who blocked it is accepted and dropped (no oracle, like messages). Both may be in the same call, without media between them. | Same rule as messages. Refusing the join would tell the blocked person about the block. |
+| G16 | **Versions**: every call has a `version` that grows with each roster change; `joined`, `state`, `ended` and the `sync` entries carry it. A client drops a `state` older than the last one it applied for that call, and never lets an ended call come back. `ended` with reason `removed` is not the end of the call (only this device left the audience): the client drops the banner and keeps the version, and a later `state`, `sync` or `joined` of the same call (the person was added back) is applied. The server always broadcasts the roster as it is at send time. | Two people answering a ring at the same moment is the normal case; their two broadcasts can overtake each other, and a client that applied the older one last closed a live peer connection for good. |
+| G17 | **Blocks**: no ring and no push to somebody who blocked the starter. Between two participants of whom EITHER blocked the other, `offer`, `answer` and `ice-candidate` are accepted and dropped in BOTH directions (no oracle, like messages). Both may be in the same call, without media between them. The pair is decided by each session description (a DB query) and recorded in the roster; the ICE candidates after it follow that record. | Same rule as messages. Refusing the join would tell the blocked person about the block. ICE too, because a candidate carries network addresses: the blocker's must not reach the person they blocked. |
 | G18 | **Ghost participants heal**: a client that sees ITS OWN device listed in a call it is not in (a leave that never reached the server, an app restart, a page reload) sends `LeaveGroupCall`. | Otherwise the ghost holds a seat and keeps the call and everybody's banner alive while that device stays online. |
 | G19 | **1:1 calls are unchanged in 1.7.0**: they still ring and run on the phone (primary) only. "Ring every device of the callee, first answer wins" needs a server-side fork of the released ringing path (pending calls, CallKit, PushKit cancel); it is the next package, see section 9. | Stated as a limit, not hidden: it edits the 1:1 relay and cannot be proven on a host without an iOS build. |
 
@@ -46,7 +46,7 @@ the hub call deadline of 1.3.0 (a hung socket ends in a `TimeoutException`, neve
 | `StartGroupCall` | `Guid groupId, bool video` | If the group has no call: create one (`callId` = new random Guid, kind = `video`), caller is the first participant, ring (G10). If a call is already running: same as `JoinGroupCall` with its id (no ring, the existing kind wins). Caller receives `joined`; every online device of the audience receives `state`. Leaves any other group call of the calling device first. | `not_a_group_member` (also an unknown group; checked first, so an outsider learns nothing else), `group_call_bot`, `group_call_business_unsupported`, `channel_archived`, `group_call_full`, `group_call_elsewhere`, `business_conversation_required` (P1 policy: the caller against the participants, or against the people about to be rung) |
 | `JoinGroupCall` | `Guid groupId, Guid callId` | Adds the caller (idempotent: a participant rejoining is kept, its disconnect grace is cancelled). Caller receives `joined` with the other participants; the audience receives `state`. | as above, plus `group_call_not_found` (ended or wrong id) |
 | `LeaveGroupCall` | `Guid groupId, Guid callId` | Removes the caller; last one out ends the call (`ended`, reason `empty`). No-op when not a participant. | - |
-| `GroupCallSignal` | `Guid groupId, Guid callId, Guid targetDeviceId, string signalType, string payload` | Relays to the target DEVICE's live connection as event `GroupCallSignal`. Dropped silently when the target is offline or blocked the sender (G17). `signalType` is `offer`, `answer` or `ice-candidate`; payload max 64 KiB (opaque to the server). An `offer` reconciles the roster with the membership first (G4); ICE candidates are checked against the roster only (no DB query per candidate). | `not_in_group_call` (caller or target not a participant of that call), `invalid_group_call_signal` |
+| `GroupCallSignal` | `Guid groupId, Guid callId, Guid targetDeviceId, string signalType, string payload` | Relays to the target DEVICE's live connection as event `GroupCallSignal`. Dropped silently when the target is offline or there is a block between the two (either way, G17). `signalType` is `offer`, `answer` or `ice-candidate`; payload max 64 KiB (opaque to the server). An `offer` reconciles the roster with the membership first (G4); ICE candidates are checked against the roster only (membership and the pair's block record, no DB query per candidate). | `not_in_group_call` (caller or target not a participant of that call), `invalid_group_call_signal` |
 | `RequestGroupCalls` | - | Answers the caller with one `sync` event (G11). Nothing for a bot. | - |
 
 Declining a ring is local only (no server call): the ring has no server state, and a 1:1-style "declined" reply would
@@ -70,7 +70,8 @@ tell the caller nothing useful in a group.
   grace): the others kept their peer connections, so it offers only to participants it has no live connection with.
   `false` = a fresh join: the others dropped any old connection to it, so it closes its old ones and offers to
   everybody. `rang` (only on the `joined` of a new call): `false` = the group is above the ring limit, nobody was rung.
-- `state`: to every online device of the audience (participants included) on every roster change; all participants.
+- `state`: to every online device of the audience (participants included) on every roster change and on every
+  membership change while the call runs (G11); all participants. May repeat the same version.
 - `ended`: `empty` when the last participant left (or was dropped after the grace); `removed` only to a device that
   is no longer in the audience (removed member, unlinked device) while in, rung for or shown the call; `closed` when
   the group was deleted, archived or became a business group. Clients treat an unknown reason as a plain end.
@@ -114,6 +115,7 @@ offers to an offline callee. Group calls deliberately use **only the alert push*
 | `GroupCalls:MaxVideoParticipants` | 4 | Participants in a video group call |
 | `GroupCalls:ReconnectGraceSeconds` | 20 | How long a participant whose SignalR connection dropped stays in the roster |
 | `GroupCalls:MaxRingIdentities` | 12 | A new call rings and pushes the other members only while there are at most this many of them (G10) |
+| `GroupCalls:PushConcurrency` | 8 | Call pushes of one ring sent to the providers at the same time (G10) |
 
 ## 6. Limits and numbers
 
@@ -153,6 +155,10 @@ per peer connection when there is no simulcast/SFU).
   the same identity appears in the roster, and `joinedElsewhere(group)` drives the banner "in this call on another
   device". Every peer gets a renderer, voice calls too (flutter_webrtc on the web plays remote audio only through
   one). The app publishes capability `gcall1`.
+  Camera and microphone: the running call's kind wins (G2), the camera does not. Whoever pressed the telephone
+  button and landed in a running video call joins with the camera OFF and switches it on themselves. The mic and
+  camera switches are applied to every local track when it is acquired (they are on screen while TURN and the
+  media permission are still pending). Every closed peer connection is also disposed (native resources).
 - Chat header of a group or a channel (not business, not read only, at least one other human member; also on a
   linked device): voice and video
   call buttons -> `StartGroupCall` -> `/group-call/<groupId>`. A banner "Group call in progress" with Join (or Back to
@@ -162,12 +168,17 @@ per peer connection when there is no simulcast/SFU).
 - `SessionOverlay` opens `/group-call/<groupId>` on a ring (same rules as 1:1: not while locked); a background ring
   shows the local "Incoming call" notification titled with the group name.
 - `WebRTCManager`: 1:1 offers get `hangup` "busy" while a group call is active (G14).
+- Notification tap (`resolveNotificationRoute`): a channel this identity is a member of opens without a local
+  conversation row (a call stores no message, so a quiet channel has none); spaces are rebuilt from local rows on a
+  cold start and the server is asked once before the tap ends in "not available".
 
 ## 8. Tests
 
 Server (shared Postgres, `Hubs/GroupCallHubTests.cs`): ring rules (every device of the other identities, not the
 starter's own, bots, muted, blockers, apps without `gcall1`; offline -> one `incoming_call` push), ring limit and a
-start that does not wait for a hanging push provider, joined/state rosters with identities, join cap, relay only
+start that does not wait for a hanging push provider, hanging pushes that neither delay an online ring nor go out
+after the call ended, a blocked pair in both directions and all three signal types, a member added (and added
+back) during a call gets the roster, joined/state rosters with identities, join cap, relay only
 between participants, blocked pair, last leave + `sync` (also empty), versions and joins at the same moment, removal
 through `DELETE /groups/..`, a member row deleted behind the server's back (healed by the next offer and join),
 business group and bot refused, a linked device starts and joins, second device `group_call_elsewhere`, private
@@ -179,7 +190,8 @@ Core (`signalr_client_test`): the five hub methods end in a `TimeoutException` a
 App: manager unit tests with fake SignalR/peers (newcomer offers, answers, ICE buffering, roster change closes a
 peer, `ended removed`, ring timeout, 1:1 busy; v2: stale `state` ignored, `sync` replaces, ended call never comes
 back, ghost leave, renderer per peer in a voice call, ring stopped by a sibling device, names by identity, new error
-codes), widget tests for the call screen, the banner, the buttons and the overlay. Real WebRTC cannot run in tests:
+codes; review 1: voice request into a video call joins camera off, toggles pressed before the media exist, removed
+and added back, peer connections disposed; notification tap into a channel without a conversation row), widget tests for the call screen, the banner, the buttons and the overlay. Real WebRTC cannot run in tests:
 media, TURN relay, web audio and iOS are covered only by `docs/acceptance/group-calls.md` (all NOT_RUN).
 
 ## 9. Not in 1.7.0: 1:1 calls on linked devices

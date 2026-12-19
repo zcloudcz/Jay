@@ -37,6 +37,14 @@ public class UserBlockService(AppDbContext db, DeviceListService deviceLists)
             b => b.BlockedPrimaryId == senderPrimary && b.BlockerPrimaryId == targetPrimary, ct);
     }
 
+    /// <summary>True when either identity of the two devices blocked the other.</summary>
+    public async Task<bool> IsBlockedEitherWayAsync(Guid first, Guid second, CancellationToken ct)
+    {
+        var (a, b) = await deviceLists.PrimariesOfAsync(first, second, ct);
+        return await db.UserBlocks.AnyAsync(x => (x.BlockedPrimaryId == a && x.BlockerPrimaryId == b)
+            || (x.BlockedPrimaryId == b && x.BlockerPrimaryId == a), ct);
+    }
+
     private Task<List<Guid>> BlockersOfAsync(Guid senderPrimary, CancellationToken ct) =>
         db.UserBlocks.AsNoTracking()
             .Where(b => b.BlockedPrimaryId == senderPrimary)

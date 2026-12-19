@@ -41,9 +41,17 @@ public class GroupCallHubTests : IntegrationTestBase
         /// <summary>When set, every push waits for it (a slow provider).</summary>
         public TaskCompletionSource? Gate;
 
+        /// <summary>Pushes that reached the provider and found it hanging.</summary>
+        public int Waiting => Volatile.Read(ref _waiting);
+        private int _waiting;
+
         public override async Task SendPushAsync(Guid recipientDeviceId, PushNotification notification)
         {
-            if (Gate is { } gate) await gate.Task;
+            if (Gate is { } gate)
+            {
+                Interlocked.Increment(ref _waiting);
+                await gate.Task;
+            }
             Pushed.Enqueue((recipientDeviceId, notification));
         }
     }
@@ -407,23 +415,107 @@ public class GroupCallHubTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task A_blocked_pair_shares_the_call_but_exchanges_no_session_description()
+    public async Task A_blocked_pair_shares_the_call_but_exchanges_no_signal_in_either_direction()
     {
         var a = await DeviceAsync(Factory);
         var b = await DeviceAsync(Factory);
-        var group = await GroupAsync(a, b.Id);
+        var c = await DeviceAsync(Factory);
+        var group = await GroupAsync(a, b.Id, c.Id);
         (await a.Http.PutAsync($"/blocks/{b.Id}", null)).IsSuccessStatusCode.Should().BeTrue();
         await using var pa = await ConnectAsync(Factory, a);
         await using var pb = await ConnectAsync(Factory, b);
+        await using var pc = await ConnectAsync(Factory, c);
         var callId = await StartAsync(pa, group);
         await pb.Hub.InvokeAsync("JoinGroupCall", group, callId);
-        await pa.WaitCallAsync(StateWith(a.Id, b.Id));
+        await pc.Hub.InvokeAsync("JoinGroupCall", group, callId);
+        await pa.WaitCallAsync(StateWith(a.Id, b.Id, c.Id));
 
-        // B is blocked by A: accepted like a success, never delivered.
-        await pb.Hub.InvokeAsync("GroupCallSignal", group, callId, a.Id, "offer", "sdp");
-        await pb.Hub.InvokeAsync("GroupCallSignal", group, callId, a.Id, "answer", "sdp");
-        await pa.SyncAsync();
-        pa.Signals.Should().BeEmpty();
+        // A blocked B: accepted like a success, never delivered, whoever
+        // sends. ICE too (first, before any description decided the pair):
+        // a candidate is a network address.
+        foreach (var (from, to) in new[] { (pb, a.Id), (pa, b.Id) })
+            foreach (var type in new[] { "ice-candidate", "offer", "answer", "ice-candidate" })
+                await from.Hub.InvokeAsync("GroupCallSignal", group, callId, to, type, "x");
+        // Barrier and proof that the relay itself works: C reaches both.
+        await pc.Hub.InvokeAsync("GroupCallSignal", group, callId, a.Id, "ice-candidate", "from-c");
+        await pc.Hub.InvokeAsync("GroupCallSignal", group, callId, b.Id, "ice-candidate", "from-c");
+        foreach (var p in new[] { pa, pb })
+        {
+            (await p.WaitSignalAsync()).GetProperty("senderId").GetGuid().Should().Be(c.Id);
+            await p.SyncAsync();
+            p.Signals.Should().OnlyContain(s => s.GetProperty("senderId").GetGuid() == c.Id);
+        }
+    }
+
+    [Fact]
+    public async Task Somebody_added_during_a_call_gets_its_roster_at_once()
+    {
+        var admin = await DeviceAsync(Factory);
+        var b = await DeviceAsync(Factory);
+        var late = await DeviceAsync(Factory);
+        var group = await GroupAsync(admin, b.Id);
+        await using var pa = await ConnectAsync(Factory, admin);
+        await using var pLate = await ConnectAsync(Factory, late);
+        var callId = await StartAsync(pa, group);
+
+        // Nobody joins or leaves: the membership endpoint alone must tell
+        // the new member that a call runs (banner with Join).
+        (await admin.Http.PutAsJsonAsync($"/groups/{group}/members", new { deviceId = late.Id }))
+            .IsSuccessStatusCode.Should().BeTrue();
+        var state = await pLate.WaitCallAsync(StateWith(admin.Id));
+        state.GetProperty("callId").GetGuid().Should().Be(callId);
+
+        // Removed and added back during the same call: the roster comes
+        // again and the join works.
+        (await admin.Http.DeleteAsync($"/groups/{group}/members/{late.Id}")).StatusCode.Should().Be(HttpStatusCode.OK);
+        var ended = await pLate.WaitCallAsync(e => Is(e, "ended"));
+        ended.GetProperty("reason").GetString().Should().Be("removed");
+        var before = pLate.Calls.Count(e => Is(e, "state"));
+        (await admin.Http.PutAsJsonAsync($"/groups/{group}/members", new { deviceId = late.Id }))
+            .IsSuccessStatusCode.Should().BeTrue();
+        await pLate.WaitCallAsync(_ => pLate.Calls.Count(e => Is(e, "state")) > before);
+        var again = pLate.Calls.Last(e => Is(e, "state"));
+        Roster(again).Should().Equal(admin.Id);
+        Version(again).Should().BeGreaterThanOrEqualTo(Version(ended), "the app drops an older roster");
+        await pLate.Hub.InvokeAsync("JoinGroupCall", group, callId);
+        Roster(await pLate.WaitCallAsync(e => Is(e, "joined"))).Should().Equal(admin.Id);
+    }
+
+    [Fact]
+    public async Task Hanging_pushes_do_not_delay_the_ring_of_online_members_and_are_dropped_when_the_call_ends()
+    {
+        var push = NewPush();
+        push.Gate = new TaskCompletionSource();
+        await using var factory = Factory.WithWebHostBuilder(b =>
+        {
+            b.UseSetting("GroupCalls:PushConcurrency", "2");
+            b.ConfigureServices(sv => sv.AddSingleton<PushNotificationService>(push));
+        });
+        var a = await DeviceAsync(factory);
+        var online = await DeviceAsync(factory);
+        var offline = new List<Dev>();
+        // Two more offline devices than pushes run at once (2).
+        for (var i = 0; i < 4; i++) offline.Add(await DeviceAsync(factory));
+        // The online member is the LAST of the audience.
+        var group = await GroupAsync(a, [.. offline.Select(d => d.Id), online.Id]);
+        await using var pa = await ConnectAsync(factory, a);
+        await using var pOnline = await ConnectAsync(factory, online);
+
+        var callId = await StartAsync(pa, group);
+        // Every push provider request hangs; the online member still rings.
+        await pOnline.WaitCallAsync(e => Is(e, "ring"));
+        var deadline = DateTime.UtcNow.AddMilliseconds(WaitMs);
+        while (push.Waiting < 2 && DateTime.UtcNow < deadline) await Task.Delay(25);
+        push.Waiting.Should().Be(2, "bounded: the other two wait for a free slot");
+
+        // The call ends while two alerts have not been handed to a provider.
+        await pa.Hub.InvokeAsync("LeaveGroupCall", group, callId);
+        await pOnline.WaitCallAsync(e => Is(e, "ended"));
+        push.Gate.SetResult();
+        while (push.Pushed.Count < 2 && DateTime.UtcNow < deadline) await Task.Delay(25);
+        await Task.Delay(500);
+        push.Pushed.Should().HaveCount(2, "no alert is sent for a call that is over");
+        push.Waiting.Should().Be(2);
     }
 
     [Fact]

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:calltype/core/network/group_call_manager.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -331,9 +333,161 @@ void main() {
     await manager.leave();
     expect(hub.invocations.last, ['LeaveGroupCall', _group, _call]);
     expect(peers.single.closed, isTrue);
+    expect(peers.single.disposed, isTrue, reason: 'native resources freed');
     expect(media.single.disposed, isTrue);
     expect(manager.isMuted, isFalse);
   });
+
+  test('every replaced or dropped peer connection is disposed', () async {
+    await manager.start(_group, video: false);
+    event(joined(['alice']));
+    await pumpEventQueue();
+    // Alice rejoins: her offer replaces the connection to her.
+    signal('alice', 'offer', 'v=0 offer');
+    await pumpEventQueue();
+    expect(peers, hasLength(2));
+    expect(peers.first.disposed, isTrue);
+    expect(peers.last.disposed, isFalse);
+    // She leaves the roster.
+    event({
+      'type': 'state',
+      'participants': ['me'],
+      'video': false,
+      'maxParticipants': 6,
+    });
+    await pumpEventQueue();
+    expect(peers.last.closed, isTrue);
+    expect(peers.last.disposed, isTrue);
+  });
+
+  test(
+    'the telephone button on a running VIDEO call joins with the camera off',
+    () async {
+      await manager.start(_group, video: false);
+      event(joined(['alice'], video: true));
+      await pumpEventQueue();
+
+      expect(manager.isVideo, isTrue, reason: "the running call's kind wins");
+      expect(manager.isCameraOff, isTrue);
+      expect(media.single.videoTracks.single.enabled, isFalse);
+      expect(media.single.audio.single.enabled, isTrue);
+      expect(peers.single.tracks, 2, reason: 'the track is there, disabled');
+
+      // The user switches the camera on: consent.
+      manager.toggleCamera();
+      expect(media.single.videoTracks.single.enabled, isTrue);
+      await manager.leave();
+
+      // Asked for video: the camera is on from the start.
+      await manager.start(_group, video: true);
+      event(joined(['alice'], video: true));
+      await pumpEventQueue();
+      expect(manager.isCameraOff, isFalse);
+      expect(media.last.videoTracks.single.enabled, isTrue);
+    },
+  );
+
+  test(
+    'mute and camera off pressed while the media are still pending hold',
+    () async {
+      final gate = Completer<void>();
+      manager.dispose();
+      manager = GroupCallManager(
+        signalRClient: hub,
+        apiClient: FakeGroupCallApi(),
+        peerFactory: (_) async {
+          final peer = FakePeer();
+          peers.add(peer);
+          return peer;
+        },
+        // The permission prompt (or TURN) takes its time.
+        mediaFactory: (config) async {
+          await gate.future;
+          final stream = FakeStream(video: config['video'] != false);
+          media.add(stream);
+          return stream;
+        },
+        rendererFactory: FakeRenderer.new,
+      );
+      await manager.start(_group, video: true);
+      event(joined(['alice'], video: true));
+      await pumpEventQueue();
+      expect(manager.phase, GroupCallPhase.active);
+      expect(media, isEmpty, reason: 'no track exists yet');
+
+      manager.toggleMute();
+      manager.toggleCamera();
+      gate.complete();
+      await pumpEventQueue();
+
+      expect(manager.isMuted, isTrue);
+      expect(manager.isCameraOff, isTrue);
+      expect(media.single.audio.single.enabled, isFalse);
+      expect(media.single.videoTracks.single.enabled, isFalse);
+      expect(peers.single.tracks, 2, reason: 'sent, but disabled');
+    },
+  );
+
+  test(
+    'removed and added back during the call: the banner returns, join works',
+    () async {
+      event({
+        'type': 'state',
+        'participants': ['alice'],
+        'video': false,
+        'maxParticipants': 6,
+        'version': 3,
+      });
+      await pumpEventQueue();
+      event({'type': 'ended', 'reason': 'removed', 'version': 3});
+      await pumpEventQueue();
+      expect(manager.ongoingIn(_group), isNull);
+
+      // A roster from before the removal that was still on its way.
+      event({
+        'type': 'state',
+        'participants': ['alice', 'bob'],
+        'video': false,
+        'maxParticipants': 6,
+        'version': 2,
+      });
+      await pumpEventQueue();
+      expect(manager.ongoingIn(_group), isNull);
+
+      // Added back: the server sends the roster of the same call again.
+      event({
+        'type': 'state',
+        'participants': ['alice'],
+        'video': false,
+        'maxParticipants': 6,
+        'version': 3,
+      });
+      await pumpEventQueue();
+      expect(manager.ongoingIn(_group)?.callId, _call);
+
+      expect(await manager.join(_group, _call), isTrue);
+      event({
+        ...joined(['alice']),
+        'version': 4,
+      });
+      await pumpEventQueue();
+      expect(manager.phase, GroupCallPhase.active);
+      expect(hub.sentSignals, contains('alice:offer'));
+
+      // A call that really ended still never comes back.
+      event({'type': 'ended', 'reason': 'empty', 'version': 5});
+      await pumpEventQueue();
+      event({
+        'type': 'state',
+        'participants': ['alice'],
+        'video': false,
+        'maxParticipants': 6,
+        'version': 6,
+      });
+      await pumpEventQueue();
+      expect(manager.ongoingIn(_group), isNull);
+    },
+  );
 
   test('ended (empty) clears the banner of a call I am not in', () async {
     event({

@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 
 import '../features/channels/channels_controller.dart';
 import '../features/spaces/space_controller.dart';
+import '../features/spaces/space_models.dart';
 import '../features/spaces/space_ui.dart' show spaceChannelPath, spaceIsRemoved;
 
 /// Holds a tap received before the navigator is mounted or while Jay is locked.
@@ -31,6 +32,67 @@ void openNotificationRoute(GoRouter router, String route) {
   } else {
     router.go(destination);
   }
+}
+
+/// The channel [id] of a space this identity is a member of, from the
+/// space details already built. A channel may be open (and may have a call)
+/// before any conversation row exists for it: the row is created by the
+/// first message, a group call creates none.
+({String spaceId, SpaceChannelRow row})? memberChannel(
+  SpaceController? spaces,
+  String id,
+) {
+  if (spaces == null) return null;
+  for (final space in spaces.spaces) {
+    final detail = spaces.detail(space.spaceId);
+    if (detail == null) continue;
+    for (final channel in detail.channels) {
+      if (channel.groupId == id && channel.isMember) {
+        return (spaceId: space.spaceId, row: channel);
+      }
+    }
+  }
+  return null;
+}
+
+/// [memberChannel] for a tap that may come before the spaces were built
+/// (a cold start from the notification): rebuilds the list and the details
+/// from local rows first, and with [refresh] asks the server.
+Future<({String spaceId, SpaceChannelRow row})?> _findMemberChannel(
+  SpaceController? spaces,
+  String id, {
+  required bool refresh,
+  required Duration window,
+}) async {
+  if (spaces == null) return null;
+  final known = memberChannel(spaces, id);
+  if (known != null && !refresh) return known;
+  // One window for the whole pass, however many spaces there are: a tap
+  // must not hang on a slow network.
+  return _loadMemberChannel(
+    spaces,
+    id,
+    refresh,
+  ).timeout(window, onTimeout: () => memberChannel(spaces, id));
+}
+
+Future<({String spaceId, SpaceChannelRow row})?> _loadMemberChannel(
+  SpaceController spaces,
+  String id,
+  bool refresh,
+) async {
+  try {
+    await spaces.load();
+    for (final space in spaces.spaces) {
+      if (!refresh && spaces.detail(space.spaceId) != null) continue;
+      await spaces.loadDetail(space.spaceId, refresh: refresh);
+      final found = memberChannel(spaces, id);
+      if (found != null) return found;
+    }
+  } catch (_) {
+    // Offline or slow: what is known decides.
+  }
+  return memberChannel(spaces, id);
 }
 
 /// Resolve against local data. The inbox may still be saving the first
@@ -62,10 +124,41 @@ Future<String> resolveNotificationRoute(BuildContext context, Uri uri) async {
     if (db == null) return fallback;
     final query = db.select(db.conversations)
       ..where((row) => row.id.equals(id));
-    final conversation = await query
-        .watchSingleOrNull()
-        .timeout(syncWindow)
-        .firstWhere((row) => row != null);
+    var conversation = await query.getSingleOrNull();
+    if (conversation == null) {
+      // No row: a first message that is still being saved, or a channel
+      // nobody wrote in yet. The second is the normal case of a group call
+      // alert (a call stores no message), so a channel this identity is a
+      // member of opens without a row, like the router's own fallback for
+      // `/chats/<id>`. Known channels first, then the row, then the server.
+      var channel = await _findMemberChannel(
+        spaces,
+        id,
+        refresh: false,
+        window: syncWindow,
+      );
+      if (channel == null) {
+        try {
+          conversation = await query
+              .watchSingleOrNull()
+              .timeout(syncWindow)
+              .firstWhere((row) => row != null);
+        } on TimeoutException {
+          channel = await _findMemberChannel(
+            spaces,
+            id,
+            refresh: true,
+            window: syncWindow,
+          );
+          if (channel == null) return fallback;
+        }
+      }
+      if (channel != null) {
+        return spaceIsRemoved(spaces!, channel.spaceId)
+            ? fallback
+            : spaceChannelPath(channel.spaceId, id);
+      }
+    }
     var path = '/chats/$id';
     if (conversation?.spaceId case final spaceId?) {
       if (spaces == null) return fallback;

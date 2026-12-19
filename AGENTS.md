@@ -224,6 +224,7 @@ way. Only devices with capability `gcall1` are rung or pushed (generic
 | `GroupCalls:MaxVideoParticipants` | 4 | Participants in a video group call |
 | `GroupCalls:ReconnectGraceSeconds` | 20 | A participant whose SignalR connection dropped stays in the roster this long |
 | `GroupCalls:MaxRingIdentities` | 12 | A new call rings/pushes the other members only up to this many identities; above it, banner only |
+| `GroupCalls:PushConcurrency` | 8 | Call pushes of one ring sent to the push providers at the same time (online devices ring first, without waiting for any push) |
 
 ### EF Core migrations
 ```bash

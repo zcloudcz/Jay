@@ -128,6 +128,7 @@ class FakeSender implements RTCRtpSender {
 /// A peer connection that records what the manager did with it.
 class FakePeer implements RTCPeerConnection {
   bool closed = false;
+  bool disposed = false;
   String? remoteType;
   final added = <String?>[];
   int tracks = 0;
@@ -173,6 +174,8 @@ class FakePeer implements RTCPeerConnection {
   Future<List<RTCRtpSender>> getSenders() async => [];
   @override
   Future<void> close() async => closed = true;
+  @override
+  Future<void> dispose() async => disposed = true;
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

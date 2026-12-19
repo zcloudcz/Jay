@@ -108,24 +108,6 @@ import 'notification_routes.dart';
 final spaceInviteIntent = SpaceInviteIntent();
 final router = createAppRouter(inviteIntent: spaceInviteIntent);
 
-// A channel may already be open before its conversation reaches the chat list.
-({String spaceId, SpaceChannelRow row})? _memberChannel(
-  SpaceController? spaces,
-  String id,
-) {
-  if (spaces == null) return null;
-  for (final space in spaces.spaces) {
-    final detail = spaces.detail(space.spaceId);
-    if (detail == null) continue;
-    for (final channel in detail.channels) {
-      if (channel.groupId == id && channel.isMember) {
-        return (spaceId: space.spaceId, row: channel);
-      }
-    }
-  }
-  return null;
-}
-
 GoRouter createAppRouter({
   String initialLocation = '/chats',
   required SpaceInviteIntent inviteIntent,
@@ -196,7 +178,7 @@ GoRouter createAppRouter({
           .firstOrNull;
       if (!context.mounted) return null;
       final spaceId = row == null
-          ? _memberChannel(
+          ? memberChannel(
               context.read<SpaceController?>(),
               segments[1],
             )?.spaceId
@@ -522,10 +504,7 @@ GoRouter createAppRouter({
                 .where((c) => c.id == groupId)
                 .firstOrNull;
             final channel = conversation?.title == null
-                ? _memberChannel(
-                    context.watch<SpaceController?>(),
-                    groupId,
-                  )?.row
+                ? memberChannel(context.watch<SpaceController?>(), groupId)?.row
                 : null;
             return GroupCallScreen(
               manager: context.read<GroupCallManager>(),

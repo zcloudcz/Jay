@@ -110,6 +110,10 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
         // Insertion order = join order; the roster is shown in that order.
         public readonly List<Guid> Order = [];
         public readonly Dictionary<Guid, Participant> Participants = [];
+        // Pairs of devices with a block between their identities (either
+        // way), as the last offer/answer between them found it; ICE
+        // candidates follow that answer without a DB query each.
+        public readonly Dictionary<(Guid, Guid), bool> Severed = [];
 
         public GroupCallSnapshot Snapshot() =>
             new(GroupId, CallId, Video, StartedBy, StartedByIdentity, StartedAt,
@@ -248,6 +252,9 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
     private GroupCallSnapshot RemoveLocked(Call call, Guid device, bool keepEmpty = false)
     {
         if (call.Participants.Remove(device, out var participant)) CancelGrace(participant);
+        // A device that comes back is asked about again (a block may be gone).
+        foreach (var pair in call.Severed.Keys.Where(p => p.Item1 == device || p.Item2 == device).ToList())
+            call.Severed.Remove(pair);
         call.Order.Remove(device);
         call.Version++;
         if (_groupOfDevice.TryGetValue(device, out var g) && g == call.GroupId) _groupOfDevice.Remove(device);
@@ -280,6 +287,36 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
         lock (_gate)
             return _calls.TryGetValue(groupId, out var call) && call.CallId == callId
                 && call.Participants.ContainsKey(a) && call.Participants.ContainsKey(b);
+    }
+
+    private static (Guid, Guid) Pair(Guid a, Guid b) => a.CompareTo(b) < 0 ? (a, b) : (b, a);
+
+    /// <summary>
+    /// Whether signals between the two participants are dropped because of
+    /// a block (G17), as the last session description between them decided
+    /// it; null when nothing was decided yet for this pair.
+    /// </summary>
+    public bool? Severed(Guid groupId, Guid callId, Guid a, Guid b)
+    {
+        lock (_gate)
+            return _calls.TryGetValue(groupId, out var call) && call.CallId == callId
+                && call.Severed.TryGetValue(Pair(a, b), out var severed) ? severed : null;
+    }
+
+    public void SetSevered(Guid groupId, Guid callId, Guid a, Guid b, bool severed)
+    {
+        lock (_gate)
+            if (_calls.TryGetValue(groupId, out var call) && call.CallId == callId
+                && call.Participants.ContainsKey(a) && call.Participants.ContainsKey(b))
+                call.Severed[Pair(a, b)] = severed;
+    }
+
+    /// <summary>The call still runs and nobody of <paramref name="identity"/> is in it: an alert still makes sense.</summary>
+    private bool StillRinging(GroupCallSnapshot rung, Guid identity)
+    {
+        lock (_gate)
+            return _calls.TryGetValue(rung.GroupId, out var call) && call.CallId == rung.CallId
+                && call.Participants.Values.All(p => p.Identity != identity);
     }
 
     public GroupCallSnapshot? Get(Guid groupId)
@@ -354,11 +391,19 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
     /// just told GroupChanged, e.g. a removed member that was only rung or
     /// showed the banner). Costs nothing when no call runs in the group.
     /// </summary>
-    public async Task ReconcileAsync(Guid groupId, IEnumerable<Guid> former)
+    /// <param name="announce">
+    /// The MEMBERSHIP changed (every GroupChanged): the current roster goes
+    /// to the whole audience even when no participant changed. WHY: somebody
+    /// who was just added to the group, the channel or the space (or added
+    /// back) has no banner otherwise until the next join or leave; who is
+    /// new is not known here, and a repeated state is harmless (version).
+    /// Not set by the checks before a join or an offer.
+    /// </param>
+    public async Task ReconcileAsync(Guid groupId, IEnumerable<Guid> former, bool announce = false)
     {
         if (Get(groupId) is not { } running) return;
         var audience = await AudienceAsync(groupId);
-        await ReconcileAndSendAsync(audience, former.ToList(), running, changed: false);
+        await ReconcileAndSendAsync(audience, former.ToList(), running, changed: false, announce);
     }
 
     /// <summary>
@@ -376,7 +421,7 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
 
     /// <param name="known">The call the caller acts on (its roster event when <paramref name="changed"/>).</param>
     private async Task ReconcileAndSendAsync(GroupCallAudience audience, List<Guid> former,
-        GroupCallSnapshot known, bool changed)
+        GroupCallSnapshot known, bool changed, bool announce = false)
     {
         var groupId = known.GroupId;
         // Evict, under the lock, every participant that is not in the
@@ -418,7 +463,8 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
                 payloads.Add(EndedEvent(groupId, closed.CallId, "empty", closed.Version));
             // Always the roster as it is NOW, never the caller's older view:
             // with the version this makes late broadcasts harmless.
-            if (current is not null && (evicted.Count > 0 || (changed && current.CallId == known.CallId)))
+            if (current is not null
+                && (evicted.Count > 0 || announce || (changed && current.CallId == known.CallId)))
                 payloads.Add(StateEvent("state", current, current.Participants));
         }
         foreach (var payload in payloads)
@@ -476,23 +522,30 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
             video = call.Video,
             startedAt = call.StartedAt,
         };
-        foreach (var device in targets.Where(d => capable.Contains(d) && !silenced.Contains(d)
-                     && !blockers.Contains(d)))
+        var eligible = targets.Where(d => capable.Contains(d) && !silenced.Contains(d) && !blockers.Contains(d))
+            .ToList();
+        // Online devices first and all at once: a ring is one hub send and
+        // must never wait behind a push provider (10 s and more per stalled
+        // request would eat the 45 s the ring and the 60 s the starter has).
+        var offline = eligible.Where(d => !MessengerHub.TryGetConnection(d, out _)).ToList();
+        await Task.WhenAll(eligible.Except(offline).Select(device => Guarded(() => SendAsync(device, ring))));
+        // Generic alert, same as a 1:1 call to an offline phone (N5):
+        // tapping opens the chat, whose banner offers Join. A few at a time,
+        // so one stalled provider request holds up only its own slot, and
+        // none once the call is over or the person answered on another
+        // device: an alert that is still waiting then is simply not sent.
+        await Parallel.ForEachAsync(offline, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Options.PushConcurrency) },
+            async (device, _) =>
+            {
+                if (!StillRinging(call, audience.Devices[device])) return;
+                await Guarded(() => push.SendPushAsync(device, PushNotification.ForCall(call.GroupId)));
+            });
+
+        // One broken target must not cost the others their ring.
+        async Task Guarded(Func<Task> send)
         {
-            try
-            {
-                if (MessengerHub.TryGetConnection(device, out _))
-                    await SendAsync(device, ring);
-                else
-                    // Generic alert, same as a 1:1 call to an offline phone
-                    // (N5): tapping opens the chat, whose banner offers Join.
-                    await push.SendPushAsync(device, PushNotification.ForCall(call.GroupId));
-            }
-            catch (Exception ex)
-            {
-                // One broken target must not cost the others their ring.
-                logger.LogWarning(ex, "Group call ring to one device failed");
-            }
+            try { await send(); }
+            catch (Exception ex) { logger.LogWarning(ex, "Group call ring to one device failed"); }
         }
     }
 

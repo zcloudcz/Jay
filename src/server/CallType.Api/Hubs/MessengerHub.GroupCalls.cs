@@ -126,8 +126,9 @@ public partial class MessengerHub
 
     /// <summary>
     /// Relays offer/answer/ICE between two participants of the same call.
-    /// The roster is the authority for ICE candidates (no DB query per
-    /// candidate). An OFFER, the start of a new media path, first
+    /// The roster is the authority for ICE candidates (membership and the
+    /// block decision of the pair's last session description, no DB query
+    /// per candidate). An OFFER, the start of a new media path, first
     /// reconciles the roster with the membership, so no new path is ever
     /// set up with a device that left the group, whatever hook was missed.
     /// </summary>
@@ -142,12 +143,14 @@ public partial class MessengerHub
             await groupCalls.ReconcileAsync(groupId, []);
         if (!groupCalls.AreParticipants(groupId, callId, caller, targetDeviceId))
             throw new HubException("not_in_group_call");
-        // Blocks: the session description of a blocked person never reaches
-        // the one who blocked them, so no media flows between the two. Same
-        // answer as success (no oracle), both stay in the call. ICE without
-        // a description is useless, so it is not checked per candidate.
-        if (signalType != "ice-candidate"
-            && await userBlocks.IsBlockedAsync(caller, targetDeviceId, Context.ConnectionAborted))
+        // Blocks: nothing is relayed between two people when either blocked
+        // the other, in BOTH directions and for all three signal types. WHY
+        // ICE too: a candidate carries the sender's network addresses, and
+        // the blocker's must not reach the person they blocked even though
+        // no media can start. Same answer as success (no oracle), both stay
+        // in the call.
+        if (await GroupCallPairSeveredAsync(groupId, callId, caller, targetDeviceId,
+                fresh: signalType != "ice-candidate"))
             return;
         // Dropped when the target has no live connection: its peer
         // connection is rebuilt when it rejoins (the newcomer offers again).
@@ -160,6 +163,20 @@ public partial class MessengerHub
                 signalType,
                 payload,
             }, Context.ConnectionAborted);
+    }
+
+    /// <summary>
+    /// A session description asks the DB (a block may be new or gone) and
+    /// records the answer for the pair in the roster; the candidates that
+    /// follow it use that record, so ICE costs no query each.
+    /// </summary>
+    private async Task<bool> GroupCallPairSeveredAsync(Guid groupId, Guid callId, Guid caller, Guid target,
+        bool fresh)
+    {
+        if (!fresh && groupCalls.Severed(groupId, callId, caller, target) is { } known) return known;
+        var severed = await userBlocks.IsBlockedEitherWayAsync(caller, target, Context.ConnectionAborted);
+        groupCalls.SetSevered(groupId, callId, caller, target, severed);
+        return severed;
     }
 
     /// <summary>

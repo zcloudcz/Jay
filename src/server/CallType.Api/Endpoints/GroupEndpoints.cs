@@ -607,7 +607,9 @@ public static class GroupEndpoints
         // service is a required argument: a new call site cannot forget it.
         // The devices just notified include the removed ones (extra), whose
         // ring or banner must go too.
-        await groupCalls.ReconcileAsync(groupId, devices);
+        // announce: somebody just added (a new member of the group, the
+        // channel or the space) gets the banner of a call that already runs.
+        await groupCalls.ReconcileAsync(groupId, devices, announce: true);
     }
 
     private static async Task<IResult> ListMembers(Guid groupId, ClaimsPrincipal user,

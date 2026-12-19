@@ -39,6 +39,10 @@ notifikace povolené. U telefonu A a B propojený web (Chrome), volitelně deskt
 | GC26 | Nasazení serveru během hovoru | Během hovoru restartovat server (deploy). | Hovor všem skončí hláškou "Hovor už skončil"; po znovupřipojení nikomu nezůstane banner. | NOT_RUN |
 | GC27 | Blokovaný uživatel | C zablokoval A. A spustí hovor ve společné skupině. | C nezvoní a nedostane push, banner vidí. Připojí-li se, A a C se navzájem neslyší, ostatní slyší oba. | NOT_RUN |
 | GC28 | 1:1 hovor a propojené zařízení (omezení 1.7.0) | D zavolá A 1:1; A má telefon i web. | Zvoní jen telefon A; web A nemá tlačítka 1:1 hovoru. Záměrné omezení verze 1.7.0 (spec sekce 9). | NOT_RUN |
+| GC29 | Telefon v běžícím videohovoru | Běží videohovor A, B. C v chatu stiskne tlačítko hlasového hovoru (sluchátko). | C se připojí s VYPNUTOU kamerou (ostatní vidí avatar), mikrofon běží. Po zapnutí kamery u C ho ostatní vidí. | NOT_RUN |
+| GC30 | Ztlumení před povolením mikrofonu | B přijme hovor a ještě při dotazu systému na mikrofon/kameru stiskne ztlumit a vypnout kameru, pak povolí. | Ostatní B neslyší ani nevidí, dokud B ztlumení a kameru sám nezruší. | NOT_RUN |
+| GC31 | Odebrání a vrácení během hovoru | Běží hovor A, B. Správce odebere C ze skupiny a hned ho přidá zpět. Totéž s novým členem D. | C i D uvidí banner běžícího hovoru bez čekání a mohou se připojit. | NOT_RUN |
+| GC32 | Notifikace hovoru v tichém kanálu | Kanál prostoru, ve kterém ještě nikdo nepsal. B má aplikaci zavřenou, A spustí hovor, B klepne na notifikaci. | Otevře se kanál s bannerem a tlačítkem Připojit (ne hláška, že konverzace není dostupná). | NOT_RUN |
 
 Neověřeno nikde: iOS build (na Linuxu nejde zkompilovat, nativní kód se neměnil), zvuk na webu, chování audio session na iOS při
 více peer spojeních, spotřeba baterie a CPU při 4 videích, provoz více instancí serveru (roster je v paměti jedné

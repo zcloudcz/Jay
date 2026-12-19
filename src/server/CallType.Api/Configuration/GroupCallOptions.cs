@@ -38,4 +38,11 @@ public class GroupCallOptions
     /// and nobody's phone rings for a call with a handful of seats.
     /// </summary>
     public int MaxRingIdentities { get; set; } = 12;
+
+    /// <summary>
+    /// Call pushes of one ring that may wait on the push providers at the
+    /// same time. One stalled provider request then holds up one slot, not
+    /// the whole ring (the pushes used to go out one after the other).
+    /// </summary>
+    public int PushConcurrency { get; set; } = 8;
 }

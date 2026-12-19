@@ -24,7 +24,9 @@ import 'signalr_client.dart';
 ///
 /// Ordering: roster events carry a per-call `version`; an event older than
 /// the last one applied is dropped (the broadcasts of two joins can overtake
-/// each other), an ended call never comes back, and `sync` (the answer to
+/// each other), an ended call never comes back (`ended` with reason
+/// `removed` is not the end of the call, only of this device's membership:
+/// a newer roster brings the call back), and `sync` (the answer to
 /// RequestGroupCalls) REPLACES the known calls, so a call that ended while
 /// this device was offline or was lost in a server restart disappears.
 
@@ -199,6 +201,11 @@ class GroupCallManager extends ChangeNotifier {
   String? _groupId;
   String? _callId;
   bool _video = false;
+
+  /// What the user asked for when entering (the telephone or the camera
+  /// button). The running call's kind wins over it, the camera does not:
+  /// see [_onJoined].
+  bool _askedVideo = false;
   int _maxParticipants = 0;
   List<String> _roster = const [];
   final _peers = <String, GroupCallPeer>{};
@@ -320,6 +327,7 @@ class GroupCallManager extends ChangeNotifier {
     _groupId = groupId;
     _callId = null;
     _video = video;
+    _askedVideo = video;
     _roster = const [];
     _error = null;
     _nobodyRung = false;
@@ -644,6 +652,11 @@ class GroupCallManager extends ChangeNotifier {
     final others = info.participants;
     _callId = callId;
     _video = info.video;
+    // The call that already runs is a video call, but this person pressed
+    // the telephone button (or joined a call whose kind was unknown): they
+    // join it with the camera OFF and switch it on themselves. A camera is
+    // never sent to others without having been asked for.
+    if (_video && !_askedVideo && _local == null) _isCameraOff = true;
     _maxParticipants = info.maxParticipants;
     if (e['rang'] == false) _nobodyRung = true;
     final me = _signalR.deviceId.toLowerCase();
@@ -693,12 +706,20 @@ class GroupCallManager extends ChangeNotifier {
     String groupId,
     String callId,
   ) async {
-    _endedCalls.add(callId);
-    if (_endedCalls.length > 64) _endedCalls.remove(_endedCalls.first);
-    _versions.remove(callId);
+    final removed = e['reason'] == 'removed';
+    if (removed) {
+      // Not the end of the CALL: this device left its audience, the call
+      // runs on. Somebody removed and added back during the call gets its
+      // roster again (state, sync) and may join; only rosters from before
+      // the removal stay out, by their version.
+      _noteVersion(callId, e);
+    } else {
+      _endedCalls.add(callId);
+      if (_endedCalls.length > 64) _endedCalls.remove(_endedCalls.first);
+      _versions.remove(callId);
+    }
     if (_ongoing[groupId]?.callId == callId) _ongoing.remove(groupId);
     if (_incoming?.callId == callId) _clearIncoming();
-    final removed = e['reason'] == 'removed';
     // Removed while still joining: the joined event will never come.
     final joiningHere = _phase == GroupCallPhase.joining && _groupId == groupId;
     if (_callId == callId || (removed && joiningHere)) {
@@ -883,6 +904,8 @@ class GroupCallManager extends ChangeNotifier {
             }
           : false,
     });
+    // Before anything shows or sends them: see [_applyLocalFlags].
+    _applyLocalFlags(media);
     RTCVideoRenderer? renderer;
     try {
       if (generation != _generation) throw StateError('cancelled');
@@ -897,9 +920,26 @@ class GroupCallManager extends ChangeNotifier {
       rethrow;
     }
     _iceServers = servers;
+    // Again: a toggle pressed while the renderer initialized.
+    _applyLocalFlags(media);
     _local = media;
     _localRenderer = renderer;
     notifyListeners();
+  }
+
+  /// The mic and camera switches as they are NOW, on tracks that were just
+  /// acquired. WHY: the toggles are on screen while TURN credentials and
+  /// the media permission are still pending; pressed then they had no
+  /// track to disable, and the tracks that arrived later were live while
+  /// the screen said muted / camera off. Every local track passes through
+  /// here before it reaches a renderer or a peer connection.
+  void _applyLocalFlags(MediaStream media) {
+    for (final track in media.getAudioTracks()) {
+      track.enabled = !_isMuted;
+    }
+    for (final track in media.getVideoTracks()) {
+      track.enabled = !_isCameraOff;
+    }
   }
 
   Future<GroupCallPeer?> _createPeer(String remoteId, int generation) async {
@@ -979,6 +1019,12 @@ class GroupCallManager extends ChangeNotifier {
     try {
       await connection?.close();
     } catch (_) {}
+    // close() alone leaks: flutter_webrtc frees the native observers (and
+    // on Android stops its audio switch manager) only in dispose(), and a
+    // mesh call opens and closes a connection per participant and rejoin.
+    try {
+      await connection?.dispose();
+    } catch (_) {}
     try {
       renderer?.srcObject = null;
       await renderer?.dispose();
@@ -1020,6 +1066,7 @@ class GroupCallManager extends ChangeNotifier {
     _isMuted = false;
     _isCameraOff = false;
     _isSpeakerMuted = false;
+    _askedVideo = false;
     notifyListeners();
     for (final peer in peers) {
       await _releasePeer(peer.connection, peer.renderer);
