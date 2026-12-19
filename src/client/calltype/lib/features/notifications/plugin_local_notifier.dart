@@ -4,17 +4,25 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
+import '../../core/network/push/push_key_store.dart';
 import 'local_notifier.dart';
 import 'notification_content.dart';
+import 'server_push_tags.dart';
 
 /// [LocalNotifier] over flutter_local_notifications for Android, iOS, macOS,
 /// Windows and Linux. Never used on web (see web_notifier.dart) and never in
 /// tests (platform channels do not exist there).
 class PluginLocalNotifier implements LocalNotifier {
-  PluginLocalNotifier({FlutterLocalNotificationsPlugin? plugin})
-    : _plugin = plugin ?? FlutterLocalNotificationsPlugin();
+  PluginLocalNotifier({
+    FlutterLocalNotificationsPlugin? plugin,
+    PushKeyStore? pushKeys,
+  }) : _plugin = plugin ?? FlutterLocalNotificationsPlugin(),
+       _pushKeys = pushKeys ?? SecurePushKeyStore();
 
   final FlutterLocalNotificationsPlugin _plugin;
+
+  /// Names the gateway's tag of a server push, see [serverPushTags].
+  final PushKeyStore _pushKeys;
   final _taps = StreamController<Map<String, String>>.broadcast();
   NotificationChannelNames? _names;
 
@@ -197,15 +205,18 @@ class PluginLocalNotifier implements LocalNotifier {
     // the conversation as tag and id 0, see PushPayloads.Fcm. iOS and macOS
     // keep APNs pushes: the plugin cannot remove a delivered notification
     // it did not create (no identifier to name).
-    if (_android != null && target.threadRoot == null) {
-      await _plugin.cancel(id: 0, tag: target.conversationId);
+    if (target.threadRoot == null) {
+      await cancelServerPush(target.conversationId);
     }
   }
 
   @override
   Future<void> cancelServerPush(String conversationId) async {
     if (_android == null) return;
-    await _plugin.cancel(id: 0, tag: conversationId);
+    // Direct FCM and the sealed gateway tag it differently.
+    for (final tag in await serverPushTags(conversationId, _pushKeys)) {
+      await _plugin.cancel(id: 0, tag: tag);
+    }
   }
 
   @override

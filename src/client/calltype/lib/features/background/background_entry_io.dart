@@ -42,9 +42,17 @@ import 'background_sync.dart';
 import 'headless_notifications.dart';
 import 'inbox_ownership_io.dart';
 
-/// The whole run, from the push to the last notification. A call that
-/// follows a message can ring late by at most the rest of this.
+/// The whole run, from the moment the push handler starts to the last
+/// notification: asking the UI isolate, reading the identity, opening the
+/// database and the sync all draw on this ONE deadline. A call that
+/// follows a message can ring late by at most the rest of this, and a
+/// starting app waits for it (UiInboxOwner.handoffTimeout).
 const backgroundSyncBudget = Duration(seconds: 10);
+
+/// One HTTP exchange of the headless run. Far below the app's limits (15 s
+/// for a token): a request that cannot answer in this time would use up
+/// the run anyway.
+const _headlessRequestTimeout = Duration(seconds: 5);
 
 /// Kept back from [backgroundSyncBudget] for the notification step.
 const backgroundSyncReserve = Duration(seconds: 2);
@@ -106,19 +114,15 @@ Future<String?> readHeadlessIdentity(
   }
 }
 
-Future<void>? _running;
+final _wakes = CoalescedWakes<Map<String, String>, void>(_runOnce);
 
-/// One run at a time in this isolate: a push that arrives during a run
-/// waits for it (the run fetches every pending message anyway).
-Future<void> runMessagePushSync(Map<String, String> push) {
-  final running = _running;
-  if (running != null) return running;
-  final run = _runOnce(push).whenComplete(() => _running = null);
-  _running = run;
-  return run;
-}
+/// One run at a time in this isolate. A push that arrives during a run
+/// waits for it AND for one more run after it: its message may have been
+/// queued after the running sync fetched its last page.
+Future<void> runMessagePushSync(Map<String, String> push) => _wakes.wake(push);
 
 Future<void> _runOnce(Map<String, String> push) async {
+  final deadline = DateTime.now().add(backgroundSyncBudget);
   final owner = BackgroundInboxOwner();
   if (await owner.delegate(
     push,
@@ -143,6 +147,7 @@ Future<void> _runOnce(Map<String, String> push) async {
       keys: keys,
       deviceId: deviceId,
       push: push,
+      deadline: deadline,
       yieldRequested: () => owner.yieldRequested,
     );
   } on Object {
@@ -159,23 +164,38 @@ Future<void> _runOnce(Map<String, String> push) async {
   }
 }
 
+/// The token service of a push wake without the app.
+///
+/// - `persistToken`: every wake builds its services from nothing; without
+///   the stored token each push of a burst spent one of the 10 token
+///   exchanges a minute the server allows per address, which stopped the
+///   background sync and could refuse the app's own login (review 1 of
+///   1.8.0).
+/// - No `onCredentialsRejected`: deciding that this device no longer exists
+///   (and deleting key copies) is the running app's business.
+AuthService headlessAuthService(SecretStore storage) => AuthService(
+  secureStorage: storage,
+  baseUrl: _apiBaseUrl,
+  exchangeTimeout: _headlessRequestTimeout,
+  persistToken: true,
+);
+
 Future<void> _sync({
   required AppDatabase db,
   required SecureStorage storage,
   required KeyManager keys,
   required String deviceId,
   required Map<String, String> push,
+  required DateTime deadline,
   required bool Function() yieldRequested,
 }) async {
-  // No `onCredentialsRejected`: deciding that this device no longer exists
-  // (and deleting key copies) is the running app's business.
-  final auth = AuthService(secureStorage: storage, baseUrl: _apiBaseUrl);
+  Duration left() => deadline.difference(DateTime.now());
   final api = ApiClient(
     baseUrl: _apiBaseUrl,
-    authService: auth,
+    authService: headlessAuthService(storage),
     // Short: the whole run has ten seconds.
-    connectTimeout: const Duration(seconds: 5),
-    requestTimeout: const Duration(seconds: 8),
+    connectTimeout: _headlessRequestTimeout,
+    requestTimeout: _headlessRequestTimeout,
   );
   final sessions = SessionManager(
     store: DriftProtocolStore(db),
@@ -217,7 +237,7 @@ Future<void> _sync({
   );
 
   // Mutes and the first page do not depend on each other.
-  final mutesLoading = _loadMutes(api, MuteSnapshot(db));
+  final mutesLoading = _loadMutes(api, MuteSnapshot(db), left);
   final recording = RecordingNotifier(createLocalNotifier());
   Map<String, MuteSetting>? mutes;
   final service = NotificationService(
@@ -253,7 +273,9 @@ Future<void> _sync({
       pushedConversationId: push['conversationId'],
     ),
     yieldRequested: yieldRequested,
-  ).run(budget: backgroundSyncBudget, reserve: backgroundSyncReserve);
+    // What is LEFT of the deadline set when the push arrived, not a new
+    // ten seconds: everything above already drew on it.
+  ).run(budget: left(), reserve: backgroundSyncReserve);
   await sessions.finalizePreKeyCleanup();
   await inbox.dispose();
 }
@@ -263,11 +285,15 @@ Future<void> _sync({
 Future<Map<String, MuteSetting>?> _loadMutes(
   ApiClient api,
   MuteSnapshot snapshot,
+  Duration Function() left,
 ) async {
   try {
-    final fresh = MuteSnapshot.fromEntries(
-      await api.getMutes().timeout(const Duration(seconds: 4)),
-    );
+    // At most four seconds and never past the point where the
+    // notification step must start.
+    var wait = left() - backgroundSyncReserve;
+    if (wait > const Duration(seconds: 4)) wait = const Duration(seconds: 4);
+    if (wait <= Duration.zero) throw TimeoutException('no time for mutes');
+    final fresh = MuteSnapshot.fromEntries(await api.getMutes().timeout(wait));
     try {
       await snapshot.save(fresh);
     } on Object {

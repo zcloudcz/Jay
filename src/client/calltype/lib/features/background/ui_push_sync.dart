@@ -34,7 +34,10 @@ class UiPushSync {
     required Future<void> Function() parkHub,
     required void Function(bool suppressed) suppressNotifications,
     required void Function() reconnect,
-  }) : _fetch = fetch,
+    BackgroundSyncNotifications? Function(Map<String, String> push)?
+    notificationsFor,
+  }) : _notificationsFor = notificationsFor,
+       _fetch = fetch,
        _acknowledge = acknowledge,
        _inbox = inbox,
        _ready = ready,
@@ -58,17 +61,35 @@ class UiPushSync {
   final void Function(bool) _suppress;
   final void Function() _reconnect;
 
-  Future<BackgroundSyncResult>? _running;
+  /// Settles the generic notification of a handed-over push (Android);
+  /// null where the platform cannot remove it (iOS).
+  final BackgroundSyncNotifications? Function(Map<String, String> push)?
+  _notificationsFor;
 
-  /// One run at a time; a second push during a run shares it (the run
-  /// fetches every pending message anyway). Null when there is no device.
-  Future<BackgroundSyncResult?> run(Duration budget) async {
+  late final _wakes =
+      CoalescedWakes<
+        ({Duration budget, Map<String, String> push}),
+        BackgroundSyncResult
+      >(
+        (wake) => BackgroundSync(
+          fetch: _fetch,
+          process: (delivery, ack) =>
+              _inbox.process(delivery, acknowledge: ack),
+          acknowledge: _acknowledge,
+          notifications: _notificationsFor?.call(wake.push),
+        ).run(budget: wake.budget),
+      );
+
+  /// One run at a time; a push during a run gets one more run after it
+  /// (its message may have been queued after the last page was fetched).
+  /// [push] is the push's data (`conversationId`). Null when there is no
+  /// device.
+  Future<BackgroundSyncResult?> run(
+    Duration budget, {
+    Map<String, String> push = const {},
+  }) async {
     if (!_ready()) return null;
-    return _running ??= BackgroundSync(
-      fetch: _fetch,
-      process: (delivery, ack) => _inbox.process(delivery, acknowledge: ack),
-      acknowledge: _acknowledge,
-    ).run(budget: budget).whenComplete(() => _running = null);
+    return _wakes.wake((budget: budget, push: push));
   }
 
   /// The iOS wake: answers what the native completion handler reports

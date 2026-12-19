@@ -1,6 +1,7 @@
 // Background message sync (spec 2026-12-19-background-sync) with fakes: a
 // fake server queue, the REAL inbox and sessions of two test devices, the
 // real NotificationService on a fake notifier.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:calltype/features/background/background_sync.dart';
@@ -156,16 +157,20 @@ void main() {
     bool Function()? yieldRequested,
     MessageInboxService? through,
     Future<PendingMessagesPage> Function(String?)? fetch,
+    NotificationPrefsStore? settings,
+    NotificationDirectory? names,
   }) async {
     final recording = RecordingNotifier(notifier);
     final service = NotificationService(
       notifier: recording,
-      prefs: prefs,
+      prefs: settings ?? prefs,
       strings: () => l10nEn,
-      directory: AppNotificationDirectory.headless(
-        database: bob.db,
-        directory: bob.directory,
-      ),
+      directory:
+          names ??
+          AppNotificationDirectory.headless(
+            database: bob.db,
+            directory: bob.directory,
+          ),
       currentPath: () => null,
       appFocused: () => false,
       openRoute: (_) {},
@@ -289,13 +294,14 @@ void main() {
     for (var i = 0; i < 5; i++) {
       queue.add(await delivery('m$i'));
     }
-    // Every look at the clock costs three seconds: the deadline (10 s
+    // Every look at the clock costs two seconds: the deadline (10 s
     // minus the 2 s reserve) passes while the second message waits.
     var now = DateTime.utc(2026, 12, 19, 12);
     var looks = 0;
     DateTime clock() =>
-        looks++ == 0 ? now : now = now.add(const Duration(seconds: 3));
-    // First look sets the deadline; one before the fetch; one per message.
+        looks++ == 0 ? now : now = now.add(const Duration(seconds: 2));
+    // First look sets the deadline; one before the fetch and one for its
+    // time limit; one per message.
     final result = await run(pushed: 'another-chat', clock: clock);
 
     expect(result.end, BackgroundSyncEnd.incomplete);
@@ -340,7 +346,113 @@ void main() {
     expect(notifier.serverPushCancelled, isEmpty);
   });
 
+  test('a page fetch that does not answer is cut at the deadline', () async {
+    // Real time: the request's own timeout knows nothing of the budget.
+    final watch = Stopwatch()..start();
+    final result = await BackgroundSync(
+      fetch: (_) => Completer<PendingMessagesPage>().future,
+      process: (d, ack) => inbox.process(d, acknowledge: ack),
+      acknowledge: queue.ack,
+    ).run(budget: const Duration(milliseconds: 600));
+
+    expect(result.end, BackgroundSyncEnd.incomplete);
+    expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+  });
+
+  test('an acknowledgement that does not answer cannot hold the run past '
+      'its budget; the message is redelivered and recognised', () async {
+    queue.add(await delivery('slow ack'));
+    final result = await BackgroundSync(
+      fetch: queue.fetch,
+      process: (d, ack) => inbox.process(d, acknowledge: ack),
+      acknowledge: (_) => Completer<void>().future,
+    ).run(budget: const Duration(milliseconds: 600));
+
+    expect(result.stored, 1);
+    expect(queue.pendingIds, hasLength(1));
+    expect((await run()).stored, 0);
+    expect(await bodies(), ['slow ack']);
+    expect(queue.pendingIds, isEmpty);
+  });
+
+  group('a wake during a run (CoalescedWakes)', () {
+    test('gets one more run after the running one, with its own data; '
+        'every caller completes with the last run', () async {
+      final runs = <String>[];
+      final gates = <Completer<void>>[];
+      final wakes = CoalescedWakes<String, int>((data) async {
+        runs.add(data);
+        final gate = Completer<void>();
+        gates.add(gate);
+        await gate.future;
+        return runs.length;
+      });
+
+      final first = wakes.wake('a');
+      final second = wakes.wake('b');
+      final third = wakes.wake('c');
+      await pumpEventQueue();
+      expect(runs, ['a'], reason: 'one run at a time');
+      gates[0].complete();
+      await pumpEventQueue();
+      expect(runs, ['a', 'c'], reason: 'ONE follow-up, the latest wake');
+      expect(wakes.running, isTrue);
+      gates[1].complete();
+      expect(await Future.wait([first, second, third]), [2, 2, 2]);
+      expect(wakes.running, isFalse);
+
+      // Nothing pending is carried into a later, unrelated wake.
+      final later = wakes.wake('d');
+      await pumpEventQueue();
+      gates[2].complete();
+      expect(await later, 3);
+      expect(runs, ['a', 'c', 'd']);
+    });
+  });
+
   group('notification rules', () {
+    test('a notification the service could not build (a failed lookup) '
+        'keeps the generic one', () async {
+      queue.add(await delivery('unnamed'));
+
+      final result = await run(pushed: alice.id, names: _BrokenDirectory());
+
+      expect(result.end, BackgroundSyncEnd.complete);
+      expect(await bodies(), ['unnamed']);
+      expect(notifier.shown, isEmpty);
+      expect(notifier.serverPushCancelled, isEmpty);
+    });
+
+    test('unreadable settings (secret store throws): no text, no name, '
+        'and the generic notification stays, also with a PIN check that '
+        'works', () async {
+      prefs.values['ct_notifications_previews'] = 'false';
+      queue.add(await delivery('private text'));
+
+      final result = await run(pushed: alice.id, settings: _BrokenPrefs());
+
+      expect(result.end, BackgroundSyncEnd.complete);
+      expect(await bodies(), ['private text']);
+      expect(notifier.shown, isEmpty);
+      expect(notifier.serverPushCancelled, isEmpty);
+    });
+
+    test('the running app with unreadable settings shows no preview', () async {
+      final service = NotificationService(
+        notifier: notifier,
+        prefs: _BrokenPrefs(),
+        strings: () => l10nEn,
+        directory: FakeDirectory(),
+        currentPath: () => null,
+        appFocused: () => false,
+        openRoute: (_) {},
+        muteOf: (_) => MuteMode.off,
+      );
+      addTearDown(service.dispose);
+      await service.start();
+      expect(service.previews, isFalse);
+    });
+
     test('a muted chat is stored silently; the pushed chat with nothing '
         'to show loses its generic notification', () async {
       mutes[alice.id] = const MuteSetting(mode: MuteMode.all);
@@ -637,6 +749,151 @@ void main() {
       expect(await bodies(), isEmpty);
     });
 
+    test('a push during a run gets one more fetch: a message queued after '
+        'the last page is not left on the server', () async {
+      final firstFetch = Completer<void>();
+      final release = Completer<void>();
+      final sync = UiPushSync(
+        fetch: (after) async {
+          final page = await queue.fetch(after);
+          if (!firstFetch.isCompleted) {
+            firstFetch.complete();
+            await release.future;
+          }
+          return page;
+        },
+        acknowledge: queue.ack,
+        inbox: inbox,
+        ready: () => true,
+        resumed: () => false,
+        parkHub: () async {},
+        suppressNotifications: (_) {},
+        reconnect: () {},
+      );
+      final first = sync.run(uiPushSyncBudget);
+      await firstFetch.future;
+      // The (empty) page is already read when the next message is queued
+      // and its push arrives.
+      queue.add(await delivery('late'));
+      final second = sync.run(uiPushSyncBudget);
+      release.complete();
+
+      expect((await second)!.stored, 1);
+      expect((await first)!.stored, 1);
+      expect(await bodies(), ['late']);
+      expect(queue.fetches, 2);
+      expect(queue.pendingIds, isEmpty);
+    });
+
+    group('Android hand-over to the living app', () {
+      late NotificationService service;
+      Future<UiPushSync> app({
+        NotificationDirectory? names,
+        Future<PendingMessagesPage> Function(String?)? fetch,
+      }) async {
+        service = NotificationService(
+          notifier: notifier,
+          prefs: prefs,
+          strings: () => l10nEn,
+          directory:
+              names ??
+              AppNotificationDirectory.headless(
+                database: bob.db,
+                directory: bob.directory,
+              ),
+          currentPath: () => null,
+          appFocused: () => false,
+          openRoute: (_) {},
+          muteOf: (id) => (mutes[id.toLowerCase()] ?? MuteSetting.off)
+              .effectiveMode(DateTime.now()),
+        );
+        addTearDown(service.dispose);
+        await service.start();
+        // The app's wiring (main.dart): nobody waits for the listener.
+        final sub = inbox.persistedMessages.listen(
+          (m) => unawaited(
+            service.onMessage(m, thread: inbox.threadDecisionOf(m.id)),
+          ),
+        );
+        addTearDown(sub.cancel);
+        return UiPushSync(
+          fetch: fetch ?? queue.fetch,
+          acknowledge: queue.ack,
+          inbox: inbox,
+          ready: () => true,
+          resumed: () => false,
+          parkHub: () async {},
+          suppressNotifications: (_) {},
+          reconnect: () {},
+          notificationsFor: (push) => HandoverNotifications(
+            service: service,
+            pushedConversationId: push['conversationId'],
+          ),
+        );
+      }
+
+      Map<String, String> push() => {
+        'type': 'message',
+        'conversationId': alice.id,
+      };
+
+      test('a message the listeners deliberately do not show (muted chat) '
+          'takes the generic notification away', () async {
+        mutes[alice.id] = const MuteSetting(mode: MuteMode.all);
+        queue.add(await delivery('quiet'));
+
+        await (await app()).run(uiPushSyncBudget, push: push());
+
+        expect(await bodies(), ['quiet']);
+        expect(notifier.shown, isEmpty);
+        expect(notifier.serverPushCancelled, [alice.id]);
+      });
+
+      test('a control message only (nothing reaches the listeners) takes '
+          'it away too', () async {
+        queue.add(await delivery('no-such-message', type: 'delete'));
+
+        await (await app()).run(uiPushSyncBudget, push: push());
+
+        expect(notifier.shown, isEmpty);
+        expect(notifier.serverPushCancelled, [alice.id]);
+      });
+
+      test('a shown message replaces the generic notification', () async {
+        queue.add(await delivery('hello'));
+
+        await (await app()).run(uiPushSyncBudget, push: push());
+
+        expect(notifier.shown.single.body, contains('hello'));
+        expect(notifier.serverPushCancelled, contains(alice.id));
+      });
+
+      test('a listener that could not build its notification keeps the '
+          'generic one', () async {
+        queue.add(await delivery('unnamed'));
+
+        await (await app(
+          names: _BrokenDirectory(),
+        )).run(uiPushSyncBudget, push: push());
+
+        expect(await bodies(), ['unnamed']);
+        expect(notifier.shown, isEmpty);
+        expect(notifier.serverPushCancelled, isEmpty);
+      });
+
+      test('an incomplete run or a push without a readable chat keeps '
+          'it', () async {
+        final broken = await app(fetch: (_) async => throw StateError('off'));
+        await broken.run(uiPushSyncBudget, push: push());
+        expect(notifier.serverPushCancelled, isEmpty);
+
+        mutes[alice.id] = const MuteSetting(mode: MuteMode.all);
+        queue.add(await delivery('quiet'));
+        await (await app()).run(uiPushSyncBudget, push: {'type': 'message'});
+        expect(notifier.serverPushCancelled, isEmpty);
+      });
+    });
+
     test('no device yet (onboarding): nothing runs', () async {
       queue.add(await delivery('x'));
       expect(await ui(ready: false).run(uiPushSyncBudget), isNull);
@@ -677,4 +934,32 @@ class _MuteApi extends ApiClient {
 class _FailingNotifier extends FakeNotifier {
   @override
   Future<void> show(notification) async => throw StateError('no channel');
+}
+
+class _BrokenPrefs implements NotificationPrefsStore {
+  @override
+  Future<String?> read(String key) async => throw StateError('keystore');
+
+  @override
+  Future<void> write(String key, String value) async {}
+}
+
+/// A local database that cannot answer right now.
+class _BrokenDirectory implements NotificationDirectory {
+  @override
+  String? get selfIdentityId => 'me';
+
+  @override
+  Future<({bool group, String? title})> conversation(String id) async =>
+      throw StateError('database locked');
+
+  @override
+  Future<({String? name, bool isBot})> contact(String id) async =>
+      throw StateError('database locked');
+
+  @override
+  Future<String> identityOfDevice(String deviceId) async => deviceId;
+
+  @override
+  String? channelName(String channelId) => null;
 }

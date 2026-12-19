@@ -30,6 +30,12 @@ airplane mode ON, then open Jay. The message must already be in the chat.
 | 19 | Settings > Force stop (Android), force quit (iOS) | Expected: no background sync; Android shows nothing until the app is opened, iOS shows the generic alert | NOT_RUN | NOT_RUN |
 | 20 | iOS: Background App Refresh off, Low Power Mode | Generic alert, messages on open | n/a | NOT_RUN |
 | 21 | iOS: TestFlight build starts, push tap, VoIP ring unchanged | No regression from the new AppDelegate callback | n/a | NOT_RUN |
+| 22 | Ten or more messages within a minute while the app is closed | Every one is synced and shown; opening the app right after signs in normally (no 429) | NOT_RUN | NOT_RUN |
+| 23 | App in the background but alive; a muted chat, an unfollowed thread reply or a reaction to somebody else's message arrives | The generic "New message" disappears, nothing else is shown | NOT_RUN | n/a |
+| 24 | Device registered through the sealed push gateway (when deployed): scenarios 1, 11 and 14 | Exactly one notification, the generic one is gone | NOT_RUN | n/a |
+| 25 | Two messages a moment apart while the app is closed | Both are in the chat and notified without opening the app | NOT_RUN | NOT_RUN |
+| 26 | B5: in a group call leave the call screen, delete or leave the chat, open Settings | The call bar is on every screen; hang-up there ends the call and the microphone indicator of the OS goes off (phone and web) | NOT_RUN | NOT_RUN |
+| 27 | B5: 1:1 call, go back to the chat list, tap the bar | Returns to the call screen; the bar is not shown on the call screen itself | NOT_RUN | NOT_RUN |
 
 Automated coverage (run on the branch): server `MessagePendingEndpointsTests`, `PushPayloadsTests`,
 `PushDeliveryTests`, gateway `GatewayEndpointTests`; core `pending_messages_api_test.dart`; app

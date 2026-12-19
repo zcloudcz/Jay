@@ -76,15 +76,28 @@ notification step, result
   row or the `control:` marker and acknowledged without decrypting. The budget is checked only
   between messages.
 - A failing message stays queued (as over the hub) and makes the run `incomplete`.
-- Budgets: Android 10 s with 2 s reserve; iOS 22 s (native completion at 25 s).
+- Budgets: Android 10 s with 2 s reserve; iOS 22 s (native completion at 25 s). The Android
+  deadline is set ONCE, when the push handler starts: asking the UI isolate, reading the identity,
+  opening the database and loading mutes all draw on it, and the sync gets what is left. The page
+  fetch is cut at the deadline and the acknowledgement at the end of the budget (a lost
+  acknowledgement is a redelivery); one headless HTTP exchange, the token exchange included, has
+  5 s.
+- One run at a time per isolate, and no wake is lost (`CoalescedWakes`): a push that arrives
+  during a run gets ONE more run after it, because its message may have been queued after the
+  running sync read its last page. Callers complete with the last run.
+- Token: the headless `AuthService` keeps its JWT in the secret store (`ct_auth_token_cache`,
+  bound to the device id, next to the device secret that mints it), so a burst of pushes spends
+  one `POST /auth/token` and not one per wake (the `auth` policy allows 10 a minute per address).
+  The running app does not read or write it.
 
 ## 4. Single writer (`InboxOwnership`)
 
 Named ports in `IsolateNameServer`: `jay.inbox.ui`, `jay.inbox.bg`.
 
 - App start (Android), BEFORE the database is opened: registers `jay.inbox.ui`; if `jay.inbox.bg` is
-  registered it sends `yield` and waits for `released` (at most 15 s, then the registration is
-  treated as stale).
+  registered it sends `yield` and waits for `released` (at most 15 s = the run's one deadline plus
+  a margin, then the registration is removed). A run that was only slow sees the removed (or
+  replaced) registration at its next message and stops like after a `yield`.
 - Push handler: sends `sync` to `jay.inbox.ui`. The UI answers `accepted` from its port handler at
   once, runs the same `BackgroundSync` with ITS inbox and queue and answers `done`; the handler
   only waits. A UI that accepted is never taken over.
@@ -126,16 +139,22 @@ All through `NotificationService` (mute, own device, bot rules, previews, thread
 
 | Case | Result |
 |------|--------|
-| Message stored, not muted | Local notification with sender and text, without sound in the headless run (the generic one already alerted); the OS-posted generic one (Android: id 0, tag = conversation) is cancelled. |
+| Message stored, not muted | Local notification with sender and text, without sound in the headless run (the generic one already alerted); the OS-posted generic one is cancelled. Android: id 0 and BOTH possible tags (`serverPushTags`): the conversation id (direct FCM) and the collapse value `HMAC(pushKey, "collapse|" + id)` the sealed gateway uses. |
 | Previews off | Chat name + generic text (as before). |
+| Settings unreadable (secret store throws) | Fail closed. Headless: nothing is shown and the generic one stays. Running app: previews count as off. |
 | App lock (PIN) set | "Jay" + generic text, no names. |
 | Muted chat (`all`, or `bots` for a bot sender) | Stored, no notification. |
 | Mutes: fresh `GET /mutes`, else snapshot `mutes:snapshot`, else UNKNOWN | Unknown = no notification with content at all; the generic one stays. |
 | Thread reply | Only with a `show` decision of the inbox (tag per thread). |
 | Run complete, nothing shown for the pushed chat (control message, unfollowed thread) | The generic notification of that chat is withdrawn. |
-| Run incomplete, failed, out of budget, old server, platform refused a notification | The generic notification stays. |
-| Sync run by the UI isolate (Android hand-over) | The app's ordinary listeners notify; nothing is withdrawn. |
+| Run incomplete, failed, out of budget, old server, platform refused a notification, or a notification that could not be built (a failed lookup: outcome `failed`) | The generic notification stays. |
+| Sync run by the UI isolate (Android hand-over) | The app's ordinary listeners notify. The push's conversation id is handed over with it, and after a complete run the same withdrawal rule applies (`HandoverNotifications`): a message the listeners deliberately do not show (muted chat, unfollowed thread, reaction to somebody else's message) takes the generic one away. |
 | iOS push wake | No local message notification (D8). |
+
+Outcomes: `NotificationService.onMessage` / `onReaction` answer `shown`, `suppressed` (a rule
+decided) or `failed` (nothing known) and the service keeps their history (`outcomeMark`,
+`failedSince`, `settled`). Withdrawal needs a complete run with no `failed` outcome since it
+began; a swallowed exception is never read as "nothing to show".
 
 ## 7. iOS
 
@@ -165,7 +184,23 @@ Database: no server migration, no client `schemaVersion` bump. New local `backup
 `owncontrol:<messageId>` and `mutes:snapshot`, never part of a backup (the export is a whitelist).
 Deploy order: server first.
 
-## 9. Limits and what is unverified
+## 9. Call in progress (B5)
+
+`ActiveCallController` (`features/calls/active_call.dart`, app-wide provider) is the state behind
+the persistent "call in progress" bar. It reads ONLY `WebRTCManager` and `GroupCallManager`: no
+chat row, no member profiles, no database, so it also holds after the chat was deleted or left and
+after a failed members request, on every platform.
+
+- `current`: kind (`direct` / `group`), id, `video`, `connected`, `route` (`/call/<id>`,
+  `/group-call/<id>`); null without a call. An incoming call that still rings is not one (its ring
+  screen owns accept and decline).
+- `visibleOn(path)`: true on every screen except the call's own.
+- `hangUp()`: ends whatever runs in both managers; they release microphone, camera and peer
+  connections before the signalling, so a dead hub cannot keep media alive. Never throws.
+
+The bar widget in the app shell renders this state (owner rule: Flutter UI by Codex).
+
+## 10. Limits and what is unverified
 
 - iOS, until a TestFlight build on a phone: the Swift callback compiles and is called exactly once;
   whether iOS starts the engine on a COLD background launch (expected: no, then `.noData`); locked
@@ -173,6 +208,11 @@ Deploy order: server first.
   stays queued); iOS throttling (Low Power Mode, a force-quit app gets no wake).
 - Android: not run on a phone yet (FCM delivery to the background isolate, plugin registration in
   the background engine, OEM battery managers). Settings > Force stop blocks FCM entirely.
+- Single writer by ports, not by an OS lock: an isolate that is blocked for longer than the bounded
+  waits (UI 2 s to answer, background 15 s to release) can overlap with the other for the message
+  in hand (K1). A slow run now stops at its next message, it does not keep going.
+- The Android tag of a gateway push is computed (HMAC under the push key), not read from the push;
+  a push key replaced between the push and the sync leaves the old generic notification.
 - Bound key rows wait for the next hub connect (D3).
 - `bot-run-state` handled without the app does not reach the in-memory run store.
 - A future drift schema bump must keep the headless start from running the migration (today

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dio/dio.dart';
 
@@ -28,13 +29,31 @@ class AuthService {
     Dio? dio,
     Duration exchangeTimeout = const Duration(seconds: 15),
     Future<void> Function()? onCredentialsRejected,
+    bool persistToken = false,
   })  : _secureStorage = secureStorage,
+        _persistToken = persistToken,
         _exchangeTimeout = exchangeTimeout,
         _onCredentialsRejected = onCredentialsRejected,
         _dio = dio ?? Dio(BaseOptions(baseUrl: baseUrl));
 
   final SecretStore _secureStorage;
   final Dio _dio;
+
+  /// Keeps the token in the secret store, next to the device secret that
+  /// mints it, so ANOTHER AuthService for the same device starts with it.
+  ///
+  /// WHY (spec 2026-12-19-background-sync): a push wake without the app
+  /// builds its services from nothing, and the server allows 10 token
+  /// exchanges a minute per address. Without this every push in a burst
+  /// spent one exchange, the limit stopped the background sync after ten
+  /// messages and could refuse the app's own login right after. The entry
+  /// names its device, so a reset or re-registered device never uses it.
+  final bool _persistToken;
+
+  /// Secret store key of the persisted token (`ct_` prefix: removed with
+  /// everything else on account deletion).
+  static const tokenCacheKey = 'ct_auth_token_cache';
+  bool _persistedLoaded = false;
 
   /// The longest one token exchange may take. WHY a limit: every API call
   /// and every hub connection waits for [getToken], and concurrent callers
@@ -83,6 +102,10 @@ class AuthService {
         DateTime.now().isBefore(_expiresAt!.subtract(_expiryMargin))) {
       return _cachedToken;
     }
+    if (_persistToken && !forceRefresh && !_persistedLoaded) {
+      final stored = await _loadPersisted();
+      if (stored != null) return stored;
+    }
 
     // Join an in-flight exchange instead of starting a parallel one.
     final pending = _inflight;
@@ -130,6 +153,56 @@ class AuthService {
   void clearToken() {
     _cachedToken = null;
     _expiresAt = null;
+    if (_persistToken) {
+      unawaited(
+        _secureStorage.delete(tokenCacheKey).then<void>(
+              (_) {},
+              onError: (Object _) {},
+            ),
+      );
+    }
+  }
+
+  /// The stored token when it belongs to this device and is still valid,
+  /// else null. Read once per instance; anything unreadable or malformed
+  /// simply means a normal exchange.
+  Future<String?> _loadPersisted() async {
+    _persistedLoaded = true;
+    try {
+      final raw = await _secureStorage.read(tokenCacheKey);
+      if (raw == null) return null;
+      final entry = jsonDecode(raw);
+      if (entry is! Map) return null;
+      final token = entry['token'];
+      final expiresAt = DateTime.tryParse('${entry['expiresAt']}');
+      if (token is! String || token.isEmpty || expiresAt == null) return null;
+      if (entry['deviceId'] != await _secureStorage.getDeviceId()) return null;
+      if (!DateTime.now().isBefore(expiresAt.subtract(_expiryMargin))) {
+        return null;
+      }
+      // A concurrent exchange of this instance is newer: keep its result.
+      if (_cachedToken != null) return null;
+      _cachedToken = token;
+      _expiresAt = expiresAt;
+      return token;
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<void> _persist(String deviceId, String token, DateTime expiresAt) async {
+    try {
+      await _secureStorage.write(
+        tokenCacheKey,
+        jsonEncode({
+          'deviceId': deviceId,
+          'token': token,
+          'expiresAt': expiresAt.toUtc().toIso8601String(),
+        }),
+      );
+    } on Object {
+      // Only a cache: the next instance exchanges again.
+    }
   }
 
   Future<String?> _fetchToken(CancelToken cancel) async {
@@ -160,7 +233,9 @@ class AuthService {
 
     final token = response.data!['token'] as String;
     _cachedToken = token;
-    _expiresAt = DateTime.parse(response.data!['expiresAt'] as String);
+    final expiresAt = DateTime.parse(response.data!['expiresAt'] as String);
+    _expiresAt = expiresAt;
+    if (_persistToken) await _persist(deviceId, token, expiresAt);
     return token;
   }
 }

@@ -77,6 +77,21 @@ enum NotificationState {
   active,
 }
 
+/// What became of one message or reaction handed to the service (spec
+/// 2026-12-19-background-sync, "withdraw only on proof").
+enum NotificationOutcome {
+  /// The platform took a notification for it.
+  shown,
+
+  /// A rule decided there is nothing to show (mute, own message, a thread
+  /// nobody follows, the chat is open, notifications off).
+  suppressed,
+
+  /// Nothing is known: a lookup, the text or the platform failed. Whoever
+  /// asked must NOT take this for "nothing to show".
+  failed,
+}
+
 /// Local notifications for messages, calls and channel posts, the server
 /// push registration and the notification settings (spec 2026-11-06, N1 and
 /// section 2). Lives app-wide (main.dart) like the inbox: notifications are
@@ -148,6 +163,56 @@ class NotificationService extends ChangeNotifier {
   /// to it would be a duplicate (iOS cannot remove a delivered push).
   bool suppressMessages = false;
 
+  // -- Outcomes -----------------------------------------------------------
+  // WHY the service counts them itself: in the app the inbox's streams
+  // call onMessage without waiting, so a push sync that wants to know
+  // whether the generic notification may go has no result to look at.
+  int _outcomeSeq = 0;
+  int _lastFailure = 0;
+  final _shownSeq = <String, int>{};
+  final _inFlight = <Future<NotificationOutcome>>{};
+
+  /// A point in the outcome history, for [failedSince] / [shownSince].
+  int get outcomeMark => _outcomeSeq;
+
+  /// A message or reaction ended [NotificationOutcome.failed] after [mark].
+  bool failedSince(int mark) => _lastFailure > mark;
+
+  /// A notification of [conversationId] was shown after [mark].
+  bool shownSince(int mark, String conversationId) =>
+      (_shownSeq[conversationId.toLowerCase()] ?? 0) > mark;
+
+  /// Completes when no message or reaction is being worked on.
+  Future<void> settled() async {
+    while (_inFlight.isNotEmpty) {
+      await Future.wait(_inFlight.toList());
+    }
+  }
+
+  Future<NotificationOutcome> _tracked(
+    String conversationId,
+    Future<NotificationOutcome> Function() body,
+  ) {
+    late final Future<NotificationOutcome> run;
+    run = () async {
+      NotificationOutcome outcome;
+      try {
+        outcome = await body();
+      } on Object {
+        outcome = NotificationOutcome.failed;
+      }
+      final seq = ++_outcomeSeq;
+      if (outcome == NotificationOutcome.failed) _lastFailure = seq;
+      if (outcome == NotificationOutcome.shown) {
+        _shownSeq[conversationId.toLowerCase()] = seq;
+      }
+      return outcome;
+    }();
+    _inFlight.add(run);
+    unawaited(run.whenComplete(() => _inFlight.remove(run)));
+    return run;
+  }
+
   Future<bool> _locked() async {
     final locked = _contentLocked;
     if (locked == null) return false;
@@ -179,6 +244,11 @@ class NotificationService extends ChangeNotifier {
   bool _asked = false;
   bool _bannerDismissed = false;
   bool _supported = true;
+
+  /// A push wake could not read the settings: whether the user wants
+  /// notifications or previews is unknown, so nothing is shown and every
+  /// outcome is `failed` (the generic notification of the push stays).
+  bool _settingsUnknown = false;
   NotifierPermission _permission = NotifierPermission.notDetermined;
   PushService? _push;
   Future<void>? _registering;
@@ -234,7 +304,8 @@ class NotificationService extends ChangeNotifier {
   /// taps. Never throws: notifications are best effort.
   Future<void> start() async {
     _enabled = await _readBool(_keyEnabled, true);
-    _previews = await _readBool(_keyPreviews, true);
+    // Fail closed: an unreadable store must not turn previews back on.
+    _previews = await _readBool(_keyPreviews, true, unreadable: false);
     _asked = await _readBool(_keyAsked, false);
     _bannerDismissed = await _readBool(_keyBannerDismissed, false);
     try {
@@ -268,8 +339,19 @@ class NotificationService extends ChangeNotifier {
   /// handling, no launch tap, no push registration: those belong to the
   /// running app.
   Future<void> prepareForBackground() async {
-    _enabled = await _readBool(_keyEnabled, true);
-    _previews = await _readBool(_keyPreviews, true);
+    // Fail closed (review 1 of 1.8.0): the defaults are "on", and a secret
+    // store that throws right now would have shown the text of a user who
+    // turned previews off.
+    try {
+      final enabled = await _prefs.read(_keyEnabled);
+      final previews = await _prefs.read(_keyPreviews);
+      _enabled = enabled == null || enabled == 'true';
+      _previews = previews == null || previews == 'true';
+      _settingsUnknown = false;
+    } on Object {
+      _settingsUnknown = true;
+      _previews = false;
+    }
     try {
       final l10n = _strings();
       await _notifier.initialize(
@@ -384,15 +466,24 @@ class NotificationService extends ChangeNotifier {
   /// (arch-threads.md section 4): a thread message shows only when the
   /// decision says so (participation, `notify`). A thread message without
   /// a decision stays quiet.
-  Future<void> onMessage(
+  Future<NotificationOutcome> onMessage(
     Message message, {
     ThreadNotificationDecision? thread,
-  }) async {
+  }) => _tracked(message.conversationId, () => _onMessage(message, thread));
+
+  Future<NotificationOutcome> _onMessage(
+    Message message,
+    ThreadNotificationDecision? thread,
+  ) async {
+    const suppressed = NotificationOutcome.suppressed;
     // A call-event is a log line, a tombstone has nothing to show.
-    if (message.deleted || message.type == 'call-event') return;
-    if (message.type == threadEventMessageType) return;
-    if (message.threadRootId != null && !(thread?.show ?? false)) return;
-    if (suppressMessages) return;
+    if (message.deleted || message.type == 'call-event') return suppressed;
+    if (message.type == threadEventMessageType) return suppressed;
+    if (message.threadRootId != null && !(thread?.show ?? false)) {
+      return suppressed;
+    }
+    if (suppressMessages) return suppressed;
+    if (_settingsUnknown) return NotificationOutcome.failed;
     try {
       final conversation = await _directory.conversation(
         message.conversationId,
@@ -412,7 +503,7 @@ class NotificationService extends ChangeNotifier {
             message.senderId.toLowerCase() == self.toLowerCase(),
         senderIsBot: sender.isBot,
       )) {
-        return;
+        return suppressed;
       }
       final locked = await _locked();
       final text = notificationText(
@@ -427,8 +518,10 @@ class NotificationService extends ChangeNotifier {
       );
       await _show(target, text);
       await _replaceServerPush(target);
+      return NotificationOutcome.shown;
     } catch (_) {
       // A notification must never break message processing.
+      return NotificationOutcome.failed;
     }
   }
 
@@ -439,13 +532,18 @@ class NotificationService extends ChangeNotifier {
   /// same person's earlier one on that message, nor any reaction of a bot:
   /// a bot's 👀 then ✅ acknowledges every message and would double the
   /// notifications of a bot chat.
-  Future<void> onReaction(AppliedReaction reaction) async {
+  Future<NotificationOutcome> onReaction(AppliedReaction reaction) =>
+      _tracked(reaction.conversationId, () => _onReaction(reaction));
+
+  Future<NotificationOutcome> _onReaction(AppliedReaction reaction) async {
+    const suppressed = NotificationOutcome.suppressed;
     final target = reaction.target;
     final self = _directory.selfIdentityId;
-    if (reaction.emoji.isEmpty || reaction.replaced) return;
-    if (target == null || self == null) return;
-    if (target.senderId.toLowerCase() != self.toLowerCase()) return;
-    if (suppressMessages) return;
+    if (reaction.emoji.isEmpty || reaction.replaced) return suppressed;
+    if (target == null || self == null) return suppressed;
+    if (target.senderId.toLowerCase() != self.toLowerCase()) return suppressed;
+    if (suppressMessages) return suppressed;
+    if (_settingsUnknown) return NotificationOutcome.failed;
     try {
       final conversation = await _directory.conversation(
         reaction.conversationId,
@@ -454,14 +552,14 @@ class NotificationService extends ChangeNotifier {
           ? NotificationKind.groupMessage
           : NotificationKind.message;
       final sender = await _directory.contact(reaction.reactorId);
-      if (sender.isBot) return;
+      if (sender.isBot) return suppressed;
       final where = NotificationTarget(kind, reaction.conversationId);
       if (_skip(
         where,
         fromSelf: reaction.reactorId.toLowerCase() == self.toLowerCase(),
         senderIsBot: sender.isBot,
       )) {
-        return;
+        return suppressed;
       }
       final l10n = _strings();
       final locked = await _locked();
@@ -486,8 +584,10 @@ class NotificationService extends ChangeNotifier {
           : genericNotificationBody(l10n, kind);
       await _show(where, NotificationText(heading, body));
       await _replaceServerPush(where);
+      return NotificationOutcome.shown;
     } catch (_) {
       // Best effort, like every notification.
+      return NotificationOutcome.failed;
     }
   }
 
@@ -781,12 +881,14 @@ class NotificationService extends ChangeNotifier {
     );
   }
 
-  Future<bool> _readBool(String key, bool fallback) async {
+  /// [unreadable] is the answer when the store throws; a privacy setting
+  /// passes its restrictive value there.
+  Future<bool> _readBool(String key, bool fallback, {bool? unreadable}) async {
     try {
       final value = await _prefs.read(key);
       return value == null ? fallback : value == 'true';
     } catch (_) {
-      return fallback;
+      return unreadable ?? fallback;
     }
   }
 

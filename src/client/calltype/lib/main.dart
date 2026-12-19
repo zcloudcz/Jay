@@ -60,6 +60,8 @@ import 'package:calltype_core/spaces/capabilities.dart'
 import 'package:calltype_core/spaces/space_control_sender.dart'
     show HubSpaceControlSender;
 import 'features/spaces/space_controller.dart';
+import 'features/background/headless_notifications.dart';
+import 'features/calls/active_call.dart';
 import 'features/background/inbox_ownership.dart';
 import 'features/background/ui_push_sync.dart';
 import 'features/notifications/notification_directory.dart';
@@ -619,10 +621,19 @@ Future<void> _start() async {
     },
     suppressNotifications: (value) => notifications.suppressMessages = value,
     reconnect: () => unawaited(signalRClient.reconnectNow()),
+    // Android hand-over: the listeners below show what there is to show;
+    // when they show nothing for the pushed chat, its generic "New
+    // message" goes, as in the headless run. iOS cannot remove a push.
+    notificationsFor: (push) => isAndroid
+        ? HandoverNotifications(
+            service: notifications,
+            pushedConversationId: push['conversationId'],
+          )
+        : null,
   );
   iosBackgroundPush = pushSync.onIosBackgroundPush;
-  _inboxOwner.onSync = (_) async {
-    await pushSync.run(uiPushSyncBudget);
+  _inboxOwner.onSync = (push) async {
+    await pushSync.run(uiPushSyncBudget, push: push);
   };
   if (ringPlatform != null) {
     ringCoordinator = CallRingCoordinator(
@@ -816,6 +827,14 @@ Future<void> _start() async {
         ChangeNotifierProvider.value(value: signalRClient),
         ChangeNotifierProvider.value(value: webrtcManager),
         ChangeNotifierProvider.value(value: groupCalls),
+        // Requirement B5: the call in progress for the app-wide bar, from
+        // the two managers alone (no chat row, no member profiles).
+        ChangeNotifierProvider(
+          create: (_) => ActiveCallController(
+            calls: webrtcManager,
+            groupCalls: groupCalls,
+          ),
+        ),
         ChangeNotifierProvider.value(value: devices),
 
         // -- Feature controllers --------------------------------------------

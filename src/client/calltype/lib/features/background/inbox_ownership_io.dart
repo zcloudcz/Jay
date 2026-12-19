@@ -62,8 +62,11 @@ class UiInboxOwner {
 
   final PortRegistry _registry;
 
-  /// Longest wait for a background run to stop: its budget plus a margin.
-  /// After it the registration is treated as stale (the run died).
+  /// Longest wait for a background run to stop: its budget plus a margin
+  /// (the run has ONE deadline from the push on, so a living run is over
+  /// by then). After it the registration is removed; a run that is alive
+  /// after all sees that at its next message and stops
+  /// ([BackgroundInboxOwner.yieldRequested]).
   final Duration handoffTimeout;
 
   ReceivePort? _port;
@@ -150,9 +153,18 @@ class BackgroundInboxOwner {
   final _waiting = <SendPort>[];
   bool _yieldRequested = false;
 
-  /// A starting UI isolate asked for the inbox: stop after the message in
-  /// hand, then [release].
-  bool get yieldRequested => _yieldRequested;
+  /// Stop after the message in hand, then [release]: a starting UI isolate
+  /// asked for the inbox, or it gave up waiting and removed this run's
+  /// registration (or another run replaced it). WHY the second part: the
+  /// UI's wait is bounded, so its timeout is no proof that this run died;
+  /// a run that was only slow must not keep writing next to the app.
+  bool get yieldRequested => _yieldRequested || _evicted;
+
+  bool get _evicted {
+    final port = _port;
+    return port != null &&
+        _registry.lookup(backgroundInboxPort) != port.sendPort;
+  }
 
   /// True when a UI isolate took the push and finished (or [wait] ran
   /// out); the caller does nothing more. False when this isolate now owns

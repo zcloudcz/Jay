@@ -62,6 +62,86 @@ void main() {
       expect(adapter.requestCount, 1);
     });
 
+    // Spec 2026-12-19-background-sync: every push wake without the app
+    // builds a new AuthService; the server allows 10 exchanges a minute.
+    group('a persisted token (background sync)', () {
+      AuthService build(_InMemorySecureStorage storage, _FakeAdapter adapter) =>
+          AuthService(
+            secureStorage: storage,
+            baseUrl: 'https://api.test',
+            dio: _dioWith(adapter),
+            persistToken: true,
+          );
+
+      test('a burst of eleven wakes spends one exchange', () async {
+        final storage = _registeredStorage();
+        final adapter = _FakeAdapter((_) => _tokenResponse(token: 'jwt-1'));
+        for (var wake = 0; wake < 11; wake++) {
+          expect(await build(storage, adapter).getToken(), 'jwt-1');
+        }
+        // The production "auth" policy is 10 per minute and address.
+        expect(adapter.requestCount, 1);
+      });
+
+      test('an instance without the option neither reads nor writes it',
+          () async {
+        final storage = _registeredStorage();
+        final adapter = _FakeAdapter((_) => _tokenResponse(token: 'jwt-1'));
+        await build(storage, adapter).getToken();
+        final plain = AuthService(
+          secureStorage: storage,
+          baseUrl: 'https://api.test',
+          dio: _dioWith(adapter),
+        );
+        await plain.getToken();
+        expect(adapter.requestCount, 2);
+      });
+
+      test('another device, an expired or a broken entry mean an exchange',
+          () async {
+        for (final entry in [
+          jsonEncode({
+            'deviceId': 'someone-else',
+            'token': 'old',
+            'expiresAt': DateTime.now()
+                .toUtc()
+                .add(const Duration(hours: 5))
+                .toIso8601String(),
+          }),
+          jsonEncode({
+            'deviceId': 'device-123',
+            'token': 'old',
+            'expiresAt': DateTime.now()
+                .toUtc()
+                .add(const Duration(minutes: 2))
+                .toIso8601String(),
+          }),
+          'not json',
+        ]) {
+          final storage = _registeredStorage()
+            ..values[AuthService.tokenCacheKey] = entry;
+          final adapter = _FakeAdapter((_) => _tokenResponse(token: 'new'));
+          expect(await build(storage, adapter).getToken(), 'new');
+          expect(adapter.requestCount, 1);
+        }
+      });
+
+      test('a forced refresh replaces the stored token, clearToken drops it',
+          () async {
+        final storage = _registeredStorage();
+        var n = 0;
+        final adapter = _FakeAdapter((_) => _tokenResponse(token: 'jwt-${++n}'));
+        final first = build(storage, adapter);
+        expect(await first.getToken(), 'jwt-1');
+        // The server rejected the token (401 retry of the API client).
+        expect(await first.getToken(forceRefresh: true), 'jwt-2');
+        expect(await build(storage, adapter).getToken(), 'jwt-2');
+        first.clearToken();
+        await Future<void>.delayed(Duration.zero);
+        expect(storage.values.containsKey(AuthService.tokenCacheKey), isFalse);
+      });
+    });
+
     // Review 2 of 1.6.0: a companion that was offline while its primary
     // deleted the whole identity is never sent a list that removes it.
     // The rejected exchange of its stored credentials is the only answer

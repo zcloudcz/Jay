@@ -146,6 +146,51 @@ void main() {
     expect(await next.delegate({}, wait: _long), isTrue);
   });
 
+  test('an app that gave up waiting for a run that is only slow: the run '
+      'sees it at its next message and stops', () async {
+    final background = BackgroundInboxOwner(
+      registry: registry,
+      answerTimeout: _long,
+    );
+    expect(await background.delegate({}, wait: _long), isFalse);
+    expect(background.yieldRequested, isFalse);
+    // The run's isolate is busy: the yield request waits in its port
+    // while the app's bounded wait runs out.
+    final ui = UiInboxOwner(registry: registry, handoffTimeout: _short);
+    addTearDown(ui.dispose);
+    final watch = Stopwatch()..start();
+    final claim = ui.claim();
+    while (watch.elapsed < _short + const Duration(milliseconds: 100)) {
+      // Busy on purpose: no event (the yield request) is delivered.
+    }
+    await claim;
+
+    // However the app's request fared, the removed registration tells.
+    expect(registry.lookup(backgroundInboxPort), isNull);
+    expect(background.yieldRequested, isTrue);
+    background.release();
+    expect(registry.lookup(uiInboxPort), isNotNull);
+  });
+
+  test('a later run that replaced this one\'s registration stops it', () async {
+    final first = BackgroundInboxOwner(
+      registry: registry,
+      answerTimeout: _long,
+    );
+    expect(await first.delegate({}, wait: _long), isFalse);
+    final second = BackgroundInboxOwner(
+      registry: registry,
+      answerTimeout: _long,
+    );
+    expect(await second.delegate({}, wait: _long), isFalse);
+
+    expect(first.yieldRequested, isTrue);
+    expect(second.yieldRequested, isFalse);
+    first.release();
+    expect(registry.lookup(backgroundInboxPort), isNotNull, reason: 'second');
+    second.release();
+  });
+
   test('a stale background registration cannot hang the app start', () async {
     final dead = ReceivePort();
     registry.register(dead.sendPort, backgroundInboxPort);

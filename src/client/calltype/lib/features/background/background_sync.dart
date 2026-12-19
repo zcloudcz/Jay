@@ -13,7 +13,9 @@
 // A kill between commit and acknowledgement means a redelivery, recognised
 // by the row or the `control:` marker and acknowledged without decrypting.
 // The budget is checked only BETWEEN messages; a transaction is never
-// abandoned on purpose.
+// abandoned on purpose. The run's own network calls (page fetch,
+// acknowledgement) are cut at what is left of the budget: a slow connection
+// must not carry the run past its deadline.
 // ---------------------------------------------------------------------------
 
 import 'dart:async';
@@ -59,6 +61,51 @@ abstract class BackgroundSyncNotifications {
   Future<void> finish({required bool complete});
 }
 
+/// One run at a time, and no wake is lost: a wake that arrives DURING a run
+/// is remembered and one more run follows it before the returned future
+/// completes.
+///
+/// WHY (review 1 of 1.8.0): joining the running sync looked safe ("it
+/// fetches everything anyway"), but a push whose message was queued after
+/// the run's last page query found nothing to join: its message stayed on
+/// the server until another push or the next app start.
+class CoalescedWakes<T, R> {
+  CoalescedWakes(this._run);
+
+  final Future<R> Function(T wake) _run;
+  Future<R>? _running;
+  T? _pending;
+  bool _hasPending = false;
+
+  bool get running => _running != null;
+
+  /// Starts a run for [data], or marks the running one for a follow-up
+  /// with [data] (the latest wake wins). Completes with the LAST run.
+  Future<R> wake(T data) {
+    final running = _running;
+    if (running != null) {
+      _pending = data;
+      _hasPending = true;
+      return running;
+    }
+    late final Future<R> all;
+    all = _drain(data).whenComplete(() {
+      if (identical(_running, all)) _running = null;
+    });
+    return _running = all;
+  }
+
+  Future<R> _drain(T first) async {
+    var next = first;
+    while (true) {
+      _hasPending = false;
+      final result = await _run(next);
+      if (!_hasPending) return result;
+      next = _pending as T;
+    }
+  }
+}
+
 class BackgroundSync {
   BackgroundSync({
     required Future<PendingMessagesPage> Function(String? after) fetch,
@@ -98,7 +145,10 @@ class BackgroundSync {
     required Duration budget,
     Duration reserve = Duration.zero,
   }) async {
-    final deadline = _clock().add(budget - reserve);
+    final started = _clock();
+    final deadline = started.add(budget - reserve);
+    // The acknowledgement may use the reserve too, never more.
+    final hardDeadline = started.add(budget);
     final acks = <MessageAck>[];
     var stored = 0;
     var failed = 0;
@@ -110,7 +160,7 @@ class BackgroundSync {
         final batch = acks.take(maxAckItems).toList();
         acks.removeRange(0, batch.length);
         try {
-          await _acknowledge(batch);
+          await _acknowledge(batch).timeout(_left(hardDeadline));
         } on Object {
           // A lost acknowledgement is only a redelivery; the inbox knows
           // the message and acknowledges it again next time.
@@ -127,7 +177,9 @@ class BackgroundSync {
       }
       final PendingMessagesPage page;
       try {
-        page = await _fetch(cursor);
+        // Cut at the deadline: the request's own timeout knows nothing of
+        // the time already spent.
+        page = await _fetch(cursor).timeout(_left(deadline));
       } on DioException catch (e) {
         end = e.response?.statusCode == 404
             ? BackgroundSyncEnd.unsupported
@@ -182,6 +234,14 @@ class BackgroundSync {
     }
     return BackgroundSyncResult(end, stored: stored, failed: failed);
   }
+
+  /// Time until [deadline], at least a moment so `timeout` stays valid.
+  Duration _left(DateTime deadline) {
+    final left = deadline.difference(_clock());
+    return left > _minimumWait ? left : _minimumWait;
+  }
+
+  static const _minimumWait = Duration(milliseconds: 500);
 
   bool _stop(DateTime deadline) =>
       _yieldRequested() || !_clock().isBefore(deadline);
