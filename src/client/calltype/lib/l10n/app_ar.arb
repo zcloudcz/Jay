@@ -606,6 +606,7 @@
   "notificationsEnableSubtitle": "حتى عندما يعمل Jay في الخلفية",
   "notificationsPreview": "إظهار معاينة الرسالة",
   "notificationsPreviewSubtitle": "عند الإيقاف، يذكر الإشعار فقط أن رسالة جديدة وصلت",
+  "notificationsPreviewPin": "عند ضبط رمز PIN للتطبيق، تخفي إشعارات الرسائل الأسماء ونص الرسالة حتى عند تفعيل المعاينات.",
   "notificationsTest": "إرسال إشعار تجريبي",
   "notificationsTestBody": "الإشعارات تعمل.",
   "notificationsTestFailed": "تعذّر إظهار أي إشعار. تحقق من الإذن.",

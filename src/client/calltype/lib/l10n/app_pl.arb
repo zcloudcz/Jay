@@ -606,6 +606,7 @@
   "notificationsEnableSubtitle": "Także gdy Jay działa w tle",
   "notificationsPreview": "Pokazuj podgląd wiadomości",
   "notificationsPreviewSubtitle": "Po wyłączeniu powiadomienie mówi tylko, że przyszła nowa wiadomość",
+  "notificationsPreviewPin": "Po ustawieniu kodu PIN aplikacji powiadomienia o wiadomościach ukrywają nazwy nadawców i treść wiadomości nawet przy włączonym podglądzie.",
   "notificationsTest": "Wyślij powiadomienie testowe",
   "notificationsTestBody": "Powiadomienia działają.",
   "notificationsTestFailed": "Nie udało się pokazać powiadomienia. Sprawdź uprawnienie.",

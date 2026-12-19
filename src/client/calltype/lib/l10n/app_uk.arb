@@ -606,6 +606,7 @@
   "notificationsEnableSubtitle": "Також коли Jay працює у фоні",
   "notificationsPreview": "Показувати попередній перегляд",
   "notificationsPreviewSubtitle": "Якщо вимкнено, сповіщення лише каже, що надійшло нове повідомлення",
+  "notificationsPreviewPin": "Якщо для застосунку встановлено PIN-код, сповіщення про повідомлення приховують імена й текст навіть за ввімкненого попереднього перегляду.",
   "notificationsTest": "Надіслати тестове сповіщення",
   "notificationsTestBody": "Сповіщення працюють.",
   "notificationsTestFailed": "Не вдалося показати сповіщення. Перевірте дозвіл.",

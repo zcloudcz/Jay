@@ -606,6 +606,7 @@
   "notificationsEnableSubtitle": "Aussi quand Jay tourne en arrière-plan",
   "notificationsPreview": "Afficher l'aperçu des messages",
   "notificationsPreviewSubtitle": "Désactivé, une notification indique seulement qu'un nouveau message est arrivé",
+  "notificationsPreviewPin": "Si vous avez défini un code PIN pour l’application, les notifications de messages masquent les noms et le texte même si les aperçus sont activés.",
   "notificationsTest": "Envoyer une notification de test",
   "notificationsTestBody": "Les notifications fonctionnent.",
   "notificationsTestFailed": "Impossible d'afficher une notification. Vérifiez l'autorisation.",

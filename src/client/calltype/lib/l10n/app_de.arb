@@ -606,6 +606,7 @@
   "notificationsEnableSubtitle": "Auch wenn Jay im Hintergrund läuft",
   "notificationsPreview": "Nachrichtenvorschau anzeigen",
   "notificationsPreviewSubtitle": "Wenn aus, sagt eine Benachrichtigung nur, dass eine neue Nachricht da ist",
+  "notificationsPreviewPin": "Mit einer App-PIN bleiben Namen und Nachrichtentexte in Benachrichtigungen auch bei aktivierter Vorschau verborgen.",
   "notificationsTest": "Testbenachrichtigung senden",
   "notificationsTestBody": "Benachrichtigungen funktionieren.",
   "notificationsTestFailed": "Es konnte keine Benachrichtigung angezeigt werden. Prüfe die Berechtigung.",

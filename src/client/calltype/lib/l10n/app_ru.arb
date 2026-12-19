@@ -606,6 +606,7 @@
   "notificationsEnableSubtitle": "Также когда Jay работает в фоне",
   "notificationsPreview": "Показывать предпросмотр сообщения",
   "notificationsPreviewSubtitle": "Если выключено, уведомление сообщает только о новом сообщении",
+  "notificationsPreviewPin": "Если для приложения задан PIN-код, уведомления о сообщениях скрывают имена и текст даже при включённом предпросмотре.",
   "notificationsTest": "Отправить тестовое уведомление",
   "notificationsTestBody": "Уведомления работают.",
   "notificationsTestFailed": "Не удалось показать уведомление. Проверьте разрешение.",

@@ -606,6 +606,7 @@
   "notificationsEnableSubtitle": "Ook als Jay op de achtergrond draait",
   "notificationsPreview": "Berichtvoorbeeld tonen",
   "notificationsPreviewSubtitle": "Uit: een melding zegt alleen dat er een nieuw bericht is",
+  "notificationsPreviewPin": "Als je een pincode voor de app hebt ingesteld, blijven namen en berichttekst verborgen in meldingen, ook als voorvertoningen aanstaan.",
   "notificationsTest": "Testmelding sturen",
   "notificationsTestBody": "Meldingen werken.",
   "notificationsTestFailed": "Er kon geen melding worden getoond. Controleer de toestemming.",

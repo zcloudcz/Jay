@@ -1,3 +1,4 @@
+import 'package:calltype/core/auth/app_lock.dart';
 import 'package:calltype/core/network/push_service.dart';
 import 'package:calltype/features/calls/call_ring.dart';
 import 'package:calltype/features/notifications/local_notifier.dart';
@@ -35,6 +36,36 @@ void main() {
     );
     await tester.pumpAndSettle();
     return h;
+  }
+
+  for (final hasPin in [false, true]) {
+    testWidgets(
+      'preview explanation follows app PIN ($hasPin) with previews on and off',
+      (tester) async {
+        final h = await pump(
+          tester,
+          child: Provider<AppLock>.value(
+            value: _TestLock(hasPin),
+            child: const NotificationsScreen(),
+          ),
+        );
+        for (final previews in [true, false]) {
+          expect(h.service.previews, previews);
+          expect(
+            find.text(l10nEn.notificationsPreviewPin),
+            hasPin ? findsOneWidget : findsNothing,
+          );
+          expect(
+            find.text(l10nEn.notificationsPreviewSubtitle),
+            hasPin ? findsNothing : findsOneWidget,
+          );
+          if (previews) {
+            await tester.tap(find.text(l10nEn.notificationsPreview));
+            await tester.pumpAndSettle();
+          }
+        }
+      },
+    );
   }
 
   testWidgets('defaults: on, previews on; switches persist', (tester) async {
@@ -259,4 +290,12 @@ class _MixedTransportService extends NotificationService {
     voipTransport = PushTransport.none;
     notifyListeners();
   }
+}
+
+class _TestLock extends AppLock {
+  _TestLock(this.enabled);
+  final bool enabled;
+
+  @override
+  Future<bool> isEnabled() async => enabled;
 }

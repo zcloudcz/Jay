@@ -606,6 +606,7 @@
   "notificationsEnableSubtitle": "जब Jay बैकग्राउंड में चल रहा हो तब भी",
   "notificationsPreview": "संदेश का पूर्वावलोकन दिखाएँ",
   "notificationsPreviewSubtitle": "बंद होने पर सूचना केवल बताती है कि नया संदेश आया है",
+  "notificationsPreviewPin": "ऐप का पिन सेट होने पर, प्रीव्यू चालू होने पर भी मैसेज की सूचनाओं में नाम और मैसेज का टेक्स्ट नहीं दिखते।",
   "notificationsTest": "परीक्षण सूचना भेजें",
   "notificationsTestBody": "सूचनाएँ काम कर रही हैं।",
   "notificationsTestFailed": "कोई सूचना नहीं दिखाई जा सकी। अनुमति जाँचें।",

@@ -606,6 +606,7 @@
   "notificationsEnableSubtitle": "También cuando Jay está en segundo plano",
   "notificationsPreview": "Mostrar vista previa del mensaje",
   "notificationsPreviewSubtitle": "Si está desactivado, la notificación solo dice que llegó un mensaje nuevo",
+  "notificationsPreviewPin": "Si configuras un PIN para la aplicación, las notificaciones de mensajes ocultan los nombres y el texto incluso con las vistas previas activadas.",
   "notificationsTest": "Enviar una notificación de prueba",
   "notificationsTestBody": "Las notificaciones funcionan.",
   "notificationsTestFailed": "No se pudo mostrar ninguna notificación. Comprueba el permiso.",

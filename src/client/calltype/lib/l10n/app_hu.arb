@@ -606,6 +606,7 @@
   "notificationsEnableSubtitle": "Akkor is, ha a Jay a háttérben fut",
   "notificationsPreview": "Üzenet előnézetének megjelenítése",
   "notificationsPreviewSubtitle": "Kikapcsolva az értesítés csak annyit mond, hogy új üzenet érkezett",
+  "notificationsPreviewPin": "Ha az alkalmazáshoz PIN-kódot állítottál be, az értesítések bekapcsolt előnézet mellett sem mutatják a neveket és az üzenetek szövegét.",
   "notificationsTest": "Tesztértesítés küldése",
   "notificationsTestBody": "Az értesítések működnek.",
   "notificationsTestFailed": "Nem sikerült értesítést megjeleníteni. Ellenőrizd az engedélyt.",

@@ -606,6 +606,7 @@
   "notificationsEnableSubtitle": "I když Jay běží na pozadí",
   "notificationsPreview": "Zobrazovat náhled zprávy",
   "notificationsPreviewSubtitle": "Když je vypnuto, oznámení řekne jen, že přišla nová zpráva",
+  "notificationsPreviewPin": "Pokud máte v aplikaci nastavený PIN, jména a text zpráv zůstanou v oznámeních skryté i při zapnutých náhledech.",
   "notificationsTest": "Poslat zkušební oznámení",
   "notificationsTestBody": "Oznámení fungují.",
   "notificationsTestFailed": "Oznámení nelze zobrazit. Zkontrolujte oprávnění.",

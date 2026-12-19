@@ -606,6 +606,7 @@
   "notificationsEnableSubtitle": "Jay 在后台运行时也显示",
   "notificationsPreview": "显示消息预览",
   "notificationsPreviewSubtitle": "关闭后，通知只提示收到了新消息",
+  "notificationsPreviewPin": "设置应用 PIN 码后，即使开启预览，消息通知也不会显示姓名和消息内容。",
   "notificationsTest": "发送测试通知",
   "notificationsTestBody": "通知工作正常。",
   "notificationsTestFailed": "无法显示通知。请检查权限。",

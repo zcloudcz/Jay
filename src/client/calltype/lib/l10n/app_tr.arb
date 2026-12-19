@@ -606,6 +606,7 @@
   "notificationsEnableSubtitle": "Jay arka planda çalışırken de",
   "notificationsPreview": "Mesaj önizlemesini göster",
   "notificationsPreviewSubtitle": "Kapalıyken bildirim yalnızca yeni bir mesaj geldiğini söyler",
+  "notificationsPreviewPin": "Uygulama için PIN ayarlandığında önizlemeler açık olsa bile mesaj bildirimlerinde adlar ve mesaj metni görünmez.",
   "notificationsTest": "Test bildirimi gönder",
   "notificationsTestBody": "Bildirimler çalışıyor.",
   "notificationsTestFailed": "Bildirim gösterilemedi. İzni kontrol edin.",

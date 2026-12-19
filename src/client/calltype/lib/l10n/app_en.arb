@@ -1174,6 +1174,10 @@
   "notificationsEnableSubtitle": "Also when Jay runs in the background",
   "notificationsPreview": "Show message preview",
   "notificationsPreviewSubtitle": "When off, a notification only says that a new message arrived",
+  "notificationsPreviewPin": "With an app PIN set, message notifications hide names and message text even when previews are on.",
+  "@notificationsPreviewPin": {
+    "description": "Subtitle for Show previews when an app PIN is set. The PIN overrides the preview preference for message notifications."
+  },
   "notificationsTest": "Send a test notification",
   "notificationsTestBody": "Notifications are working.",
   "@notificationsTestBody": {

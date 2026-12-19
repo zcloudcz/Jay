@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/auth/app_lock.dart';
 import '../../core/network/push_service.dart' show PushTransport;
 import '../../l10n/l10n.dart';
 import '../calls/call_ring.dart';
@@ -25,10 +26,12 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   FullScreenIntentAccess? _fullScreen;
   bool _fullScreenAllowed = true;
   AppLifecycleListener? _lifecycle;
+  late final Future<bool>? _pinEnabled;
 
   @override
   void initState() {
     super.initState();
+    _pinEnabled = context.read<AppLock?>()?.isEnabled();
     // The user may come here straight from the system settings, where the
     // permission could have changed.
     unawaited(context.read<NotificationService>().refreshPermission());
@@ -138,7 +141,14 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           SwitchListTile(
             secondary: const Icon(Icons.visibility_outlined),
             title: Text(l10n.notificationsPreview),
-            subtitle: Text(l10n.notificationsPreviewSubtitle),
+            subtitle: FutureBuilder<bool>(
+              future: _pinEnabled,
+              builder: (context, snapshot) => Text(
+                snapshot.data == true
+                    ? l10n.notificationsPreviewPin
+                    : l10n.notificationsPreviewSubtitle,
+              ),
+            ),
             value: service.previews,
             onChanged: service.enabled ? service.setPreviews : null,
           ),

@@ -606,6 +606,7 @@
   "notificationsEnableSubtitle": "Și când Jay rulează în fundal",
   "notificationsPreview": "Afișează previzualizarea mesajului",
   "notificationsPreviewSubtitle": "Dezactivat, notificarea spune doar că a sosit un mesaj nou",
+  "notificationsPreviewPin": "Dacă ai setat un PIN pentru aplicație, notificările de mesaje ascund numele și textul chiar și când previzualizările sunt activate.",
   "notificationsTest": "Trimite o notificare de test",
   "notificationsTestBody": "Notificările funcționează.",
   "notificationsTestFailed": "Nu s-a putut afișa nicio notificare. Verifică permisiunea.",
