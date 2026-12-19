@@ -18,13 +18,16 @@ void main() {
   // Built inside each test body, not in setUp: widget tests run in a fake
   // async zone, and stream deliveries scheduled from setUp's real zone
   // would never be pumped.
-  void make({Future<FakeStream>? media}) {
+  void make({Future<FakeStream>? media, Future<FakeStream>? camera}) {
     hub = FakeGroupCallHub();
     manager = GroupCallManager(
       signalRClient: hub,
       apiClient: FakeGroupCallApi(),
       peerFactory: (_) async => FakePeer(),
-      mediaFactory: (_) async => media ?? FakeStream(),
+      mediaFactory: (constraints) async {
+        if (constraints['audio'] == false) return camera ?? FakeStream();
+        return media ?? FakeStream();
+      },
       rendererFactory: _PreviewRenderer.new,
     );
     addTearDown(() async {
@@ -75,11 +78,11 @@ void main() {
     expect(manager.inCall, isTrue);
   });
 
-  testWidgets('voice entry into video explains the off camera until enabled', (
-    tester,
+  Future<void> enterVideoByVoice(
+    WidgetTester tester,
+    Future<FakeStream> camera,
   ) async {
-    final stream = FakeStream(video: true);
-    make(media: Future.value(stream));
+    make(camera: camera);
     await manager.start('g1', video: false);
     hub.events.add({
       'type': 'joined',
@@ -90,23 +93,54 @@ void main() {
     });
     await tester.pump();
     await pumpScreen(tester);
+  }
 
-    expect(manager.localRenderer, isNotNull);
+  testWidgets('voice entry keeps the avatar until camera access is granted', (
+    tester,
+  ) async {
+    final camera = Completer<FakeStream>();
+    await enterVideoByVoice(tester, camera.future);
+    expect(manager.localRenderer, isNull);
     expect(find.byIcon(Icons.videocam_off), findsOneWidget);
     expect(find.text(l10nEn.groupCallCameraOffHint), findsOneWidget);
     expect(find.byType(LetterAvatar), findsOneWidget);
     expect(find.byType(RTCVideoView), findsNothing);
-    expect(stream.videoTracks.single.enabled, isFalse);
 
     await tester.tap(find.byIcon(Icons.videocam_off));
     await tester.pump();
     expect(find.byIcon(Icons.videocam), findsOneWidget);
+    expect(manager.localRenderer, isNull);
+    expect(find.byType(LetterAvatar), findsOneWidget);
+    expect(find.text(l10nEn.groupCallCameraOffHint), findsNothing);
+
+    final stream = FakeStream(video: true, audio: false);
+    camera.complete(stream);
+    await tester.pumpAndSettle();
     expect(find.byType(RTCVideoView), findsOneWidget);
     expect(stream.videoTracks.single.enabled, isTrue);
     expect(find.text(l10nEn.groupCallCameraOffHint), findsNothing);
 
     await tester.tap(find.byIcon(Icons.videocam));
     await tester.pump();
+    expect(find.text(l10nEn.groupCallCameraOffHint), findsNothing);
+    await manager.leave();
+  });
+
+  testWidgets('camera refusal restores the off switch and explains why', (
+    tester,
+  ) async {
+    final camera = Completer<FakeStream>();
+    await enterVideoByVoice(tester, camera.future);
+    await tester.tap(find.byIcon(Icons.videocam_off));
+    await tester.pump();
+    camera.completeError(StateError('permission denied'));
+    await tester.pumpAndSettle();
+
+    expect(manager.inCall, isTrue);
+    expect(find.byIcon(Icons.videocam_off), findsOneWidget);
+    expect(find.byType(LetterAvatar), findsOneWidget);
+    expect(find.byType(RTCVideoView), findsNothing);
+    expect(find.text(l10nEn.groupCallCameraUnavailable), findsOneWidget);
     expect(find.text(l10nEn.groupCallCameraOffHint), findsNothing);
     await manager.leave();
   });

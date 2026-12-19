@@ -212,7 +212,10 @@ class GroupCallScreen extends StatelessWidget {
           child: Text(status, textAlign: TextAlign.center),
         ),
         for (final hint in [
-          if (manager.cameraOffByDefault) l10n.groupCallCameraOffHint,
+          if (manager.cameraUnavailable)
+            l10n.groupCallCameraUnavailable
+          else if (manager.cameraOffByDefault)
+            l10n.groupCallCameraOffHint,
           if (manager.nobodyRung && peers.isEmpty) l10n.groupCallNobodyRung,
         ])
           Padding(

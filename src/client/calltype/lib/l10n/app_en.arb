@@ -3977,9 +3977,9 @@
   "@groupCallErrorRemoved": {
     "description": "Call ended or join refused because group or channel membership ended."
   },
-  "groupCallElsewhere": "In this call on another device",
+  "groupCallElsewhere": "In this call on another device or tab",
   "@groupCallElsewhere": {
-    "description": "Banner when another device of this user is in the call."
+    "description": "Banner when the user is in the call on another device or browser tab."
   },
   "groupCallErrorElsewhere": "You are in this call on another device.",
   "@groupCallErrorElsewhere": {
@@ -3988,6 +3988,10 @@
   "groupCallErrorArchived": "This channel is archived, calls are off.",
   "@groupCallErrorArchived": {
     "description": "Call refused in an archived space channel."
+  },
+  "groupCallCameraUnavailable": "The camera is not available.",
+  "@groupCallCameraUnavailable": {
+    "description": "Shown when the camera could not be opened and the group call continues by voice."
   },
   "groupCallCameraOffHint": "This is a video call. Your camera is off.",
   "@groupCallCameraOffHint": {

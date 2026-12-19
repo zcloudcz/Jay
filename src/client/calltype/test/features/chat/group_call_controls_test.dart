@@ -122,18 +122,32 @@ void main() {
         expect(find.byType(GroupCallBanner), matcher);
       }
 
-      hub.events.add({
-        'type': 'state',
-        'groupId': 'g1',
-        'callId': 'call',
-        'participants': [
-          {'deviceId': 'phone', 'identityId': 'alice'},
-        ],
-      });
-      await showChat();
-      controls(findsOneWidget);
-      expect(find.text(l10nEn.groupCallElsewhere), findsOneWidget);
-      expect(find.text(l10nEn.groupCallJoin), findsNothing);
+      // Another browser tab shares this device id. Both it and a linked
+      // phone occupy the same identity's seat.
+      for (final participant in ['phone', 'bob', device.id]) {
+        hub.events.add({
+          'type': 'state',
+          'groupId': 'g1',
+          'callId': 'call',
+          'participants': [
+            {
+              'deviceId': participant,
+              'identityId': participant == 'bob' ? 'bob' : 'alice',
+            },
+          ],
+        });
+        await showChat();
+        controls(findsOneWidget);
+        final mine = participant != 'bob';
+        expect(
+          find.text(l10nEn.groupCallElsewhere),
+          mine ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.text(l10nEn.groupCallJoin),
+          mine ? findsNothing : findsOneWidget,
+        );
+      }
       await showChat(readOnly: true);
       controls(findsNothing);
       await showChat(business: true);
