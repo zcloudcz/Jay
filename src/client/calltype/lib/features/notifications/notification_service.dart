@@ -160,6 +160,9 @@ class NotificationService extends ChangeNotifier {
   Future<void>? _registering;
   final _subscriptions = <StreamSubscription<Object?>>[];
   NotificationTarget? _ringing;
+
+  /// Number of the latest ring (1:1 or group) or of its end.
+  int _ringEpoch = 0;
   bool _disposed = false;
 
   bool get enabled => _enabled;
@@ -457,13 +460,14 @@ class NotificationService extends ChangeNotifier {
 
   /// A call started ringing on this device ([remoteDeviceId] is the caller).
   Future<void> onIncomingCall(String remoteDeviceId) async {
+    final ring = ++_ringEpoch;
     try {
       final identity = await _directory.identityOfDevice(remoteDeviceId);
       final target = NotificationTarget(
         NotificationKind.incomingCall,
         identity,
       );
-      if (_skip(target, fromSelf: false)) return;
+      if (ring != _ringEpoch || _skip(target, fromSelf: false)) return;
       final caller = await _directory.contact(identity);
       final text = notificationText(
         l10n: _strings(),
@@ -471,15 +475,37 @@ class NotificationService extends ChangeNotifier {
         title: caller.name,
         previews: _previews,
       );
-      _ringing = target;
-      await _show(target, text);
+      await _showRing(ring, target, text);
     } catch (_) {}
+  }
+
+  /// Shows the alert of ring number [ring], unless the ringing stopped or
+  /// another ring replaced it meanwhile. WHY a number per ring: the names
+  /// are looked up asynchronously, and a ring that was answered on another
+  /// device during the lookup had nothing registered to cancel yet; the
+  /// lookup then finished and showed an "incoming call" for a call that no
+  /// longer rang, with nothing left to withdraw it.
+  Future<void> _showRing(
+    int ring,
+    NotificationTarget target,
+    NotificationText text,
+  ) async {
+    if (ring != _ringEpoch) return;
+    _ringing = target;
+    await _show(target, text);
+    // Stopped while the notification was being handed to the system.
+    if (ring != _ringEpoch && _ringing != target) {
+      try {
+        await _notifier.cancel(target);
+      } catch (_) {}
+    }
   }
 
   /// A group call rings on this device (group calls spec G10). Titled with
   /// the group's local name; the tap opens the group chat, whose banner
   /// offers Join.
   Future<void> onIncomingGroupCall(String groupId) async {
+    final ring = ++_ringEpoch;
     try {
       final target = NotificationTarget(NotificationKind.incomingCall, groupId);
       if (_skip(target, fromSelf: false)) return;
@@ -490,14 +516,15 @@ class NotificationService extends ChangeNotifier {
         title: group.title,
         previews: _previews,
       );
-      _ringing = target;
-      await _show(target, text);
+      await _showRing(ring, target, text);
     } catch (_) {}
   }
 
   /// The ringing stopped (answered, declined, missed): a stale "incoming
   /// call" must not stay in the tray.
   Future<void> onCallNotRinging() async {
+    // Also a ring whose alert is still being prepared: see [_showRing].
+    ++_ringEpoch;
     final ringing = _ringing;
     _ringing = null;
     if (ringing == null) return;

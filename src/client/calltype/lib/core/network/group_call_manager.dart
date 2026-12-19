@@ -150,7 +150,7 @@ class GroupCallManager extends ChangeNotifier {
        _rendererFactory = rendererFactory ?? RTCVideoRenderer.new {
     _subscriptions = [
       _signalR.onGroupCall.listen((e) => _serial(() => _onEvent(e))),
-      _signalR.onGroupCallSignal.listen((e) => _serial(() => _onSignal(e))),
+      _signalR.onGroupCallSignal.listen((e) => _needsMedia(() => _onSignal(e))),
     ];
   }
 
@@ -251,6 +251,18 @@ class GroupCallManager extends ChangeNotifier {
   final _mediaCancels = <Completer<void>>{};
   final _pairTimers = <String, Timer>{};
   final _pairRepairs = <String, int>{};
+
+  /// Participants the server cut from this device (`drop`, a block): never
+  /// offered to again in this call, also not by a rejoin.
+  final _dropped = <String>{};
+
+  /// Non-null while the local media of a call that was just entered are
+  /// still being acquired (TURN credentials, the permission prompt): the
+  /// steps that need them, in arrival order. See [_needsMedia].
+  List<Future<void> Function()>? _parked;
+
+  /// Whom the pending entry offers to once its media are there.
+  List<String> _joinOthers = const [];
   bool _isMuted = false;
   bool _isCameraOff = false;
   bool _isSpeakerMuted = false;
@@ -325,6 +337,24 @@ class GroupCallManager extends ChangeNotifier {
   void _serial(Future<void> Function() step) {
     _queue = _queue.then((_) => step()).catchError((Object _) {});
   }
+
+  /// A step that builds or feeds peer connections (signals, repairs): in
+  /// the queue like everything else, but held back while the media of the
+  /// entry are pending and run right after the entry's own offers. WHY the
+  /// queue itself does not wait for the media any more: `getUserMedia`
+  /// does not return while the permission prompt is open, and with the
+  /// `joined` step waiting for it nothing behind it ran. Somebody removed
+  /// meanwhile kept the prompt and never saw `ended`, and a starter whose
+  /// call WAS joined never saw that roster and left as "nobody joined".
+  /// Roster, ring, sync and end events need no media and are not held.
+  void _needsMedia(Future<void> Function() step) => _serial(() async {
+    final parked = _parked;
+    if (parked != null) {
+      parked.add(step);
+      return;
+    }
+    await step();
+  });
 
   bool _busyElsewhere() => otherCallActive?.call() ?? false;
 
@@ -606,6 +636,7 @@ class GroupCallManager extends ChangeNotifier {
     final id = raw.toLowerCase();
     _pairTimers.remove(id)?.cancel();
     _pairRepairs[id] = _maxPairRepairs;
+    _dropped.add(id);
     await _closePeer(id);
     if (_roster.contains(id)) _peers[id] = GroupCallPeer(id)..failed = true;
     notifyListeners();
@@ -838,18 +869,56 @@ class GroupCallManager extends ChangeNotifier {
     // the media, a permission prompt nobody answered kept an empty call
     // alive for good. The leave it triggers abandons the pending request.
     if (others.isEmpty && !rejoin) _armAloneTimer(callId);
+    if (_parked != null) {
+      // A second `joined` (a reconnect) while the media of the first are
+      // still pending: the one request serves both.
+      _joinOthers = others;
+      return;
+    }
     if (_local == null) {
-      try {
-        await _prepareMedia(generation);
-      } catch (_) {
-        if (generation != _generation) return;
-        _error = GroupCallError.cannotStart;
-        await leave();
-        return;
-      }
+      // NOT awaited: the queue goes on with roster and end events while
+      // the permission prompt is open (see [_needsMedia]).
+      _joinOthers = others;
+      _parked = [];
+      unawaited(_finishEntry(generation));
+      return;
+    }
+    await _connect(others, generation);
+  }
+
+  /// The media of the entry, then (back in the queue) its offers and the
+  /// steps that were held for them. Every part checks the generation: a
+  /// leave, a removal or the end of the call meanwhile abandons it.
+  Future<void> _finishEntry(int generation) async {
+    try {
+      await _prepareMedia(generation);
+    } catch (_) {
+      if (generation != _generation) return;
+      _parked = null;
+      _error = GroupCallError.cannotStart;
+      await leave();
+      return;
     }
     if (generation != _generation) return;
+    _serial(() async {
+      if (generation != _generation) return;
+      final parked = _parked ?? const [];
+      _parked = null;
+      // Only who is still there: somebody may have left during the prompt.
+      // Who joined meanwhile offers to us.
+      await _connect(_joinOthers.where(_roster.contains).toList(), generation);
+      for (final step in parked) {
+        if (generation != _generation) return;
+        await step();
+      }
+    });
+  }
+
+  Future<void> _connect(List<String> others, int generation) async {
+    if (generation != _generation) return;
     for (final id in others) {
+      // Cut by the server (a block): its signals are dropped anyway.
+      if (_dropped.contains(id)) continue;
       final existing = _peers[id];
       // A rejoin keeps the connections that survived the signalling
       // outage, the CONNECTED ones. A pair that was still being set up is
@@ -868,13 +937,14 @@ class GroupCallManager extends ChangeNotifier {
     _pairTimers[id]?.cancel();
     _pairTimers[id] = Timer(pairTimeout, () {
       _pairTimers.remove(id);
-      _serial(() => _repairPair(id));
+      _needsMedia(() => _repairPair(id));
     });
   }
 
   void _forgetPair(String id) {
     _pairTimers.remove(id)?.cancel();
     _pairRepairs.remove(id);
+    _dropped.remove(id);
   }
 
   /// The pair with [id] did not connect in time: crossed offers, a lost
@@ -929,6 +999,18 @@ class GroupCallManager extends ChangeNotifier {
     String groupId,
     String callId,
   ) async {
+    if (e['reason'] == 'moved') {
+      // Sent to this connection only: the call goes on and this device is
+      // still in it, but in another tab, which took the seat (a call
+      // button pressed there). This tab must stop capturing; the call is
+      // neither over nor left, so no leave is sent and the banner stays
+      // ("in this call elsewhere", from the next roster).
+      if (_callId == callId) {
+        _error = GroupCallError.elsewhere;
+        await _teardown();
+      }
+      return;
+    }
     final removed = e['reason'] == 'removed';
     if (removed) {
       // Not the end of the CALL: this device left its audience, the call
@@ -1351,6 +1433,10 @@ class GroupCallManager extends ChangeNotifier {
     }
     _pairTimers.clear();
     _pairRepairs.clear();
+    _dropped.clear();
+    // Steps held for the media of this entry are dropped with it.
+    _parked = null;
+    _joinOthers = const [];
     // Whoever waits for a permission prompt stops waiting.
     for (final cancel in _mediaCancels.toList()) {
       if (!cancel.isCompleted) cancel.complete();

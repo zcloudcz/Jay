@@ -1035,4 +1035,150 @@ public class GroupCallHubTests : IntegrationTestBase
         pBot.Calls.Should().BeEmpty("a bot device of a human member hears nothing of calls");
         pc.Calls.Should().OnlyContain(e => Is(e, "sync"), "the phone is not in the audience of a device row");
     }
+
+    [Fact]
+    public async Task A_call_button_in_a_second_tab_moves_the_call_there_and_stops_the_first_tab()
+    {
+        var admin = await DeviceAsync(Factory);
+        var a = await DeviceAsync(Factory);
+        var b = await DeviceAsync(Factory);
+        var group = await GroupAsync(admin, a.Id, b.Id);
+        await using var tab1 = await ConnectAsync(Factory, a);
+        await using var pb = await ConnectAsync(Factory, b);
+        var callId = await StartAsync(tab1, group);
+        await pb.Hub.InvokeAsync("JoinGroupCall", group, callId);
+        await tab1.WaitCallAsync(StateWith(a.Id, b.Id));
+
+        // The header's call button in a second tab (the banner there has no
+        // Join, but the buttons start or join): the seat moves, and the tab
+        // that held it is told to stop capturing.
+        await using var tab2 = await ConnectAsync(Factory, a);
+        await tab2.Hub.InvokeAsync("StartGroupCall", group, true);
+        var joined = await tab2.WaitCallAsync(e => Is(e, "joined"));
+        joined.GetProperty("rejoined").GetBoolean().Should().BeTrue("the others keep their place for this device");
+        joined.GetProperty("callId").GetGuid().Should().Be(callId);
+        var moved = await tab1.WaitCallAsync(e => Is(e, "ended"));
+        moved.GetProperty("reason").GetString().Should().Be("moved");
+        moved.GetProperty("callId").GetGuid().Should().Be(callId);
+        await tab2.SyncAsync();
+        tab2.Calls.Should().NotContain(e => Is(e, "ended"), "only the tab that lost the seat stops");
+        Roster((await pb.SyncAsync()).GetProperty("calls")[0]).Should().BeEquivalentTo([a.Id, b.Id]);
+        pb.Calls.Should().NotContain(e => Is(e, "ended"));
+
+        // The same through Join (a third tab), and signals follow the seat.
+        await using var tab3 = await ConnectAsync(Factory, a);
+        await tab3.Hub.InvokeAsync("JoinGroupCall", group, callId);
+        await tab3.WaitCallAsync(e => Is(e, "joined"));
+        (await tab2.WaitCallAsync(e => Is(e, "ended"))).GetProperty("reason").GetString().Should().Be("moved");
+        await pb.Hub.InvokeAsync("GroupCallSignal", group, callId, a.Id, "offer", "sdp");
+        await tab3.WaitSignalAsync();
+        await tab2.SyncAsync();
+        tab2.Signals.Should().BeEmpty();
+
+        // A removal reaches the tab that holds the seat now.
+        (await admin.Http.DeleteAsync($"/groups/{group}/members/{a.Id}")).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await tab3.WaitCallAsync(e => Is(e, "ended"))).GetProperty("reason").GetString().Should().Be("removed");
+    }
+
+    [Fact]
+    public async Task A_block_made_while_the_blockers_call_connection_was_down_is_applied_when_it_rejoins()
+    {
+        var a = await DeviceAsync(Factory);
+        var b = await DeviceAsync(Factory);
+        var c = await DeviceAsync(Factory);
+        var group = await GroupAsync(a, b.Id, c.Id);
+        var pa = await ConnectAsync(Factory, a);
+        await using var pb = await ConnectAsync(Factory, b);
+        await using var pc = await ConnectAsync(Factory, c);
+        var callId = await StartAsync(pa, group);
+        await pb.Hub.InvokeAsync("JoinGroupCall", group, callId);
+        await pc.Hub.InvokeAsync("JoinGroupCall", group, callId);
+        await pa.WaitCallAsync(StateWith(a.Id, b.Id, c.Id));
+        await pb.Hub.InvokeAsync("GroupCallSignal", group, callId, a.Id, "offer", "x");
+        await pa.WaitSignalAsync();
+
+        // The signalling connection drops (the media between the devices
+        // run on), and the person blocks B meanwhile, e.g. on their phone.
+        await pa.DisposeAsync();
+        (await a.Http.PutAsync($"/blocks/{b.Id}", null)).IsSuccessStatusCode.Should().BeTrue();
+
+        // Back inside the grace: the place is kept, and the cut is told now.
+        await using var back = await ConnectAsync(Factory, a);
+        await back.Hub.InvokeAsync("JoinGroupCall", group, callId);
+        (await back.WaitCallAsync(e => Is(e, "joined"))).GetProperty("rejoined").GetBoolean().Should().BeTrue();
+        var drop = await back.WaitCallAsync(e => Is(e, "drop"));
+        drop.GetProperty("deviceId").GetGuid().Should().Be(b.Id);
+        drop.GetProperty("callId").GetGuid().Should().Be(callId);
+        back.Calls.Count(e => Is(e, "drop")).Should().Be(1, "C is not blocked");
+
+        // Nothing flows between the pair, and the blocked side hears nothing.
+        await pb.Hub.InvokeAsync("GroupCallSignal", group, callId, a.Id, "ice-candidate", "late");
+        await pc.Hub.InvokeAsync("GroupCallSignal", group, callId, a.Id, "ice-candidate", "from-c");
+        await back.WaitSignalAsync();
+        await back.SyncAsync();
+        back.Signals.Should().OnlyContain(s => s.GetProperty("senderId").GetGuid() == c.Id);
+        await pb.SyncAsync();
+        pb.Calls.Should().NotContain(e => Is(e, "drop"));
+    }
+
+    [Fact]
+    public async Task Every_open_tab_hears_of_calls_also_the_older_one_after_the_newer_was_closed()
+    {
+        var a = await DeviceAsync(Factory);
+        var b = await DeviceAsync(Factory);
+        var group = await GroupAsync(b, a.Id);
+        await using var pb = await ConnectAsync(Factory, b);
+        await using var tab1 = await ConnectAsync(Factory, a);
+        var tab2 = await ConnectAsync(Factory, a);
+
+        // Both tabs show the group: both ring and both lose the banner.
+        var first = await StartAsync(pb, group);
+        await tab1.WaitCallAsync(e => Is(e, "ring"));
+        await tab2.WaitCallAsync(e => Is(e, "ring"));
+        await pb.Hub.InvokeAsync("LeaveGroupCall", group, first);
+        await tab1.WaitCallAsync(e => Is(e, "ended"));
+        await tab2.WaitCallAsync(e => Is(e, "ended"));
+
+        // The NEWER tab is closed; the older one is still the device.
+        await tab2.DisposeAsync();
+        // (Whether the server has seen the close yet does not matter: the
+        // older tab is addressed either way.)
+        await pb.Hub.InvokeAsync("StartGroupCall", group, false);
+        var second = (await pb.WaitCallAsync(e => Is(e, "joined") && e.GetProperty("callId").GetGuid() != first))
+            .GetProperty("callId").GetGuid();
+        (await tab1.WaitCallAsync(e => Is(e, "ring") && e.GetProperty("callId").GetGuid() == second))
+            .GetProperty("groupId").GetGuid().Should().Be(group);
+        await tab1.Hub.InvokeAsync("JoinGroupCall", group, second);
+        await tab1.WaitCallAsync(StateWith(a.Id, b.Id));
+    }
+
+    [Fact]
+    public async Task A_push_still_waiting_is_not_sent_to_somebody_who_left_the_group_meanwhile()
+    {
+        var push = NewPush();
+        push.Gate = new TaskCompletionSource();
+        await using var factory = Factory.WithWebHostBuilder(b =>
+        {
+            b.UseSetting("GroupCalls:PushConcurrency", "1");
+            b.ConfigureServices(sv => sv.AddSingleton<PushNotificationService>(push));
+        });
+        var a = await DeviceAsync(factory);
+        var offline = new List<Dev>();
+        for (var i = 0; i < 3; i++) offline.Add(await DeviceAsync(factory));
+        var group = await GroupAsync(a, [.. offline.Select(d => d.Id)]);
+        await using var pa = await ConnectAsync(factory, a);
+        await StartAsync(pa, group);
+        var deadline = DateTime.UtcNow.AddMilliseconds(WaitMs);
+        while (push.Waiting < 1 && DateTime.UtcNow < deadline) await Task.Delay(25);
+        push.Waiting.Should().Be(1, "one alert is at the provider, two wait for the slot");
+
+        // Everybody else is removed while those two wait (which of the
+        // three is at the provider is not defined, so all are removed).
+        foreach (var d in offline)
+            (await a.Http.DeleteAsync($"/groups/{group}/members/{d.Id}")).StatusCode.Should().Be(HttpStatusCode.OK);
+        push.Gate.SetResult();
+        while (push.Pushed.IsEmpty && DateTime.UtcNow < deadline) await Task.Delay(25);
+        await Task.Delay(500);
+        push.Pushed.Should().HaveCount(1, "an alert that was not yet handed over is not sent to a former member");
+    }
 }

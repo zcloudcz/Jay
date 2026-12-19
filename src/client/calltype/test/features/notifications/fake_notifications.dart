@@ -84,8 +84,12 @@ class FakeDirectory implements NotificationDirectory {
   final channels = <String, String>{};
   final devices = <String, String>{};
 
+  /// When set, the conversation lookup waits for it (a slow database).
+  Future<void>? lookupGate;
+
   @override
   Future<({bool group, String? title})> conversation(String id) async {
+    await lookupGate;
     if (groups.containsKey(id)) return (group: true, title: groups[id]);
     return (group: false, title: contacts[id]?.name);
   }

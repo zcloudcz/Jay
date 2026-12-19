@@ -60,7 +60,7 @@ tell the caller nothing useful in a group.
 {"type":"ring",   "groupId":"g", "callId":"c", "callerId":"device", "callerIdentityId":"identity", "video":false, "startedAt":"2026-11-08T10:00:00+00:00"}
 {"type":"joined", "groupId":"g", "callId":"c", "version":3, "video":false, "startedBy":"device", "startedByIdentityId":"identity", "startedAt":"...", "participants":[{"deviceId":"d","identityId":"i"}], "maxParticipants":6, "rejoined":false, "rang":true}
 {"type":"state",  "groupId":"g", "callId":"c", "version":3, "video":false, "startedBy":"device", "startedByIdentityId":"identity", "startedAt":"...", "participants":[{"deviceId":"d","identityId":"i"}], "maxParticipants":6, "rejoined":false, "rang":null}
-{"type":"ended",  "groupId":"g", "callId":"c", "version":4, "reason":"empty"|"removed"|"closed"}
+{"type":"ended",  "groupId":"g", "callId":"c", "version":4, "reason":"empty"|"removed"|"closed"|"moved"}
 {"type":"sync",   "calls":[ <state objects> ]}
 {"type":"drop",   "groupId":"g", "callId":"c", "deviceId":"other participant"}
 ```
@@ -77,14 +77,23 @@ tell the caller nothing useful in a group.
 - `ended`: `empty` when the last participant left (or was dropped after the grace); `removed` only to a device that
   is no longer in the audience (removed member, unlinked device) while in, rung for or shown the call; `closed` when
   the group was deleted, archived or became a business group. Clients treat an unknown reason as a plain end.
+  `moved` goes to ONE connection, the one a call lived on, when another live connection of the same device (a second
+  browser tab that pressed a call button or Join) took the seat: the call goes on with this device in it, the
+  receiver stops its media, sends no leave and keeps the banner. The new connection gets `joined` with
+  `rejoined: true`. A refusal instead is not possible: a reconnect overlaps its dying socket and looks the same.
 - `sync`: G11. Each entry has the shape of `state`.
 - `drop`: G17, only to the participating device of somebody who just blocked another participant. The client
   closes its peer connection to `deviceId` at once, shows that tile as failed and does not repair the pair; both
-  stay in the call. Lifting the block does not rebuild the pair (leave and rejoin).
+  stay in the call. Lifting the block does not rebuild the pair (leave and rejoin). Sent again after a `joined`
+  with `rejoined: true` for every participant the rejoining person blocks (a block made while its call connection
+  was down lost the first one); the server also cuts the signals of every blocked pair of that device then.
 - Delivery: `GroupCallSignal` goes to the connection the target's call lives on (the one that started, joined or
-  rejoined last), never to another connection of the same device. `GroupCall` events go to the device's newest
-  connection and, when the device is in a call, also to the connection that call lives on (an evicted device: the
-  one it lived on).
+  rejoined last), never to another connection of the same device. `GroupCall` events go to EVERY live connection of
+  the device (each open tab rings and shows the banner) and to the connection its call lives on (an evicted device:
+  the one it lived on). The server tracks all live connections per device; when the newest closes, the newest
+  surviving one is the device's connection again (messages and 1:1 signals too), so an older tab is never offline
+  while it is open. A push still waiting for a provider slot is not sent once its device left the audience (the
+  audience is read again after every membership change of the group and at least every 5 s).
 - `version`: G16.
 
 `GroupCallSignal`: `{"groupId":"g","callId":"c","senderId":"device","signalType":"offer","payload":"..."}`.
@@ -154,8 +163,9 @@ per peer connection when there is no simulcast/SFU).
 - Membership checks and the in-memory roster are not one transaction: a join and a removal at the same instant can
   admit the removed device for a moment; the next roster event or offer evicts it (G4).
 - Two browser tabs share a device id. A second tab does not end the first tab's call, and signals and call events
-  keep reaching the tab the call lives on (section 2, Delivery). The banner in the second tab offers no Join.
-  Messages still go to the newest connection only (older than group calls).
+  keep reaching the tab the call lives on (section 2, Delivery). The banner in the second tab offers no Join; a
+  call button pressed there MOVES the call to that tab (`ended moved` stops the first one). Messages go to the
+  newest live connection only; when that tab closes, the older one takes over.
 - A block during a call stops the media as soon as the blocker's device handled `drop`. The blocked side keeps
   sending into a closed connection until its ICE times out (nothing is received). A modified client of the BLOCKED
   person cannot keep the pair alive alone; a modified client of the blocker could ignore `drop` (their own choice).
@@ -216,7 +226,10 @@ channel vs space owner, leaving the space, archived channel, grace / rejoin / ta
 the device (leave ignored while the call's connection lives, honoured once it closed, grace only for that connection),
 a bot linked to a human member, a companion row from before 1.5.0; review 3: signals and a removal reach the tab
 the call lives on after a second tab was opened, a block during a call (`drop` to the blocker only, ICE cut both
-ways), a companion left behind by its deleted primary leaves the call. The
+ways), a companion left behind by its deleted primary leaves the call; review 4: a call button in a second tab
+moves the seat and stops the first tab (`ended moved`), a block made while the blocker's connection was down is
+replayed on its rejoin, every open tab hears of calls also after the newer one closed, a waiting push is not sent
+to a former member. The
 unchanged 3-argument `CallSignal` stays covered by `MessengerHubTests`.
 
 Core (`signalr_client_test`): the five hub methods end in a `TimeoutException` at the deadline.
@@ -230,7 +243,9 @@ review 2: voice entry requests no camera and the camera opens on request with a 
 leave with the permission prompt open, rejoin offers again to unconnected pairs, pair repair by the lower id, tap
 into a new group without a row, a ring that is over before its frame; review 3: receive-only video on a voice
 entry into a video call, both sides of a pair end in failed, the alone timer with the permission prompt open,
-`drop` closes one pair without repair), widget tests for the call screen, the banner, the buttons and the overlay. Real WebRTC cannot run in tests:
+`drop` closes one pair without repair; review 4: roster, signals and a removal while the permission prompt is
+open, `ended moved`, no offer to a cut pair on a rejoin, a ring that stopped during the notification's name
+lookup), widget tests for the call screen, the banner, the buttons and the overlay. Real WebRTC cannot run in tests:
 media, TURN relay, web audio and iOS are covered only by `docs/acceptance/group-calls.md` (all NOT_RUN).
 
 ## 9. Not in 1.7.0: 1:1 calls on linked devices

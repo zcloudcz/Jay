@@ -70,9 +70,11 @@ public enum GroupCallJoinStatus { Joined, NotFound, Full, Elsewhere }
 /// Outcome of a start or join; <see cref="Left"/> = calls the device left on
 /// the way. <see cref="Rejoined"/>: the device was still in the roster (a
 /// reconnect inside the grace), so the others kept their connections to it.
+/// <see cref="Displaced"/>: the seat was taken over from this other
+/// connection of the device, which was not known to be gone.
 /// </summary>
 public sealed record GroupCallJoinResult(GroupCallJoinStatus Status, GroupCallSnapshot? Snapshot, bool Created,
-    IReadOnlyList<GroupCallSnapshot> Left, bool Rejoined = false);
+    IReadOnlyList<GroupCallSnapshot> Left, bool Rejoined = false, string? Displaced = null);
 
 public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScopeFactory scopes,
     IOptions<GroupCallOptions> options, TimeProvider time, PushNotificationService push,
@@ -115,6 +117,10 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
         // event that is not newer than the last one they applied: the
         // broadcasts of two joins can overtake each other on the wire.
         public long Version;
+        // Grows whenever the membership of the group may have changed
+        // (every reconcile). A ring that is still handing out pushes reads
+        // the audience again when it moved.
+        public long MembershipEpoch;
         // Insertion order = join order; the roster is shown in that order.
         public readonly List<Guid> Order = [];
         public readonly Dictionary<Guid, Participant> Participants = [];
@@ -238,9 +244,18 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
         {
             // Rejoin (reconnect, app restart): keep the place, stop the
             // grace. The call now lives on the connection that asked.
+            // WHY a take-over and not a refusal when the old connection
+            // still looks live: a reconnect overlaps its dying socket (the
+            // server sees that close up to a keep-alive later), so the two
+            // cannot be told apart here, and refusing would throw people
+            // out of calls on every network change. The connection that
+            // loses the seat is told to stop its media (Displaced).
+            var displaced = existing.Connection != connection && existing.Grace is null
+                ? existing.Connection : null;
             CancelGrace(existing);
             existing.Connection = connection;
-            return new GroupCallJoinResult(GroupCallJoinStatus.Joined, call.Snapshot(), false, [], Rejoined: true);
+            return new GroupCallJoinResult(GroupCallJoinStatus.Joined, call.Snapshot(), false, [], Rejoined: true,
+                Displaced: displaced);
         }
         // One device per identity: a person is one tile and one seat. The
         // entry to replace is this device under an older identity (it was
@@ -378,6 +393,64 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
             await SendAsync(device, payload, seat);
     }
 
+    /// <summary>
+    /// <paramref name="device"/> came back to a call it was still listed in
+    /// and kept its connected peers. Blocks between its identity and the
+    /// other participants are applied as they are NOW: the pairs are cut,
+    /// and for those its own identity blocked it gets the "drop" again.
+    /// WHY: the "drop" of <see cref="SeverAsync"/> goes to the connection
+    /// the call lives on; made while that connection was down (the block
+    /// came from another device of the person) it was lost, and the media
+    /// between the two ran on for the rest of the call. Only to the
+    /// blocker's device, as there (no oracle for the blocked side).
+    /// </summary>
+    public async Task ReplayBlocksAsync(Guid groupId, Guid callId, Guid device, string connection)
+    {
+        Guid identity;
+        Dictionary<Guid, Guid> others;
+        lock (_gate)
+        {
+            if (!_calls.TryGetValue(groupId, out var call) || call.CallId != callId
+                || !call.Participants.TryGetValue(device, out var me))
+                return;
+            identity = me.Identity;
+            others = call.Participants.Where(p => p.Value.Identity != identity)
+                .ToDictionary(p => p.Key, p => p.Value.Identity);
+        }
+        if (others.Count == 0) return;
+        var identities = others.Values.Distinct().ToList();
+        List<(Guid Blocker, Guid Blocked)> blocks;
+        using (var scope = scopes.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            blocks = (await db.UserBlocks.AsNoTracking()
+                    .Where(b => (b.BlockerPrimaryId == identity && identities.Contains(b.BlockedPrimaryId))
+                        || (b.BlockedPrimaryId == identity && identities.Contains(b.BlockerPrimaryId)))
+                    .Select(b => new { b.BlockerPrimaryId, b.BlockedPrimaryId })
+                    .ToListAsync(CancellationToken.None))
+                .Select(b => (b.BlockerPrimaryId, b.BlockedPrimaryId)).ToList();
+        }
+        if (blocks.Count == 0) return;
+        var mine = blocks.Where(b => b.Blocker == identity).Select(b => b.Blocked).ToHashSet();
+        var cut = blocks.Select(b => b.Blocker == identity ? b.Blocked : b.Blocker).ToHashSet();
+        List<Guid> drops = [];
+        lock (_gate)
+        {
+            if (!_calls.TryGetValue(groupId, out var call) || call.CallId != callId
+                || !call.Participants.ContainsKey(device))
+                return;
+            foreach (var (other, otherIdentity) in others)
+            {
+                if (!cut.Contains(otherIdentity) || !call.Participants.ContainsKey(other)) continue;
+                call.Severed[Pair(device, other)] = true;
+                if (mine.Contains(otherIdentity)) drops.Add(other);
+            }
+        }
+        foreach (var other in drops)
+            await hub.Clients.Client(connection).SendAsync(EventName,
+                new { type = "drop", groupId, callId, deviceId = other }, CancellationToken.None);
+    }
+
     private static (Guid, Guid) Pair(Guid a, Guid b) => a.CompareTo(b) < 0 ? (a, b) : (b, a);
 
     /// <summary>
@@ -401,11 +474,14 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
     }
 
     /// <summary>The call still runs and nobody of <paramref name="identity"/> is in it: an alert still makes sense.</summary>
-    private bool StillRinging(GroupCallSnapshot rung, Guid identity)
+    private bool StillRinging(GroupCallSnapshot rung, Guid identity, out long membershipEpoch)
     {
         lock (_gate)
-            return _calls.TryGetValue(rung.GroupId, out var call) && call.CallId == rung.CallId
+        {
+            membershipEpoch = _calls.TryGetValue(rung.GroupId, out var call) ? call.MembershipEpoch : 0;
+            return call is not null && call.CallId == rung.CallId
                 && call.Participants.Values.All(p => p.Identity != identity);
+        }
     }
 
     public GroupCallSnapshot? Get(Guid groupId)
@@ -495,7 +571,13 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
     /// </param>
     public async Task ReconcileAsync(Guid groupId, IEnumerable<Guid> former, bool announce = false)
     {
-        if (Get(groupId) is not { } running) return;
+        GroupCallSnapshot running;
+        lock (_gate)
+        {
+            if (!_calls.TryGetValue(groupId, out var call)) return;
+            call.MembershipEpoch++;
+            running = call.Snapshot();
+        }
         var audience = await AudienceAsync(groupId);
         await ReconcileAndSendAsync(audience, former.ToList(), running, changed: false, announce);
     }
@@ -637,10 +719,36 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
         // so one stalled provider request holds up only its own slot, and
         // none once the call is over or the person answered on another
         // device: an alert that is still waiting then is simply not sent.
+        // Nor to somebody who left the group, the channel or the space
+        // while their alert waited for a slot: the audience this ring
+        // started with is read again once the membership may have changed
+        // (the epoch every reconcile moves; a new call starts at 0) or it
+        // is older than a few seconds (a change through a path nobody hooked).
+        var fresh = audience;
+        var (seenEpoch, readAt) = (0L, time.GetTimestamp());
+        using var freshGate = new SemaphoreSlim(1, 1);
         await Parallel.ForEachAsync(offline, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Options.PushConcurrency) },
             async (device, _) =>
             {
-                if (!StillRinging(call, audience.Devices[device])) return;
+                var identity = audience.Devices[device];
+                if (!StillRinging(call, identity, out var epoch)) return;
+                await freshGate.WaitAsync(CancellationToken.None);
+                try
+                {
+                    if (epoch != seenEpoch || time.GetElapsedTime(readAt) > TimeSpan.FromSeconds(5))
+                    {
+                        fresh = await AudienceAsync(call.GroupId);
+                        (seenEpoch, readAt) = (epoch, time.GetTimestamp());
+                    }
+                    if (!fresh.Callable || !fresh.Devices.TryGetValue(device, out var now) || now != identity) return;
+                }
+                catch (Exception ex)
+                {
+                    // Not sure the alert is still wanted: not sent.
+                    logger.LogWarning(ex, "Group call audience check before a push failed");
+                    return;
+                }
+                finally { freshGate.Release(); }
                 await Guarded(() => push.SendPushAsync(device, PushNotification.ForCall(call.GroupId)));
             });
 
@@ -684,18 +792,26 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
         new { type = "ended", groupId, callId, reason, version };
 
     /// <summary>
-    /// To the device's newest connection AND to the connection its call
-    /// lives on (<paramref name="seat"/> when the caller just removed it
-    /// from the roster). WHY both: with two browser tabs the newest
-    /// connection is not the one in the call, and a removal or the end of
-    /// the call sent only there left the other tab capturing. The newest
-    /// one still gets everything for its banner. Offline devices learn on
-    /// their next RequestGroupCalls; a connection that is gone is a no-op.
+    /// "ended" with reason "moved", to ONE connection: the call goes on and
+    /// this device is still in it, but on another of its connections (a
+    /// second tab took the seat). The receiver stops its media and keeps
+    /// the banner.
+    /// </summary>
+    public static object MovedEvent(GroupCallSnapshot s) => EndedEvent(s.GroupId, s.CallId, "moved", s.Version);
+
+    /// <summary>
+    /// To EVERY live connection of the device and to the connection its
+    /// call lives on (<paramref name="seat"/> when the caller just removed
+    /// it from the roster). WHY all of them: two browser tabs share a
+    /// device id. The tab in the call must hear a removal or the end of
+    /// the call (it captures), and every other open tab shows the ring and
+    /// the banner of the group it displays, whichever was opened last.
+    /// Offline devices learn on their next RequestGroupCalls; a connection
+    /// that is gone is a no-op.
     /// </summary>
     public async Task SendAsync(Guid device, object payload, string? seat = null)
     {
-        var connections = new HashSet<string>();
-        if (MessengerHub.TryGetConnection(device, out var newest)) connections.Add(newest);
+        var connections = new HashSet<string>(MessengerHub.ConnectionsOf(device));
         if ((seat ?? SeatOf(device)) is { } own) connections.Add(own);
         // CancellationToken.None: the change already happened; one hung-up
         // caller must not keep the others from hearing about it.

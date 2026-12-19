@@ -44,7 +44,58 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
     // Maps DeviceId -> ConnectionId for all currently connected devices.
     // Static because SignalR creates a new Hub instance per invocation,
     // but we need the connection map to survive across all instances.
+    // The value is the NEWEST live connection of the device.
     private static readonly ConcurrentDictionary<Guid, string> OnlineDevices = new();
+
+    // Every live connection of a device, oldest first. WHY next to the map
+    // above: two browser tabs share one device id. With only the newest
+    // connection remembered, closing the newer tab removed the device from
+    // the map while the older tab was still open: that tab then got no
+    // live message, no call ring and no roster for as long as it lived,
+    // and the server pushed to a device that was online. On a disconnect
+    // the newest SURVIVING connection takes over. Both structures change
+    // together under this lock; OnlineDevices is still read without it.
+    private static readonly Dictionary<Guid, List<string>> LiveConnections = [];
+    private static readonly Lock ConnectionsGate = new();
+
+    private static void RegisterConnection(Guid deviceId, string connectionId)
+    {
+        lock (ConnectionsGate)
+        {
+            if (!LiveConnections.TryGetValue(deviceId, out var list))
+                LiveConnections[deviceId] = list = [];
+            list.Add(connectionId);
+            OnlineDevices[deviceId] = connectionId;
+        }
+    }
+
+    private static void UnregisterConnection(Guid deviceId, string connectionId)
+    {
+        lock (ConnectionsGate)
+        {
+            if (!LiveConnections.TryGetValue(deviceId, out var list)) return;
+            list.Remove(connectionId);
+            if (list.Count == 0)
+            {
+                LiveConnections.Remove(deviceId);
+                OnlineDevices.TryRemove(deviceId, out _);
+            }
+            else
+            {
+                OnlineDevices[deviceId] = list[^1];
+            }
+        }
+    }
+
+    /// <summary>
+    /// Every live connection of the device (several browser tabs). For
+    /// events each open tab must see, like the banner of a group call.
+    /// </summary>
+    internal static List<string> ConnectionsOf(Guid deviceId)
+    {
+        lock (ConnectionsGate)
+            return LiveConnections.TryGetValue(deviceId, out var list) ? [.. list] : [];
+    }
 
     /// <summary>
     /// Lets REST endpoints push an event to a device that is connected right
@@ -60,7 +111,7 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
         var deviceId = GetDeviceId();
         if (deviceId != Guid.Empty)
         {
-            OnlineDevices[deviceId] = Context.ConnectionId;
+            RegisterConnection(deviceId, Context.ConnectionId);
             await SendPendingAsync(deviceId);
             // After the messages: a woken app first catches up on chats, and
             // the call signals then arrive last, nearest to the user's tap.
@@ -128,9 +179,10 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
 
         if (deviceId != Guid.Empty)
         {
-            // Only remove if the stored connection ID matches ours — prevents
-            // a stale disconnect from removing a newer reconnection's entry.
-            OnlineDevices.TryRemove(new KeyValuePair<Guid, string>(deviceId, Context.ConnectionId));
+            // Only OUR connection goes: a stale disconnect must not remove a
+            // newer reconnection's entry, and an older tab that is still
+            // open becomes the device's connection again.
+            UnregisterConnection(deviceId, Context.ConnectionId);
             // Group calls (spec 2026-11-08 G12): a participant whose call
             // connection closed gets a grace period before it leaves the
             // roster; its rejoin on a new connection keeps it in the call.

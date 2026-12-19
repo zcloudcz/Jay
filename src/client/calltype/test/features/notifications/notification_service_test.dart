@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:calltype/core/network/push_service.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:calltype/features/chat/reactions.dart';
@@ -276,6 +278,25 @@ void main() {
 
       await h.service.onCallNotRinging();
       expect(h.notifier.cancelled, [n.target]);
+    });
+
+    test('a group ring that stopped during the name lookup shows nothing, '
+        'and the next ring still does', () async {
+      final lookup = Completer<void>();
+      h.directory.groups['g1'] = 'Family';
+      h.directory.lookupGate = lookup.future;
+      final pending = h.service.onIncomingGroupCall('g1');
+      // Answered on another device while the group's name is looked up.
+      await h.service.onCallNotRinging();
+      lookup.complete();
+      await pending;
+      expect(h.notifier.shown, isEmpty);
+
+      h.directory.lookupGate = null;
+      await h.service.onIncomingGroupCall('g1');
+      expect(h.notifier.shown.single.title, 'Family');
+      await h.service.onCallNotRinging();
+      expect(h.notifier.cancelled, [h.notifier.shown.single.target]);
     });
 
     test('incoming call while focused: the call screen is enough', () async {

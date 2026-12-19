@@ -342,6 +342,112 @@ void main() {
     });
   });
 
+  test('roster, signals and the end are not held up by an open permission '
+      'prompt', () {
+    fakeAsync((async) {
+      final prompt = Completer<void>();
+      final m = build(mediaGate: () => prompt.future);
+      m.start(_group, video: false);
+      async.flushMicrotasks();
+      event(joined([]));
+      async.flushMicrotasks();
+      expect(media, isEmpty, reason: 'the prompt is open');
+
+      // Somebody joins while the starter still looks at the prompt: the
+      // roster is applied, so the starter is not "alone" after a minute.
+      event({
+        'type': 'state',
+        'version': 2,
+        'participants': ['me', 'alice'],
+      });
+      signal('alice', 'offer', 'sdp');
+      async.flushMicrotasks();
+      expect(m.peers.map((p) => p.deviceId), ['alice']);
+      expect(peers, isEmpty, reason: 'her offer waits for the microphone');
+      async.elapse(const Duration(seconds: 61));
+      expect(m.inCall, isTrue);
+      expect(m.error, isNull);
+
+      // Allowed: her offer is answered, in order.
+      prompt.complete();
+      async.flushMicrotasks();
+      expect(media, hasLength(1));
+      expect(hub.sentSignals.first, 'alice:answer');
+      event({'type': 'ended', 'reason': 'empty'});
+      async.flushMicrotasks();
+      m.dispose();
+    });
+  });
+
+  test(
+    'removed while the permission prompt is open: the entry is abandoned',
+    () {
+      fakeAsync((async) {
+        final prompt = Completer<void>();
+        final m = build(mediaGate: () => prompt.future);
+        m.join(_group, _call);
+        async.flushMicrotasks();
+        event(joined(['alice']));
+        async.flushMicrotasks();
+        expect(m.phase, GroupCallPhase.active);
+
+        event({'type': 'ended', 'reason': 'removed', 'version': 3});
+        async.flushMicrotasks();
+        expect(m.inCall, isFalse);
+        expect(m.error, GroupCallError.removed);
+
+        prompt.complete();
+        async.flushMicrotasks();
+        expect(media.single.disposed, isTrue, reason: 'no microphone kept');
+        expect(peers, isEmpty);
+        expect(hub.sentSignals, isEmpty);
+        m.dispose();
+      });
+    },
+  );
+
+  test('moved to another tab: this one stops its media without leaving, and '
+      'a rejoin does not offer to a cut pair', () async {
+    await manager.start(_group, video: false);
+    event(joined(['alice', 'zed']));
+    await pumpEventQueue();
+    for (final peer in peers) {
+      peer.onIceConnectionState!(
+        RTCIceConnectionState.RTCIceConnectionStateConnected,
+      );
+    }
+    // A block replayed by the server after a reconnect, then the rejoin.
+    event({'type': 'drop', 'deviceId': 'zed'});
+    await pumpEventQueue();
+    hub.invocations.clear();
+    event({
+      ...joined(['alice', 'zed']),
+      'rejoined': true,
+    });
+    await pumpEventQueue();
+    expect(hub.sentSignals, isEmpty, reason: 'alice survived, zed is cut');
+    expect(manager.peers.last.failed, isTrue);
+
+    // The call button was pressed in another tab of this device.
+    event({'type': 'ended', 'reason': 'moved', 'version': 3});
+    await pumpEventQueue();
+    expect(manager.inCall, isFalse);
+    expect(manager.error, GroupCallError.elsewhere);
+    expect(media.single.disposed, isTrue);
+    expect(peers.every((p) => p.closed), isTrue);
+    expect(hub.invocations, isEmpty, reason: 'the seat is not given up');
+
+    // The call is not over: its roster still shows the banner.
+    event({
+      'type': 'state',
+      'version': 3,
+      'participants': ['me', 'alice', 'zed'],
+    });
+    await pumpEventQueue();
+    expect(manager.ongoingIn(_group), isNotNull);
+    expect(manager.joinedElsewhere(_group), isTrue);
+  });
+
   test('alone for too long: leaves with nobodyJoined', () {
     fakeAsync((async) {
       final m = build(aloneTimeout: const Duration(seconds: 60));

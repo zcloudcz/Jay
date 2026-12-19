@@ -108,10 +108,23 @@ public partial class MessengerHub
                 throw new HubException("group_call_elsewhere");
         }
         var snapshot = result.Snapshot!;
+        // The call lived on ANOTHER live connection of this device (a second
+        // browser tab pressed a call button): that tab still captures the
+        // microphone and the camera and would never hear of a removal again.
+        // It is told to stop BEFORE the seat is used from here. A connection
+        // that is already dead (a reconnect the server has not seen close
+        // yet) simply does not receive it.
+        if (result.Displaced is { } displaced)
+            await Clients.Client(displaced).SendAsync(GroupCallService.EventName,
+                GroupCallService.MovedEvent(snapshot), CancellationToken.None);
         await Clients.Caller.SendAsync(GroupCallService.EventName,
             GroupCallService.StateEvent("joined", snapshot, snapshot.Participants.Where(p => p.Device != caller),
                 result.Rejoined, rang),
             Context.ConnectionAborted);
+        // A reconnect kept its connected peers: blocks made while this
+        // device was away (its "drop" was lost) are applied now.
+        if (result.Rejoined)
+            await groupCalls.ReplayBlocksAsync(snapshot.GroupId, snapshot.CallId, caller, Context.ConnectionId);
         await groupCalls.PublishAsync(snapshot);
         foreach (var left in result.Left)
             await groupCalls.PublishAsync(left);
