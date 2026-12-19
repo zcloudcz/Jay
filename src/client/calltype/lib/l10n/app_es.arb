@@ -1327,5 +1327,22 @@
   "removeDeviceBotNote": "Si te robaron este dispositivo, restablece también el propietario de cada uno de tus bots. El dispositivo podría conservar una clave que aún permite dar acceso a ellos.",
   "deleteAccountKeysNotHandedOver": "Este dispositivo no pudo enviar todas las claves de tus espacios a tus otros dispositivos. Si lo eliminas ahora, podrías perder el acceso a esos espacios. Conéctate a internet e inténtalo de nuevo.",
   "deleteAccountAnyway": "Eliminar de todos modos",
-  "delegationCannotVerify": "No se pudo verificar si este dispositivo sigue vinculado. Conéctate a internet e inténtalo de nuevo."
+  "delegationCannotVerify": "No se pudo verificar si este dispositivo sigue vinculado. Conéctate a internet e inténtalo de nuevo.",
+  "groupCallTitle": "Llamada grupal",
+  "groupCallIncomingVoice": "Llamada de voz grupal",
+  "groupCallIncomingVideo": "Videollamada grupal",
+  "groupCallCalling": "{name} está llamando",
+  "groupCallJoin": "Unirse",
+  "groupCallLeave": "Salir",
+  "groupCallInProgress": "Llamada grupal en curso",
+  "groupCallReturn": "Volver a la llamada",
+  "groupCallWaiting": "Esperando a que se unan otros…",
+  "groupCallYou": "Tú",
+  "groupCallPeerFailed": "Error de conexión",
+  "groupCallErrorFull": "Esta llamada está llena",
+  "groupCallErrorEnded": "La llamada ya ha terminado",
+  "groupCallErrorRemoved": "Te han eliminado del grupo",
+  "groupCallErrorNobodyJoined": "Nadie se unió a la llamada",
+  "callBusyElsewhere": "Primero termina la llamada actual",
+  "groupCallParticipants": "En la llamada: {count}"
 }

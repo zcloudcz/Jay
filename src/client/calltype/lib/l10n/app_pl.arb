@@ -1327,5 +1327,22 @@
   "removeDeviceBotNote": "Jeśli skradziono Ci to urządzenie, ustaw też ponownie właściciela każdego ze swoich botów. Na urządzeniu mógł pozostać klucz, który nadal pozwala przyznawać do nich dostęp.",
   "deleteAccountKeysNotHandedOver": "Nie udało się przesłać wszystkich kluczy do przestrzeni z tego urządzenia na pozostałe urządzenia. Jeśli teraz je usuniesz, możesz stracić dostęp do tych przestrzeni. Połącz się z internetem i spróbuj ponownie.",
   "deleteAccountAnyway": "Usuń mimo to",
-  "delegationCannotVerify": "Nie udało się sprawdzić, czy to urządzenie jest nadal powiązane. Połącz się z internetem i spróbuj ponownie."
+  "delegationCannotVerify": "Nie udało się sprawdzić, czy to urządzenie jest nadal powiązane. Połącz się z internetem i spróbuj ponownie.",
+  "groupCallTitle": "Połączenie grupowe",
+  "groupCallIncomingVoice": "Grupowe połączenie głosowe",
+  "groupCallIncomingVideo": "Grupowe połączenie wideo",
+  "groupCallCalling": "{name} dzwoni",
+  "groupCallJoin": "Dołącz",
+  "groupCallLeave": "Opuść",
+  "groupCallInProgress": "Trwa połączenie grupowe",
+  "groupCallReturn": "Wróć do połączenia",
+  "groupCallWaiting": "Czekanie na dołączenie innych…",
+  "groupCallYou": "Ty",
+  "groupCallPeerFailed": "Połączenie nie powiodło się",
+  "groupCallErrorFull": "To połączenie jest pełne",
+  "groupCallErrorEnded": "Połączenie już się zakończyło",
+  "groupCallErrorRemoved": "Usunięto Cię z grupy",
+  "groupCallErrorNobodyJoined": "Nikt nie dołączył do połączenia",
+  "callBusyElsewhere": "Najpierw zakończ bieżące połączenie",
+  "groupCallParticipants": "W połączeniu: {count}"
 }

@@ -238,6 +238,9 @@ public static class PrivacyEndpoints
         await tx.CommitAsync(ct);
 
         await http.RequestServices.GetRequiredService<ChannelMutationService>().PublishAsync(spaceEvents);
+        // Group calls: a deleted device leaves the call it was in at once
+        // (its member rows went with it, so it is no longer in the audience).
+        await http.RequestServices.GetRequiredService<GroupCallService>().ReconcileDevicesAsync(deviceIds);
         await DeleteMediaBlobsAsync(mediaIds, blobService, loggerFactory, "device", deviceId, ct);
         return Results.NoContent();
     }

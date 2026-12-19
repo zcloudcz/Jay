@@ -44,6 +44,12 @@ const capabilityIdentityKey = 'idkey1';
 /// is required, as always.
 const capabilityIdentityMove = 'idmove1';
 
+/// The app has group calls (spec 2026-11-08-group-calls). The server rings
+/// and pushes a new group call only to devices that publish it: an older
+/// app has no call screen, its "Incoming call" push would open a chat with
+/// nothing to join. Apps only, never bots.
+const capabilityGroupCalls = 'gcall1';
+
 class CapabilityDirectory {
   CapabilityDirectory({
     required SpaceApi api,

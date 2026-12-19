@@ -333,7 +333,7 @@ public static class GroupEndpoints
     /// client that only flips the mode cannot reset the limits by accident.
     /// </summary>
     private static async Task<IResult> PutBotTalk(Guid groupId, BotTalkRequest request, ClaimsPrincipal user,
-        AppDbContext db, DeviceListService deviceLists, IHubContext<MessengerHub> hub, TimeProvider clock,
+        AppDbContext db, DeviceListService deviceLists, IHubContext<MessengerHub> hub, GroupCallService groupCalls, TimeProvider clock,
         CancellationToken ct)
     {
         // One resolution under the identity fence: the identity that is
@@ -383,7 +383,7 @@ public static class GroupEndpoints
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
 
-        await NotifyGroupChangedAsync(groupId, [], db, deviceLists, hub);
+        await NotifyGroupChangedAsync(groupId, [], db, deviceLists, hub, groupCalls);
         return Results.Ok(BotTalkDto.From(group.BotTalk, ids));
     }
 
@@ -400,7 +400,7 @@ public static class GroupEndpoints
     /// each other at the same time cannot leave the group without an admin.
     /// </summary>
     private static async Task<IResult> PutMemberRole(Guid groupId, Guid deviceId, MemberRoleRequest request,
-        ClaimsPrincipal user, AppDbContext db, DeviceListService deviceLists, IHubContext<MessengerHub> hub,
+        ClaimsPrincipal user, AppDbContext db, DeviceListService deviceLists, IHubContext<MessengerHub> hub, GroupCallService groupCalls,
         CancellationToken ct)
     {
         // Channels (arch 3.2, D27): roles come only from the space role
@@ -443,7 +443,7 @@ public static class GroupEndpoints
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
 
-        await NotifyGroupChangedAsync(groupId, [], db, deviceLists, hub);
+        await NotifyGroupChangedAsync(groupId, [], db, deviceLists, hub, groupCalls);
         return Results.Ok(new MemberRoleDto(deviceId, member.Role));
     }
 
@@ -547,7 +547,7 @@ public static class GroupEndpoints
     /// were ever restored from an older backup.
     /// </summary>
     private static async Task<IResult> PutTopic(Guid groupId, ClaimsPrincipal user, AppDbContext db,
-        DeviceListService deviceLists, IHubContext<MessengerHub> hub, TimeProvider clock, CancellationToken ct)
+        DeviceListService deviceLists, IHubContext<MessengerHub> hub, GroupCallService groupCalls, TimeProvider clock, CancellationToken ct)
     {
         // WHY the identity: receivers accept the E2E topic only when
         // `updatedBy` equals the authenticated sender IDENTITY (spec
@@ -574,7 +574,7 @@ public static class GroupEndpoints
             """).ToListAsync(ct)).Single();
         await tx.CommitAsync(ct);
 
-        await NotifyGroupChangedAsync(groupId, [], db, deviceLists, hub);
+        await NotifyGroupChangedAsync(groupId, [], db, deviceLists, hub, groupCalls);
         return Results.Ok(record);
     }
 
@@ -590,7 +590,7 @@ public static class GroupEndpoints
     /// device that was just removed.
     /// </summary>
     internal static async Task NotifyGroupChangedAsync(Guid groupId, IEnumerable<Guid> extra,
-        AppDbContext db, DeviceListService deviceLists, IHubContext<MessengerHub> hub)
+        AppDbContext db, DeviceListService deviceLists, IHubContext<MessengerHub> hub, GroupCallService groupCalls)
     {
         // CancellationToken.None: the change is already saved, a client that
         // hung up must not stop the others from hearing about it.
@@ -600,6 +600,14 @@ public static class GroupEndpoints
         foreach (var deviceId in devices)
             if (MessengerHub.TryGetConnection(deviceId, out var connectionId))
                 await hub.Clients.Client(connectionId).SendAsync("GroupChanged", new { groupId }, CancellationToken.None);
+        // Group calls: every membership change of groups, channels and
+        // spaces ends in this notification, so this ONE hook keeps a
+        // running call's roster in step with the members (a removed person
+        // leaves the call, an archived or deleted channel ends it). WHY the
+        // service is a required argument: a new call site cannot forget it.
+        // The devices just notified include the removed ones (extra), whose
+        // ring or banner must go too.
+        await groupCalls.ReconcileAsync(groupId, devices);
     }
 
     private static async Task<IResult> ListMembers(Guid groupId, ClaimsPrincipal user,
@@ -619,7 +627,7 @@ public static class GroupEndpoints
 
     private static async Task<IResult> AddMember(Guid groupId, AddGroupMemberRequest request,
         ClaimsPrincipal user, AppDbContext db, HttpContext http, DeviceListService deviceLists,
-        IHubContext<MessengerHub> hub, CancellationToken ct)
+        IHubContext<MessengerHub> hub, GroupCallService groupCalls, CancellationToken ct)
     {
         var standalone = await StandaloneLockedAsync(groupId, db, deviceLists, async () =>
         {
@@ -672,7 +680,7 @@ public static class GroupEndpoints
             // "All bots" includes bots added later (D2): bots must learn about
             // the new member, so membership changes send the same hint.
             return ((IResult)Results.Ok(new { message = "Member added." }),
-                () => NotifyGroupChangedAsync(groupId, [], db, deviceLists, hub));
+                () => NotifyGroupChangedAsync(groupId, [], db, deviceLists, hub, groupCalls));
         }, ct);
         if (standalone is not null) return standalone;
         var spaceId = await SpaceOfAsync(groupId, db, ct);
@@ -680,7 +688,7 @@ public static class GroupEndpoints
     }
 
     private static async Task<IResult> RemoveMember(Guid groupId, Guid deviceId, ClaimsPrincipal user,
-        AppDbContext db, DeviceListService deviceLists, IHubContext<MessengerHub> hub, HttpContext http,
+        AppDbContext db, DeviceListService deviceLists, IHubContext<MessengerHub> hub, GroupCallService groupCalls, HttpContext http,
         CancellationToken ct)
     {
         var caller = Caller(user);
@@ -733,7 +741,7 @@ public static class GroupEndpoints
             await GroupBotTalkPruning.PruneAsync(db, deviceId, [groupId], ct);
             await db.SaveChangesAsync(ct);
             return ((IResult)Results.Ok(new { message = "Member removed." }),
-                () => NotifyGroupChangedAsync(groupId, [deviceId], db, deviceLists, hub));
+                () => NotifyGroupChangedAsync(groupId, [deviceId], db, deviceLists, hub, groupCalls));
         }, ct);
         if (standalone is not null) return standalone;
         var spaceId = await SpaceOfAsync(groupId, db, ct);

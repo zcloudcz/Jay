@@ -84,17 +84,17 @@ class CallScreen extends StatelessWidget {
               icon: const Icon(Icons.call), label: Text(l10n.callAccept)),
             // Labeled, state-coloured toggles: beta testers did not notice the
             // bare mic icon and there was no way to silence the other side.
-            if (!ended && !manager.isIncoming) _CallToggle(
+            if (!ended && !manager.isIncoming) CallToggle(
               active: manager.isMuted, onPressed: manager.toggleMute,
               icon: Icons.mic, activeIcon: Icons.mic_off,
               label: l10n.callMic, activeLabel: l10n.callMicOff),
-            if (!ended && !manager.isIncoming) _CallToggle(
+            if (!ended && !manager.isIncoming) CallToggle(
               active: manager.isSpeakerMuted, onPressed: manager.toggleSpeaker,
               icon: Icons.volume_up, activeIcon: Icons.volume_off,
               label: l10n.callSound, activeLabel: l10n.callSoundOff),
             FilledButton.icon(onPressed: close, icon: const Icon(Icons.call_end),
               label: Text(ended ? l10n.callClose : manager.isIncoming ? l10n.callDecline : l10n.callEnd)),
-            if (manager.isVideo && !manager.isIncoming && !ended) _CallToggle(
+            if (manager.isVideo && !manager.isIncoming && !ended) CallToggle(
               active: manager.isCameraOff, onPressed: manager.toggleCamera,
               icon: Icons.videocam, activeIcon: Icons.videocam_off,
               label: l10n.callCamera, activeLabel: l10n.callCameraOff),
@@ -125,8 +125,9 @@ class CallScreen extends StatelessWidget {
 /// Round in-call toggle with a caption. "Active" means the restriction is ON
 /// (mic/sound/camera off) and is drawn in the error colour so a muted state
 /// is obvious at a glance.
-class _CallToggle extends StatelessWidget {
-  const _CallToggle({
+class CallToggle extends StatelessWidget {
+  const CallToggle({
+    super.key,
     required this.active,
     required this.onPressed,
     required this.icon,

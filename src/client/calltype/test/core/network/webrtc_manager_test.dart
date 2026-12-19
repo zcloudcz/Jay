@@ -942,4 +942,37 @@ void main() {
       await signal.signals.close();
     },
   );
+
+  test(
+    'during a group call a 1:1 offer is answered busy and none starts',
+    () async {
+      final signal = TestSignal();
+      final manager = WebRTCManager(
+        signalRClient: signal,
+        apiClient: TestApi(),
+        myDeviceId: 'me',
+        peerFactory: (_) async => TestPeer(),
+        rendererFactory: TestRenderer.new,
+        mediaFactory: (_) async => TestMedia(),
+      )..otherCallActive = () => true;
+      signal.signals.add({
+        'senderId': 'caller',
+        'signalType': 'offer',
+        'payload': jsonEncode({
+          'v': 1,
+          'callId': '11223344-5566-4788-9900-aabbccddeeff',
+          'payload': 'v=0',
+        }),
+      });
+      await pumpEventQueue();
+      expect(signal.sent, ['hangup']);
+      expect(jsonDecode(signal.payloads.single)['payload'], 'busy');
+      expect(manager.isIncoming, isFalse);
+
+      await expectLater(manager.startCall('other'), throwsStateError);
+      expect(signal.sent, ['hangup'], reason: 'no offer went out');
+      manager.dispose();
+      await signal.signals.close();
+    },
+  );
 }

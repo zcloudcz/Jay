@@ -39,7 +39,7 @@ namespace CallType.Api.Hubs;
 public partial class MessengerHub(MessageQueueService queueService, PushNotificationService pushService, AppDbContext db,
     AuditorLivenessService auditorLiveness, OrgCommunicationPolicy communicationPolicy, IMemoryCache cache,
     DeviceListService deviceLists, ConversationMuteService mutes, PendingCallStore pendingCalls,
-    BotInboundPolicy botPolicy, UserBlockService userBlocks) : Hub
+    BotInboundPolicy botPolicy, UserBlockService userBlocks, GroupCallService groupCalls) : Hub
 {
     // Maps DeviceId -> ConnectionId for all currently connected devices.
     // Static because SignalR creates a new Hub instance per invocation,
@@ -131,6 +131,12 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
             // Only remove if the stored connection ID matches ours — prevents
             // a stale disconnect from removing a newer reconnection's entry.
             OnlineDevices.TryRemove(new KeyValuePair<Guid, string>(deviceId, Context.ConnectionId));
+            // Group calls (spec 2026-11-08 G12): a participant whose last
+            // connection closed gets a grace period before it leaves the
+            // roster. A newer connection of the same device means it is
+            // back already; its rejoin keeps it in the call.
+            if (!OnlineDevices.ContainsKey(deviceId))
+                groupCalls.OnDisconnected(deviceId);
         }
 
         return base.OnDisconnectedAsync(exception);

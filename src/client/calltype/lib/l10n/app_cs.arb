@@ -1327,5 +1327,22 @@
   "removeDeviceBotNote": "Odebráním zařízení nezneplatníte kopii podpisového klíče, kterou si mohlo ponechat. Pokud vám zařízení ukradli, nastavte znovu vlastníka u každého svého bota, aby tímto klíčem už nikdo nemohl udělovat přístup.",
   "deleteAccountKeysNotHandedOver": "Toto zařízení má klíče prostorů, které se nepodařilo předat vašim ostatním zařízením. Když ho teď smažete, můžete o tyto prostory přijít. Připojte se k internetu a zkuste to znovu.",
   "deleteAccountAnyway": "Smazat přesto",
-  "delegationCannotVerify": "Nepodařilo se ověřit, že je toto zařízení stále propojené. Připojte se k internetu a zkuste to znovu."
+  "delegationCannotVerify": "Nepodařilo se ověřit, že je toto zařízení stále propojené. Připojte se k internetu a zkuste to znovu.",
+  "groupCallTitle": "Skupinový hovor",
+  "groupCallIncomingVoice": "Skupinový hlasový hovor",
+  "groupCallIncomingVideo": "Skupinový videohovor",
+  "groupCallCalling": "Volá {name}",
+  "groupCallJoin": "Připojit se",
+  "groupCallLeave": "Odejít",
+  "groupCallInProgress": "Probíhá skupinový hovor",
+  "groupCallReturn": "Zpět do hovoru",
+  "groupCallWaiting": "Čeká se, až se připojí ostatní…",
+  "groupCallYou": "Vy",
+  "groupCallPeerFailed": "Spojení selhalo",
+  "groupCallErrorFull": "Hovor je plný",
+  "groupCallErrorEnded": "Hovor už skončil",
+  "groupCallErrorRemoved": "Byli jste odebráni ze skupiny",
+  "groupCallErrorNobodyJoined": "Nikdo se k hovoru nepřipojil",
+  "callBusyElsewhere": "Nejdřív ukončete probíhající hovor",
+  "groupCallParticipants": "V hovoru: {count}"
 }

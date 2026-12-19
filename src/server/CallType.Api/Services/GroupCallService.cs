@@ -1,0 +1,538 @@
+// ---------------------------------------------------------------------------
+// GroupCallService.cs - in-memory roster of mesh group calls
+// ---------------------------------------------------------------------------
+// Contract: docs/superpowers/specs/2026-11-08-group-calls.md.
+// One call per group, one call per device, one device per identity in a
+// call. Nothing is persisted: a call is as ephemeral as the SignalR
+// connections that carry its signalling, and a server restart drops those
+// anyway (same as 1:1 calls). Singleton state in one process, like
+// MessengerHub.OnlineDevices: the beta runs one instance.
+//
+// The server only keeps WHO is in a call so it can (a) tell a newcomer whom
+// to offer to, (b) relay signals only between participants and (c) show
+// members that a call is running. Media never touch it (full mesh, DTLS-SRTP
+// end to end between the devices).
+//
+// WHO BELONGS TO A CALL is answered in exactly one place, AudienceAsync.
+// Start, join, sync, ring, push, state, ended and the offer relay all use
+// it, and every publish evicts roster entries that are no longer in it
+// (the roster heals itself). WHY one function: since 1.5.0 a member row is
+// an identity and every device of it has its rights, and membership changes
+// in many places (groups, channels, spaces, device lists). The first
+// version asked the DB in five places with five slightly different rules.
+// ---------------------------------------------------------------------------
+
+using CallType.Api.Configuration;
+using CallType.Api.Data;
+using CallType.Api.Hubs;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace CallType.Api.Services;
+
+/// <summary>A device in a call and the identity (primary device id) it belongs to.</summary>
+public sealed record GroupCallParticipant(Guid Device, Guid Identity);
+
+/// <summary>Immutable view of one call, safe to use outside the lock.</summary>
+public sealed record GroupCallSnapshot(Guid GroupId, Guid CallId, bool Video, Guid StartedBy,
+    Guid StartedByIdentity, DateTimeOffset StartedAt, IReadOnlyList<GroupCallParticipant> Participants,
+    int MaxParticipants, long Version)
+{
+    /// <summary>The last participant left: the call no longer exists.</summary>
+    public bool Ended => Participants.Count == 0;
+}
+
+/// <summary>
+/// The devices that may take part in, be rung for and hear about the calls
+/// of one group right now: every device of every non-bot member identity,
+/// mapped to its identity. <see cref="Bots"/> are the member rows of bots
+/// (only to tell a bot "group_call_bot" instead of "not a member").
+/// </summary>
+public sealed record GroupCallAudience(bool Exists, bool Business, bool Archived,
+    IReadOnlyDictionary<Guid, Guid> Devices, IReadOnlySet<Guid> Bots)
+{
+    public static readonly GroupCallAudience Missing =
+        new(false, false, false, new Dictionary<Guid, Guid>(), new HashSet<Guid>());
+
+    /// <summary>A call may exist in this group at all.</summary>
+    public bool Callable => Exists && !Business && !Archived;
+
+    /// <summary>The member identities other than <paramref name="identity"/>.</summary>
+    public List<Guid> IdentitiesExcept(Guid identity) =>
+        Devices.Values.Where(i => i != identity).Distinct().ToList();
+}
+
+public enum GroupCallJoinStatus { Joined, NotFound, Full, Elsewhere }
+
+/// <summary>
+/// Outcome of a start or join; <see cref="Left"/> = calls the device left on
+/// the way. <see cref="Rejoined"/>: the device was still in the roster (a
+/// reconnect inside the grace), so the others kept their connections to it.
+/// </summary>
+public sealed record GroupCallJoinResult(GroupCallJoinStatus Status, GroupCallSnapshot? Snapshot, bool Created,
+    IReadOnlyList<GroupCallSnapshot> Left, bool Rejoined = false);
+
+public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScopeFactory scopes,
+    IOptions<GroupCallOptions> options, TimeProvider time, PushNotificationService push,
+    ILogger<GroupCallService> logger)
+{
+    /// <summary>Server-to-client method of ring/joined/state/ended/sync (contract section 2).</summary>
+    public const string EventName = "GroupCall";
+
+    /// <summary>
+    /// Capability token of an app that understands group calls. Only such
+    /// devices are rung or pushed: an older app has no call screen, its
+    /// "Incoming call" push would open a chat with nothing to join.
+    /// </summary>
+    public const string Capability = "gcall1";
+
+    private sealed class Participant
+    {
+        public required Guid Identity;
+        public ITimer? Grace;
+        public Guid? GraceId;
+    }
+
+    private sealed class Call
+    {
+        public required Guid GroupId;
+        public required Guid CallId;
+        public required bool Video;
+        public required Guid StartedBy;
+        public required Guid StartedByIdentity;
+        public required DateTimeOffset StartedAt;
+        public required int Max;
+        // Grows with every roster change, under the lock. Clients drop an
+        // event that is not newer than the last one they applied: the
+        // broadcasts of two joins can overtake each other on the wire.
+        public long Version;
+        // Insertion order = join order; the roster is shown in that order.
+        public readonly List<Guid> Order = [];
+        public readonly Dictionary<Guid, Participant> Participants = [];
+
+        public GroupCallSnapshot Snapshot() =>
+            new(GroupId, CallId, Video, StartedBy, StartedByIdentity, StartedAt,
+                Order.Select(d => new GroupCallParticipant(d, Participants[d].Identity)).ToList(), Max, Version);
+    }
+
+    // One lock for all calls: every operation is a few dictionary lookups,
+    // and a global order makes "one call per device" trivially consistent.
+    private readonly Lock _gate = new();
+    private readonly Dictionary<Guid, Call> _calls = [];
+    private readonly Dictionary<Guid, Guid> _groupOfDevice = [];
+
+    private GroupCallOptions Options => options.Value;
+
+    /// <summary>Above this many other identities a new call rings nobody (banner only).</summary>
+    public int MaxRingIdentities => Math.Max(0, Options.MaxRingIdentities);
+
+    // -----------------------------------------------------------------
+    // The audience: the one answer to "who belongs to this group's call"
+    // -----------------------------------------------------------------
+
+    /// <summary>
+    /// Reads the audience of a group. Own DI scope: the service is a
+    /// singleton and is also called from timers and background tasks.
+    /// CancellationToken.None on purpose: callers act on state that already
+    /// changed, a caller that hung up must not leave a roster unreconciled.
+    /// </summary>
+    public async Task<GroupCallAudience> AudienceAsync(Guid groupId)
+    {
+        var ct = CancellationToken.None;
+        using var scope = scopes.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var deviceLists = scope.ServiceProvider.GetRequiredService<DeviceListService>();
+        var group = await db.Groups.AsNoTracking().Where(g => g.GroupId == groupId)
+            .Select(g => new { g.OrganizationId, g.ArchivedAt }).FirstOrDefaultAsync(ct);
+        if (group is null) return GroupCallAudience.Missing;
+        var rows = await db.GroupMembers.AsNoTracking().Where(m => m.GroupId == groupId)
+            .Select(m => new { m.DeviceId, m.Device.IsBot }).ToListAsync(ct);
+        var bots = rows.Where(r => r.IsBot).Select(r => r.DeviceId).ToHashSet();
+        var humans = rows.Where(r => !r.IsBot).Select(r => r.DeviceId).ToList();
+        // A member row is an identity; a row from before 1.5.0 may still be
+        // a companion id, so every row is resolved to its primary first.
+        var identities = (await deviceLists.PrimariesOfManyAsync(humans, ct)).Values.Distinct().ToList();
+        var devices = await deviceLists.DevicesOfAsync(identities, ct);
+        var map = await deviceLists.PrimariesOfManyAsync(devices, ct);
+        // Fail closed: a device whose primary changed between the two reads
+        // (a list write in between) is simply not in the audience this time.
+        var allowed = identities.ToHashSet();
+        var result = map.Where(p => allowed.Contains(p.Value)).ToDictionary(p => p.Key, p => p.Value);
+        return new GroupCallAudience(true, group.OrganizationId is not null, group.ArchivedAt is not null,
+            result, bots);
+    }
+
+    // -----------------------------------------------------------------
+    // Roster
+    // -----------------------------------------------------------------
+
+    /// <summary>
+    /// Starts a call in the group, or joins the running one (the existing
+    /// kind wins: two people pressing "call" at once end up in one call).
+    /// </summary>
+    public GroupCallJoinResult StartOrJoin(Guid groupId, Guid device, Guid identity, bool video)
+    {
+        lock (_gate)
+        {
+            if (_calls.TryGetValue(groupId, out var running))
+                return JoinLocked(running, device, identity);
+            var left = LeaveOthersLocked(device, groupId);
+            var call = new Call
+            {
+                GroupId = groupId,
+                CallId = Guid.NewGuid(),
+                Video = video,
+                StartedBy = device,
+                StartedByIdentity = identity,
+                StartedAt = time.GetUtcNow(),
+                Max = video ? Options.MaxVideoParticipants : Options.MaxAudioParticipants,
+            };
+            _calls[groupId] = call;
+            AddLocked(call, device, identity);
+            return new GroupCallJoinResult(GroupCallJoinStatus.Joined, call.Snapshot(), true, left);
+        }
+    }
+
+    public GroupCallJoinResult Join(Guid groupId, Guid callId, Guid device, Guid identity)
+    {
+        lock (_gate)
+        {
+            if (!_calls.TryGetValue(groupId, out var call) || call.CallId != callId)
+                return new GroupCallJoinResult(GroupCallJoinStatus.NotFound, null, false, []);
+            return JoinLocked(call, device, identity);
+        }
+    }
+
+    private GroupCallJoinResult JoinLocked(Call call, Guid device, Guid identity)
+    {
+        if (call.Participants.TryGetValue(device, out var existing) && existing.Identity == identity)
+        {
+            // Rejoin (reconnect, app restart): keep the place, stop the grace.
+            CancelGrace(existing);
+            return new GroupCallJoinResult(GroupCallJoinStatus.Joined, call.Snapshot(), false, [], Rejoined: true);
+        }
+        // One device per identity: a person is one tile and one seat. The
+        // entry to replace is this device under an older identity (it was
+        // linked meanwhile) or a sibling whose connection is gone (in its
+        // grace): the person moved from a phone that lost its network to
+        // the laptop. A sibling that is live keeps the call.
+        var replaced = call.Participants
+            .Where(p => p.Key == device || p.Value.Identity == identity).Select(p => p.Key).ToList();
+        if (replaced.Any(d => d != device && call.Participants[d].Grace is null))
+            return new GroupCallJoinResult(GroupCallJoinStatus.Elsewhere, call.Snapshot(), false, []);
+        if (call.Participants.Count - replaced.Count >= call.Max)
+            return new GroupCallJoinResult(GroupCallJoinStatus.Full, call.Snapshot(), false, []);
+        foreach (var old in replaced) RemoveLocked(call, old, keepEmpty: true);
+        var left = LeaveOthersLocked(device, call.GroupId);
+        AddLocked(call, device, identity);
+        return new GroupCallJoinResult(GroupCallJoinStatus.Joined, call.Snapshot(), false, left);
+    }
+
+    private void AddLocked(Call call, Guid device, Guid identity)
+    {
+        call.Participants[device] = new Participant { Identity = identity };
+        call.Order.Add(device);
+        call.Version++;
+        _groupOfDevice[device] = call.GroupId;
+    }
+
+    /// <summary>One call per device: joining another group's call leaves the old one.</summary>
+    private List<GroupCallSnapshot> LeaveOthersLocked(Guid device, Guid keepGroup)
+    {
+        if (!_groupOfDevice.TryGetValue(device, out var other) || other == keepGroup) return [];
+        return _calls.TryGetValue(other, out var call) ? [RemoveLocked(call, device)] : [];
+    }
+
+    /// <param name="keepEmpty">The caller adds a participant right after, so an empty call must survive.</param>
+    private GroupCallSnapshot RemoveLocked(Call call, Guid device, bool keepEmpty = false)
+    {
+        if (call.Participants.Remove(device, out var participant)) CancelGrace(participant);
+        call.Order.Remove(device);
+        call.Version++;
+        if (_groupOfDevice.TryGetValue(device, out var g) && g == call.GroupId) _groupOfDevice.Remove(device);
+        if (call.Participants.Count == 0 && !keepEmpty) _calls.Remove(call.GroupId);
+        return call.Snapshot();
+    }
+
+    private static void CancelGrace(Participant participant)
+    {
+        participant.Grace?.Dispose();
+        participant.Grace = null;
+        participant.GraceId = null;
+    }
+
+    /// <summary>Removes the device; null when it was not in that call (no-op).</summary>
+    public GroupCallSnapshot? Leave(Guid groupId, Guid callId, Guid device)
+    {
+        lock (_gate)
+        {
+            if (!_calls.TryGetValue(groupId, out var call) || call.CallId != callId
+                || !call.Participants.ContainsKey(device))
+                return null;
+            return RemoveLocked(call, device);
+        }
+    }
+
+    /// <summary>Both devices are participants of exactly this call.</summary>
+    public bool AreParticipants(Guid groupId, Guid callId, Guid a, Guid b)
+    {
+        lock (_gate)
+            return _calls.TryGetValue(groupId, out var call) && call.CallId == callId
+                && call.Participants.ContainsKey(a) && call.Participants.ContainsKey(b);
+    }
+
+    public GroupCallSnapshot? Get(Guid groupId)
+    {
+        lock (_gate)
+            return _calls.TryGetValue(groupId, out var call) ? call.Snapshot() : null;
+    }
+
+    /// <summary>
+    /// The device's last SignalR connection closed. It stays in the roster
+    /// for the grace period (G12); a rejoin cancels the removal.
+    /// </summary>
+    public void OnDisconnected(Guid device)
+    {
+        lock (_gate)
+        {
+            if (!_groupOfDevice.TryGetValue(device, out var groupId)
+                || !_calls.TryGetValue(groupId, out var call)
+                || !call.Participants.TryGetValue(device, out var participant))
+                return;
+            CancelGrace(participant);
+            var graceId = Guid.NewGuid();
+            var callId = call.CallId;
+            participant.GraceId = graceId;
+            participant.Grace = time.CreateTimer(_ => ExpireGrace(groupId, callId, device, graceId), null,
+                TimeSpan.FromSeconds(Math.Max(0, Options.ReconnectGraceSeconds)), Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void ExpireGrace(Guid groupId, Guid callId, Guid device, Guid graceId)
+    {
+        GroupCallSnapshot snapshot;
+        lock (_gate)
+        {
+            if (!_calls.TryGetValue(groupId, out var call) || call.CallId != callId
+                || !call.Participants.TryGetValue(device, out var participant) || participant.GraceId != graceId)
+                return;
+            snapshot = RemoveLocked(call, device);
+        }
+        // Timer thread: nobody awaits this, so failures are only logged.
+        InBackground(() => PublishAsync(snapshot), "Group call broadcast after grace failed");
+    }
+
+    /// <summary>Every running call in one of <paramref name="groupIds"/> (RequestGroupCalls).</summary>
+    public List<GroupCallSnapshot> RunningIn(IEnumerable<Guid> groupIds)
+    {
+        lock (_gate)
+            return groupIds.Where(_calls.ContainsKey).Select(g => _calls[g].Snapshot()).ToList();
+    }
+
+    // -----------------------------------------------------------------
+    // Publishing and reconciling
+    // -----------------------------------------------------------------
+
+    /// <summary>
+    /// "state" to every device of the audience after a roster change, or
+    /// "ended" when the last participant left. Reconciles first, so a
+    /// participant that lost its membership through a path nobody hooked is
+    /// dropped by the next roster event at the latest.
+    /// </summary>
+    public async Task PublishAsync(GroupCallSnapshot snapshot)
+    {
+        var audience = await AudienceAsync(snapshot.GroupId);
+        await ReconcileAndSendAsync(audience, [], snapshot, changed: true);
+    }
+
+    /// <summary>
+    /// Membership of the group may have changed (called by every GroupChanged
+    /// notification and before every admission and offer): participants that
+    /// left the audience are evicted and told "ended"; so are the
+    /// <paramref name="former"/> devices outside the audience (they were
+    /// just told GroupChanged, e.g. a removed member that was only rung or
+    /// showed the banner). Costs nothing when no call runs in the group.
+    /// </summary>
+    public async Task ReconcileAsync(Guid groupId, IEnumerable<Guid> former)
+    {
+        if (Get(groupId) is not { } running) return;
+        var audience = await AudienceAsync(groupId);
+        await ReconcileAndSendAsync(audience, former.ToList(), running, changed: false);
+    }
+
+    /// <summary>
+    /// Devices were removed from a device list, linked or deleted: the calls
+    /// they are in are reconciled against the audience as it is now.
+    /// </summary>
+    public async Task ReconcileDevicesAsync(IEnumerable<Guid> devices)
+    {
+        List<Guid> groups;
+        lock (_gate)
+            groups = devices.Where(_groupOfDevice.ContainsKey).Select(d => _groupOfDevice[d]).Distinct().ToList();
+        foreach (var groupId in groups)
+            await ReconcileAsync(groupId, []);
+    }
+
+    /// <param name="known">The call the caller acts on (its roster event when <paramref name="changed"/>).</param>
+    private async Task ReconcileAndSendAsync(GroupCallAudience audience, List<Guid> former,
+        GroupCallSnapshot known, bool changed)
+    {
+        var groupId = known.GroupId;
+        // Evict, under the lock, every participant that is not in the
+        // audience under the identity it joined with (everybody when the
+        // group is gone, archived or a business group).
+        List<Guid> evicted = [];
+        GroupCallSnapshot? current = null, closed = null;
+        lock (_gate)
+        {
+            if (_calls.TryGetValue(groupId, out var call))
+            {
+                evicted = call.Order.Where(d => !audience.Callable
+                    || !audience.Devices.TryGetValue(d, out var identity)
+                    || identity != call.Participants[d].Identity).ToList();
+                foreach (var device in evicted) closed = RemoveLocked(call, device);
+                if (_calls.ContainsKey(groupId)) (current, closed) = (call.Snapshot(), null);
+            }
+        }
+        var live = closed ?? current ?? known;
+        // Devices outside the audience get no roster any more, only the end
+        // of this call: their ring or banner disappears. Bots never hear of
+        // calls at all.
+        var reason = audience.Callable ? "removed" : "closed";
+        foreach (var device in evicted.Concat(former).Distinct().Where(d => !audience.Bots.Contains(d)
+                     && (!audience.Callable || !audience.Devices.ContainsKey(d))))
+            await SendAsync(device, EndedEvent(groupId, live.CallId, reason, live.Version));
+
+        var payloads = new List<object>();
+        if (!audience.Callable)
+        {
+            // Members of an archived or converted group showed a banner too.
+            if (closed is not null) payloads.Add(EndedEvent(groupId, closed.CallId, "closed", closed.Version));
+        }
+        else
+        {
+            if (changed && known.Ended)
+                payloads.Add(EndedEvent(groupId, known.CallId, "empty", known.Version));
+            if (closed is not null && !(changed && known.Ended && closed.CallId == known.CallId))
+                payloads.Add(EndedEvent(groupId, closed.CallId, "empty", closed.Version));
+            // Always the roster as it is NOW, never the caller's older view:
+            // with the version this makes late broadcasts harmless.
+            if (current is not null && (evicted.Count > 0 || (changed && current.CallId == known.CallId)))
+                payloads.Add(StateEvent("state", current, current.Participants));
+        }
+        foreach (var payload in payloads)
+            foreach (var device in audience.Devices.Keys)
+                await SendAsync(device, payload);
+    }
+
+    // -----------------------------------------------------------------
+    // Ringing
+    // -----------------------------------------------------------------
+
+    /// <summary>
+    /// Rings a new call: "ring" to the online devices of the other member
+    /// identities, the generic call push to the offline ones. Runs after the
+    /// starter got its answer and never fails the start. WHY in the
+    /// background: SignalR runs one invocation per connection at a time, and
+    /// awaiting a push provider per offline member would stall the starter's
+    /// messages for that long (the 1:1 path sends its push after the reply
+    /// for the same reason).
+    /// </summary>
+    public void Ring(GroupCallSnapshot call, GroupCallAudience audience) =>
+        InBackground(() => RingAsync(call, audience), "Group call ring failed");
+
+    private async Task RingAsync(GroupCallSnapshot call, GroupCallAudience audience)
+    {
+        var ct = CancellationToken.None;
+        // Never the starter's own other devices: the person is in the call.
+        var targets = audience.Devices.Where(p => p.Value != call.StartedByIdentity).Select(p => p.Key).ToList();
+        if (targets.Count == 0) return;
+        HashSet<Guid> capable, silenced, blockers;
+        using (var scope = scopes.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            capable = (await db.Devices.AsNoTracking()
+                .Where(d => targets.Contains(d.DeviceId) && d.Capabilities != null
+                    && d.Capabilities.Contains(Capability))
+                .Select(d => d.DeviceId).ToListAsync(ct)).ToHashSet();
+            // A lookup that fails rings nobody (the exception ends this
+            // task): an alert we are not sure is wanted is not sent, the
+            // banner still shows the call.
+            silenced = await scope.ServiceProvider.GetRequiredService<ConversationMuteService>()
+                .SilencedAsync(targets, call.StartedBy, call.StartedByIdentity, call.GroupId, ct);
+            // No ring to somebody who blocked the starter (same rule as
+            // messages: dropped without telling the blocked side).
+            blockers = await scope.ServiceProvider.GetRequiredService<UserBlockService>()
+                .BlockedRecipientsAsync(call.StartedByIdentity, targets, ct);
+        }
+        var ring = new
+        {
+            type = "ring",
+            groupId = call.GroupId,
+            callId = call.CallId,
+            callerId = call.StartedBy,
+            callerIdentityId = call.StartedByIdentity,
+            video = call.Video,
+            startedAt = call.StartedAt,
+        };
+        foreach (var device in targets.Where(d => capable.Contains(d) && !silenced.Contains(d)
+                     && !blockers.Contains(d)))
+        {
+            try
+            {
+                if (MessengerHub.TryGetConnection(device, out _))
+                    await SendAsync(device, ring);
+                else
+                    // Generic alert, same as a 1:1 call to an offline phone
+                    // (N5): tapping opens the chat, whose banner offers Join.
+                    await push.SendPushAsync(device, PushNotification.ForCall(call.GroupId));
+            }
+            catch (Exception ex)
+            {
+                // One broken target must not cost the others their ring.
+                logger.LogWarning(ex, "Group call ring to one device failed");
+            }
+        }
+    }
+
+    private void InBackground(Func<Task> work, string failure) => _ = Task.Run(async () =>
+    {
+        try { await work(); }
+        catch (Exception ex) { logger.LogWarning(ex, "{Failure}", failure); }
+    });
+
+    // -----------------------------------------------------------------
+    // Wire shapes (contract section 2)
+    // -----------------------------------------------------------------
+
+    /// <summary>Shape of "joined", "state" and the entries of "sync".</summary>
+    public static object StateEvent(string type, GroupCallSnapshot s, IEnumerable<GroupCallParticipant> participants,
+        bool rejoined = false, bool? rang = null) => new
+    {
+        type,
+        groupId = s.GroupId,
+        callId = s.CallId,
+        version = s.Version,
+        video = s.Video,
+        startedBy = s.StartedBy,
+        startedByIdentityId = s.StartedByIdentity,
+        startedAt = s.StartedAt,
+        participants = participants.Select(p => new { deviceId = p.Device, identityId = p.Identity }).ToList(),
+        maxParticipants = s.MaxParticipants,
+        rejoined,
+        rang,
+    };
+
+    private static object EndedEvent(Guid groupId, Guid callId, string reason, long version) =>
+        new { type = "ended", groupId, callId, reason, version };
+
+    /// <summary>To the device's live connection; offline devices learn on their next RequestGroupCalls.</summary>
+    public async Task SendAsync(Guid device, object payload)
+    {
+        // CancellationToken.None: the change already happened; one hung-up
+        // caller must not keep the others from hearing about it.
+        if (MessengerHub.TryGetConnection(device, out var connectionId))
+            await hub.Clients.Client(connectionId).SendAsync(EventName, payload, CancellationToken.None);
+    }
+}

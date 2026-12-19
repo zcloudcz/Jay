@@ -1327,5 +1327,22 @@
   "removeDeviceBotNote": "Falls dieses Gerät gestohlen wurde, setze auch den Besitzer jedes deiner Bots zurück. Das Gerät könnte noch einen Schlüssel haben, mit dem sich Zugriff auf die Bots gewähren lässt.",
   "deleteAccountKeysNotHandedOver": "Dieses Gerät konnte nicht alle Schlüssel für deine Bereiche an deine anderen Geräte senden. Wenn du es jetzt löschst, verlierst du möglicherweise den Zugriff auf diese Bereiche. Stelle eine Internetverbindung her und versuche es erneut.",
   "deleteAccountAnyway": "Trotzdem löschen",
-  "delegationCannotVerify": "Es konnte nicht überprüft werden, ob dieses Gerät noch verknüpft ist. Stelle eine Internetverbindung her und versuche es erneut."
+  "delegationCannotVerify": "Es konnte nicht überprüft werden, ob dieses Gerät noch verknüpft ist. Stelle eine Internetverbindung her und versuche es erneut.",
+  "groupCallTitle": "Gruppenanruf",
+  "groupCallIncomingVoice": "Gruppen-Sprachanruf",
+  "groupCallIncomingVideo": "Gruppen-Videoanruf",
+  "groupCallCalling": "{name} ruft an",
+  "groupCallJoin": "Beitreten",
+  "groupCallLeave": "Verlassen",
+  "groupCallInProgress": "Gruppenanruf läuft",
+  "groupCallReturn": "Zurück zum Anruf",
+  "groupCallWaiting": "Warten, bis andere beitreten…",
+  "groupCallYou": "Du",
+  "groupCallPeerFailed": "Verbindung fehlgeschlagen",
+  "groupCallErrorFull": "Dieser Anruf ist voll",
+  "groupCallErrorEnded": "Der Anruf ist bereits beendet",
+  "groupCallErrorRemoved": "Du wurdest aus der Gruppe entfernt",
+  "groupCallErrorNobodyJoined": "Niemand ist dem Anruf beigetreten",
+  "callBusyElsewhere": "Beende zuerst den laufenden Anruf",
+  "groupCallParticipants": "Im Anruf: {count}"
 }

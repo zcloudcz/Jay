@@ -1327,5 +1327,22 @@
   "removeDeviceBotNote": "Als dit apparaat is gestolen, stel dan ook voor elk van je bots de eigenaar opnieuw in. Het apparaat kan nog een sleutel hebben waarmee toegang tot je bots kan worden verleend.",
   "deleteAccountKeysNotHandedOver": "Dit apparaat kon niet alle sleutels van je ruimtes naar je andere apparaten sturen. Als je het nu verwijdert, kun je de toegang tot die ruimtes verliezen. Maak verbinding met internet en probeer het opnieuw.",
   "deleteAccountAnyway": "Toch verwijderen",
-  "delegationCannotVerify": "Er kon niet worden gecontroleerd of dit apparaat nog gekoppeld is. Maak verbinding met internet en probeer het opnieuw."
+  "delegationCannotVerify": "Er kon niet worden gecontroleerd of dit apparaat nog gekoppeld is. Maak verbinding met internet en probeer het opnieuw.",
+  "groupCallTitle": "Groepsgesprek",
+  "groupCallIncomingVoice": "Groepsspraakgesprek",
+  "groupCallIncomingVideo": "Groepsvideogesprek",
+  "groupCallCalling": "{name} belt",
+  "groupCallJoin": "Deelnemen",
+  "groupCallLeave": "Verlaten",
+  "groupCallInProgress": "Groepsgesprek bezig",
+  "groupCallReturn": "Terug naar gesprek",
+  "groupCallWaiting": "Wachten tot anderen deelnemen…",
+  "groupCallYou": "Jij",
+  "groupCallPeerFailed": "Verbinding mislukt",
+  "groupCallErrorFull": "Dit gesprek is vol",
+  "groupCallErrorEnded": "Het gesprek is al beëindigd",
+  "groupCallErrorRemoved": "Je bent uit de groep verwijderd",
+  "groupCallErrorNobodyJoined": "Niemand heeft deelgenomen aan het gesprek",
+  "callBusyElsewhere": "Beëindig eerst het huidige gesprek",
+  "groupCallParticipants": "In het gesprek: {count}"
 }

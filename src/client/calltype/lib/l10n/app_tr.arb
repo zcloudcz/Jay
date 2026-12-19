@@ -1327,5 +1327,22 @@
   "removeDeviceBotNote": "Bu cihaz çalındıysa her botunuzun sahibini de sıfırlayın. Cihazda botlarınıza hâlâ erişim verebilen bir anahtar kalmış olabilir.",
   "deleteAccountKeysNotHandedOver": "Bu cihaz, alanlarınızın tüm anahtarlarını diğer cihazlarınıza gönderemedi. Şimdi silerseniz bu alanlara erişiminizi kaybedebilirsiniz. İnternete bağlanıp tekrar deneyin.",
   "deleteAccountAnyway": "Yine de sil",
-  "delegationCannotVerify": "Bu cihazın hâlâ bağlı olup olmadığı doğrulanamadı. İnternete bağlanıp tekrar deneyin."
+  "delegationCannotVerify": "Bu cihazın hâlâ bağlı olup olmadığı doğrulanamadı. İnternete bağlanıp tekrar deneyin.",
+  "groupCallTitle": "Grup araması",
+  "groupCallIncomingVoice": "Grup sesli araması",
+  "groupCallIncomingVideo": "Grup görüntülü araması",
+  "groupCallCalling": "{name} arıyor",
+  "groupCallJoin": "Katıl",
+  "groupCallLeave": "Ayrıl",
+  "groupCallInProgress": "Grup araması devam ediyor",
+  "groupCallReturn": "Aramaya dön",
+  "groupCallWaiting": "Diğerlerinin katılması bekleniyor…",
+  "groupCallYou": "Sen",
+  "groupCallPeerFailed": "Bağlantı başarısız",
+  "groupCallErrorFull": "Bu arama dolu",
+  "groupCallErrorEnded": "Arama zaten sona erdi",
+  "groupCallErrorRemoved": "Gruptan çıkarıldınız",
+  "groupCallErrorNobodyJoined": "Aramaya kimse katılmadı",
+  "callBusyElsewhere": "Önce mevcut aramayı bitirin",
+  "groupCallParticipants": "Aramada: {count}"
 }

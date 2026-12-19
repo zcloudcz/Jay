@@ -1327,5 +1327,22 @@
   "removeDeviceBotNote": "Якщо цей пристрій украли, заново вкажіть власника кожного зі своїх ботів. На пристрої міг залишитися ключ, який досі дозволяє надавати доступ до ботів.",
   "deleteAccountKeysNotHandedOver": "Не вдалося передати всі ключі просторів із цього пристрою на інші ваші пристрої. Якщо видалити його зараз, ви можете втратити доступ до цих просторів. Підключіться до інтернету й повторіть спробу.",
   "deleteAccountAnyway": "Усе одно видалити",
-  "delegationCannotVerify": "Не вдалося перевірити, чи цей пристрій досі прив’язаний. Підключіться до інтернету й повторіть спробу."
+  "delegationCannotVerify": "Не вдалося перевірити, чи цей пристрій досі прив’язаний. Підключіться до інтернету й повторіть спробу.",
+  "groupCallTitle": "Груповий дзвінок",
+  "groupCallIncomingVoice": "Груповий голосовий дзвінок",
+  "groupCallIncomingVideo": "Груповий відеодзвінок",
+  "groupCallCalling": "{name} телефонує",
+  "groupCallJoin": "Приєднатися",
+  "groupCallLeave": "Вийти",
+  "groupCallInProgress": "Триває груповий дзвінок",
+  "groupCallReturn": "Повернутися до дзвінка",
+  "groupCallWaiting": "Очікування інших учасників…",
+  "groupCallYou": "Ви",
+  "groupCallPeerFailed": "Помилка з’єднання",
+  "groupCallErrorFull": "Дзвінок заповнений",
+  "groupCallErrorEnded": "Дзвінок уже завершено",
+  "groupCallErrorRemoved": "Вас вилучили з групи",
+  "groupCallErrorNobodyJoined": "Ніхто не приєднався до дзвінка",
+  "callBusyElsewhere": "Спочатку завершіть поточний дзвінок",
+  "groupCallParticipants": "У дзвінку: {count}"
 }

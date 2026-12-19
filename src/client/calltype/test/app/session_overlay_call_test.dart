@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:calltype/app/session_overlay.dart';
 import 'package:calltype/core/auth/app_lock.dart';
 import 'package:calltype_core/network/api_client.dart';
+import 'package:calltype/core/network/group_call_manager.dart';
 import 'package:calltype/core/network/signalr_client.dart';
 import 'package:calltype/core/network/webrtc_manager.dart';
 import 'package:calltype/core/storage/secure_storage.dart';
@@ -12,6 +13,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
+import '../helpers/fake_group_calls.dart';
 import '../helpers/localized_app.dart';
 
 class _Signal extends SignalRClient {
@@ -80,6 +82,47 @@ void main() {
 
     // Decline, so the 45 s ring timeout is not left pending when the test ends.
     await calls.endCall();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a group call ring opens the group call screen once', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final hub = FakeGroupCallHub();
+    final calls = WebRTCManager(
+      signalRClient: hub,
+      apiClient: ApiClient(baseUrl: 'http://unused'),
+      myDeviceId: 'me',
+    );
+    final groupCalls = GroupCallManager(signalRClient: hub, apiClient: FakeGroupCallApi());
+    addTearDown(() {
+      groupCalls.dispose();
+      calls.dispose();
+    });
+    final opened = <String>[];
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider.value(value: AppLock(secureStorage: SecureStorage())),
+          ChangeNotifierProvider.value(value: calls),
+          ChangeNotifierProvider.value(value: groupCalls),
+        ],
+        child: localizedApp(
+          home: SessionOverlay(openGroupCall: opened.add, child: const SizedBox()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    hub.events.add({'type': 'ring', 'groupId': 'g1', 'callId': 'c1', 'callerId': 'alice', 'video': false});
+    await tester.pumpAndSettle();
+    expect(opened, ['g1']);
+    // Later notifications of the same ring (names loaded, state) do not
+    // push the screen again.
+    hub.events.add({'type': 'state', 'groupId': 'g1', 'callId': 'c1', 'participants': ['alice']});
+    await tester.pumpAndSettle();
+    expect(opened, ['g1']);
+
+    groupCalls.declineIncoming();
     await tester.pumpAndSettle();
   });
 }

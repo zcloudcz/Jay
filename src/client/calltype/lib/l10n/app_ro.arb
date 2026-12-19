@@ -1327,5 +1327,22 @@
   "removeDeviceBotNote": "Dacă acest dispozitiv a fost furat, resetează și proprietarul fiecărui bot al tău. Dispozitivul poate păstra o cheie care permite în continuare acordarea accesului la boți.",
   "deleteAccountKeysNotHandedOver": "Acest dispozitiv nu a putut trimite toate cheile spațiilor tale către celelalte dispozitive ale tale. Dacă îl ștergi acum, poți pierde accesul la aceste spații. Conectează-te la internet și încearcă din nou.",
   "deleteAccountAnyway": "Șterge oricum",
-  "delegationCannotVerify": "Nu s-a putut verifica dacă acest dispozitiv este încă asociat. Conectează-te la internet și încearcă din nou."
+  "delegationCannotVerify": "Nu s-a putut verifica dacă acest dispozitiv este încă asociat. Conectează-te la internet și încearcă din nou.",
+  "groupCallTitle": "Apel de grup",
+  "groupCallIncomingVoice": "Apel vocal de grup",
+  "groupCallIncomingVideo": "Apel video de grup",
+  "groupCallCalling": "{name} sună",
+  "groupCallJoin": "Alătură-te",
+  "groupCallLeave": "Părăsește",
+  "groupCallInProgress": "Apel de grup în desfășurare",
+  "groupCallReturn": "Înapoi la apel",
+  "groupCallWaiting": "Se așteaptă alăturarea altora…",
+  "groupCallYou": "Tu",
+  "groupCallPeerFailed": "Conexiune eșuată",
+  "groupCallErrorFull": "Acest apel este plin",
+  "groupCallErrorEnded": "Apelul s-a încheiat deja",
+  "groupCallErrorRemoved": "Ai fost eliminat din grup",
+  "groupCallErrorNobodyJoined": "Nimeni nu s-a alăturat apelului",
+  "callBusyElsewhere": "Încheie mai întâi apelul curent",
+  "groupCallParticipants": "În apel: {count}"
 }

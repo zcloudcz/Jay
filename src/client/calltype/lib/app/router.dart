@@ -10,6 +10,7 @@ import 'package:calltype_core/crypto/session_manager.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/search/message_search.dart' show SearchHit;
 import '../core/network/signalr_client.dart';
+import '../core/network/group_call_manager.dart';
 import '../core/network/webrtc_manager.dart';
 import 'package:calltype_core/storage/database.dart';
 import '../core/storage/secure_storage.dart';
@@ -20,6 +21,7 @@ import 'package:calltype_core/network/channel_dtos.dart' show parseChannelLink;
 
 import '../features/calls/call_screen.dart';
 import '../features/canvas/canvas_screen.dart';
+import '../features/calls/group_call_screen.dart';
 import '../features/channels/blocked_channels_screen.dart';
 import '../features/channels/channel_moderation.dart';
 import '../features/channels/channel_create_screen.dart';
@@ -97,6 +99,7 @@ import 'notification_routes.dart';
 ///   /channels/…        . create, profile/:handle, feed/:id, admins/:id, blocked
 ///   /groups/create     . create a new group chat
 ///   /call/:id          . active voice/video call screen
+///   /group-call/:groupId - group call: ring, in-call grid, end state
 ///   /settings          . app settings root
 ///   /settings/lock     . PIN / biometric lock configuration
 ///   /settings/notifications - notifications on/off, preview, test
@@ -477,6 +480,28 @@ GoRouter createAppRouter({
         return Builder(
           builder: (context) =>
               CallScreen(webrtcManager: context.read<WebRTCManager>()),
+        );
+      },
+    ),
+    GoRoute(
+      path: '/group-call/:groupId',
+      builder: (context, state) {
+        final groupId = state.pathParameters['groupId']!;
+        // App-wide manager, like the 1:1 call route. The title is the
+        // group's local name (never sent to the server).
+        return Builder(
+          builder: (context) {
+            final titles = context
+                .watch<ChatListController>()
+                .conversations
+                .where((c) => c.id == groupId)
+                .map((c) => c.title);
+            return GroupCallScreen(
+              manager: context.read<GroupCallManager>(),
+              groupId: groupId,
+              groupTitle: titles.isEmpty ? null : titles.first,
+            );
+          },
         );
       },
     ),

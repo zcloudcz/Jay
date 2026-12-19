@@ -1327,5 +1327,22 @@
   "removeDeviceBotNote": "अगर यह डिवाइस चोरी हो गया था, तो अपने हर बॉट का मालिक भी रीसेट करें। डिवाइस पर ऐसी कुंजी बची हो सकती है जिससे अब भी आपके बॉट का ऐक्सेस दिया जा सकता है।",
   "deleteAccountKeysNotHandedOver": "यह डिवाइस आपके स्पेस की सभी कुंजियाँ आपके दूसरे डिवाइस पर नहीं भेज सका। अगर आप इसे अभी हटाते हैं, तो आप उन स्पेस का ऐक्सेस खो सकते हैं। इंटरनेट से कनेक्ट करें और फिर से कोशिश करें।",
   "deleteAccountAnyway": "फिर भी हटाएँ",
-  "delegationCannotVerify": "यह पुष्टि नहीं हो सकी कि यह डिवाइस अभी भी लिंक है। इंटरनेट से कनेक्ट करें और फिर से कोशिश करें।"
+  "delegationCannotVerify": "यह पुष्टि नहीं हो सकी कि यह डिवाइस अभी भी लिंक है। इंटरनेट से कनेक्ट करें और फिर से कोशिश करें।",
+  "groupCallTitle": "समूह कॉल",
+  "groupCallIncomingVoice": "समूह वॉइस कॉल",
+  "groupCallIncomingVideo": "समूह वीडियो कॉल",
+  "groupCallCalling": "{name} कॉल कर रहे हैं",
+  "groupCallJoin": "शामिल हों",
+  "groupCallLeave": "छोड़ें",
+  "groupCallInProgress": "समूह कॉल जारी है",
+  "groupCallReturn": "कॉल पर वापस जाएँ",
+  "groupCallWaiting": "दूसरों के शामिल होने की प्रतीक्षा…",
+  "groupCallYou": "आप",
+  "groupCallPeerFailed": "कनेक्शन विफल",
+  "groupCallErrorFull": "यह कॉल भरी हुई है",
+  "groupCallErrorEnded": "कॉल पहले ही समाप्त हो चुकी है",
+  "groupCallErrorRemoved": "आपको समूह से हटा दिया गया",
+  "groupCallErrorNobodyJoined": "कोई भी कॉल में शामिल नहीं हुआ",
+  "callBusyElsewhere": "पहले मौजूदा कॉल समाप्त करें",
+  "groupCallParticipants": "कॉल में: {count}"
 }

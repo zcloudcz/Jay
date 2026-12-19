@@ -476,6 +476,25 @@ class NotificationService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// A group call rings on this device (group calls spec G10). Titled with
+  /// the group's local name; the tap opens the group chat, whose banner
+  /// offers Join.
+  Future<void> onIncomingGroupCall(String groupId) async {
+    try {
+      final target = NotificationTarget(NotificationKind.incomingCall, groupId);
+      if (_skip(target, fromSelf: false)) return;
+      final group = await _directory.conversation(groupId);
+      final text = notificationText(
+        l10n: _strings(),
+        kind: NotificationKind.incomingCall,
+        title: group.title,
+        previews: _previews,
+      );
+      _ringing = target;
+      await _show(target, text);
+    } catch (_) {}
+  }
+
   /// The ringing stopped (answered, declined, missed): a stale "incoming
   /// call" must not stay in the tray.
   Future<void> onCallNotRinging() async {

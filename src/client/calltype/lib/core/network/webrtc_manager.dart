@@ -91,6 +91,11 @@ class WebRTCManager extends ChangeNotifier {
   /// metered relay path by accident. Applies to the NEXT call, not a live one.
   bool forceIceRelay;
 
+  /// True while a GROUP call is joining or running (group calls G14): an
+  /// incoming 1:1 offer is then answered "busy" and no 1:1 call starts.
+  /// Set by the app after both managers exist.
+  bool Function()? otherCallActive;
+
   void setForceIceRelay(bool value) {
     if (forceIceRelay == value) return;
     forceIceRelay = value;
@@ -199,6 +204,10 @@ class WebRTCManager extends ChangeNotifier {
   }) async {
     if (_disposed || _state != CallState.idle && _state != CallState.ended) {
       return;
+    }
+    if (otherCallActive?.call() ?? false) {
+      _error = CallError.cannotStart;
+      throw StateError('busy_in_group_call');
     }
     final generation = ++_generation;
     _error = null;
@@ -473,7 +482,8 @@ class WebRTCManager extends ChangeNotifier {
     if (sender == null || type == null) return;
     if (type == 'offer') {
       if (_finishedCalls.contains(callId) || callId == _callId) return;
-      if (_state != CallState.idle && _state != CallState.ended) {
+      if (_state != CallState.idle && _state != CallState.ended ||
+          (otherCallActive?.call() ?? false)) {
         await _sendSignal(sender, 'hangup', 'busy', callId: callId);
         return;
       }

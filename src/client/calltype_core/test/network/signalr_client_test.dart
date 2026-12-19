@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:calltype_core/network/hub_transport.dart';
 import 'package:calltype_core/network/signalr_client.dart';
 import 'package:test/test.dart';
@@ -61,6 +62,8 @@ void main() {
       'SpaceChanged',
       'LinkOffer',
       'LinkConsent',
+      'GroupCall',
+      'GroupCallSignal',
     });
 
     await client.sendMessage('bob', 'cipher', messageId: 'm1');
@@ -219,6 +222,55 @@ void _multiDeviceTests() {
     expect((await changed)['version'], 2);
     expect((await offer)['primaryDeviceId'], 'p');
     expect((await consent)['consentSig'], 's');
+  });
+
+  test('group call hub methods give up at the hub call deadline', () async {
+    // A hung socket must not leave a call in "joining" for ever (1.3.0
+    // send reliability gave every hub call a deadline; these five were
+    // added on a branch from before it).
+    final client = SignalRClient(
+      baseUrl: 'http://localhost',
+      deviceId: 'device',
+      autoReconnect: false,
+      invokeTimeout: const Duration(milliseconds: 500),
+      transportFactory: (_, _) => _HungTransport(),
+    );
+    addTearDown(client.dispose);
+    await client.connect();
+    final timeout = throwsA(isA<TimeoutException>());
+    await Future.wait([
+      expectLater(client.startGroupCall('g', video: false), timeout),
+      expectLater(client.joinGroupCall('g', 'c'), timeout),
+      expectLater(client.leaveGroupCall('g', 'c'), timeout),
+      expectLater(client.sendGroupCallSignal('g', 'c', 't', 'offer', 's'), timeout),
+      expectLater(client.requestGroupCalls(), timeout),
+    ]);
+  });
+
+  test('group calls use their own hub methods and events', () async {
+    final (client, transport) = await _connected();
+    await client.startGroupCall('g', video: true);
+    await client.joinGroupCall('g', 'c');
+    await client.sendGroupCallSignal('g', 'c', 't', 'offer', 'sdp');
+    await client.leaveGroupCall('g', 'c');
+    await client.requestGroupCalls();
+    expect(transport.invocations, [
+      ['StartGroupCall', 'g', true],
+      ['JoinGroupCall', 'g', 'c'],
+      ['GroupCallSignal', 'g', 'c', 't', 'offer', 'sdp'],
+      ['LeaveGroupCall', 'g', 'c'],
+      ['RequestGroupCalls'],
+    ]);
+    final event = client.onGroupCall.first;
+    final signal = client.onGroupCallSignal.first;
+    transport.handlers['GroupCall']!([
+      {'type': 'ring', 'groupId': 'g'},
+    ]);
+    transport.handlers['GroupCallSignal']!([
+      {'senderId': 's', 'signalType': 'answer'},
+    ]);
+    expect((await event)['type'], 'ring');
+    expect((await signal)['signalType'], 'answer');
   });
 }
 
@@ -567,6 +619,13 @@ class _CountingClient extends SignalRClient {
 
   @override
   void notifyListeners() => onNotify();
+}
+
+/// A connection whose hub calls never get an answer.
+class _HungTransport extends _FakeTransport {
+  @override
+  Future<void> invoke(String method, [List<Object> args = const []]) =>
+      Completer<void>().future;
 }
 
 class _FakeTransport implements HubTransport {

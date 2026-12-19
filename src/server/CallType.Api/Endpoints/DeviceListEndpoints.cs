@@ -62,7 +62,7 @@ public static class DeviceListEndpoints
         Guid primaryId, PutDeviceListRequest request, ClaimsPrincipal user,
         AppDbContext db, IHubContext<MessengerHub> hub, IMemoryCache cache, SpaceService spaces,
         ChannelMutationService channels, DeviceListService deviceLists, OrgCommunicationPolicy communicationPolicy,
-        CancellationToken ct)
+        GroupCallService groupCalls, CancellationToken ct)
     {
         if (AccountEndpoints.CallerDeviceId(user) != primaryId) return Results.Forbid();
 
@@ -275,7 +275,11 @@ public static class DeviceListEndpoints
         await channels.PublishAsync(spaceEvents);
         // The member list of these groups names the identity now.
         foreach (var groupId in movedGroups)
-            await GroupEndpoints.NotifyGroupChangedAsync(groupId, [], db, deviceLists, hub);
+            await GroupEndpoints.NotifyGroupChangedAsync(groupId, [], db, deviceLists, hub, groupCalls);
+        // Group calls: a companion that left the list is no device of a
+        // member any more and leaves the call it is in; a device that was
+        // linked takes part under its new identity from now on.
+        await groupCalls.ReconcileDevicesAsync(notify);
 
         // The list is already saved: a cancelled request must not look like a failed write.
         foreach (var deviceId in notify)

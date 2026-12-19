@@ -53,12 +53,14 @@ import 'space_models.dart';
 // start, so a build that published it withdraws it.
 // `idmove1`: DeviceDirectory verifies a known identity that became a
 // companion, so the hub requires every device from this app (review 11).
+// `gcall1`: group calls; the server rings only devices that publish it.
 const appCapabilities = [
   capabilitySpaces,
   capabilityDelegation,
   capabilityRuns,
   if (identityKeyCopyEnabled) capabilityIdentityKey,
   capabilityIdentityMove,
+  capabilityGroupCalls,
 ];
 
 /// The objects one opened device needs for spaces.

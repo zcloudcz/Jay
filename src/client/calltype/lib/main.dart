@@ -21,6 +21,7 @@ import 'package:calltype_core/spaces/space_api.dart' show SpaceApiClient;
 import 'package:calltype_core/storage/drift_protocol_store.dart';
 import 'core/network/signalr_client.dart';
 import 'core/network/reconnect_triggers.dart';
+import 'core/network/group_call_manager.dart';
 import 'core/network/webrtc_manager.dart';
 import 'core/storage/database.dart';
 import 'core/storage/secure_storage.dart';
@@ -195,6 +196,29 @@ Future<void> _start() async {
     apiClient: apiClient,
     myDeviceId: deviceId,
   );
+  // Group calls (spec 2026-11-08). Subscribed before SignalR connects, like
+  // the 1:1 manager. One call at a time across both kinds (G14): each
+  // manager asks the other whether it is busy.
+  final groupCalls = GroupCallManager(
+    signalRClient: signalRClient,
+    apiClient: apiClient,
+    otherCallActive: () =>
+        webrtcManager.state == CallState.ringing ||
+        webrtcManager.state == CallState.connecting ||
+        webrtcManager.state == CallState.connected,
+    forceIceRelay: () => webrtcManager.forceIceRelay,
+    // On a linked device "me" is the identity (the primary), not this
+    // device: a call answered on the phone must stop the ring here.
+    selfIdentity: () {
+      try {
+        return devices.directory.selfIdentityId;
+      } catch (_) {
+        // A fresh install has no directory until onboarding opened it.
+        return null;
+      }
+    },
+  );
+  webrtcManager.otherCallActive = () => groupCalls.inCall;
 
   // App-wide inbox: decrypts + persists EVERY incoming message, even when
   // no chat screen is open. Must start before SignalR connects — the server
@@ -581,6 +605,18 @@ Future<void> _start() async {
       unawaited(notifications.onCallNotRinging());
     }
   });
+  // Same for a group call ring (titled with the group's local name).
+  var ringingGroupCall = '';
+  groupCalls.addListener(() {
+    final ring = groupCalls.incoming;
+    if (ring != null && ring.callId != ringingGroupCall) {
+      ringingGroupCall = ring.callId;
+      unawaited(notifications.onIncomingGroupCall(ring.groupId));
+    } else if (ring == null && ringingGroupCall.isNotEmpty) {
+      ringingGroupCall = '';
+      unawaited(notifications.onCallNotRinging());
+    }
+  });
   unawaited(notifications.start());
   // Back from the system settings (or another app): the permission may have
   // changed there.
@@ -632,6 +668,9 @@ Future<void> _start() async {
       // Flow 7: capabilities, spaces, pending space operations, queued key
       // messages. A hub event missed while offline is caught up here.
       unawaited(spaces.sync().catchError((Object _) {}));
+      // Banners of running group calls, and a rejoin when this device was
+      // in one while the connection was down (group calls G11/G12).
+      unawaited(groupCalls.onConnected());
     }
     wasConnected = connected;
   });
@@ -699,6 +738,7 @@ Future<void> _start() async {
         // connection state changes (offline banner, call state).
         ChangeNotifierProvider.value(value: signalRClient),
         ChangeNotifierProvider.value(value: webrtcManager),
+        ChangeNotifierProvider.value(value: groupCalls),
         ChangeNotifierProvider.value(value: devices),
 
         // -- Feature controllers --------------------------------------------

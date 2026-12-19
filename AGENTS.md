@@ -197,6 +197,34 @@ All byte limits are encrypted bytes.
 | `Media:MaxConcurrentChunkUploadsPerDevice` | 8 | Chunk PUTs one device may have in flight (429 `media_rate_limited` above) |
 | `RateLimiting:MediaPermitLimit` | 600 | Requests/min per device on chunk PUT + download GET (policy `media`) |
 
+### Group calls (hub, mesh WebRTC)
+
+Contract: `docs/superpowers/specs/2026-11-08-group-calls.md` (v2, 1.7.0). Voice
+and video calls in groups and in channels of a space (a channel is a group),
+full mesh (one peer connection per pair, no media server, DTLS-SRTP end to
+end). The server keeps only an in-memory roster per group (`GroupCallService`,
+singleton) and relays offer/answer/ICE between participants. Hub methods
+`StartGroupCall(groupId, video)`, `JoinGroupCall(groupId, callId)`,
+`LeaveGroupCall(groupId, callId)`,
+`GroupCallSignal(groupId, callId, targetDeviceId, signalType, payload)`,
+`RequestGroupCalls()`; events `GroupCall`
+(`ring`/`joined`/`state`/`ended`/`sync`, roster entries
+`{deviceId, identityId}`, per-call `version`) and `GroupCallSignal`.
+WHO belongs to a call is decided only by `GroupCallService.AudienceAsync`
+(every device of every human member identity; never bots, business groups or
+archived channels): any device of a member may call, one device per identity
+(`group_call_elsewhere`). `GroupEndpoints.NotifyGroupChangedAsync` reconciles
+the roster on every membership change, so never send `GroupChanged` another
+way. Only devices with capability `gcall1` are rung or pushed (generic
+`incoming_call` push with the group id). 1:1 calls are unchanged (phone only).
+
+| Setting (env: `__` for `:`) | Default | Meaning |
+|---|---|---|
+| `GroupCalls:MaxAudioParticipants` | 6 | Participants in a voice group call |
+| `GroupCalls:MaxVideoParticipants` | 4 | Participants in a video group call |
+| `GroupCalls:ReconnectGraceSeconds` | 20 | A participant whose SignalR connection dropped stays in the roster this long |
+| `GroupCalls:MaxRingIdentities` | 12 | A new call rings/pushes the other members only up to this many identities; above it, banner only |
+
 ### EF Core migrations
 ```bash
 # Add migration
@@ -295,6 +323,7 @@ All timestamps are `DateTimeOffset` (UTC). Server never stores plaintext content
 | `SignalR /hub` identity-bound relay | `SendReliableIdentityDeviceMessageSilent(recipientIdentityId, recipientDeviceId, messageId, encryptedBodyBase64)`: like `SendReliableMessageSilent` (never a push; same business and block rules, the business policy evaluated for the two identities resolved under the device-list lock, uncached; bot inbound policy as for 1:1, and a bot in mode `owners` also takes it from an identity that shares a not deleted space with it, because space keys come from whoever rotates; the plain relays keep the strict rule), but stored and delivered only while `recipientDeviceId` is `recipientIdentityId` itself or one of its companions in the current device lists, else `HubException` `not_identity_device` (nothing stored, ids logged, never content). Check, insert and live delivery hold the device-list write lock shared; the row records the identity (`QueuedMessage.BoundIdentityId`), `PUT device-list` deletes the bound rows of a removed companion and the replay skips and deletes a bound row whose device left the identity (each bound row is re-checked under the shared list lock right before it is sent). The app and the bot runtime send every `space-key` for ANOTHER member this way; on an old server the key goes to the member's primary only. Spec `2026-12-17-any-device-management` | ✅ Done |
 | `SignalR /hub` identity-bound relay | `SendReliableIdentityDeviceMessageSilent(recipientIdentityId, recipientDeviceId, messageId, encryptedBodyBase64)`: stored and delivered only while the device is in the named identity's current list, else `HubException` `not_identity_device`; the row is bound (`BoundIdentityId`), deleted when the recipient is revoked and re-checked at replay. Business policy, bot inbound policy (plus identities sharing a space with the bot) and user blocks apply, a dropped send gets the same ack. Since 1.6.0 the app sends EVERY single-device control message for another identity this way (space keys, bot delegation lists and requests, run queries, key requests); on an old server only the identity's primary through the plain silent relay, and a signed delegation list not at all. Spec `2026-12-17-any-device-management` "One delivery rule" | ✅ Done |
 | `SignalR /hub` silent sends | `SendReliableMessageSilent`, `SendReliableGroupMessageSilent`, `SendReliableDirectFanoutSilent`, `SendReliableGroupFanoutSilent`: same arguments, validation, storage and delivery as the plain `SendReliable...` method, but never the "New message" push to an offline device. Separate names because SignalR binds arguments by count (an optional argument would break old clients); a new client on an old server gets `Failed to invoke '<name>'` and falls back to the plain method. Nothing stored, no migration. Bots send every reaction silently; the app does not use it. Spec `2026-11-11-bot-ack-reactions` N1 | ✅ Done |
+| `SignalR /hub` group calls | `StartGroupCall`, `JoinGroupCall`, `LeaveGroupCall`, `GroupCallSignal`, `RequestGroupCalls` (answers one `sync` event, also empty); events `GroupCall`, `GroupCallSignal` (spec 2026-11-08 v2); errors `not_a_group_member`, `group_call_business_unsupported`, `group_call_bot`, `channel_archived`, `group_call_full`, `group_call_elsewhere`, `group_call_not_found`, `not_in_group_call`, `invalid_group_call_signal`, `business_conversation_required` | ✅ Done |
 
 ## Conventions
 

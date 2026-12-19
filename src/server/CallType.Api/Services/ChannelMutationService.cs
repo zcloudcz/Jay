@@ -22,7 +22,7 @@ using CallType.Api.Models;
 namespace CallType.Api.Services;
 
 public class ChannelMutationService(AppDbContext db, DeviceListService deviceLists, OrgCommunicationPolicy policy,
-    IHubContext<MessengerHub> hub, TimeProvider clock)
+    IHubContext<MessengerHub> hub, TimeProvider clock, GroupCallService groupCalls)
 {
     // Limits of arch-spaces-channels.md 3.4 (owner question Q4).
     public const int MaxMembers = 100;
@@ -825,6 +825,6 @@ public class ChannelMutationService(AppDbContext db, DeviceListService deviceLis
                     await hub.Clients.Client(connectionId).SendAsync("SpaceChanged", payload, ct);
         }
         foreach (var (groupId, extra) in batch.GroupsChanged)
-            await GroupEndpoints.NotifyGroupChangedAsync(groupId, extra, db, deviceLists, hub);
+            await GroupEndpoints.NotifyGroupChangedAsync(groupId, extra, db, deviceLists, hub, groupCalls);
     }
 }

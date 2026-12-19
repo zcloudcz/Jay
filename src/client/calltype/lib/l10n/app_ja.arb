@@ -1327,5 +1327,22 @@
   "removeDeviceBotNote": "この端末が盗まれた場合は、各ボットのオーナーも再設定してください。ボットへのアクセス権を付与できる鍵が端末に残っている可能性があります。",
   "deleteAccountKeysNotHandedOver": "この端末から他の端末にスペースの鍵をすべて送信できませんでした。今この端末を削除すると、それらのスペースにアクセスできなくなるおそれがあります。インターネットに接続して、もう一度お試しください。",
   "deleteAccountAnyway": "それでも削除",
-  "delegationCannotVerify": "この端末が引き続きリンクされているか確認できませんでした。インターネットに接続して、もう一度お試しください。"
+  "delegationCannotVerify": "この端末が引き続きリンクされているか確認できませんでした。インターネットに接続して、もう一度お試しください。",
+  "groupCallTitle": "グループ通話",
+  "groupCallIncomingVoice": "グループ音声通話",
+  "groupCallIncomingVideo": "グループビデオ通話",
+  "groupCallCalling": "{name}さんから着信",
+  "groupCallJoin": "参加",
+  "groupCallLeave": "退出",
+  "groupCallInProgress": "グループ通話中",
+  "groupCallReturn": "通話に戻る",
+  "groupCallWaiting": "他の参加者を待っています…",
+  "groupCallYou": "あなた",
+  "groupCallPeerFailed": "接続に失敗しました",
+  "groupCallErrorFull": "この通話は満員です",
+  "groupCallErrorEnded": "通話はすでに終了しています",
+  "groupCallErrorRemoved": "グループから削除されました",
+  "groupCallErrorNobodyJoined": "誰も通話に参加しませんでした",
+  "callBusyElsewhere": "先に現在の通話を終了してください",
+  "groupCallParticipants": "通話中: {count}"
 }

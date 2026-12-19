@@ -1327,5 +1327,22 @@
   "removeDeviceBotNote": "如果此设备被盗，请同时重置每个机器人的所有者。设备上可能仍留有能授权他人使用机器人的密钥。",
   "deleteAccountKeysNotHandedOver": "此设备未能将所有空间密钥发送到你的其他设备。如果现在删除此设备，你可能会失去对这些空间的访问权限。请连接到互联网后重试。",
   "deleteAccountAnyway": "仍然删除",
-  "delegationCannotVerify": "无法验证此设备是否仍已关联。请连接到互联网后重试。"
+  "delegationCannotVerify": "无法验证此设备是否仍已关联。请连接到互联网后重试。",
+  "groupCallTitle": "群组通话",
+  "groupCallIncomingVoice": "群组语音通话",
+  "groupCallIncomingVideo": "群组视频通话",
+  "groupCallCalling": "{name} 正在呼叫",
+  "groupCallJoin": "加入",
+  "groupCallLeave": "离开",
+  "groupCallInProgress": "群组通话进行中",
+  "groupCallReturn": "返回通话",
+  "groupCallWaiting": "正在等待其他人加入…",
+  "groupCallYou": "你",
+  "groupCallPeerFailed": "连接失败",
+  "groupCallErrorFull": "此通话已满",
+  "groupCallErrorEnded": "通话已结束",
+  "groupCallErrorRemoved": "你已被移出群组",
+  "groupCallErrorNobodyJoined": "没有人加入通话",
+  "callBusyElsewhere": "请先结束当前通话",
+  "groupCallParticipants": "通话中：{count}"
 }

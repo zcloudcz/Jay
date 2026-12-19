@@ -117,6 +117,13 @@ builder.Services.AddSingleton<PushNotificationService>();
 // callee whose phone is being rung. Singleton in-memory state, see the file
 // header for why that is fine on one instance.
 builder.Services.AddSingleton<PendingCallStore>();
+// Group calls (spec 2026-11-08): in-memory roster, singleton like the hub's
+// connection map. Options through the DI-resolved IConfiguration so tests can
+// set GroupCalls:* via WebApplicationFactory.
+builder.Services.AddOptions<CallType.Api.Configuration.GroupCallOptions>()
+    .Configure<IConfiguration>((options, config) =>
+        config.GetSection(CallType.Api.Configuration.GroupCallOptions.SectionName).Bind(options));
+builder.Services.AddSingleton<GroupCallService>();
 
 // TURN credential provider — chosen by Turn:Provider:
 //   "shared-secret" (default): HMAC credentials for self-hosted coturn/DeskShare.Turn

@@ -1,0 +1,191 @@
+// ---------------------------------------------------------------------------
+// MessengerHub.GroupCalls.cs - signalling of mesh group calls
+// ---------------------------------------------------------------------------
+// Contract: docs/superpowers/specs/2026-11-08-group-calls.md.
+// Kept apart from the 1:1 call relay on purpose (G8): new method and event
+// names, so CallSignal/BusinessCallSignal and every deployed client stay
+// exactly as they were, and an old client simply has no handler for
+// "GroupCall" / "GroupCallSignal" (SignalR clients log and ignore those).
+//
+// Who may do what is decided by GroupCallService.AudienceAsync alone (see
+// the header there): any DEVICE of a human member identity, in ordinary
+// groups and in channels of a space alike (a channel is a group).
+// ---------------------------------------------------------------------------
+
+using CallType.Api.Services;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.EntityFrameworkCore;
+
+namespace CallType.Api.Hubs;
+
+public partial class MessengerHub
+{
+    /// <summary>Largest relayed group call payload: an SDP with video is a few KiB.</summary>
+    private const int MaxGroupCallPayloadChars = 64 * 1024;
+
+    private static readonly HashSet<string> GroupCallSignalTypes = ["offer", "answer", "ice-candidate"];
+
+    /// <summary>
+    /// The gate of start and join. Membership is checked first, so a device
+    /// outside the group learns nothing about it (not even that it is
+    /// archived or a business group).
+    /// </summary>
+    private async Task<(GroupCallAudience Audience, Guid Identity)> EnsureGroupCallAudienceAsync(
+        Guid groupId, Guid caller)
+    {
+        var audience = await groupCalls.AudienceAsync(groupId);
+        if (audience.Bots.Contains(caller))
+            throw new HubException("group_call_bot");
+        if (!audience.Exists || !audience.Devices.TryGetValue(caller, out var identity))
+            throw new HubException("not_a_group_member");
+        if (audience.Business)
+            throw new HubException("group_call_business_unsupported");
+        // Spaces (arch 3.3): an archived channel is read only, calls included.
+        if (audience.Archived)
+            throw new HubException("channel_archived");
+        return (audience, identity);
+    }
+
+    /// <summary>P1 (RequireBusinessConversations), same as group messages: the caller vs each person.</summary>
+    private async Task EnsureGroupCallPolicyAsync(Guid identity, IReadOnlyCollection<Guid> others)
+    {
+        if (await communicationPolicy.AnyRefusedAsync([identity], others, Context.ConnectionAborted))
+            throw new HubException("business_conversation_required");
+    }
+
+    /// <summary>
+    /// Starts a call in a group or channel, or joins the one already
+    /// running. A new call rings the other human members (G10).
+    /// </summary>
+    public async Task StartGroupCall(Guid groupId, bool video)
+    {
+        var caller = GetCallerDeviceId() ?? throw new HubException("Invalid device identity");
+        var (audience, identity) = await EnsureGroupCallAudienceAsync(groupId, caller);
+        var others = audience.IdentitiesExcept(identity);
+        // An open channel holds every human of its space. Ringing (and
+        // pushing) a hundred people for a six seat call is a storm, so a
+        // big group gets the banner only.
+        var rings = others.Count <= groupCalls.MaxRingIdentities;
+        var running = groupCalls.Get(groupId);
+        // Policy against the people the caller will talk to: those in the
+        // call, or those about to be rung. Not against a whole big channel
+        // (its admission already checked every pair, arch-spaces 3.5).
+        await EnsureGroupCallPolicyAsync(identity,
+            running?.Participants.Select(p => p.Identity).ToList() ?? (rings ? others : []));
+        // A seat held by somebody who is no longer a member is freed first.
+        await groupCalls.ReconcileAsync(groupId, []);
+
+        var result = groupCalls.StartOrJoin(groupId, caller, identity, video);
+        await AfterJoinAsync(result, caller, result.Created ? rings : null);
+        if (result.Created && rings)
+            groupCalls.Ring(result.Snapshot!, audience);
+    }
+
+    public async Task JoinGroupCall(Guid groupId, Guid callId)
+    {
+        var caller = GetCallerDeviceId() ?? throw new HubException("Invalid device identity");
+        var (_, identity) = await EnsureGroupCallAudienceAsync(groupId, caller);
+        if (groupCalls.Get(groupId) is { } running && running.CallId == callId)
+            await EnsureGroupCallPolicyAsync(identity, running.Participants.Select(p => p.Identity).ToList());
+        await groupCalls.ReconcileAsync(groupId, []);
+        await AfterJoinAsync(groupCalls.Join(groupId, callId, caller, identity), caller, null);
+    }
+
+    /// <summary>
+    /// "joined" to the caller (whom to offer to, G9), then "state" to the
+    /// group, then the consequences of leaving another call on the way.
+    /// </summary>
+    private async Task AfterJoinAsync(GroupCallJoinResult result, Guid caller, bool? rang)
+    {
+        switch (result.Status)
+        {
+            case GroupCallJoinStatus.NotFound:
+                throw new HubException("group_call_not_found");
+            case GroupCallJoinStatus.Full:
+                throw new HubException("group_call_full");
+            case GroupCallJoinStatus.Elsewhere:
+                // Another device of the same person is in this call.
+                throw new HubException("group_call_elsewhere");
+        }
+        var snapshot = result.Snapshot!;
+        await Clients.Caller.SendAsync(GroupCallService.EventName,
+            GroupCallService.StateEvent("joined", snapshot, snapshot.Participants.Where(p => p.Device != caller),
+                result.Rejoined, rang),
+            Context.ConnectionAborted);
+        await groupCalls.PublishAsync(snapshot);
+        foreach (var left in result.Left)
+            await groupCalls.PublishAsync(left);
+    }
+
+    public async Task LeaveGroupCall(Guid groupId, Guid callId)
+    {
+        var caller = GetCallerDeviceId() ?? throw new HubException("Invalid device identity");
+        if (groupCalls.Leave(groupId, callId, caller) is { } snapshot)
+            await groupCalls.PublishAsync(snapshot);
+    }
+
+    /// <summary>
+    /// Relays offer/answer/ICE between two participants of the same call.
+    /// The roster is the authority for ICE candidates (no DB query per
+    /// candidate). An OFFER, the start of a new media path, first
+    /// reconciles the roster with the membership, so no new path is ever
+    /// set up with a device that left the group, whatever hook was missed.
+    /// </summary>
+    public async Task GroupCallSignal(Guid groupId, Guid callId, Guid targetDeviceId, string signalType,
+        string payload)
+    {
+        var caller = GetCallerDeviceId() ?? throw new HubException("Invalid device identity");
+        if (!GroupCallSignalTypes.Contains(signalType ?? "") || string.IsNullOrEmpty(payload)
+            || payload.Length > MaxGroupCallPayloadChars || targetDeviceId == caller)
+            throw new HubException("invalid_group_call_signal");
+        if (signalType == "offer")
+            await groupCalls.ReconcileAsync(groupId, []);
+        if (!groupCalls.AreParticipants(groupId, callId, caller, targetDeviceId))
+            throw new HubException("not_in_group_call");
+        // Blocks: the session description of a blocked person never reaches
+        // the one who blocked them, so no media flows between the two. Same
+        // answer as success (no oracle), both stay in the call. ICE without
+        // a description is useless, so it is not checked per candidate.
+        if (signalType != "ice-candidate"
+            && await userBlocks.IsBlockedAsync(caller, targetDeviceId, Context.ConnectionAborted))
+            return;
+        // Dropped when the target has no live connection: its peer
+        // connection is rebuilt when it rejoins (the newcomer offers again).
+        if (OnlineDevices.TryGetValue(targetDeviceId, out var connectionId))
+            await Clients.Client(connectionId).SendAsync("GroupCallSignal", new
+            {
+                groupId,
+                callId,
+                senderId = caller,
+                signalType,
+                payload,
+            }, Context.ConnectionAborted);
+    }
+
+    /// <summary>
+    /// Answers with ONE "sync" event: every call running in a group or
+    /// channel of the caller (app start, reconnect, G11). The client
+    /// REPLACES what it knew with it, so a call that ended while the device
+    /// was offline, or was lost in a server restart, disappears. An empty
+    /// list is sent too, for that reason. Bots get nothing (G6).
+    /// </summary>
+    public async Task RequestGroupCalls()
+    {
+        var ct = Context.ConnectionAborted;
+        var caller = GetCallerDeviceId() ?? throw new HubException("Invalid device identity");
+        if (await db.Devices.AnyAsync(d => d.DeviceId == caller && d.IsBot, ct)) return;
+        var identity = await deviceLists.PrimaryOfAsync(caller, ct);
+        // Cheap pre-filter only; the audience below decides.
+        var groups = await db.GroupMembers
+            .Where(m => m.DeviceId == identity || m.DeviceId == caller)
+            .Select(m => m.GroupId).ToListAsync(ct);
+        var calls = new List<object>();
+        foreach (var snapshot in groupCalls.RunningIn(groups))
+        {
+            var audience = await groupCalls.AudienceAsync(snapshot.GroupId);
+            if (audience.Callable && audience.Devices.ContainsKey(caller))
+                calls.Add(GroupCallService.StateEvent("state", snapshot, snapshot.Participants));
+        }
+        await Clients.Caller.SendAsync(GroupCallService.EventName, new { type = "sync", calls }, ct);
+    }
+}
