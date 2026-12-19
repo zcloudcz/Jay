@@ -301,6 +301,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(l10nEn.groupCallNobodyRung), findsNothing);
     expect(find.text(l10nEn.groupCallParticipants(2)), findsOneWidget);
+    // The call ends inside the test body: the manager waits for the pair
+    // with alice to connect (a timer), and no timer may outlive the body.
+    hub.events.add({
+      'type': 'ended',
+      'groupId': 'g1',
+      'callId': 'c1',
+      'reason': 'empty',
+    });
+    await tester.pumpAndSettle();
   });
 
   test('group calls are available on any device in writable human groups', () {

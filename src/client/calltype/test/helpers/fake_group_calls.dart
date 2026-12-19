@@ -91,8 +91,8 @@ class FakeTrack implements MediaStreamTrack {
 }
 
 class FakeStream implements MediaStream {
-  FakeStream({bool video = false})
-    : audio = [FakeTrack('audio')],
+  FakeStream({bool video = false, bool audio = true})
+    : audio = [if (audio) FakeTrack('audio')],
       videoTracks = [if (video) FakeTrack('video')];
   final List<FakeTrack> audio;
   final List<FakeTrack> videoTracks;

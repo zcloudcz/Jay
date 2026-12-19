@@ -1,11 +1,13 @@
 import 'dart:async';
 
+import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:go_router/go_router.dart';
 
 import '../features/channels/channels_controller.dart';
+import '../features/groups/group_conversation.dart';
 import '../features/spaces/space_controller.dart';
 import '../features/spaces/space_models.dart';
 import '../features/spaces/space_ui.dart' show spaceChannelPath, spaceIsRemoved;
@@ -121,23 +123,47 @@ Future<String> resolveNotificationRoute(BuildContext context, Uri uri) async {
     if (segments.length != 2 || segments.first != 'chats') return fallback;
     final db = context.read<AppDatabase?>();
     final spaces = context.read<SpaceController?>();
+    // Read before the first await (the context may be gone after it).
+    final api = context.read<ApiClient?>();
     if (db == null) return fallback;
     final query = db.select(db.conversations)
       ..where((row) => row.id.equals(id));
     var conversation = await query.getSingleOrNull();
     if (conversation == null) {
-      // No row: a first message that is still being saved, or a channel
-      // nobody wrote in yet. The second is the normal case of a group call
-      // alert (a call stores no message), so a channel this identity is a
-      // member of opens without a row, like the router's own fallback for
-      // `/chats/<id>`. Known channels first, then the row, then the server.
+      // No row: a first message that is still being saved, or a channel or
+      // group nobody wrote in yet. The second is the normal case of a group
+      // call alert (a call stores no message), so a channel this identity
+      // is a member of opens without a row, like the router's own fallback
+      // for `/chats/<id>`, and an ordinary group gets its row now. Known
+      // channels first, then the server's word on the group, then the row,
+      // then the spaces from the server.
       var channel = await _findMemberChannel(
         spaces,
         id,
         refresh: false,
         window: syncWindow,
       );
-      if (channel == null) {
+      if (channel == null && api != null) {
+        // A group created a moment ago whose first event here is a call.
+        final group = await ensureGroupConversation(
+          db,
+          api,
+          id,
+        ).timeout(syncWindow, onTimeout: () => null);
+        if (group?.spaceId != null) {
+          // A channel of a space this device has not built yet.
+          channel = await _findMemberChannel(
+            spaces,
+            id,
+            refresh: true,
+            window: syncWindow,
+          );
+          if (channel == null) return fallback;
+        } else if (group != null) {
+          conversation = await query.getSingleOrNull();
+        }
+      }
+      if (channel == null && conversation == null) {
         try {
           conversation = await query
               .watchSingleOrNull()

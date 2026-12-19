@@ -19,9 +19,17 @@ void main() {
   var busy = false;
   String? identity;
 
+  /// Every media request, as `audio+video`, `audio` or `video`.
+  late List<String> requests;
+
+  /// Refuses a request of that kind (no webcam, permission denied).
+  bool Function(String kind)? refuseMedia;
+
   GroupCallManager build({
     Duration ringTimeout = const Duration(seconds: 45),
     Duration aloneTimeout = const Duration(seconds: 60),
+    Duration pairTimeout = const Duration(seconds: 10),
+    Future<void> Function()? mediaGate,
   }) => GroupCallManager(
     signalRClient: hub,
     apiClient: FakeGroupCallApi(),
@@ -33,7 +41,12 @@ void main() {
       return peer;
     },
     mediaFactory: (config) async {
-      final stream = FakeStream(video: config['video'] != false);
+      final audio = config['audio'] != false, video = config['video'] != false;
+      final kind = [if (audio) 'audio', if (video) 'video'].join('+');
+      requests.add(kind);
+      await mediaGate?.call();
+      if (refuseMedia?.call(kind) ?? false) throw StateError('NotFoundError');
+      final stream = FakeStream(video: video, audio: audio);
       media.add(stream);
       return stream;
     },
@@ -44,6 +57,7 @@ void main() {
     },
     ringTimeout: ringTimeout,
     aloneTimeout: aloneTimeout,
+    pairTimeout: pairTimeout,
   );
 
   setUp(() {
@@ -51,6 +65,8 @@ void main() {
     peers = [];
     media = [];
     renderers = [];
+    requests = [];
+    refuseMedia = null;
     busy = false;
     identity = null;
     manager = build();
@@ -288,6 +304,9 @@ void main() {
       event(joined(['alice']));
       await pumpEventQueue();
       expect(peers, hasLength(1));
+      peers.single.onIceConnectionState!(
+        RTCIceConnectionState.RTCIceConnectionStateConnected,
+      );
       hub.invocations.clear();
 
       await manager.onConnected();
@@ -361,31 +380,223 @@ void main() {
   });
 
   test(
-    'the telephone button on a running VIDEO call joins with the camera off',
+    'the telephone button on a running VIDEO call joins by voice, the camera '
+    'is opened only on request',
     () async {
+      // A desktop without a webcam (or a denied camera permission): any
+      // request that includes the camera fails as a whole.
+      refuseMedia = (kind) => kind.contains('video');
       await manager.start(_group, video: false);
       event(joined(['alice'], video: true));
       await pumpEventQueue();
 
       expect(manager.isVideo, isTrue, reason: "the running call's kind wins");
+      expect(manager.phase, GroupCallPhase.active);
+      expect(manager.error, isNull);
       expect(manager.isCameraOff, isTrue);
-      expect(media.single.videoTracks.single.enabled, isFalse);
+      expect(requests, ['audio'], reason: 'the camera is not even asked for');
       expect(media.single.audio.single.enabled, isTrue);
-      expect(peers.single.tracks, 2, reason: 'the track is there, disabled');
+      expect(peers.single.tracks, 1);
+      expect(manager.localRenderer, isNull);
 
-      // The user switches the camera on: consent.
+      // The switch, with no camera to open: the call goes on by voice.
       manager.toggleCamera();
-      expect(media.single.videoTracks.single.enabled, isTrue);
-      await manager.leave();
+      await pumpEventQueue();
+      expect(requests, ['audio', 'video']);
+      expect(manager.isCameraOff, isTrue);
+      expect(manager.cameraUnavailable, isTrue);
+      expect(manager.phase, GroupCallPhase.active);
+      expect(peers, hasLength(1), reason: 'nothing to renegotiate');
 
-      // Asked for video: the camera is on from the start.
+      // A camera was plugged in: the user switches it on, consent.
+      refuseMedia = null;
+      manager.toggleCamera();
+      await pumpEventQueue();
+      expect(manager.isCameraOff, isFalse);
+      expect(manager.cameraUnavailable, isFalse);
+      expect(media.last.videoTracks.single.enabled, isTrue);
+      expect(manager.localRenderer?.srcObject, same(media.last));
+      // Every pair gets the track through a fresh offer.
+      expect(peers, hasLength(2));
+      expect(peers.first.closed, isTrue);
+      expect(peers.last.tracks, 2, reason: 'microphone + camera');
+      expect(hub.sentSignals.where((s) => s == 'alice:offer'), hasLength(2));
+
+      // Off again only disables the track, on again asks for nothing new.
+      manager.toggleCamera();
+      expect(media.last.videoTracks.single.enabled, isFalse);
+      manager.toggleCamera();
+      await pumpEventQueue();
+      expect(requests, hasLength(3));
+      expect(peers, hasLength(2));
+
+      await manager.leave();
+      expect(media.every((m) => m.disposed), isTrue);
+      expect(
+        media
+            .expand((m) => m.getTracks())
+            .every((t) => (t as FakeTrack).stopped),
+        isTrue,
+      );
+
+      // Asked for video: the camera is on from the start, one request.
+      requests.clear();
       await manager.start(_group, video: true);
       event(joined(['alice'], video: true));
       await pumpEventQueue();
+      expect(requests, ['audio+video']);
       expect(manager.isCameraOff, isFalse);
       expect(media.last.videoTracks.single.enabled, isTrue);
     },
   );
+
+  test('the camera switched on while the microphone prompt is open is opened '
+      'after it', () async {
+    final gate = Completer<void>();
+    manager.dispose();
+    manager = build(mediaGate: () => gate.future);
+    await manager.start(_group, video: false);
+    event(joined(['alice'], video: true));
+    await pumpEventQueue();
+    expect(requests, ['audio']);
+    manager.toggleCamera();
+    gate.complete();
+    await pumpEventQueue();
+    expect(requests, ['audio', 'video']);
+    expect(manager.isCameraOff, isFalse);
+    expect(peers.last.tracks, 2);
+  });
+
+  test(
+    'leaving with the permission prompt unanswered frees the event queue',
+    () async {
+      final gate = Completer<void>();
+      manager.dispose();
+      manager = build(mediaGate: () => gate.future);
+      await manager.start(_group, video: true);
+      event(joined(['alice'], video: true));
+      await pumpEventQueue();
+      expect(manager.phase, GroupCallPhase.active);
+      expect(media, isEmpty, reason: 'the prompt is open');
+
+      await manager.leave();
+      await pumpEventQueue();
+      expect(manager.inCall, isFalse);
+      expect(manager.error, isNull);
+
+      // Events are handled again: a ring of another group, a new banner.
+      hub.events.add({
+        'type': 'ring',
+        'groupId': 'g2',
+        'callId': 'c2',
+        'callerId': 'bob',
+        'video': false,
+      });
+      await pumpEventQueue();
+      expect(manager.incoming?.groupId, 'g2');
+
+      // The user answers the old prompt at last: nothing stays open.
+      gate.complete();
+      await pumpEventQueue();
+      expect(media.single.disposed, isTrue);
+      expect(
+        media.single.getTracks().every((t) => (t as FakeTrack).stopped),
+        isTrue,
+      );
+      expect(peers, isEmpty);
+    },
+  );
+
+  test(
+    'a rejoin offers again to every pair that was not connected yet',
+    () async {
+      await manager.start(_group, video: false);
+      event(joined(['alice', 'bob']));
+      await pumpEventQueue();
+      // Alice answered and connected; Bob's answer was lost with the
+      // SignalR connection.
+      signal('alice', 'answer', 'v=0 answer');
+      await pumpEventQueue();
+      peers[0].onIceConnectionState!(
+        RTCIceConnectionState.RTCIceConnectionStateConnected,
+      );
+      hub.invocations.clear();
+
+      await manager.onConnected();
+      event({
+        ...joined(['alice', 'bob']),
+        'rejoined': true,
+      });
+      await pumpEventQueue();
+      expect(hub.sentSignals, ['bob:offer', 'bob:ice-candidate']);
+      expect(peers, hasLength(3));
+      expect(peers[0].closed, isFalse, reason: 'the live pair is kept');
+      expect(peers[1].closed, isTrue);
+    },
+  );
+
+  test('a pair that does not connect is offered again by the lower id', () {
+    fakeAsync((async) {
+      // Real-time free: the timeout is fake time.
+      final m = build(pairTimeout: const Duration(seconds: 10));
+      m.start(_group, video: false);
+      async.flushMicrotasks();
+      // "alice" sorts before "me", "zed" after: this device repairs only
+      // its pair with zed, alice repairs hers with us.
+      event(joined(['alice', 'zed']));
+      async.flushMicrotasks();
+      expect(hub.sentSignals.where((s) => s.endsWith(':offer')), [
+        'alice:offer',
+        'zed:offer',
+      ]);
+      // Crossed offers: zed offered at the same moment, both sides now
+      // answer and nobody is answered.
+      signal('zed', 'offer', 'v=0 offer');
+      async.flushMicrotasks();
+      hub.invocations.clear();
+
+      async.elapse(const Duration(seconds: 11));
+      expect(hub.sentSignals.where((s) => s.endsWith(':offer')), ['zed:offer']);
+      final repaired = peers.last;
+      expect(m.peers.last.connection, same(repaired));
+
+      // It connects: no further offer.
+      signal('zed', 'answer', 'v=0 answer');
+      async.flushMicrotasks();
+      repaired.onIceConnectionState!(
+        RTCIceConnectionState.RTCIceConnectionStateConnected,
+      );
+      hub.invocations.clear();
+      async.elapse(const Duration(seconds: 60));
+      expect(hub.sentSignals, isEmpty);
+
+      // ICE fails later: three more offers, then the tile says failed.
+      repaired.onIceConnectionState!(
+        RTCIceConnectionState.RTCIceConnectionStateFailed,
+      );
+      async.elapse(const Duration(seconds: 120));
+      expect(hub.sentSignals.where((s) => s.endsWith(':offer')), [
+        'zed:offer',
+        'zed:offer',
+        'zed:offer',
+      ]);
+      expect(m.peers.last.failed, isTrue);
+      expect(m.peers.first.failed, isFalse, reason: "alice's side repairs");
+
+      // Somebody new whose offer never arrives (zoe sorts after me).
+      hub.invocations.clear();
+      event({
+        'type': 'state',
+        'participants': ['alice', 'zed', 'me', 'zoe'],
+        'video': false,
+        'maxParticipants': 6,
+      });
+      async.flushMicrotasks();
+      async.elapse(const Duration(seconds: 11));
+      expect(hub.sentSignals.where((s) => s.endsWith(':offer')), ['zoe:offer']);
+      m.dispose();
+    });
+  });
 
   test(
     'mute and camera off pressed while the media are still pending hold',
@@ -607,6 +818,9 @@ void main() {
       expect(hub.invocations, [
         ['LeaveGroupCall', _group, _call],
       ]);
+      // It may also be this device in another browser tab (the server
+      // ignores the leave then): no Join is offered here either way.
+      expect(manager.joinedElsewhere(_group), isTrue);
 
       hub.invocations.clear();
       hub.events.add({
@@ -627,8 +841,26 @@ void main() {
       hub.events.add(state(['me'], version: 1, callId: 'c10'));
       await pumpEventQueue();
       expect(hub.invocations.map((i) => i.first), ['StartGroupCall']);
+      expect(manager.joinedElsewhere(_group), isFalse);
     },
   );
+
+  test('a ring and an entry report their group (conversation row)', () async {
+    final seen = <String>[];
+    manager.groupSeen = seen.add;
+    hub.events.add({
+      'type': 'ring',
+      'groupId': 'G2',
+      'callId': 'c2',
+      'callerId': 'bob',
+      'video': false,
+    });
+    await pumpEventQueue();
+    expect(seen, ['g2']);
+    manager.declineIncoming();
+    await manager.start(_group, video: false);
+    expect(seen, ['g2', _group]);
+  });
 
   test(
     'a voice call gets a renderer per peer (web plays audio through it)',

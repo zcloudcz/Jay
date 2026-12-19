@@ -47,7 +47,8 @@ public sealed record GroupCallSnapshot(Guid GroupId, Guid CallId, bool Video, Gu
 /// The devices that may take part in, be rung for and hear about the calls
 /// of one group right now: every device of every non-bot member identity,
 /// mapped to its identity. <see cref="Bots"/> are the member rows of bots
-/// (only to tell a bot "group_call_bot" instead of "not a member").
+/// and the bot devices linked to a human member: they hear nothing of calls
+/// and are told "group_call_bot" instead of "not a member".
 /// </summary>
 public sealed record GroupCallAudience(bool Exists, bool Business, bool Archived,
     IReadOnlyDictionary<Guid, Guid> Devices, IReadOnlySet<Guid> Bots)
@@ -90,6 +91,13 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
     private sealed class Participant
     {
         public required Guid Identity;
+        // The SignalR connection that joined (or rejoined) last: the one
+        // the call lives on. WHY: a device can have several connections
+        // (two browser tabs share a device id, a reconnect overlaps the
+        // dying socket). Only the closing of THIS connection starts the
+        // grace, and a leave from another connection counts only once
+        // this one is gone (see Leave).
+        public required string Connection;
         public ITimer? Grace;
         public Guid? GraceId;
     }
@@ -154,15 +162,31 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
             .Select(m => new { m.DeviceId, m.Device.IsBot }).ToListAsync(ct);
         var bots = rows.Where(r => r.IsBot).Select(r => r.DeviceId).ToHashSet();
         var humans = rows.Where(r => !r.IsBot).Select(r => r.DeviceId).ToList();
-        // A member row is an identity; a row from before 1.5.0 may still be
-        // a companion id, so every row is resolved to its primary first.
-        var identities = (await deviceLists.PrimariesOfManyAsync(humans, ct)).Values.Distinct().ToList();
+        // A member row is an identity: every device of it belongs. The
+        // exception is a row that names a COMPANION: the 1.5.0 migration
+        // left such rows where moving them to the identity would push the
+        // group over the fan-out cap (MoveCompanionGroupRowsToIdentity),
+        // and there the row stays what it was before 1.5.0, that one
+        // device. Same rule as the group message path, which requires the
+        // devices the rows name: a call must not admit the phone and the
+        // other companions of an identity that cannot read the group.
+        var rowPrimaries = await deviceLists.PrimariesOfManyAsync(humans, ct);
+        var identities = humans.Where(d => rowPrimaries[d] == d).ToHashSet();
+        var deviceRows = humans.Where(d => rowPrimaries[d] != d).ToHashSet();
         var devices = await deviceLists.DevicesOfAsync(identities, ct);
+        devices.UnionWith(deviceRows);
         var map = await deviceLists.PrimariesOfManyAsync(devices, ct);
+        // Bots are excluded per DEVICE, after the expansion: a bot linked
+        // as a companion of a human member has no member row of its own,
+        // and would otherwise get roster events and a seat.
+        var botDevices = await db.Devices.AsNoTracking()
+            .Where(d => devices.Contains(d.DeviceId) && d.IsBot).Select(d => d.DeviceId).ToListAsync(ct);
+        bots.UnionWith(botDevices);
         // Fail closed: a device whose primary changed between the two reads
         // (a list write in between) is simply not in the audience this time.
-        var allowed = identities.ToHashSet();
-        var result = map.Where(p => allowed.Contains(p.Value)).ToDictionary(p => p.Key, p => p.Value);
+        var result = map.Where(p => !bots.Contains(p.Key)
+                && (identities.Contains(p.Value) || deviceRows.Contains(p.Key)))
+            .ToDictionary(p => p.Key, p => p.Value);
         return new GroupCallAudience(true, group.OrganizationId is not null, group.ArchivedAt is not null,
             result, bots);
     }
@@ -175,12 +199,12 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
     /// Starts a call in the group, or joins the running one (the existing
     /// kind wins: two people pressing "call" at once end up in one call).
     /// </summary>
-    public GroupCallJoinResult StartOrJoin(Guid groupId, Guid device, Guid identity, bool video)
+    public GroupCallJoinResult StartOrJoin(Guid groupId, Guid device, Guid identity, bool video, string connection)
     {
         lock (_gate)
         {
             if (_calls.TryGetValue(groupId, out var running))
-                return JoinLocked(running, device, identity);
+                return JoinLocked(running, device, identity, connection);
             var left = LeaveOthersLocked(device, groupId);
             var call = new Call
             {
@@ -193,27 +217,29 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
                 Max = video ? Options.MaxVideoParticipants : Options.MaxAudioParticipants,
             };
             _calls[groupId] = call;
-            AddLocked(call, device, identity);
+            AddLocked(call, device, identity, connection);
             return new GroupCallJoinResult(GroupCallJoinStatus.Joined, call.Snapshot(), true, left);
         }
     }
 
-    public GroupCallJoinResult Join(Guid groupId, Guid callId, Guid device, Guid identity)
+    public GroupCallJoinResult Join(Guid groupId, Guid callId, Guid device, Guid identity, string connection)
     {
         lock (_gate)
         {
             if (!_calls.TryGetValue(groupId, out var call) || call.CallId != callId)
                 return new GroupCallJoinResult(GroupCallJoinStatus.NotFound, null, false, []);
-            return JoinLocked(call, device, identity);
+            return JoinLocked(call, device, identity, connection);
         }
     }
 
-    private GroupCallJoinResult JoinLocked(Call call, Guid device, Guid identity)
+    private GroupCallJoinResult JoinLocked(Call call, Guid device, Guid identity, string connection)
     {
         if (call.Participants.TryGetValue(device, out var existing) && existing.Identity == identity)
         {
-            // Rejoin (reconnect, app restart): keep the place, stop the grace.
+            // Rejoin (reconnect, app restart): keep the place, stop the
+            // grace. The call now lives on the connection that asked.
             CancelGrace(existing);
+            existing.Connection = connection;
             return new GroupCallJoinResult(GroupCallJoinStatus.Joined, call.Snapshot(), false, [], Rejoined: true);
         }
         // One device per identity: a person is one tile and one seat. The
@@ -229,13 +255,13 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
             return new GroupCallJoinResult(GroupCallJoinStatus.Full, call.Snapshot(), false, []);
         foreach (var old in replaced) RemoveLocked(call, old, keepEmpty: true);
         var left = LeaveOthersLocked(device, call.GroupId);
-        AddLocked(call, device, identity);
+        AddLocked(call, device, identity, connection);
         return new GroupCallJoinResult(GroupCallJoinStatus.Joined, call.Snapshot(), false, left);
     }
 
-    private void AddLocked(Call call, Guid device, Guid identity)
+    private void AddLocked(Call call, Guid device, Guid identity, string connection)
     {
-        call.Participants[device] = new Participant { Identity = identity };
+        call.Participants[device] = new Participant { Identity = identity, Connection = connection };
         call.Order.Add(device);
         call.Version++;
         _groupOfDevice[device] = call.GroupId;
@@ -269,13 +295,24 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
         participant.GraceId = null;
     }
 
-    /// <summary>Removes the device; null when it was not in that call (no-op).</summary>
-    public GroupCallSnapshot? Leave(Guid groupId, Guid callId, Guid device)
+    /// <summary>
+    /// Removes the device; null when it was not in that call (no-op).
+    /// A leave from ANOTHER connection of the device than the one the call
+    /// lives on is the "I am listed but not in this call" clean-up of an
+    /// app that restarted or a page that reloaded. It counts only when
+    /// that connection is gone (in its grace). WHY: a second browser tab
+    /// of the same device sends exactly the same leave, and it must not
+    /// throw the first tab out of its running call. A ghost whose socket
+    /// the server has not seen close yet leaves by the grace instead.
+    /// </summary>
+    public GroupCallSnapshot? Leave(Guid groupId, Guid callId, Guid device, string connection)
     {
         lock (_gate)
         {
             if (!_calls.TryGetValue(groupId, out var call) || call.CallId != callId
-                || !call.Participants.ContainsKey(device))
+                || !call.Participants.TryGetValue(device, out var participant))
+                return null;
+            if (participant.Connection != connection && participant.Grace is null)
                 return null;
             return RemoveLocked(call, device);
         }
@@ -326,16 +363,21 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
     }
 
     /// <summary>
-    /// The device's last SignalR connection closed. It stays in the roster
-    /// for the grace period (G12); a rejoin cancels the removal.
+    /// A SignalR connection of the device closed. When it is the one its
+    /// call lives on, the device stays in the roster for the grace period
+    /// (G12); a rejoin (from any connection of the device) cancels the
+    /// removal. Another connection of the device closing changes nothing:
+    /// a second tab that is closed again, or the old socket of a device
+    /// that already rejoined on its new one.
     /// </summary>
-    public void OnDisconnected(Guid device)
+    public void OnDisconnected(Guid device, string connection)
     {
         lock (_gate)
         {
             if (!_groupOfDevice.TryGetValue(device, out var groupId)
                 || !_calls.TryGetValue(groupId, out var call)
-                || !call.Participants.TryGetValue(device, out var participant))
+                || !call.Participants.TryGetValue(device, out var participant)
+                || participant.Connection != connection)
                 return;
             CancelGrace(participant);
             var graceId = Guid.NewGuid();

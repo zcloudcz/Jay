@@ -131,12 +131,14 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
             // Only remove if the stored connection ID matches ours — prevents
             // a stale disconnect from removing a newer reconnection's entry.
             OnlineDevices.TryRemove(new KeyValuePair<Guid, string>(deviceId, Context.ConnectionId));
-            // Group calls (spec 2026-11-08 G12): a participant whose last
+            // Group calls (spec 2026-11-08 G12): a participant whose call
             // connection closed gets a grace period before it leaves the
-            // roster. A newer connection of the same device means it is
-            // back already; its rejoin keeps it in the call.
-            if (!OnlineDevices.ContainsKey(deviceId))
-                groupCalls.OnDisconnected(deviceId);
+            // roster; its rejoin on a new connection keeps it in the call.
+            // The service compares the connection: another tab of the same
+            // device closing must not end the call of the first one, and a
+            // page that reloaded must not stay in the roster for as long as
+            // its new connection lives.
+            groupCalls.OnDisconnected(deviceId, Context.ConnectionId);
         }
 
         return base.OnDisconnectedAsync(exception);

@@ -8,6 +8,8 @@ import 'package:calltype/features/spaces/space_models.dart';
 import 'package:calltype_core/spaces/space_api.dart';
 import 'package:calltype_core/spaces/space_service.dart';
 import 'package:calltype_core/crypto/push_seal.dart';
+import 'package:calltype_core/network/api_client.dart';
+import 'package:dio/dio.dart';
 import 'package:calltype_core/network/group_dtos.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:drift/native.dart';
@@ -84,6 +86,7 @@ void main() {
       MultiProvider(
         providers: [
           Provider<AppDatabase>.value(value: db),
+          Provider<ApiClient>.value(value: _Groups()),
           ChangeNotifierProvider<SpaceController>.value(value: spaces),
         ],
         child: localizedApp(router: router),
@@ -122,6 +125,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('/spaces/space/channels/quiet'), findsOneWidget);
     expect(spaces.loaded, isTrue);
+
+    // The first call of an ordinary group created a moment ago, on a
+    // device that was offline: no message, so no row. The server confirms
+    // the membership, the group gets its row and opens (banner with Join).
+    push.openedController.add({
+      'type': 'incoming_call',
+      'conversationId': 'fresh',
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('/chats/fresh'), findsOneWidget);
+    final fresh = await tester.runAsync(
+      () => (db.select(
+        db.conversations,
+      )..where((row) => row.id.equals('fresh'))).getSingle(),
+    );
+    expect(fresh!.type, 'group');
 
     // A private channel of the space this identity is not a member of.
     push.openedController.add({
@@ -211,4 +230,20 @@ class _Keys implements PushKeyStore {
 
   @override
   Future<void> write(Uint8List value) async => key = value;
+}
+
+/// The server's word on groups: `fresh` is an ordinary group this identity
+/// is a member of, everything else is unknown (404, also a 1:1 id).
+class _Groups extends ApiClient {
+  _Groups() : super(baseUrl: 'http://unused');
+
+  @override
+  Future<GroupDetails> getGroup(String groupId) async {
+    if (groupId == 'fresh') return GroupDetails(groupId: groupId);
+    final options = RequestOptions(path: '/groups/$groupId');
+    throw DioException(
+      requestOptions: options,
+      response: Response(requestOptions: options, statusCode: 404),
+    );
+  }
 }

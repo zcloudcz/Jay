@@ -854,4 +854,89 @@ public class GroupCallHubTests : IntegrationTestBase
         Roster(taken).Should().Equal(a.Id);
         await pa.WaitCallAsync(StateWith(a.Id, bWeb.Id));
     }
+
+    [Fact]
+    public async Task A_second_connection_of_the_device_does_not_end_its_call_and_a_reloaded_page_frees_the_seat()
+    {
+        await using var factory = Factory.WithWebHostBuilder(b =>
+            b.UseSetting("GroupCalls:ReconnectGraceSeconds", "2"));
+        var a = await DeviceAsync(factory);
+        var b = await DeviceAsync(factory);
+        var group = await GroupAsync(a, b.Id);
+        var tab1 = await ConnectAsync(factory, a);
+        await using var pb = await ConnectAsync(factory, b);
+        var callId = await StartAsync(tab1, group);
+        await pb.Hub.InvokeAsync("JoinGroupCall", group, callId);
+        await pb.WaitCallAsync(StateWith(a.Id, b.Id));
+
+        // A second browser tab of the same device: it finds itself listed
+        // in a call it is not in and sends the clean-up leave of a ghost.
+        await using var tab2 = await ConnectAsync(factory, a);
+        Roster((await tab2.SyncAsync()).GetProperty("calls")[0]).Should().Contain(a.Id);
+        await tab2.Hub.InvokeAsync("LeaveGroupCall", group, callId);
+        Roster((await pb.SyncAsync()).GetProperty("calls")[0]).Should().BeEquivalentTo([a.Id, b.Id],
+            "the first tab is live: its call is not ended from another tab");
+
+        // The first tab is closed (or the page reloaded): the same leave
+        // now frees the seat at once, without it the grace does.
+        await tab1.DisposeAsync();
+        var deadline = DateTime.UtcNow.AddMilliseconds(WaitMs);
+        while (true)
+        {
+            await tab2.Hub.InvokeAsync("LeaveGroupCall", group, callId);
+            if (!Roster((await pb.SyncAsync()).GetProperty("calls")[0]).Contains(a.Id)) break;
+            DateTime.UtcNow.Should().BeBefore(deadline, "the closed tab must leave the roster");
+            await Task.Delay(25);
+        }
+
+        // The tab the call does not live on closing changes nothing.
+        await tab2.Hub.InvokeAsync("JoinGroupCall", group, callId);
+        await pb.WaitCallAsync(e => StateWith(a.Id, b.Id)(e) && Roster(e)[^1] == a.Id);
+        var tab3 = await ConnectAsync(factory, a);
+        await tab3.DisposeAsync();
+        await Task.Delay(TimeSpan.FromSeconds(3));
+        Roster((await pb.SyncAsync()).GetProperty("calls")[0]).Should().Contain(a.Id,
+            "only the connection the call lives on starts the grace");
+    }
+
+    [Fact]
+    public async Task A_bot_linked_to_a_member_is_outside_and_a_legacy_companion_row_admits_only_that_device()
+    {
+        var a = await DeviceAsync(Factory);
+        var b = await DeviceAsync(Factory);
+        var bBot = await DeviceAsync(Factory, isBot: true);
+        var c = await DeviceAsync(Factory);
+        var cWeb = await DeviceAsync(Factory);
+        await LinkAsync(b.Id, bBot.Id);
+        await LinkAsync(c.Id, cWeb.Id);
+        var group = await GroupAsync(a, b.Id);
+        // A row from before 1.5.0 that the migration left alone: it names
+        // the companion, not the identity.
+        await WithDbAsync(db =>
+        {
+            db.GroupMembers.Add(new GroupMember { GroupId = group, DeviceId = cWeb.Id, Role = "member" });
+            return Task.CompletedTask;
+        });
+        await using var pa = await ConnectAsync(Factory, a);
+        await using var pBot = await ConnectAsync(Factory, bBot);
+        await using var pc = await ConnectAsync(Factory, c);
+        await using var pcWeb = await ConnectAsync(Factory, cWeb);
+
+        var callId = await StartAsync(pa, group);
+        await pcWeb.WaitCallAsync(e => Is(e, "ring"));
+        (await Rejects(() => pBot.Hub.InvokeAsync("JoinGroupCall", group, callId)))
+            .Message.Should().Contain("group_call_bot");
+        (await Rejects(() => pc.Hub.InvokeAsync("JoinGroupCall", group, callId)))
+            .Message.Should().Contain("not_a_group_member");
+        (await pc.SyncAsync()).GetProperty("calls").GetArrayLength().Should().Be(0);
+
+        await pcWeb.Hub.InvokeAsync("JoinGroupCall", group, callId);
+        var both = await pa.WaitCallAsync(StateWith(a.Id, cWeb.Id));
+        Identities(both).Should().Equal(a.Id, c.Id);
+        // Barrier: everything sent so far has arrived.
+        await pa.SyncAsync();
+        await pBot.Hub.InvokeAsync("RequestGroupCalls");
+        pBot.Calls.Should().BeEmpty("a bot device of a human member hears nothing of calls");
+        pc.Calls.Should().OnlyContain(e => Is(e, "sync"), "the phone is not in the audience of a device row");
+    }
 }

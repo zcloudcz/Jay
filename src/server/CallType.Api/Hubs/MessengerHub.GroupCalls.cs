@@ -75,7 +75,7 @@ public partial class MessengerHub
         // A seat held by somebody who is no longer a member is freed first.
         await groupCalls.ReconcileAsync(groupId, []);
 
-        var result = groupCalls.StartOrJoin(groupId, caller, identity, video);
+        var result = groupCalls.StartOrJoin(groupId, caller, identity, video, Context.ConnectionId);
         await AfterJoinAsync(result, caller, result.Created ? rings : null);
         if (result.Created && rings)
             groupCalls.Ring(result.Snapshot!, audience);
@@ -88,7 +88,7 @@ public partial class MessengerHub
         if (groupCalls.Get(groupId) is { } running && running.CallId == callId)
             await EnsureGroupCallPolicyAsync(identity, running.Participants.Select(p => p.Identity).ToList());
         await groupCalls.ReconcileAsync(groupId, []);
-        await AfterJoinAsync(groupCalls.Join(groupId, callId, caller, identity), caller, null);
+        await AfterJoinAsync(groupCalls.Join(groupId, callId, caller, identity, Context.ConnectionId), caller, null);
     }
 
     /// <summary>
@@ -120,7 +120,7 @@ public partial class MessengerHub
     public async Task LeaveGroupCall(Guid groupId, Guid callId)
     {
         var caller = GetCallerDeviceId() ?? throw new HubException("Invalid device identity");
-        if (groupCalls.Leave(groupId, callId, caller) is { } snapshot)
+        if (groupCalls.Leave(groupId, callId, caller, Context.ConnectionId) is { } snapshot)
             await groupCalls.PublishAsync(snapshot);
     }
 

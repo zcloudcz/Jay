@@ -124,5 +124,13 @@ void main() {
 
     groupCalls.declineIncoming();
     await tester.pumpAndSettle();
+
+    // A ring that is over before the frame that would open it (the app was
+    // in the background and a sibling device answered): no screen.
+    hub.events.add({'type': 'ring', 'groupId': 'g2', 'callId': 'c2', 'callerId': 'alice', 'video': false});
+    hub.events.add({'type': 'ended', 'groupId': 'g2', 'callId': 'c2', 'reason': 'empty'});
+    await tester.pumpAndSettle();
+    expect(groupCalls.incoming, isNull);
+    expect(opened, ['g1']);
   });
 }

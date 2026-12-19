@@ -211,9 +211,12 @@ singleton) and relays offer/answer/ICE between participants. Hub methods
 (`ring`/`joined`/`state`/`ended`/`sync`, roster entries
 `{deviceId, identityId}`, per-call `version`) and `GroupCallSignal`.
 WHO belongs to a call is decided only by `GroupCallService.AudienceAsync`
-(every device of every human member identity; never bots, business groups or
+(every device of every human member identity, a pre-1.5.0 row that names a
+companion only that device; never bots or bot devices, business groups or
 archived channels): any device of a member may call, one device per identity
-(`group_call_elsewhere`). `GroupEndpoints.NotifyGroupChangedAsync` reconciles
+(`group_call_elsewhere`). A roster seat belongs to the connection that joined
+last: only its closing starts the grace, and a leave from another connection
+of the device (second browser tab) counts only once it is gone. `GroupEndpoints.NotifyGroupChangedAsync` reconciles
 the roster on every membership change, so never send `GroupChanged` another
 way. Only devices with capability `gcall1` are rung or pushed (generic
 `incoming_call` push with the group id). 1:1 calls are unchanged (phone only).

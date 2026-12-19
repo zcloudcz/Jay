@@ -45,6 +45,7 @@ import 'features/contacts/contacts_controller.dart';
 import 'features/devices/device_service.dart';
 import 'features/devices/history_transfer.dart';
 import 'features/devices/own_device_sender.dart';
+import 'features/groups/group_conversation.dart';
 import 'features/groups/group_topic_service.dart';
 import 'features/media/media_service.dart';
 import 'features/media/media_store.dart';
@@ -219,6 +220,10 @@ Future<void> _start() async {
     },
   );
   webrtcManager.otherCallActive = () => groupCalls.inCall;
+  // A call can be the first thing that happens in a new group: give it its
+  // conversation row, so the chat behind the call screen exists.
+  groupCalls.groupSeen = (groupId) =>
+      unawaited(ensureGroupConversation(db, apiClient, groupId));
 
   // App-wide inbox: decrypts + persists EVERY incoming message, even when
   // no chat screen is open. Must start before SignalR connects — the server

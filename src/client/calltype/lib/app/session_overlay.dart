@@ -185,7 +185,16 @@ class _SessionOverlayState extends State<SessionOverlay>
     }
     _groupRingShown = ring.callId;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _locked) return;
+      // The frame may come much later (the app was in the background): the
+      // ring this callback was made for can be over by then, answered on
+      // another device of this person or timed out. Opening the screen
+      // then would show an ended call.
+      if (_groupCalls?.incoming?.callId != ring.callId) return;
+      if (!mounted || _locked) {
+        // Locked meanwhile: the ring is shown after the unlock.
+        _groupRingShown = null;
+        return;
+      }
       if (widget.openGroupCall == null &&
           router.routerDelegate.currentConfiguration.uri.path ==
               '/group-call/${ring.groupId}') {
@@ -194,6 +203,9 @@ class _SessionOverlayState extends State<SessionOverlay>
       (widget.openGroupCall ??
           (id) => unawaited(router.push('/group-call/$id')))(ring.groupId);
     });
+    // A ring arrives from the network, not from a frame: without this the
+    // callback waits for whatever draws next.
+    WidgetsBinding.instance.scheduleFrame();
   }
 
   /// [automatic]: the prompt opened by itself; a cancel there is not an

@@ -14,8 +14,16 @@ import 'signalr_client.dart';
 /// stay end-to-end encrypted by DTLS-SRTP like a 1:1 call.
 ///
 /// Glare-free by construction (G9): a newcomer offers to everybody the
-/// server listed in its `joined` event; existing participants only ever
-/// answer. An `offer` from a peer always replaces any old connection to it.
+/// server listed in its `joined` event; existing participants answer. An
+/// `offer` from a peer always replaces any old connection to it.
+///
+/// One way to repair or change a pair: a fresh offer. A device that turned
+/// its camera on, or that came back from a signalling outage with a pair
+/// that never connected, offers again. Two such offers can cross (both
+/// sides then hold an answering connection nobody answers), and an offer or
+/// answer can be lost: a pair that is not connected [pairTimeout] after its
+/// last attempt is offered again by the device with the LOWER id, a few
+/// times. That one rule heals every such case without a new signal type.
 ///
 /// Devices and identities: the mesh runs between DEVICES (`deviceId`), a
 /// person is an IDENTITY (`identityId`, the primary device id). Any device
@@ -129,6 +137,8 @@ class GroupCallManager extends ChangeNotifier {
     RTCVideoRenderer Function()? rendererFactory,
     this.ringTimeout = const Duration(seconds: 45),
     this.aloneTimeout = const Duration(seconds: 60),
+    this.pairTimeout = const Duration(seconds: 10),
+    this.groupSeen,
   }) : _signalR = signalRClient,
        _api = apiClient,
        _peerFactory = peerFactory ?? ((config) => createPeerConnection(config)),
@@ -165,8 +175,21 @@ class GroupCallManager extends ChangeNotifier {
   String get _myIdentity =>
       (selfIdentity?.call() ?? _signalR.deviceId).toLowerCase();
 
+  /// Called with the group id when a call of it rings here or is entered.
+  /// WHY: a call stores no message, so a group created a moment ago (no
+  /// message yet) has no local conversation row; the app creates one, or
+  /// the chat behind the call screen and the chat list do not know it.
+  void Function(String groupId)? groupSeen;
+
   final Duration ringTimeout;
   final Duration aloneTimeout;
+
+  /// How long a pair may stay unconnected before it is offered again.
+  final Duration pairTimeout;
+
+  /// Offers of the repair rule per peer and call; then the tile says
+  /// "failed" (two networks that cannot reach each other stay that way).
+  static const _maxPairRepairs = 3;
 
   late final List<StreamSubscription<Map<String, dynamic>>> _subscriptions;
   Future<void> _queue = Future.value();
@@ -211,7 +234,21 @@ class GroupCallManager extends ChangeNotifier {
   final _peers = <String, GroupCallPeer>{};
   List<Map<String, dynamic>> _iceServers = const [];
   MediaStream? _local;
+
+  /// The camera when it was opened AFTER the microphone (a voice entry
+  /// into a video call asks for audio only). Its own stream: tracks are
+  /// not moved between streams, the platforms tie a track to the stream it
+  /// was captured with.
+  MediaStream? _camera;
+  bool _cameraPending = false;
+  bool _cameraUnavailable = false;
   RTCVideoRenderer? _localRenderer;
+
+  /// Pending media requests (the permission prompt): [_teardown] completes
+  /// them, so a request nobody answers holds nothing up.
+  final _mediaCancels = <Completer<void>>{};
+  final _pairTimers = <String, Timer>{};
+  final _pairRepairs = <String, int>{};
   bool _isMuted = false;
   bool _isCameraOff = false;
   bool _isSpeakerMuted = false;
@@ -231,6 +268,11 @@ class GroupCallManager extends ChangeNotifier {
 
   /// Only the automatic camera-off choice needs an explanation.
   bool get cameraOffByDefault => _video && !_askedVideo && _isCameraOff;
+
+  /// The user asked for the camera and it could not be opened (no camera,
+  /// permission denied): the call goes on by voice, the screen says why
+  /// the switch fell back.
+  bool get cameraUnavailable => _cameraUnavailable;
 
   bool get isSpeakerMuted => _isSpeakerMuted;
   RTCVideoRenderer? get localRenderer => _localRenderer;
@@ -253,13 +295,17 @@ class GroupCallManager extends ChangeNotifier {
   /// True for a device of this person (this device or a sibling).
   bool isMine(String deviceId) => identityOf(deviceId) == _myIdentity;
 
-  /// The call of [groupId] runs with ANOTHER device of this person in it:
-  /// the banner says so and offers no Join (one device per person).
+  /// The call of [groupId] runs with this person in it, but not HERE:
+  /// another device of theirs, or this device in another browser tab (two
+  /// tabs share the device id). The banner says so and offers no Join
+  /// (one seat per person).
   bool joinedElsewhere(String groupId) {
-    final info = _ongoing[groupId.toLowerCase()];
+    groupId = groupId.toLowerCase();
+    final info = _ongoing[groupId];
     if (info == null) return false;
+    final here = inCall && _groupId == groupId;
     return info.participants.any(
-      (d) => d != _me && info.identityOf(d) == _myIdentity,
+      (d) => info.identityOf(d) == _myIdentity && (d != _me || !here),
     );
   }
 
@@ -335,8 +381,10 @@ class GroupCallManager extends ChangeNotifier {
     _roster = const [];
     _error = null;
     _nobodyRung = false;
+    _cameraUnavailable = false;
     if (_incoming?.groupId == groupId) _clearIncoming();
     notifyListeners();
+    groupSeen?.call(groupId);
     unawaited(_loadNames(groupId));
     try {
       await invoke();
@@ -396,19 +444,96 @@ class GroupCallManager extends ChangeNotifier {
 
   void toggleMute() {
     _isMuted = !_isMuted;
-    for (final track in _local?.getAudioTracks() ?? <MediaStreamTrack>[]) {
-      track.enabled = !_isMuted;
-    }
+    _applyLocalFlags();
     notifyListeners();
   }
 
   void toggleCamera() {
     _isCameraOff = !_isCameraOff;
-    if (!_isCameraOff) _askedVideo = true;
-    for (final track in _local?.getVideoTracks() ?? <MediaStreamTrack>[]) {
-      track.enabled = !_isCameraOff;
+    if (!_isCameraOff) {
+      _askedVideo = true;
+      _cameraUnavailable = false;
     }
+    _applyLocalFlags();
+    // The microphone is open but no camera was asked for yet (a voice
+    // entry into a video call): it is opened now, on the user's request.
+    // While the microphone is still pending, [_prepareMedia] does it.
+    if (_local != null) _openCameraIfWanted(_generation);
     notifyListeners();
+  }
+
+  bool get _hasCamera =>
+      _camera != null || (_local?.getVideoTracks().isNotEmpty ?? false);
+
+  static const _cameraConstraints = <String, dynamic>{
+    'facingMode': 'user',
+    'width': {'ideal': 480},
+    'height': {'ideal': 360},
+    'frameRate': {'ideal': 15},
+  };
+
+  void _openCameraIfWanted(int generation) {
+    if (!_video || _isCameraOff || _hasCamera || _cameraPending) return;
+    _cameraPending = true;
+    unawaited(
+      _openCamera(generation).whenComplete(() => _cameraPending = false),
+    );
+  }
+
+  /// Opens the camera during a call and offers again to everybody, so each
+  /// pair gets the new track through the one path that sets a pair up
+  /// (a fresh offer replaces the connection). Not in the event queue: the
+  /// permission prompt may stay open for minutes.
+  Future<void> _openCamera(int generation) async {
+    MediaStream? camera;
+    RTCVideoRenderer? renderer;
+    try {
+      camera = await _acquire({'audio': false, 'video': _cameraConstraints});
+      if (camera.getVideoTracks().isEmpty) throw StateError('no camera');
+      if (generation != _generation) throw StateError('cancelled');
+      renderer = _rendererFactory();
+      await renderer.initialize();
+      renderer.srcObject = camera;
+      if (generation != _generation || _local == null || _hasCamera) {
+        throw StateError('cancelled');
+      }
+    } catch (_) {
+      await _releaseMedia(camera, renderer);
+      if (generation == _generation && !_hasCamera) {
+        // No camera or no permission: the call goes on by voice and the
+        // switch falls back, instead of a call that claims to send video.
+        _isCameraOff = true;
+        _cameraUnavailable = true;
+        notifyListeners();
+      }
+      return;
+    }
+    _camera = camera;
+    _localRenderer = renderer;
+    // The switch may have been turned off again during the prompt.
+    _applyLocalFlags();
+    notifyListeners();
+    _serial(() => _offerToAll(generation));
+  }
+
+  Future<void> _offerToAll(int generation) async {
+    for (final id in List.of(_roster)) {
+      if (generation != _generation || _phase != GroupCallPhase.active) return;
+      if (id == _me || !_roster.contains(id)) continue;
+      await _offerOrFail(id, generation);
+    }
+  }
+
+  /// One broken pair must not keep this device from the others.
+  Future<void> _offerOrFail(String id, int generation) async {
+    try {
+      await _offerTo(id, generation);
+    } catch (_) {
+      if (generation != _generation) return;
+      _peers[id]?.failed = true;
+      _watchPair(id);
+      notifyListeners();
+    }
   }
 
   /// Silences what we HEAR from everybody (the mic toggle controls what we
@@ -550,6 +675,9 @@ class GroupCallManager extends ChangeNotifier {
     // never reached the server, an app restart or a page reload during a
     // call. Without this the ghost holds a seat and keeps the call (and
     // everybody's banner) alive for as long as this device stays online.
+    // The same roster is seen by a second browser tab while the first one
+    // is in the call; the SERVER tells the two apart (it honours this
+    // leave only when the connection the call lives on is gone).
     final here = inCall && _groupId == info.groupId;
     if (info.participants.contains(_me) && !here) {
       unawaited(
@@ -585,6 +713,7 @@ class GroupCallManager extends ChangeNotifier {
         notifyListeners();
       }
     });
+    groupSeen?.call(groupId);
     unawaited(_loadNames(groupId));
     notifyListeners();
   }
@@ -628,6 +757,16 @@ class GroupCallManager extends ChangeNotifier {
     for (final id in _peers.keys.toList()) {
       if (!participants.contains(id)) unawaited(_closePeer(id));
     }
+    for (final id in _pairTimers.keys.toList()) {
+      if (!participants.contains(id)) _forgetPair(id);
+    }
+    // Somebody new: their offer is on its way. If it never comes (lost
+    // with their connection), the repair rule offers instead.
+    for (final id in participants) {
+      if (id != me && _peers[id] == null && !_pairTimers.containsKey(id)) {
+        _watchPair(id);
+      }
+    }
     if (participants.any((id) => id != me)) {
       _aloneTimer?.cancel();
       _aloneTimer = null;
@@ -661,6 +800,7 @@ class GroupCallManager extends ChangeNotifier {
     // the telephone button (or joined a call whose kind was unknown): they
     // join it with the camera OFF and switch it on themselves. A camera is
     // never sent to others without having been asked for.
+    // The camera is not even opened then (see [_prepareMedia]).
     if (_video && !_askedVideo && _local == null) _isCameraOff = true;
     _maxParticipants = info.maxParticipants;
     if (e['rang'] == false) _nobodyRung = true;
@@ -682,17 +822,52 @@ class GroupCallManager extends ChangeNotifier {
     if (others.isEmpty && !rejoin) _armAloneTimer(callId);
     for (final id in others) {
       final existing = _peers[id];
-      // A rejoin keeps connections that survived the signalling outage.
-      if (existing?.connection != null && !existing!.failed) continue;
-      try {
-        await _offerTo(id, generation);
-      } catch (_) {
-        // One broken pair must not keep the newcomer from the others.
-        _peers[id]?.failed = true;
-        notifyListeners();
-      }
+      // A rejoin keeps the connections that survived the signalling
+      // outage, the CONNECTED ones. A pair that was still being set up is
+      // offered again: its answer (or the offer we never saw) may have
+      // been lost with the connection, and nothing would ever finish it.
+      if (existing != null && existing.connected && !existing.failed) continue;
+      await _offerOrFail(id, generation);
       if (generation != _generation) return;
     }
+  }
+
+  // -- Pair repair -----------------------------------------------------------
+
+  /// (Re)starts the wait for the pair with [id] to connect.
+  void _watchPair(String id) {
+    _pairTimers[id]?.cancel();
+    _pairTimers[id] = Timer(pairTimeout, () {
+      _pairTimers.remove(id);
+      _serial(() => _repairPair(id));
+    });
+  }
+
+  void _forgetPair(String id) {
+    _pairTimers.remove(id)?.cancel();
+    _pairRepairs.remove(id);
+  }
+
+  /// The pair with [id] did not connect in time: crossed offers, a lost
+  /// offer or answer, failed ICE. The device with the lower id offers
+  /// again (ONE side, or the two repairs would cross like the offers did);
+  /// the other side answers, as it answers any offer.
+  Future<void> _repairPair(String id) async {
+    if (_disposed || _phase != GroupCallPhase.active || _local == null) return;
+    if (!_roster.contains(id)) return;
+    final peer = _peers[id];
+    if (peer != null && peer.connected && !peer.failed) return;
+    if (_me.compareTo(id) > 0) return;
+    final repairs = _pairRepairs[id] ?? 0;
+    if (repairs >= _maxPairRepairs) {
+      if (peer != null && !peer.failed) {
+        peer.failed = true;
+        notifyListeners();
+      }
+      return;
+    }
+    _pairRepairs[id] = repairs + 1;
+    await _offerOrFail(id, _generation);
   }
 
   void _armAloneTimer(String callId) {
@@ -891,7 +1066,8 @@ class GroupCallManager extends ChangeNotifier {
     }
     final stun = credentials['stunUrls'];
     if (stun is List && stun.isNotEmpty) servers.add({'urls': stun});
-    final media = await _mediaFactory({
+    if (generation != _generation) throw StateError('cancelled');
+    final media = await _acquire({
       // Same echo handling as 1:1 calls (beta feedback on speaker echo).
       'audio': {
         'echoCancellation': true,
@@ -900,21 +1076,20 @@ class GroupCallManager extends ChangeNotifier {
       },
       // Smaller than 1:1 (640x480 @ 24): every frame is encoded once per
       // other participant in a mesh (spec section 6).
-      'video': _video
-          ? {
-              'facingMode': 'user',
-              'width': {'ideal': 480},
-              'height': {'ideal': 360},
-              'frameRate': {'ideal': 15},
-            }
-          : false,
+      // The camera is asked for only when it is wanted NOW. WHY: one
+      // request for microphone and camera fails as a whole on a desktop
+      // without a webcam or when the camera permission is denied, and
+      // somebody who pressed the telephone button on a running video call
+      // could then not even join by voice. Wanted later, it is opened
+      // then ([_openCamera]).
+      'video': _video && !_isCameraOff ? _cameraConstraints : false,
     });
     // Before anything shows or sends them: see [_applyLocalFlags].
     _applyLocalFlags(media);
     RTCVideoRenderer? renderer;
     try {
       if (generation != _generation) throw StateError('cancelled');
-      if (_video) {
+      if (media.getVideoTracks().isNotEmpty) {
         renderer = _rendererFactory();
         await renderer.initialize();
         renderer.srcObject = media;
@@ -925,11 +1100,45 @@ class GroupCallManager extends ChangeNotifier {
       rethrow;
     }
     _iceServers = servers;
-    // Again: a toggle pressed while the renderer initialized.
-    _applyLocalFlags(media);
     _local = media;
     _localRenderer = renderer;
+    // Again: a toggle pressed while the renderer initialized.
+    _applyLocalFlags();
+    // The camera switch was turned on while only the microphone was asked.
+    _openCameraIfWanted(generation);
     notifyListeners();
+  }
+
+  /// A media request that [_teardown] can abandon. WHY: `getUserMedia`
+  /// does not return while the browser's permission prompt is open, and
+  /// the `joined` that waits for it runs in the one event queue; somebody
+  /// who left with the prompt unanswered got no ring, no banner update and
+  /// no new call until they answered it. Tracks that arrive after the
+  /// request was abandoned are stopped at once (no camera light left on).
+  Future<MediaStream> _acquire(Map<String, dynamic> constraints) {
+    final result = Completer<MediaStream>();
+    final cancel = Completer<void>();
+    _mediaCancels.add(cancel);
+    _mediaFactory(constraints).then(
+      (media) {
+        _mediaCancels.remove(cancel);
+        if (result.isCompleted) {
+          unawaited(_releaseMedia(media, null));
+        } else {
+          result.complete(media);
+        }
+      },
+      onError: (Object error, StackTrace stack) {
+        _mediaCancels.remove(cancel);
+        if (!result.isCompleted) result.completeError(error, stack);
+      },
+    );
+    unawaited(
+      cancel.future.then((_) {
+        if (!result.isCompleted) result.completeError(StateError('cancelled'));
+      }),
+    );
+    return result.future;
   }
 
   /// The mic and camera switches as they are NOW, on tracks that were just
@@ -937,13 +1146,16 @@ class GroupCallManager extends ChangeNotifier {
   /// the media permission are still pending; pressed then they had no
   /// track to disable, and the tracks that arrived later were live while
   /// the screen said muted / camera off. Every local track passes through
-  /// here before it reaches a renderer or a peer connection.
-  void _applyLocalFlags(MediaStream media) {
-    for (final track in media.getAudioTracks()) {
-      track.enabled = !_isMuted;
-    }
-    for (final track in media.getVideoTracks()) {
-      track.enabled = !_isCameraOff;
+  /// here before it reaches a renderer or a peer connection. Without
+  /// [media]: every local track there is (the toggles).
+  void _applyLocalFlags([MediaStream? media]) {
+    for (final stream in media != null ? [media] : [_local, _camera].nonNulls) {
+      for (final track in stream.getAudioTracks()) {
+        track.enabled = !_isMuted;
+      }
+      for (final track in stream.getVideoTracks()) {
+        track.enabled = !_isCameraOff;
+      }
     }
   }
 
@@ -973,6 +1185,7 @@ class GroupCallManager extends ChangeNotifier {
       ..connection = connection
       ..renderer = renderer;
     _peers[remoteId] = peer;
+    _watchPair(remoteId);
     connection.onIceCandidate = (candidate) {
       if (generation != _generation || _peers[remoteId] != peer) return;
       if (candidate.candidate == null) return;
@@ -995,16 +1208,22 @@ class GroupCallManager extends ChangeNotifier {
           state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
         peer.connected = true;
         peer.failed = false;
+        _forgetPair(remoteId);
       } else if (state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
         // No ICE restart in v1 (spec section 6): the tile says so, a leave
         // and rejoin rebuilds the pair.
         peer.connected = false;
         peer.failed = true;
+        _watchPair(remoteId);
       }
       notifyListeners();
     };
-    for (final track in _local!.getTracks()) {
-      await connection.addTrack(track, _local!);
+    final local = _local!;
+    // A camera opened later travels in the same remote stream as the
+    // microphone: the other side shows one stream per person.
+    final tracks = [...local.getTracks(), ...?_camera?.getVideoTracks()];
+    for (final track in tracks) {
+      await connection.addTrack(track, local);
     }
     notifyListeners();
     return peer;
@@ -1063,9 +1282,21 @@ class GroupCallManager extends ChangeNotifier {
     final peers = _peers.values.toList();
     _peers.clear();
     final local = _local;
+    final camera = _camera;
     final localRenderer = _localRenderer;
     _local = null;
+    _camera = null;
     _localRenderer = null;
+    for (final timer in _pairTimers.values) {
+      timer.cancel();
+    }
+    _pairTimers.clear();
+    _pairRepairs.clear();
+    // Whoever waits for a permission prompt stops waiting.
+    for (final cancel in _mediaCancels.toList()) {
+      if (!cancel.isCompleted) cancel.complete();
+    }
+    _mediaCancels.clear();
     _callId = null;
     _roster = const [];
     _isMuted = false;
@@ -1077,6 +1308,7 @@ class GroupCallManager extends ChangeNotifier {
       await _releasePeer(peer.connection, peer.renderer);
     }
     await _releaseMedia(local, localRenderer);
+    await _releaseMedia(camera, null);
   }
 
   /// Back to idle once the ended screen was closed, so the next call (and
