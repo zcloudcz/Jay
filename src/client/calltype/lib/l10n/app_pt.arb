@@ -17,6 +17,7 @@
   "lockErrorStorageUnavailable": "O armazenamento seguro está indisponível. Tente desbloquear novamente.",
   "lockErrorRejected": "Não foi possível desbloquear. Tente novamente.",
   "lockErrorUnavailable": "O desbloqueio está indisponível. Tente novamente.",
+  "callReturn": "Voltar à chamada",
   "callTitle": "Chamada",
   "callEnded": "Chamada encerrada",
   "callIncomingVoice": "Chamada de voz recebida",

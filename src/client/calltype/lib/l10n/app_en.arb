@@ -29,6 +29,10 @@
     "description": "Wrong PIN or rejected fingerprint/face."
   },
   "lockErrorUnavailable": "Unlock is unavailable. Try again.",
+  "callReturn": "Return to call",
+  "@callReturn": {
+    "description": "Accessibility label for opening the ongoing voice or video call from the app-wide bar."
+  },
   "callTitle": "Call",
   "callEnded": "Call ended",
   "callIncomingVoice": "Incoming voice call",

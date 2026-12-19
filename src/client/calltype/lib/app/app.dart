@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../features/calls/active_call_bar.dart';
 import '../features/organization/emergency/emergency_drill_overlay.dart';
 import '../l10n/l10n.dart';
 import 'keyboard_dismiss.dart';
@@ -30,7 +31,11 @@ class CallTypeApp extends StatelessWidget {
       themeMode: ThemeMode.system,
       routerConfig: router,
       builder: (context, child) => KeyboardDismiss(
-        child: SessionOverlay(child: EmergencyDrillOverlay(child: child!)),
+        child: SessionOverlay(
+          child: EmergencyDrillOverlay(
+            child: ActiveCallBar(router: router, child: child!),
+          ),
+        ),
       ),
       debugShowCheckedModeBanner: false,
     );

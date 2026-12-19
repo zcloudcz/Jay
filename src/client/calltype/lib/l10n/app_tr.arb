@@ -17,6 +17,7 @@
   "lockErrorStorageUnavailable": "Güvenli depolama kullanılamıyor. Kilidi açmayı tekrar deneyin.",
   "lockErrorRejected": "Kilit açılamadı. Tekrar deneyin.",
   "lockErrorUnavailable": "Kilit açma kullanılamıyor. Tekrar deneyin.",
+  "callReturn": "Aramaya dön",
   "callTitle": "Arama",
   "callEnded": "Arama sona erdi",
   "callIncomingVoice": "Gelen sesli arama",

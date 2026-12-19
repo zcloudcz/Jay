@@ -17,6 +17,7 @@
   "lockErrorStorageUnavailable": "De beveiligde opslag is niet beschikbaar. Probeer opnieuw te ontgrendelen.",
   "lockErrorRejected": "Ontgrendelen mislukt. Probeer het opnieuw.",
   "lockErrorUnavailable": "Ontgrendelen is niet beschikbaar. Probeer het opnieuw.",
+  "callReturn": "Terug naar gesprek",
   "callTitle": "Oproep",
   "callEnded": "Oproep beëindigd",
   "callIncomingVoice": "Inkomende spraakoproep",

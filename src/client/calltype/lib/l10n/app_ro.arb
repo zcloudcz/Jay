@@ -17,6 +17,7 @@
   "lockErrorStorageUnavailable": "Stocarea securizată nu este disponibilă. Încearcă din nou să deblochezi.",
   "lockErrorRejected": "Deblocarea nu a reușit. Încearcă din nou.",
   "lockErrorUnavailable": "Deblocarea nu este disponibilă. Încearcă din nou.",
+  "callReturn": "Înapoi la apel",
   "callTitle": "Apel",
   "callEnded": "Apel încheiat",
   "callIncomingVoice": "Apel vocal primit",

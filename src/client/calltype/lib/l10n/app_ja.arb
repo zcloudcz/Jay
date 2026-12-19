@@ -17,6 +17,7 @@
   "lockErrorStorageUnavailable": "セキュアストレージを利用できません。もう一度ロック解除をお試しください。",
   "lockErrorRejected": "ロックを解除できませんでした。もう一度お試しください。",
   "lockErrorUnavailable": "ロック解除を利用できません。もう一度お試しください。",
+  "callReturn": "通話に戻る",
   "callTitle": "通話",
   "callEnded": "通話が終了しました",
   "callIncomingVoice": "音声通話の着信",

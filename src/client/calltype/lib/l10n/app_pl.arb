@@ -17,6 +17,7 @@
   "lockErrorStorageUnavailable": "Bezpieczny magazyn jest niedostępny. Spróbuj odblokować ponownie.",
   "lockErrorRejected": "Nie udało się odblokować. Spróbuj ponownie.",
   "lockErrorUnavailable": "Odblokowanie jest niedostępne. Spróbuj ponownie.",
+  "callReturn": "Wróć do rozmowy",
   "callTitle": "Połączenie",
   "callEnded": "Połączenie zakończone",
   "callIncomingVoice": "Przychodzące połączenie głosowe",

@@ -17,6 +17,7 @@
   "lockErrorStorageUnavailable": "Le stockage sécurisé est indisponible. Réessayez de déverrouiller.",
   "lockErrorRejected": "Déverrouillage impossible. Réessayez.",
   "lockErrorUnavailable": "Le déverrouillage est indisponible. Réessayez.",
+  "callReturn": "Revenir à l’appel",
   "callTitle": "Appel",
   "callEnded": "Appel terminé",
   "callIncomingVoice": "Appel vocal entrant",

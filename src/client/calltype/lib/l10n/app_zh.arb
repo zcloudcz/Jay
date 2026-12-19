@@ -17,6 +17,7 @@
   "lockErrorStorageUnavailable": "安全存储不可用。请重新尝试解锁。",
   "lockErrorRejected": "无法解锁。请重试。",
   "lockErrorUnavailable": "解锁功能不可用。请重试。",
+  "callReturn": "返回通话",
   "callTitle": "通话",
   "callEnded": "通话已结束",
   "callIncomingVoice": "语音通话来电",

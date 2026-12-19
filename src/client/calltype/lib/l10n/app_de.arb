@@ -17,6 +17,7 @@
   "lockErrorStorageUnavailable": "Der sichere Speicher ist nicht verfügbar. Versuche erneut zu entsperren.",
   "lockErrorRejected": "Entsperren fehlgeschlagen. Versuche es erneut.",
   "lockErrorUnavailable": "Entsperren ist nicht verfügbar. Versuche es erneut.",
+  "callReturn": "Zurück zum Anruf",
   "callTitle": "Anruf",
   "callEnded": "Anruf beendet",
   "callIncomingVoice": "Eingehender Sprachanruf",

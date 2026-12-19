@@ -17,6 +17,7 @@
   "lockErrorStorageUnavailable": "Zabezpečené úložiště není dostupné. Zkuste odemknout znovu.",
   "lockErrorRejected": "Odemknutí se nezdařilo. Zkuste to znovu.",
   "lockErrorUnavailable": "Odemknutí není dostupné. Zkuste to znovu.",
+  "callReturn": "Zpět k hovoru",
   "callTitle": "Hovor",
   "callEnded": "Hovor ukončen",
   "callIncomingVoice": "Příchozí hlasový hovor",

@@ -17,6 +17,7 @@
   "lockErrorStorageUnavailable": "التخزين الآمن غير متاح. حاول فتح القفل مرة أخرى.",
   "lockErrorRejected": "تعذّر فتح القفل. حاول مرة أخرى.",
   "lockErrorUnavailable": "فتح القفل غير متاح. حاول مرة أخرى.",
+  "callReturn": "العودة إلى المكالمة",
   "callTitle": "مكالمة",
   "callEnded": "انتهت المكالمة",
   "callIncomingVoice": "مكالمة صوتية واردة",

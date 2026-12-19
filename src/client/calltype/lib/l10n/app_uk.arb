@@ -17,6 +17,7 @@
   "lockErrorStorageUnavailable": "Захищене сховище недоступне. Спробуйте розблокувати ще раз.",
   "lockErrorRejected": "Не вдалося розблокувати. Спробуйте ще раз.",
   "lockErrorUnavailable": "Розблокування недоступне. Спробуйте ще раз.",
+  "callReturn": "Повернутися до виклику",
   "callTitle": "Дзвінок",
   "callEnded": "Дзвінок завершено",
   "callIncomingVoice": "Вхідний аудіодзвінок",

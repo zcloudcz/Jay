@@ -17,6 +17,7 @@
   "lockErrorStorageUnavailable": "L'archivio sicuro non è disponibile. Riprova a sbloccare.",
   "lockErrorRejected": "Sblocco non riuscito. Riprova.",
   "lockErrorUnavailable": "Lo sblocco non è disponibile. Riprova.",
+  "callReturn": "Torna alla chiamata",
   "callTitle": "Chiamata",
   "callEnded": "Chiamata terminata",
   "callIncomingVoice": "Chiamata vocale in arrivo",

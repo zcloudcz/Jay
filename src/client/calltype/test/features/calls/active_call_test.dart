@@ -6,11 +6,16 @@ import 'dart:convert';
 import 'package:calltype/core/network/group_call_manager.dart';
 import 'package:calltype/core/network/webrtc_manager.dart';
 import 'package:calltype/features/calls/active_call.dart';
+import 'package:calltype/features/calls/active_call_bar.dart';
+import 'package:calltype/l10n/l10n.dart';
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import 'package:provider/provider.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../../core/network/webrtc_manager_test.dart'
-    show TestApi, TestMedia, TestPeer, TestRenderer, TestSignal;
+    show TestApi, TestMedia, TestPeer, TestRenderer, TestSignal, TestTrack;
 import '../../helpers/fake_group_calls.dart';
 
 class _FailingLeaveHub extends FakeGroupCallHub {
@@ -35,7 +40,7 @@ void main() {
   void build({FakeGroupCallHub? groupHub}) {
     signal = TestSignal();
     directPeer = TestPeer();
-    directMedia = TestMedia();
+    directMedia = TestMedia(tracks: [TestTrack(), TestTrack()]);
     direct = WebRTCManager(
       signalRClient: signal,
       apiClient: TestApi(),
@@ -68,8 +73,6 @@ void main() {
     controller = ActiveCallController(calls: direct, groupCalls: groups);
   }
 
-  setUp(build);
-
   tearDown(() async {
     controller.dispose();
     direct.dispose();
@@ -79,7 +82,7 @@ void main() {
     await hub.signals.close();
   });
 
-  Future<void> enterGroupCall() async {
+  Future<void> enterGroupCall({WidgetTester? tester}) async {
     await groups.start(group, video: false);
     hub.events.add({
       'groupId': group,
@@ -89,16 +92,163 @@ void main() {
       'participants': ['alice'],
       'maxParticipants': 6,
     });
-    await pumpEventQueue();
+    if (tester == null) {
+      await pumpEventQueue();
+    } else {
+      await tester.pumpAndSettle();
+    }
+  }
+
+  void ring() {
+    signal.signals.add({
+      'senderId': 'other',
+      'signalType': 'offer',
+      'payload': jsonEncode({
+        'v': 1,
+        'callId': '8c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f',
+        'payload': 'v=0',
+      }),
+    });
+  }
+
+  // No contact, group row or member directory is available to this shell.
+  Future<GoRouter> mountShell(WidgetTester tester, double width) async {
+    // Create stream subscriptions inside the widget test's fake clock.
+    build();
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = Size(width, 800);
+    tester.view.padding = const FakeViewPadding(top: 24);
+    tester.view.viewPadding = const FakeViewPadding(top: 24);
+    addTearDown(tester.view.reset);
+    final router = GoRouter(
+      initialLocation: '/chats',
+      routes: [
+        for (final path in [
+          '/chats',
+          '/settings',
+          '/call/:id',
+          '/group-call/:id',
+        ])
+          GoRoute(
+            path: path,
+            builder: (_, state) => Scaffold(body: Text(state.uri.path)),
+          ),
+      ],
+    );
+    addTearDown(router.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: controller,
+        child: MaterialApp.router(
+          routerConfig: router,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (_, child) => ActiveCallBar(router: router, child: child!),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    return router;
+  }
+
+  for (final width in [360.0, 1280.0]) {
+    for (final isGroup in [false, true]) {
+      testWidgets(
+        'bar at $width, group=$isGroup: return, back, hang up without a chat',
+        (tester) async {
+          final router = await mountShell(tester, width);
+          final end = find.byIcon(Icons.call_end);
+          expect(end, findsNothing);
+          if (isGroup) {
+            await enterGroupCall(tester: tester);
+            groupPeers.single.onIceConnectionState?.call(
+              RTCIceConnectionState.RTCIceConnectionStateConnected,
+            );
+          } else {
+            await direct.startCall('other', video: true);
+          }
+          await tester.pumpAndSettle();
+          expect(find.text('/chats'), findsOneWidget);
+          expect(
+            find.text(isGroup ? 'Group voice call' : 'Video call'),
+            findsOneWidget,
+          );
+          expect(
+            find.text(isGroup ? 'Connected' : 'Connecting…'),
+            findsOneWidget,
+          );
+          expect(end, findsOneWidget);
+          expect(tester.getTopLeft(end).dy, greaterThanOrEqualTo(24));
+          expect(
+            find.bySemanticsLabel(RegExp('Return to call')),
+            findsOneWidget,
+          );
+          router.push('/settings');
+          await tester.pumpAndSettle();
+          expect(find.text('/settings'), findsOneWidget);
+          expect(end, findsOneWidget);
+          await tester.tap(find.byIcon(isGroup ? Icons.call : Icons.videocam));
+          await tester.pumpAndSettle();
+          expect(
+            find.text(isGroup ? '/group-call/g1' : '/call/other'),
+            findsOneWidget,
+          );
+          expect(end, findsNothing);
+          router.pop();
+          await tester.pumpAndSettle();
+          expect(find.text('/settings'), findsOneWidget);
+          // A modal barrier belongs to the navigator and must leave the
+          // shell's hang-up action reachable.
+          showDialog<void>(
+            context: tester.element(find.text('/settings')),
+            builder: (_) => const AlertDialog(content: Icon(Icons.info)),
+          );
+          await tester.pumpAndSettle();
+          expect(find.byIcon(Icons.info), findsOneWidget);
+          await tester.tap(end);
+          await tester.pumpAndSettle();
+          expect(end, findsNothing);
+          expect(controller.current, isNull);
+          expect(find.byIcon(Icons.info), findsOneWidget);
+          if (isGroup) {
+            expect(groupPeers.single.closed, isTrue);
+            expect(groupMedia.single.disposed, isTrue);
+            expect(
+              groupMedia.single.getTracks().every(
+                (t) => (t as FakeTrack).stopped,
+              ),
+              isTrue,
+            );
+          } else {
+            expect(directPeer.closed, isTrue);
+            expect(directMedia.disposed, isTrue);
+            expect(directMedia.tracks.every((t) => t.stopped), isTrue);
+          }
+        },
+      );
+    }
+
+    testWidgets('incoming ring at $width does not show the bar', (
+      tester,
+    ) async {
+      await mountShell(tester, width);
+      ring();
+      await tester.pumpAndSettle();
+      expect(direct.isIncoming, isTrue);
+      expect(find.byIcon(Icons.call_end), findsNothing);
+      await direct.endCall();
+    });
   }
 
   test('no call: nothing to show on any screen', () {
+    build();
     expect(controller.current, isNull);
     expect(controller.visibleOn('/chats'), isFalse);
   });
 
   test('a 1:1 call is offered on every screen but its own, and hanging up '
       'from the bar stops the media and tells the peer', () async {
+    build();
     var changes = 0;
     controller.addListener(() => changes++);
     await direct.startCall('other');
@@ -122,15 +272,8 @@ void main() {
 
   test('an incoming call that still rings is the ring screen\'s, not the '
       'bar\'s', () async {
-    signal.signals.add({
-      'senderId': 'other',
-      'signalType': 'offer',
-      'payload': jsonEncode({
-        'v': 1,
-        'callId': '8c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f',
-        'payload': 'v=0',
-      }),
-    });
+    build();
+    ring();
     await pumpEventQueue();
     expect(direct.isIncoming, isTrue);
     expect(controller.current, isNull);
@@ -138,6 +281,7 @@ void main() {
 
   test('a group call with no chat row and no member profiles: still '
       'reachable, and hanging up releases microphone and peers', () async {
+    build();
     await enterGroupCall();
     groupPeers.single.onIceConnectionState?.call(
       RTCIceConnectionState.RTCIceConnectionStateConnected,
@@ -162,12 +306,6 @@ void main() {
   });
 
   test('hanging up with the hub down still stops the media', () async {
-    controller.dispose();
-    direct.dispose();
-    groups.dispose();
-    await signal.signals.close();
-    await hub.events.close();
-    await hub.signals.close();
     build(groupHub: _FailingLeaveHub());
     await enterGroupCall();
     expect(controller.current, isNotNull);

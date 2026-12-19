@@ -17,6 +17,7 @@
   "lockErrorStorageUnavailable": "सुरक्षित स्टोरेज उपलब्ध नहीं है। फिर से अनलॉक करने की कोशिश करें।",
   "lockErrorRejected": "अनलॉक नहीं हो सका। फिर कोशिश करें।",
   "lockErrorUnavailable": "अनलॉक उपलब्ध नहीं है। फिर कोशिश करें।",
+  "callReturn": "कॉल पर वापस जाएँ",
   "callTitle": "कॉल",
   "callEnded": "कॉल खत्म हुई",
   "callIncomingVoice": "इनकमिंग वॉइस कॉल",

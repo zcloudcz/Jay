@@ -17,6 +17,7 @@
   "lockErrorStorageUnavailable": "A biztonságos tároló nem érhető el. Próbáld újra a feloldást.",
   "lockErrorRejected": "Nem sikerült feloldani. Próbáld újra.",
   "lockErrorUnavailable": "A feloldás nem érhető el. Próbáld újra.",
+  "callReturn": "Vissza a híváshoz",
   "callTitle": "Hívás",
   "callEnded": "A hívás véget ért",
   "callIncomingVoice": "Bejövő hanghívás",
