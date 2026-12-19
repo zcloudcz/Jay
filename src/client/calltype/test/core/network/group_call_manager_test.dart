@@ -281,6 +281,67 @@ void main() {
     expect(hub.invocations, isEmpty);
   });
 
+  test('alone with the permission prompt unanswered: the call still ends', () {
+    fakeAsync((async) {
+      // The browser asks for the microphone and nobody answers.
+      final prompt = Completer<void>();
+      final m = build(mediaGate: () => prompt.future);
+      m.start(_group, video: false);
+      async.flushMicrotasks();
+      event(joined([]));
+      async.flushMicrotasks();
+      expect(m.phase, GroupCallPhase.active);
+      expect(media, isEmpty);
+      async.elapse(const Duration(seconds: 61));
+      expect(m.error, GroupCallError.nobodyJoined);
+      expect(m.inCall, isFalse);
+      expect(hub.invocations.last, ['LeaveGroupCall', _group, _call]);
+      // Allowed after all: the late tracks are stopped, not kept.
+      prompt.complete();
+      async.flushMicrotasks();
+      expect(media.single.disposed, isTrue);
+      m.dispose();
+    });
+  });
+
+  test('a drop closes that one pair at once and repairs nothing', () {
+    fakeAsync((async) {
+      final m = build();
+      m.start(_group, video: false);
+      async.flushMicrotasks();
+      event(joined(['alice', 'zed']));
+      async.flushMicrotasks();
+      for (final peer in peers) {
+        peer.onIceConnectionState!(
+          RTCIceConnectionState.RTCIceConnectionStateConnected,
+        );
+      }
+      hub.invocations.clear();
+
+      // This person blocked zed (maybe on another device of theirs).
+      event({'type': 'drop', 'deviceId': 'ZED'});
+      async.flushMicrotasks();
+      expect(peers.last.closed && peers.last.disposed, isTrue);
+      expect(peers.first.closed, isFalse, reason: 'the rest of the mesh stays');
+      expect(m.inCall, isTrue);
+      expect(m.peers.map((p) => p.deviceId), ['alice', 'zed']);
+      expect(m.peers.last.failed, isTrue);
+      expect(m.peers.last.connection, isNull);
+
+      async.elapse(const Duration(minutes: 2));
+      expect(hub.sentSignals, isEmpty, reason: 'no offer to a cut pair');
+      expect(m.peers.last.failed, isTrue);
+
+      // A drop of another call is not ours.
+      event({'type': 'drop', 'callId': 'other', 'deviceId': 'alice'});
+      async.flushMicrotasks();
+      expect(peers.first.closed, isFalse);
+      event({'type': 'ended', 'reason': 'empty'});
+      async.flushMicrotasks();
+      m.dispose();
+    });
+  });
+
   test('alone for too long: leaves with nobodyJoined', () {
     fakeAsync((async) {
       final m = build(aloneTimeout: const Duration(seconds: 60));
@@ -398,6 +459,8 @@ void main() {
       expect(media.single.audio.single.enabled, isTrue);
       expect(peers.single.tracks, 1);
       expect(manager.localRenderer, isNull);
+      // Nothing to send, but the others' cameras are asked for.
+      expect(peers.single.receiveOnly, ['RTCRtpMediaTypeVideo:RecvOnly']);
 
       // The switch, with no camera to open: the call goes on by voice.
       manager.toggleCamera();
@@ -420,6 +483,7 @@ void main() {
       expect(peers, hasLength(2));
       expect(peers.first.closed, isTrue);
       expect(peers.last.tracks, 2, reason: 'microphone + camera');
+      expect(peers.last.receiveOnly, isEmpty, reason: 'the track negotiates');
       expect(hub.sentSignals.where((s) => s == 'alice:offer'), hasLength(2));
 
       // Off again only disables the track, on again asks for nothing new.
@@ -447,6 +511,14 @@ void main() {
       expect(requests, ['audio+video']);
       expect(manager.isCameraOff, isFalse);
       expect(media.last.videoTracks.single.enabled, isTrue);
+      expect(peers.last.receiveOnly, isEmpty);
+
+      // A voice call negotiates no video at all.
+      await manager.leave();
+      await manager.start(_group, video: false);
+      event(joined(['alice']));
+      await pumpEventQueue();
+      expect(peers.last.receiveOnly, isEmpty);
     },
   );
 
@@ -581,7 +653,19 @@ void main() {
         'zed:offer',
       ]);
       expect(m.peers.last.failed, isTrue);
-      expect(m.peers.first.failed, isFalse, reason: "alice's side repairs");
+      // The pair with alice never connected either. Her side repairs (no
+      // offer from here), but this side gives up after the same rounds:
+      // signals dropped without a word must not leave "connecting" forever.
+      expect(m.peers.first.failed, isTrue);
+      expect(hub.sentSignals, isNot(contains('alice:offer')));
+      // Her offer arriving after all still connects the pair.
+      signal('alice', 'offer', 'v=0 offer');
+      async.flushMicrotasks();
+      peers.last.onIceConnectionState!(
+        RTCIceConnectionState.RTCIceConnectionStateConnected,
+      );
+      expect(m.peers.first.failed, isFalse);
+      expect(m.peers.first.connected, isTrue);
 
       // Somebody new whose offer never arrives (zoe sorts after me).
       hub.invocations.clear();

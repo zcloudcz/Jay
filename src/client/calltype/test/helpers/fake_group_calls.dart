@@ -125,6 +125,11 @@ class FakeSender implements RTCRtpSender {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class FakeTransceiver implements RTCRtpTransceiver {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// A peer connection that records what the manager did with it.
 class FakePeer implements RTCPeerConnection {
   bool closed = false;
@@ -132,6 +137,20 @@ class FakePeer implements RTCPeerConnection {
   String? remoteType;
   final added = <String?>[];
   int tracks = 0;
+
+  /// Transceivers added without a track, as `kind:direction`
+  /// (negotiation direction of media this side does not send).
+  final receiveOnly = <String>[];
+  @override
+  Future<RTCRtpTransceiver> addTransceiver({
+    MediaStreamTrack? track,
+    RTCRtpMediaType? kind,
+    RTCRtpTransceiverInit? init,
+  }) async {
+    receiveOnly.add('${kind?.name}:${init?.direction?.name}');
+    return FakeTransceiver();
+  }
+
   @override
   void Function(RTCIceCandidate)? onIceCandidate;
   @override

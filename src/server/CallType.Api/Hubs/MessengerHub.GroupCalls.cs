@@ -141,7 +141,7 @@ public partial class MessengerHub
             throw new HubException("invalid_group_call_signal");
         if (signalType == "offer")
             await groupCalls.ReconcileAsync(groupId, []);
-        if (!groupCalls.AreParticipants(groupId, callId, caller, targetDeviceId))
+        if (!groupCalls.TryGetSeat(groupId, callId, caller, targetDeviceId, out var seat))
             throw new HubException("not_in_group_call");
         // Blocks: nothing is relayed between two people when either blocked
         // the other, in BOTH directions and for all three signal types. WHY
@@ -152,23 +152,27 @@ public partial class MessengerHub
         if (await GroupCallPairSeveredAsync(groupId, callId, caller, targetDeviceId,
                 fresh: signalType != "ice-candidate"))
             return;
-        // Dropped when the target has no live connection: its peer
-        // connection is rebuilt when it rejoins (the newcomer offers again).
-        if (OnlineDevices.TryGetValue(targetDeviceId, out var connectionId))
-            await Clients.Client(connectionId).SendAsync("GroupCallSignal", new
-            {
-                groupId,
-                callId,
-                senderId = caller,
-                signalType,
-                payload,
-            }, Context.ConnectionAborted);
+        // To the connection the target's call lives on, not to the device's
+        // newest one (see TryGetSeat). Lost when that connection is gone
+        // (the target is in its grace): its peer connection is rebuilt
+        // when it rejoins (it offers again to every pair not connected).
+        await Clients.Client(seat).SendAsync("GroupCallSignal", new
+        {
+            groupId,
+            callId,
+            senderId = caller,
+            signalType,
+            payload,
+        }, Context.ConnectionAborted);
     }
 
     /// <summary>
     /// A session description asks the DB (a block may be new or gone) and
     /// records the answer for the pair in the roster; the candidates that
-    /// follow it use that record, so ICE costs no query each.
+    /// follow it use that record, so ICE costs no query each. A block made
+    /// DURING the call sets the record at once (GroupCallService.SeverAsync,
+    /// called by PUT /blocks), so the candidates of an established pair stop
+    /// without waiting for a new description.
     /// </summary>
     private async Task<bool> GroupCallPairSeveredAsync(Guid groupId, Guid callId, Guid caller, Guid target,
         bool fresh)

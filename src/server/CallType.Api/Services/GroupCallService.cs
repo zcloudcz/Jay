@@ -318,12 +318,64 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
         }
     }
 
-    /// <summary>Both devices are participants of exactly this call.</summary>
-    public bool AreParticipants(Guid groupId, Guid callId, Guid a, Guid b)
+    /// <summary>
+    /// Both devices are participants of exactly this call; then
+    /// <paramref name="targetSeat"/> is the connection the TARGET's call
+    /// lives on. WHY signals go there and not to the device's newest
+    /// connection: a second browser tab of the same device is a newer
+    /// connection with no call in it, and everybody who joined after it was
+    /// opened would offer into that tab and never connect to the first one.
+    /// </summary>
+    public bool TryGetSeat(Guid groupId, Guid callId, Guid sender, Guid target, out string targetSeat)
     {
         lock (_gate)
-            return _calls.TryGetValue(groupId, out var call) && call.CallId == callId
-                && call.Participants.ContainsKey(a) && call.Participants.ContainsKey(b);
+        {
+            if (_calls.TryGetValue(groupId, out var call) && call.CallId == callId
+                && call.Participants.ContainsKey(sender) && call.Participants.TryGetValue(target, out var seat))
+            {
+                targetSeat = seat.Connection;
+                return true;
+            }
+        }
+        targetSeat = "";
+        return false;
+    }
+
+    /// <summary>The connection the device's call lives on, when it is in one.</summary>
+    private string? SeatOf(Guid device)
+    {
+        lock (_gate)
+            return _groupOfDevice.TryGetValue(device, out var groupId) && _calls.TryGetValue(groupId, out var call)
+                && call.Participants.TryGetValue(device, out var seat) ? seat.Connection : null;
+    }
+
+    /// <summary>
+    /// <paramref name="blocker"/> just blocked <paramref name="blocked"/>
+    /// (identities). In every call both are in, the pair is cut NOW: its
+    /// signals are dropped from here on (the record ICE follows, without
+    /// waiting for the next session description), and the blocker's device
+    /// is told to close its connection to the other ("drop"). WHY only the
+    /// blocker's device: closing one end stops the media in both directions,
+    /// and the blocked side must see nothing but a connection that failed
+    /// (no oracle, same as the dropped signals).
+    /// </summary>
+    public async Task SeverAsync(Guid blocker, Guid blocked)
+    {
+        List<(Guid Device, string Seat, object Payload)> drops = [];
+        lock (_gate)
+        {
+            foreach (var call in _calls.Values)
+                foreach (var (mine, seat) in call.Participants.Where(p => p.Value.Identity == blocker))
+                    foreach (var theirs in call.Participants.Where(p => p.Value.Identity == blocked)
+                                 .Select(p => p.Key))
+                    {
+                        call.Severed[Pair(mine, theirs)] = true;
+                        drops.Add((mine, seat.Connection,
+                            new { type = "drop", groupId = call.GroupId, callId = call.CallId, deviceId = theirs }));
+                    }
+        }
+        foreach (var (device, seat, payload) in drops)
+            await SendAsync(device, payload, seat);
     }
 
     private static (Guid, Guid) Pair(Guid a, Guid b) => a.CompareTo(b) < 0 ? (a, b) : (b, a);
@@ -470,6 +522,10 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
         // audience under the identity it joined with (everybody when the
         // group is gone, archived or a business group).
         List<Guid> evicted = [];
+        // The connection each evicted call lived on: its "ended" must reach
+        // THAT one (it holds the microphone and the camera), and after the
+        // eviction the roster no longer knows it.
+        Dictionary<Guid, string> seats = [];
         GroupCallSnapshot? current = null, closed = null;
         lock (_gate)
         {
@@ -478,7 +534,11 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
                 evicted = call.Order.Where(d => !audience.Callable
                     || !audience.Devices.TryGetValue(d, out var identity)
                     || identity != call.Participants[d].Identity).ToList();
-                foreach (var device in evicted) closed = RemoveLocked(call, device);
+                foreach (var device in evicted)
+                {
+                    seats[device] = call.Participants[device].Connection;
+                    closed = RemoveLocked(call, device);
+                }
                 if (_calls.ContainsKey(groupId)) (current, closed) = (call.Snapshot(), null);
             }
         }
@@ -489,7 +549,8 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
         var reason = audience.Callable ? "removed" : "closed";
         foreach (var device in evicted.Concat(former).Distinct().Where(d => !audience.Bots.Contains(d)
                      && (!audience.Callable || !audience.Devices.ContainsKey(d))))
-            await SendAsync(device, EndedEvent(groupId, live.CallId, reason, live.Version));
+            await SendAsync(device, EndedEvent(groupId, live.CallId, reason, live.Version),
+                seats.GetValueOrDefault(device));
 
         var payloads = new List<object>();
         if (!audience.Callable)
@@ -622,12 +683,23 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
     private static object EndedEvent(Guid groupId, Guid callId, string reason, long version) =>
         new { type = "ended", groupId, callId, reason, version };
 
-    /// <summary>To the device's live connection; offline devices learn on their next RequestGroupCalls.</summary>
-    public async Task SendAsync(Guid device, object payload)
+    /// <summary>
+    /// To the device's newest connection AND to the connection its call
+    /// lives on (<paramref name="seat"/> when the caller just removed it
+    /// from the roster). WHY both: with two browser tabs the newest
+    /// connection is not the one in the call, and a removal or the end of
+    /// the call sent only there left the other tab capturing. The newest
+    /// one still gets everything for its banner. Offline devices learn on
+    /// their next RequestGroupCalls; a connection that is gone is a no-op.
+    /// </summary>
+    public async Task SendAsync(Guid device, object payload, string? seat = null)
     {
+        var connections = new HashSet<string>();
+        if (MessengerHub.TryGetConnection(device, out var newest)) connections.Add(newest);
+        if ((seat ?? SeatOf(device)) is { } own) connections.Add(own);
         // CancellationToken.None: the change already happened; one hung-up
         // caller must not keep the others from hearing about it.
-        if (MessengerHub.TryGetConnection(device, out var connectionId))
-            await hub.Clients.Client(connectionId).SendAsync(EventName, payload, CancellationToken.None);
+        if (connections.Count > 0)
+            await hub.Clients.Clients(connections).SendAsync(EventName, payload, CancellationToken.None);
     }
 }

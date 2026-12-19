@@ -900,6 +900,102 @@ public class GroupCallHubTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task Signals_and_a_removal_reach_the_tab_the_call_lives_on_not_the_newest_connection()
+    {
+        var admin = await DeviceAsync(Factory);
+        var a = await DeviceAsync(Factory);
+        var c = await DeviceAsync(Factory);
+        var group = await GroupAsync(admin, a.Id, c.Id);
+        await using var tab1 = await ConnectAsync(Factory, a);
+        var callId = await StartAsync(tab1, group);
+
+        // A second tab of the same device is now its newest connection.
+        await using var tab2 = await ConnectAsync(Factory, a);
+        await tab2.SyncAsync();
+
+        // Somebody joins AFTER it was opened: roster and offer still reach
+        // the tab the call is in, and the answer flows back.
+        await using var pc = await ConnectAsync(Factory, c);
+        await pc.Hub.InvokeAsync("JoinGroupCall", group, callId);
+        await tab1.WaitCallAsync(StateWith(a.Id, c.Id));
+        await tab2.WaitCallAsync(StateWith(a.Id, c.Id));
+        await pc.Hub.InvokeAsync("GroupCallSignal", group, callId, a.Id, "offer", "sdp");
+        (await tab1.WaitSignalAsync()).GetProperty("senderId").GetGuid().Should().Be(c.Id);
+        await tab1.Hub.InvokeAsync("GroupCallSignal", group, callId, c.Id, "answer", "sdp");
+        (await pc.WaitSignalAsync()).GetProperty("senderId").GetGuid().Should().Be(a.Id);
+        await tab2.SyncAsync();
+        tab2.Signals.Should().BeEmpty("the second tab has no call");
+
+        // Removed from the group: the tab that captures hears it.
+        (await admin.Http.DeleteAsync($"/groups/{group}/members/{a.Id}")).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await tab1.WaitCallAsync(e => Is(e, "ended"))).GetProperty("reason").GetString().Should().Be("removed");
+        (await tab2.WaitCallAsync(e => Is(e, "ended"))).GetProperty("reason").GetString().Should().Be("removed");
+        await pc.WaitCallAsync(StateWith(c.Id));
+    }
+
+    [Fact]
+    public async Task A_block_during_a_call_cuts_the_pair_at_once_and_tells_only_the_blocker()
+    {
+        var a = await DeviceAsync(Factory);
+        var b = await DeviceAsync(Factory);
+        var c = await DeviceAsync(Factory);
+        var group = await GroupAsync(a, b.Id, c.Id);
+        await using var pa = await ConnectAsync(Factory, a);
+        await using var pb = await ConnectAsync(Factory, b);
+        await using var pc = await ConnectAsync(Factory, c);
+        var callId = await StartAsync(pa, group);
+        await pb.Hub.InvokeAsync("JoinGroupCall", group, callId);
+        await pc.Hub.InvokeAsync("JoinGroupCall", group, callId);
+        await pa.WaitCallAsync(StateWith(a.Id, b.Id, c.Id));
+
+        // An established pair: its description found no block, ICE flows.
+        await pb.Hub.InvokeAsync("GroupCallSignal", group, callId, a.Id, "offer", "x");
+        await pb.Hub.InvokeAsync("GroupCallSignal", group, callId, a.Id, "ice-candidate", "x");
+        await pa.SyncAsync();
+        pa.Signals.Should().HaveCount(2);
+
+        (await a.Http.PutAsync($"/blocks/{b.Id}", null)).IsSuccessStatusCode.Should().BeTrue();
+        var drop = await pa.WaitCallAsync(e => Is(e, "drop"));
+        drop.GetProperty("deviceId").GetGuid().Should().Be(b.Id);
+        drop.GetProperty("callId").GetGuid().Should().Be(callId);
+        drop.GetProperty("groupId").GetGuid().Should().Be(group);
+
+        // Candidates of the old description are no longer relayed, either
+        // way, and the blocked side is told nothing.
+        await pb.Hub.InvokeAsync("GroupCallSignal", group, callId, a.Id, "ice-candidate", "late");
+        await pa.Hub.InvokeAsync("GroupCallSignal", group, callId, b.Id, "ice-candidate", "late");
+        await pc.Hub.InvokeAsync("GroupCallSignal", group, callId, a.Id, "ice-candidate", "from-c");
+        await pc.Hub.InvokeAsync("GroupCallSignal", group, callId, b.Id, "ice-candidate", "from-c");
+        await pa.SyncAsync();
+        await pb.SyncAsync();
+        pa.Signals.Should().HaveCount(3).And.NotContain(s => s.GetProperty("payload").GetString() == "late");
+        pb.Signals.Should().OnlyContain(s => s.GetProperty("senderId").GetGuid() == c.Id);
+        pb.Calls.Should().NotContain(e => Is(e, "drop"));
+        pc.Calls.Should().NotContain(e => Is(e, "drop"));
+        Roster((await pc.SyncAsync()).GetProperty("calls")[0]).Should().BeEquivalentTo([a.Id, b.Id, c.Id],
+            "both stay in the call");
+    }
+
+    [Fact]
+    public async Task A_companion_whose_primary_was_deleted_without_it_leaves_the_call()
+    {
+        var a = await DeviceAsync(Factory);
+        var phone = await DeviceAsync(Factory);
+        var web = await DeviceAsync(Factory);
+        await LinkAsync(phone.Id, web.Id);
+        var group = await GroupAsync(a, phone.Id);
+        await using var pa = await ConnectAsync(Factory, a);
+        await using var pw = await ConnectAsync(Factory, web);
+        var callId = await StartAsync(pa, group);
+        await pw.Hub.InvokeAsync("JoinGroupCall", group, callId);
+        await pa.WaitCallAsync(StateWith(a.Id, web.Id));
+
+        (await phone.Http.DeleteAsync($"/devices/{phone.Id}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await pw.WaitCallAsync(e => Is(e, "ended"))).GetProperty("reason").GetString().Should().Be("removed");
+        await pa.WaitCallAsync(StateWith(a.Id));
+    }
+
+    [Fact]
     public async Task A_bot_linked_to_a_member_is_outside_and_a_legacy_companion_row_admits_only_that_device()
     {
         var a = await DeviceAsync(Factory);

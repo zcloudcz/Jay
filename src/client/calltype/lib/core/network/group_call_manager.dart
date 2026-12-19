@@ -24,6 +24,8 @@ import 'signalr_client.dart';
 /// answer can be lost: a pair that is not connected [pairTimeout] after its
 /// last attempt is offered again by the device with the LOWER id, a few
 /// times. That one rule heals every such case without a new signal type.
+/// The other device waits just as long and then shows the pair as failed
+/// too, so no tile stays "connecting" for good on either side.
 ///
 /// Devices and identities: the mesh runs between DEVICES (`deviceId`), a
 /// person is an IDENTITY (`identityId`, the primary device id). Any device
@@ -583,7 +585,30 @@ class GroupCallManager extends ChangeNotifier {
         _onState(e, groupId, callId);
       case 'ended':
         await _onEnded(e, groupId, callId);
+      case 'drop':
+        await _onDrop(e, groupId, callId);
     }
+  }
+
+  /// The server cut the pair with one participant: this person blocked
+  /// them during the call (here or on another device of theirs). The
+  /// connection is closed NOW, so nothing more is sent to or played from
+  /// them; both stay in the call and the tile shows the failed state. No
+  /// repair: the server drops every signal between the two.
+  Future<void> _onDrop(
+    Map<String, dynamic> e,
+    String groupId,
+    String callId,
+  ) async {
+    final raw = e['deviceId'];
+    if (raw is! String || !inCall || _groupId != groupId) return;
+    if (_callId != null && _callId != callId) return;
+    final id = raw.toLowerCase();
+    _pairTimers.remove(id)?.cancel();
+    _pairRepairs[id] = _maxPairRepairs;
+    await _closePeer(id);
+    if (_roster.contains(id)) _peers[id] = GroupCallPeer(id)..failed = true;
+    notifyListeners();
   }
 
   static int _versionOf(Map<String, dynamic> e) =>
@@ -757,7 +782,7 @@ class GroupCallManager extends ChangeNotifier {
     for (final id in _peers.keys.toList()) {
       if (!participants.contains(id)) unawaited(_closePeer(id));
     }
-    for (final id in _pairTimers.keys.toList()) {
+    for (final id in {..._pairTimers.keys, ..._pairRepairs.keys}) {
       if (!participants.contains(id)) _forgetPair(id);
     }
     // Somebody new: their offer is on its way. If it never comes (lost
@@ -808,6 +833,11 @@ class GroupCallManager extends ChangeNotifier {
     if (!rejoin) _roster = [...others, me];
     _phase = GroupCallPhase.active;
     notifyListeners();
+    // Armed on admission, BEFORE the media: the call exists on the server
+    // from now on and shows a banner to everybody. With the timer behind
+    // the media, a permission prompt nobody answered kept an empty call
+    // alive for good. The leave it triggers abandons the pending request.
+    if (others.isEmpty && !rejoin) _armAloneTimer(callId);
     if (_local == null) {
       try {
         await _prepareMedia(generation);
@@ -819,7 +849,6 @@ class GroupCallManager extends ChangeNotifier {
       }
     }
     if (generation != _generation) return;
-    if (others.isEmpty && !rejoin) _armAloneTimer(callId);
     for (final id in others) {
       final existing = _peers[id];
       // A rejoin keeps the connections that survived the signalling
@@ -852,21 +881,35 @@ class GroupCallManager extends ChangeNotifier {
   /// offer or answer, failed ICE. The device with the lower id offers
   /// again (ONE side, or the two repairs would cross like the offers did);
   /// the other side answers, as it answers any offer.
+  ///
+  /// BOTH sides count the same rounds and end in "failed". WHY the higher
+  /// id too: when the signals of a pair are dropped without a word (the
+  /// server does that between a blocked pair) or the other device is
+  /// stuck, no offer ever reaches it, and its tile said "connecting" for
+  /// as long as the call ran. An offer that does arrive later still
+  /// connects the pair and clears the failed state.
   Future<void> _repairPair(String id) async {
     if (_disposed || _phase != GroupCallPhase.active || _local == null) return;
     if (!_roster.contains(id)) return;
     final peer = _peers[id];
     if (peer != null && peer.connected && !peer.failed) return;
-    if (_me.compareTo(id) > 0) return;
     final repairs = _pairRepairs[id] ?? 0;
     if (repairs >= _maxPairRepairs) {
-      if (peer != null && !peer.failed) {
-        peer.failed = true;
+      // A tile of its own when no offer ever came: [peers] hands out a
+      // fresh object per read otherwise, and the state would be lost.
+      final tile = _peers[id] ??= GroupCallPeer(id);
+      if (!tile.failed) {
+        tile.failed = true;
         notifyListeners();
       }
       return;
     }
     _pairRepairs[id] = repairs + 1;
+    if (_me.compareTo(id) > 0) {
+      // The other side offers; this one only waits another round.
+      _watchPair(id);
+      return;
+    }
     await _offerOrFail(id, _generation);
   }
 
@@ -962,6 +1005,22 @@ class GroupCallManager extends ChangeNotifier {
     final peer = await _createPeer(remoteId, generation);
     if (peer == null) return;
     final connection = peer.connection!;
+    // A video call entered by voice sends no camera, but must still SEE
+    // the others. An offer describes video only when the connection has a
+    // video transceiver, and without a local video track there is none:
+    // the cameras of everybody already in the call stayed black until
+    // some later offer. A receive-only one asks for their video. (The
+    // answering side needs nothing: it answers the offerer's video line.)
+    if (_video && !_hasCamera) {
+      try {
+        await connection.addTransceiver(
+          kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
+          init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
+        );
+      } catch (_) {
+        // The call still works by voice.
+      }
+    }
     final offer = await connection.createOffer({});
     await connection.setLocalDescription(offer);
     if (generation != _generation) return;

@@ -87,6 +87,15 @@ public static class PrivacyEndpoints
                 .Where(m => m.PrimaryDeviceId == deviceId)
                 .Select(m => m.DeviceId)
                 .ToListAsync(ct));
+        // Group calls: companions that SURVIVE the deletion of their primary
+        // lose their identity with it (the list rows cascade, and the member
+        // rows named the primary). One of them may sit in a call; it is
+        // reconciled below like the deleted devices. Read here, under the
+        // list lock, because the rows are gone afterwards.
+        var orphanedCompanions = await db.DeviceListMembers
+            .Where(m => deviceIds.Contains(m.PrimaryDeviceId) && !deviceIds.Contains(m.DeviceId))
+            .Select(m => m.DeviceId)
+            .ToListAsync(ct);
 
         // A device that is the silent auditor of a business organization must
         // not disappear — every KB1 group in that organization would lose its
@@ -239,8 +248,10 @@ public static class PrivacyEndpoints
 
         await http.RequestServices.GetRequiredService<ChannelMutationService>().PublishAsync(spaceEvents);
         // Group calls: a deleted device leaves the call it was in at once
-        // (its member rows went with it, so it is no longer in the audience).
-        await http.RequestServices.GetRequiredService<GroupCallService>().ReconcileDevicesAsync(deviceIds);
+        // (its member rows went with it, so it is no longer in the audience),
+        // and so does a companion left behind without its primary.
+        await http.RequestServices.GetRequiredService<GroupCallService>()
+            .ReconcileDevicesAsync(deviceIds.Concat(orphanedCompanions));
         await DeleteMediaBlobsAsync(mediaIds, blobService, loggerFactory, "device", deviceId, ct);
         return Results.NoContent();
     }

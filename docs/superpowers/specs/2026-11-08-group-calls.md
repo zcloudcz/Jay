@@ -31,7 +31,7 @@ group calls in groups. `chat_screen.dart` said "a larger group has no group call
 | G14 | **One call at a time per device across kinds**: during a group call an incoming 1:1 `offer` is answered with the existing `hangup` "busy"; a group ring is ignored while a 1:1 call runs; starting one kind while the other is active is refused locally ("Finish the current call first"). | One microphone, one call screen. |
 | G15 | **Channels of a space are groups**: a call follows the CHANNEL's member rows. An open channel = every human of the space, a private channel = its members only (a space owner or admin who is not in it gets `not_a_group_member` and sees nothing). An archived channel is read only: `channel_archived`, a running call ends with reason `closed`. Deleting the channel or the space ends its calls the same way. | No space-specific code in the call path: the audience function reads `GroupMembers`, which is authoritative for both kinds. |
 | G16 | **Versions**: every call has a `version` that grows with each roster change; `joined`, `state`, `ended` and the `sync` entries carry it. A client drops a `state` older than the last one it applied for that call, and never lets an ended call come back. `ended` with reason `removed` is not the end of the call (only this device left the audience): the client drops the banner and keeps the version, and a later `state`, `sync` or `joined` of the same call (the person was added back) is applied. The server always broadcasts the roster as it is at send time. | Two people answering a ring at the same moment is the normal case; their two broadcasts can overtake each other, and a client that applied the older one last closed a live peer connection for good. |
-| G17 | **Blocks**: no ring and no push to somebody who blocked the starter. Between two participants of whom EITHER blocked the other, `offer`, `answer` and `ice-candidate` are accepted and dropped in BOTH directions (no oracle, like messages). Both may be in the same call, without media between them. The pair is decided by each session description (a DB query) and recorded in the roster; the ICE candidates after it follow that record. | Same rule as messages. Refusing the join would tell the blocked person about the block. ICE too, because a candidate carries network addresses: the blocker's must not reach the person they blocked. |
+| G17 | **Blocks**: no ring and no push to somebody who blocked the starter. Between two participants of whom EITHER blocked the other, `offer`, `answer` and `ice-candidate` are accepted and dropped in BOTH directions (no oracle, like messages). Both may be in the same call, without media between them. The pair is decided by each session description (a DB query) and recorded in the roster; the ICE candidates after it follow that record. A block made DURING a call (`PUT /blocks/{id}`, from any device of the blocker) sets that record at once in every call both are in and sends `GroupCall {type:"drop"}` to the blocker's participating device, which closes its connection to the other; the blocked side is told nothing and sees a connection that failed. | Same rule as messages. Refusing the join would tell the blocked person about the block. ICE too, because a candidate carries network addresses: the blocker's must not reach the person they blocked. |
 | G18 | **Ghost participants heal**: a client that sees ITS OWN device listed in a call it is not in (a leave that never reached the server, an app restart, a page reload) sends `LeaveGroupCall`. The server honours a leave from another connection than the one the call lives on only when that connection is gone (in its grace); until the server saw it close, the grace removes the ghost. | Otherwise the ghost holds a seat and keeps the call and everybody's banner alive while that device stays online. A second browser tab of the same device sees the same roster and sends the same leave: it must not end the first tab's call. |
 | G19 | **1:1 calls are unchanged in 1.7.0**: they still ring and run on the phone (primary) only. "Ring every device of the callee, first answer wins" needs a server-side fork of the released ringing path (pending calls, CallKit, PushKit cancel); it is the next package, see section 9. | Stated as a limit, not hidden: it edits the 1:1 relay and cannot be proven on a host without an iOS build. |
 
@@ -62,6 +62,7 @@ tell the caller nothing useful in a group.
 {"type":"state",  "groupId":"g", "callId":"c", "version":3, "video":false, "startedBy":"device", "startedByIdentityId":"identity", "startedAt":"...", "participants":[{"deviceId":"d","identityId":"i"}], "maxParticipants":6, "rejoined":false, "rang":null}
 {"type":"ended",  "groupId":"g", "callId":"c", "version":4, "reason":"empty"|"removed"|"closed"}
 {"type":"sync",   "calls":[ <state objects> ]}
+{"type":"drop",   "groupId":"g", "callId":"c", "deviceId":"other participant"}
 ```
 
 - `ring`: G10. Not repeated.
@@ -77,6 +78,13 @@ tell the caller nothing useful in a group.
   is no longer in the audience (removed member, unlinked device) while in, rung for or shown the call; `closed` when
   the group was deleted, archived or became a business group. Clients treat an unknown reason as a plain end.
 - `sync`: G11. Each entry has the shape of `state`.
+- `drop`: G17, only to the participating device of somebody who just blocked another participant. The client
+  closes its peer connection to `deviceId` at once, shows that tile as failed and does not repair the pair; both
+  stay in the call. Lifting the block does not rebuild the pair (leave and rejoin).
+- Delivery: `GroupCallSignal` goes to the connection the target's call lives on (the one that started, joined or
+  rejoined last), never to another connection of the same device. `GroupCall` events go to the device's newest
+  connection and, when the device is in a call, also to the connection that call lives on (an evicted device: the
+  one it lived on).
 - `version`: G16.
 
 `GroupCallSignal`: `{"groupId":"g","callId":"c","senderId":"device","signalType":"offer","payload":"..."}`.
@@ -135,7 +143,8 @@ per peer connection when there is no simulcast/SFU).
 - No CallKit / full-screen ringing for group calls (section 4), no per-participant mute indicators (no signalling of
   mute state in v1), no ICE restart: a pair that is not connected 10 s after its last offer (crossed offers, a lost offer or
   answer, failed ICE) is offered again by the device with the LOWER id, up to 3 times, then its tile shows
-  "connection failed" (leaving and rejoining rebuilds it); the roster lives in one server instance (scale-out would need a backplane).
+  "connection failed" (leaving and rejoining rebuilds it). The device with the higher id waits the same rounds
+  and then shows "connection failed" too (about 40 s on both sides; an offer that arrives later still connects); the roster lives in one server instance (scale-out would need a backplane).
 - Removal: the server evicts a removed participant from the roster and refuses every new offer with it, and the
   other apps close their connection to it on the resulting `state`. The server cannot cut an established
   peer-to-peer stream; between two modified clients media could continue. Same limit as any mesh call.
@@ -144,10 +153,12 @@ per peer connection when there is no simulcast/SFU).
   devices. Media between honest devices are DTLS-SRTP.
 - Membership checks and the in-memory roster are not one transaction: a join and a removal at the same instant can
   admit the removed device for a moment; the next roster event or offer evicts it (G4).
-- One live connection per device (as for messages): the server sends events and signals to the newest connection.
-  A second browser tab does not end the first tab's call, but the first tab no longer gets new signals (somebody
-  joining later does not connect to it) until the second tab is closed and the first reconnects. The banner in the
-  second tab offers no Join.
+- Two browser tabs share a device id. A second tab does not end the first tab's call, and signals and call events
+  keep reaching the tab the call lives on (section 2, Delivery). The banner in the second tab offers no Join.
+  Messages still go to the newest connection only (older than group calls).
+- A block during a call stops the media as soon as the blocker's device handled `drop`. The blocked side keeps
+  sending into a closed connection until its ICE times out (nothing is received). A modified client of the BLOCKED
+  person cannot keep the pair alive alone; a modified client of the blocker could ignore `drop` (their own choice).
 - A group row from before 1.5.0 that still names a companion (the migration left groups alone that would pass the
   fan-out cap) admits that one device only, as for messages. A bot device linked to a human member is outside.
 - A server restart (every deploy) ends all running calls; the apps learn it at their reconnect (`sync`, G11).
@@ -157,7 +168,8 @@ per peer connection when there is no simulcast/SFU).
 
 - `GroupCallManager` (ChangeNotifier, app-wide, `lib/core/network/group_call_manager.dart`): ongoing calls per group
   (from `state`/`ended`), the incoming ring (45 s local timeout), the active call (local media, one peer per remote
-  participant, mute/camera, error codes). A starter alone for 60 s leaves with "Nobody joined". On every SignalR
+  participant, mute/camera, error codes). A starter alone for 60 s leaves with "Nobody joined"; the 60 s run from
+  the admission (`joined`), not from the media, so an unanswered permission prompt cannot keep an empty call alive. On every SignalR
   (re)connect: `RequestGroupCalls()` and, if in a call, `JoinGroupCall` again (G12).
   Identities: names and "is this me" go by `identityId`, the mesh by `deviceId`; the ring stops when a device of
   the same identity appears in the roster, and `joinedElsewhere(group)` drives the banner "in this call on another
@@ -167,14 +179,16 @@ per peer connection when there is no simulcast/SFU).
   button and landed in a running video call joins by VOICE: only the microphone is requested (a desktop without a
   webcam or a denied camera permission must still be able to join). The camera is opened when the user turns it on;
   the device then offers again to everybody (a fresh offer replaces the pair). A camera that cannot be opened leaves
-  the switch off (`cameraUnavailable`). The mic and camera switches are applied to every local track when it is
+  the switch off (`cameraUnavailable`). A device without a local video track in a video call adds a receive-only
+  video transceiver to every offer it makes, so it sees the cameras of the others from the first negotiation. The mic and camera switches are applied to every local track when it is
   acquired (they are on screen while TURN and the media permission are still pending). A pending media request is
   abandoned when the user leaves (the event queue never waits for an unanswered permission prompt; tracks that
   arrive later are stopped). Every closed peer connection is also disposed (native resources).
   `joinedElsewhere(group)` is also true for this device listed while the call is not here (another browser tab).
 - Chat header of a group or a channel (not business, not read only, at least one other human member; also on a
   linked device): voice and video
-  call buttons -> `StartGroupCall` -> `/group-call/<groupId>`. A banner "Group call in progress" with Join (or Back to
+  call buttons -> `StartGroupCall` -> `/group-call/<groupId>` (when the chat was left while the server call was
+  pending, the entry is undone with a leave: no call without a call screen). A banner "Group call in progress" with Join (or Back to
   call) when a call runs in that group.
 - `/group-call/<groupId>`: incoming view (group name, who calls, Join / Decline) or the in-call grid (one tile per
   participant: video or avatar + name + connecting/failed state), toggles mic / sound / camera, Leave.
@@ -200,7 +214,9 @@ through `DELETE /groups/..`, a member row deleted behind the server's back (heal
 business group and bot refused, a linked device starts and joins, second device `group_call_elsewhere`, private
 channel vs space owner, leaving the space, archived channel, grace / rejoin / takeover by a sibling device; review 2: a second connection of
 the device (leave ignored while the call's connection lives, honoured once it closed, grace only for that connection),
-a bot linked to a human member, a companion row from before 1.5.0. The
+a bot linked to a human member, a companion row from before 1.5.0; review 3: signals and a removal reach the tab
+the call lives on after a second tab was opened, a block during a call (`drop` to the blocker only, ICE cut both
+ways), a companion left behind by its deleted primary leaves the call. The
 unchanged 3-argument `CallSignal` stays covered by `MessengerHubTests`.
 
 Core (`signalr_client_test`): the five hub methods end in a `TimeoutException` at the deadline.
@@ -212,7 +228,9 @@ codes; review 1: voice request into a video call joins camera off, toggles press
 and added back, peer connections disposed; notification tap into a channel without a conversation row;
 review 2: voice entry requests no camera and the camera opens on request with a new offer, camera unavailable,
 leave with the permission prompt open, rejoin offers again to unconnected pairs, pair repair by the lower id, tap
-into a new group without a row, a ring that is over before its frame), widget tests for the call screen, the banner, the buttons and the overlay. Real WebRTC cannot run in tests:
+into a new group without a row, a ring that is over before its frame; review 3: receive-only video on a voice
+entry into a video call, both sides of a pair end in failed, the alone timer with the permission prompt open,
+`drop` closes one pair without repair), widget tests for the call screen, the banner, the buttons and the overlay. Real WebRTC cannot run in tests:
 media, TURN relay, web audio and iOS are covered only by `docs/acceptance/group-calls.md` (all NOT_RUN).
 
 ## 9. Not in 1.7.0: 1:1 calls on linked devices

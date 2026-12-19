@@ -52,7 +52,8 @@ public static class UserSafetyEndpoints
     // PUT /blocks/{deviceId}
     // -----------------------------------------------------------------------
     private static async Task<IResult> Block(
-        Guid deviceId, ClaimsPrincipal user, AppDbContext db, DeviceListService deviceLists, CancellationToken ct)
+        Guid deviceId, ClaimsPrincipal user, AppDbContext db, DeviceListService deviceLists,
+        GroupCallService groupCalls, CancellationToken ct)
     {
         if (AccountEndpoints.CallerDeviceId(user) is not { } me) return Results.Unauthorized();
         if (!await db.Devices.AnyAsync(d => d.DeviceId == deviceId, ct))
@@ -85,6 +86,10 @@ public static class UserSafetyEndpoints
         await db.QueuedMessages
             .Where(m => m.AcknowledgedAt == null && senderDevices.Contains(m.SenderId) && ownDevices.Contains(m.RecipientId))
             .ExecuteDeleteAsync(ct);
+        // Group calls (spec 2026-11-08 G17): the two may be talking right
+        // now. The media between them stop at once, also when the block was
+        // made from another device of the blocker than the one in the call.
+        await groupCalls.SeverAsync(blocker, blocked);
         return Results.NoContent();
     }
 

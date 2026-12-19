@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:calltype_core/messaging/agent_payload.dart';
@@ -307,11 +308,23 @@ class ChatScreen extends StatelessWidget {
     }
   }
 
+  bool _inGroupCall(GroupCallManager manager) =>
+      manager.inCall && manager.groupId == contactId.toLowerCase();
+
   /// Starts (or joins the running) call of this group and opens its screen.
+  /// WHY the leave when this chat is gone: the server call takes as long
+  /// as the network does, and the user may have left the chat meanwhile.
+  /// The call would then run (microphone open, a seat taken) with no call
+  /// screen anywhere. An entry nobody is looking at is undone; a call
+  /// that already ran before the tap is left alone.
   Future<void> _groupCall(BuildContext context, bool video) async {
     final manager = context.read<GroupCallManager>();
+    final already = _inGroupCall(manager);
     final ok = await manager.start(contactId, video: video);
-    if (!context.mounted) return;
+    if (!context.mounted) {
+      if (ok && !already) unawaited(manager.leave());
+      return;
+    }
     if (ok) {
       await context.push('/group-call/$contactId');
       return;
@@ -326,10 +339,12 @@ class ChatScreen extends StatelessWidget {
 
   Future<void> _joinGroupCall(BuildContext context, GroupCallInfo info) async {
     final manager = context.read<GroupCallManager>();
-    final ok =
-        manager.groupId == info.groupId && manager.inCall ||
-        await manager.join(info.groupId, info.callId);
-    if (!context.mounted) return;
+    final already = _inGroupCall(manager);
+    final ok = already || await manager.join(info.groupId, info.callId);
+    if (!context.mounted) {
+      if (ok && !already) unawaited(manager.leave());
+      return;
+    }
     if (ok) {
       await context.push('/group-call/$contactId');
       return;
