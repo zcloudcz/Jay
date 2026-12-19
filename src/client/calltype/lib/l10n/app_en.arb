@@ -3973,9 +3973,25 @@
   "@groupCallErrorEnded": {
     "description": "Error when joining a group call that has already ended."
   },
-  "groupCallErrorRemoved": "You were removed from the group",
+  "groupCallErrorRemoved": "You are no longer a member.",
   "@groupCallErrorRemoved": {
-    "description": "Shown when the user was removed from the group during a group call."
+    "description": "Call ended or join refused because group or channel membership ended."
+  },
+  "groupCallElsewhere": "In this call on another device",
+  "@groupCallElsewhere": {
+    "description": "Banner when another device of this user is in the call."
+  },
+  "groupCallErrorElsewhere": "You are in this call on another device.",
+  "@groupCallErrorElsewhere": {
+    "description": "Join refused because another device of this user is in the call."
+  },
+  "groupCallErrorArchived": "This channel is archived, calls are off.",
+  "@groupCallErrorArchived": {
+    "description": "Call refused in an archived space channel."
+  },
+  "groupCallNobodyRung": "Members weren’t rung. They can see the call in the chat.",
+  "@groupCallNobodyRung": {
+    "description": "Hint while waiting alone when a large group or channel received no ring."
   },
   "groupCallErrorNobodyJoined": "Nobody joined the call",
   "@groupCallErrorNobodyJoined": {

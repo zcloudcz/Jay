@@ -1658,26 +1658,23 @@ class ChatScreen extends StatelessWidget {
     final organizationName = conversation?.organizationName;
     final canDelete = context.watch<ChatDeletionService?>() != null;
     final l10n = context.l10n;
-    // Group calls (spec 2026-11-08): regular groups only (business groups
-    // keep their per-member calls), primary only (G7), and only when at
-    // least one other member is a person (bots never take part, G6).
     final groupCalls = context.watch<GroupCallManager?>();
     final groupCallsHere =
         groupCalls != null &&
         groupCallsAllowed(
           group: group,
           business: organizationName != null,
-          companion: controller.isCompanion,
-        );
-    final otherHuman = controller.groupMembers.any(
-      (m) =>
-          m.deviceId != controller.myIdentityId &&
-          !isBotSender(
-            m.deviceId,
-            members: controller.groupMembers,
-            contacts: allContacts,
+          readOnly: spaceReadOnlyMessage != null,
+          otherHuman: controller.groupMembers.any(
+            (m) =>
+                m.deviceId != controller.myIdentityId &&
+                !isBotSender(
+                  m.deviceId,
+                  members: controller.groupMembers,
+                  contacts: allContacts,
+                ),
           ),
-    );
+        );
     final runningCall = groupCallsHere
         ? groupCalls.ongoingIn(contactId)
         : null;
@@ -1806,7 +1803,7 @@ class ChatScreen extends StatelessWidget {
               onPressed: () => _call(context, true),
             ),
           ],
-          if (groupCallsHere && otherHuman) ...[
+          if (groupCallsHere) ...[
             IconButton(
               icon: const Icon(Icons.call_rounded),
               tooltip: l10n.groupCallIncomingVoice,
@@ -2010,6 +2007,7 @@ class ChatScreen extends StatelessWidget {
               joined:
                   groupCalls!.inCall &&
                   groupCalls.groupId == runningCall.groupId,
+              joinedElsewhere: groupCalls.joinedElsewhere(contactId),
               onJoin: () => _joinGroupCall(context, runningCall),
             ),
           // Business mode (Jay, KB1): permanent, non-dismissable — see

@@ -1341,7 +1341,11 @@
   "groupCallPeerFailed": "Ошибка соединения",
   "groupCallErrorFull": "Звонок заполнен",
   "groupCallErrorEnded": "Звонок уже завершён",
-  "groupCallErrorRemoved": "Вас удалили из группы",
+  "groupCallErrorRemoved": "Вы больше не участник.",
+  "groupCallElsewhere": "В этом звонке на другом устройстве",
+  "groupCallErrorElsewhere": "Вы участвуете в этом звонке на другом устройстве.",
+  "groupCallErrorArchived": "Канал в архиве, звонки отключены.",
+  "groupCallNobodyRung": "У участников не прозвучал звонок. Они видят вызов в чате.",
   "groupCallErrorNobodyJoined": "Никто не присоединился к звонку",
   "callBusyElsewhere": "Сначала завершите текущий звонок",
   "groupCallParticipants": "В звонке: {count}"

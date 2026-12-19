@@ -16,10 +16,8 @@ String groupCallErrorText(AppLocalizations l10n, GroupCallError error) =>
       GroupCallError.removed => l10n.groupCallErrorRemoved,
       GroupCallError.nobodyJoined => l10n.groupCallErrorNobodyJoined,
       GroupCallError.busy => l10n.callBusyElsewhere,
-      // TODO(ui): own texts for these two (ui-todo.md of 1.7.0); until then
-      // the closest existing ones.
-      GroupCallError.elsewhere => l10n.callBusyElsewhere,
-      GroupCallError.archived => l10n.callErrorCannotStart,
+      GroupCallError.elsewhere => l10n.groupCallErrorElsewhere,
+      GroupCallError.archived => l10n.groupCallErrorArchived,
     };
 
 /// `/group-call/<groupId>`: the incoming ring (Join / Decline), the in-call
@@ -53,8 +51,10 @@ class GroupCallScreen extends StatelessWidget {
   }
 
   String _name(BuildContext context, String deviceId) =>
-      manager.nameOf(deviceId) ??
-      (deviceId.length > 8 ? deviceId.substring(0, 8) : deviceId);
+      manager.isMine(deviceId)
+      ? context.l10n.groupCallYou
+      : manager.nameOf(deviceId) ??
+            (deviceId.length > 8 ? deviceId.substring(0, 8) : deviceId);
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -211,6 +211,15 @@ class GroupCallScreen extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Text(status, textAlign: TextAlign.center),
         ),
+        if (manager.nobodyRung && peers.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              l10n.groupCallNobodyRung,
+              style: Theme.of(context).textTheme.bodySmall,
+              textAlign: TextAlign.center,
+            ),
+          ),
         const SizedBox(height: 16),
         Wrap(
           spacing: 16,

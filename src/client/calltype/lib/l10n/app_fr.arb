@@ -1341,7 +1341,11 @@
   "groupCallPeerFailed": "Échec de la connexion",
   "groupCallErrorFull": "Cet appel est complet",
   "groupCallErrorEnded": "L’appel est déjà terminé",
-  "groupCallErrorRemoved": "Vous avez été retiré du groupe",
+  "groupCallErrorRemoved": "Vous n’êtes plus membre.",
+  "groupCallElsewhere": "En ligne sur un autre appareil",
+  "groupCallErrorElsewhere": "Vous participez à cet appel sur un autre appareil.",
+  "groupCallErrorArchived": "Ce canal est archivé, les appels sont désactivés.",
+  "groupCallNobodyRung": "Les appareils des membres n’ont pas sonné. L’appel est visible dans la discussion.",
   "groupCallErrorNobodyJoined": "Personne n’a rejoint l’appel",
   "callBusyElsewhere": "Terminez d’abord l’appel en cours",
   "groupCallParticipants": "Dans l’appel : {count}"

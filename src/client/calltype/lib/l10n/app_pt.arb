@@ -1341,7 +1341,11 @@
   "groupCallPeerFailed": "Falha na conexão",
   "groupCallErrorFull": "Esta chamada está cheia",
   "groupCallErrorEnded": "A chamada já terminou",
-  "groupCallErrorRemoved": "Você foi removido do grupo",
+  "groupCallErrorRemoved": "Você não é mais membro.",
+  "groupCallElsewhere": "Nesta chamada em outro dispositivo",
+  "groupCallErrorElsewhere": "Você está nesta chamada em outro dispositivo.",
+  "groupCallErrorArchived": "Este canal está arquivado e as chamadas estão desativadas.",
+  "groupCallNobodyRung": "Os dispositivos dos membros não tocaram. A chamada aparece na conversa.",
   "groupCallErrorNobodyJoined": "Ninguém entrou na chamada",
   "callBusyElsewhere": "Termine primeiro a chamada atual",
   "groupCallParticipants": "Na chamada: {count}"

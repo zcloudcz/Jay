@@ -1341,7 +1341,11 @@
   "groupCallPeerFailed": "接続に失敗しました",
   "groupCallErrorFull": "この通話は満員です",
   "groupCallErrorEnded": "通話はすでに終了しています",
-  "groupCallErrorRemoved": "グループから削除されました",
+  "groupCallErrorRemoved": "メンバーではなくなりました。",
+  "groupCallElsewhere": "別の端末でこの通話に参加中",
+  "groupCallErrorElsewhere": "別の端末でこの通話に参加しています。",
+  "groupCallErrorArchived": "このチャンネルはアーカイブされているため、通話は無効です。",
+  "groupCallNobodyRung": "メンバーの端末で着信音は鳴りませんでした。通話はチャットに表示されます。",
   "groupCallErrorNobodyJoined": "誰も通話に参加しませんでした",
   "callBusyElsewhere": "先に現在の通話を終了してください",
   "groupCallParticipants": "通話中: {count}"

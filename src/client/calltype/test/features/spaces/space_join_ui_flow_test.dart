@@ -1,4 +1,5 @@
 import 'package:calltype/app/router.dart';
+import 'package:calltype/core/network/group_call_manager.dart';
 import 'package:calltype/core/storage/secure_storage.dart';
 import 'package:calltype/core/network/signalr_client.dart';
 import 'package:calltype/features/chat/chat_screen.dart';
@@ -22,6 +23,17 @@ import 'package:provider/provider.dart';
 import 'space_node.dart';
 import '../../helpers/fake_multi_device_server.dart';
 import '../../helpers/localized_app.dart';
+
+// Simulate space detail arriving before the conversation list catches up.
+class _Chats extends ChatListController {
+  _Chats({required super.database});
+
+  String? hiddenChannel;
+
+  @override
+  List<Conversation> get conversations =>
+      super.conversations.where((c) => c.id != hiddenChannel).toList();
+}
 
 class _ChannelApi extends FakeDeviceApi {
   _ChannelApi(super.server);
@@ -250,7 +262,11 @@ void main() {
         await devices.open(guest.id);
 
         final router = createAppRouter(inviteIntent: SpaceInviteIntent());
-        final chats = ChatListController(database: guest.db);
+        final chats = _Chats(database: guest.db);
+        final calls = GroupCallManager(
+          signalRClient: guest.hub,
+          apiClient: api,
+        );
         final contacts = ContactsController(database: guest.db, apiClient: api);
         try {
           await tester.pumpWidget(
@@ -263,7 +279,8 @@ void main() {
                 Provider<MessageInboxService>.value(value: guest.inbox!),
                 ChangeNotifierProvider<SignalRClient>.value(value: guest.hub),
                 ChangeNotifierProvider<DeviceService>.value(value: devices),
-                ChangeNotifierProvider.value(value: chats),
+                ChangeNotifierProvider<ChatListController>.value(value: chats),
+                ChangeNotifierProvider.value(value: calls),
                 ChangeNotifierProvider.value(value: contacts),
                 ChangeNotifierProvider<SpaceController>.value(
                   value: guest.spaces,
@@ -298,6 +315,27 @@ void main() {
           );
           expect(find.text('Welcome room'), findsOneWidget);
 
+          await _pumpUntil(
+            tester,
+            find.byTooltip(l10nEn.groupCallIncomingVoice),
+          );
+          expect(find.byTooltip(l10nEn.groupCallIncomingVideo), findsOneWidget);
+          chats.hiddenChannel = defaultId;
+          router.go('/group-call/$defaultId');
+          await _pumpUntil(tester, find.text(l10nEn.callClose).hitTestable());
+          expect(find.text('Welcome room'), findsOneWidget);
+          await tester.tap(find.text(l10nEn.callClose));
+          await _pumpUntil(tester, find.byType(ChatScreen));
+          expect(
+            router.routeInformationProvider.value.uri.path,
+            spaceChannelPath(spaceId, defaultId),
+          );
+          expect(
+            tester.widget<ChatScreen>(find.byType(ChatScreen)).contactId,
+            defaultId,
+          );
+          chats.hiddenChannel = null;
+
           final menu = find.byKey(const ValueKey('chat-channel-menu'));
           await _pumpUntil(tester, menu);
           await tester.tap(menu);
@@ -328,6 +366,7 @@ void main() {
         } finally {
           await tester.pumpWidget(const SizedBox());
           router.dispose();
+          calls.dispose();
           chats.dispose();
           contacts.dispose();
           devices.dispose();

@@ -1341,7 +1341,11 @@
   "groupCallPeerFailed": "Conexiune eșuată",
   "groupCallErrorFull": "Acest apel este plin",
   "groupCallErrorEnded": "Apelul s-a încheiat deja",
-  "groupCallErrorRemoved": "Ai fost eliminat din grup",
+  "groupCallErrorRemoved": "Nu mai ești membru.",
+  "groupCallElsewhere": "În acest apel pe alt dispozitiv",
+  "groupCallErrorElsewhere": "Participi la acest apel de pe alt dispozitiv.",
+  "groupCallErrorArchived": "Acest canal este arhivat, iar apelurile sunt dezactivate.",
+  "groupCallNobodyRung": "Dispozitivele membrilor nu au sunat. Apelul este vizibil în chat.",
   "groupCallErrorNobodyJoined": "Nimeni nu s-a alăturat apelului",
   "callBusyElsewhere": "Încheie mai întâi apelul curent",
   "groupCallParticipants": "În apel: {count}"

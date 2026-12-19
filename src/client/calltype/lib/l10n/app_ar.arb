@@ -1341,7 +1341,11 @@
   "groupCallPeerFailed": "فشل الاتصال",
   "groupCallErrorFull": "هذه المكالمة ممتلئة",
   "groupCallErrorEnded": "انتهت المكالمة بالفعل",
-  "groupCallErrorRemoved": "تمت إزالتك من المجموعة",
+  "groupCallErrorRemoved": "لم تعد عضوًا.",
+  "groupCallElsewhere": "تشارك في هذه المكالمة على جهاز آخر",
+  "groupCallErrorElsewhere": "أنت في هذه المكالمة على جهاز آخر.",
+  "groupCallErrorArchived": "هذه القناة مؤرشفة والمكالمات فيها معطلة.",
+  "groupCallNobodyRung": "لم ترن أجهزة الأعضاء. يمكنهم رؤية المكالمة في الدردشة.",
   "groupCallErrorNobodyJoined": "لم ينضم أحد إلى المكالمة",
   "callBusyElsewhere": "أنهِ المكالمة الحالية أولاً",
   "groupCallParticipants": "في المكالمة: {count}"

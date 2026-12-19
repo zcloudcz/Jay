@@ -1341,7 +1341,11 @@
   "groupCallPeerFailed": "Połączenie nie powiodło się",
   "groupCallErrorFull": "To połączenie jest pełne",
   "groupCallErrorEnded": "Połączenie już się zakończyło",
-  "groupCallErrorRemoved": "Usunięto Cię z grupy",
+  "groupCallErrorRemoved": "Nie należysz już do grona członków.",
+  "groupCallElsewhere": "W tym połączeniu na innym urządzeniu",
+  "groupCallErrorElsewhere": "Uczestniczysz w tym połączeniu na innym urządzeniu.",
+  "groupCallErrorArchived": "Ten kanał jest zarchiwizowany. Połączenia są wyłączone.",
+  "groupCallNobodyRung": "Urządzenia członków nie zadzwoniły. Połączenie jest widoczne na czacie.",
   "groupCallErrorNobodyJoined": "Nikt nie dołączył do połączenia",
   "callBusyElsewhere": "Najpierw zakończ bieżące połączenie",
   "groupCallParticipants": "W połączeniu: {count}"

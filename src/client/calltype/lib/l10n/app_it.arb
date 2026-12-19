@@ -1341,7 +1341,11 @@
   "groupCallPeerFailed": "Connessione non riuscita",
   "groupCallErrorFull": "Questa chiamata è piena",
   "groupCallErrorEnded": "La chiamata è già terminata",
-  "groupCallErrorRemoved": "Sei stato rimosso dal gruppo",
+  "groupCallErrorRemoved": "Non fai più parte della conversazione.",
+  "groupCallElsewhere": "In questa chiamata su un altro dispositivo",
+  "groupCallErrorElsewhere": "Stai partecipando a questa chiamata su un altro dispositivo.",
+  "groupCallErrorArchived": "Questo canale è archiviato, le chiamate sono disattivate.",
+  "groupCallNobodyRung": "I dispositivi dei membri non hanno squillato. La chiamata è visibile nella chat.",
   "groupCallErrorNobodyJoined": "Nessuno si è unito alla chiamata",
   "callBusyElsewhere": "Termina prima la chiamata in corso",
   "groupCallParticipants": "Nella chiamata: {count}"

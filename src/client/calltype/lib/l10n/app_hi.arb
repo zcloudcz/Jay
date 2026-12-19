@@ -1341,7 +1341,11 @@
   "groupCallPeerFailed": "कनेक्शन विफल",
   "groupCallErrorFull": "यह कॉल भरी हुई है",
   "groupCallErrorEnded": "कॉल पहले ही समाप्त हो चुकी है",
-  "groupCallErrorRemoved": "आपको समूह से हटा दिया गया",
+  "groupCallErrorRemoved": "अब आप सदस्य नहीं हैं।",
+  "groupCallElsewhere": "दूसरे डिवाइस पर इस कॉल में शामिल हैं",
+  "groupCallErrorElsewhere": "आप दूसरे डिवाइस पर इस कॉल में शामिल हैं।",
+  "groupCallErrorArchived": "यह चैनल संग्रहित है और कॉल बंद हैं।",
+  "groupCallNobodyRung": "सदस्यों के डिवाइस पर घंटी नहीं बजी। उन्हें चैट में कॉल दिखेगी।",
   "groupCallErrorNobodyJoined": "कोई भी कॉल में शामिल नहीं हुआ",
   "callBusyElsewhere": "पहले मौजूदा कॉल समाप्त करें",
   "groupCallParticipants": "कॉल में: {count}"

@@ -1341,7 +1341,11 @@
   "groupCallPeerFailed": "Verbinding mislukt",
   "groupCallErrorFull": "Dit gesprek is vol",
   "groupCallErrorEnded": "Het gesprek is al beëindigd",
-  "groupCallErrorRemoved": "Je bent uit de groep verwijderd",
+  "groupCallErrorRemoved": "Je bent geen lid meer.",
+  "groupCallElsewhere": "Via een ander apparaat in dit gesprek",
+  "groupCallErrorElsewhere": "Je neemt op een ander apparaat deel aan dit gesprek.",
+  "groupCallErrorArchived": "Dit kanaal is gearchiveerd. Bellen is uitgeschakeld.",
+  "groupCallNobodyRung": "Bij de leden ging geen beltoon af. Ze zien het gesprek in de chat.",
   "groupCallErrorNobodyJoined": "Niemand heeft deelgenomen aan het gesprek",
   "callBusyElsewhere": "Beëindig eerst het huidige gesprek",
   "groupCallParticipants": "In het gesprek: {count}"

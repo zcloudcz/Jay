@@ -1341,7 +1341,11 @@
   "groupCallPeerFailed": "Bağlantı başarısız",
   "groupCallErrorFull": "Bu arama dolu",
   "groupCallErrorEnded": "Arama zaten sona erdi",
-  "groupCallErrorRemoved": "Gruptan çıkarıldınız",
+  "groupCallErrorRemoved": "Artık üye değilsiniz.",
+  "groupCallElsewhere": "Başka bir cihazdan bu görüşmedesiniz",
+  "groupCallErrorElsewhere": "Bu görüşmeye başka bir cihazdan katılıyorsunuz.",
+  "groupCallErrorArchived": "Bu kanal arşivlendi, aramalar kapalı.",
+  "groupCallNobodyRung": "Üyelerin cihazları çalmadı. Aramayı sohbette görebilirler.",
   "groupCallErrorNobodyJoined": "Aramaya kimse katılmadı",
   "callBusyElsewhere": "Önce mevcut aramayı bitirin",
   "groupCallParticipants": "Aramada: {count}"

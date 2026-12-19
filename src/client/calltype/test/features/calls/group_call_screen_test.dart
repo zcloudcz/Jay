@@ -52,7 +52,8 @@ void main() {
       'type': 'ring',
       'groupId': 'g1',
       'callId': 'c1',
-      'callerId': 'alice',
+      'callerId': 'alice-laptop',
+      'callerIdentityId': 'alice',
       'video': true,
     });
     await tester.pump();
@@ -101,7 +102,9 @@ void main() {
       'groupId': 'g1',
       'callId': 'c1',
       'video': false,
-      'participants': ['alice'],
+      'participants': [
+        {'deviceId': 'alice-laptop', 'identityId': 'alice'},
+      ],
       'maxParticipants': 6,
     });
     await tester.pumpAndSettle();
@@ -149,48 +152,97 @@ void main() {
     expect(find.text(l10nEn.callClose), findsOneWidget);
   });
 
-  testWidgets('the chat banner offers Join, or Back to call when inside', (
+  testWidgets(
+    'the banner offers Join, Back to call or an other-device notice',
+    (tester) async {
+      const info = GroupCallInfo(
+        groupId: 'g1',
+        callId: 'c1',
+        video: false,
+        participants: ['alice', 'bob'],
+        maxParticipants: 6,
+      );
+      var taps = 0;
+      Widget banner(bool joined, {bool elsewhere = false}) => localizedApp(
+        home: Scaffold(
+          body: GroupCallBanner(
+            info: info,
+            joined: joined,
+            joinedElsewhere: elsewhere,
+            onJoin: () => taps++,
+          ),
+        ),
+      );
+      await tester.pumpWidget(banner(false));
+      expect(find.text(l10nEn.groupCallInProgress), findsOneWidget);
+      expect(find.text(l10nEn.groupCallParticipants(2)), findsOneWidget);
+      await tester.tap(find.text(l10nEn.groupCallJoin));
+      expect(taps, 1);
+
+      await tester.pumpWidget(banner(true));
+      expect(find.text(l10nEn.groupCallReturn), findsOneWidget);
+
+      await tester.pumpWidget(banner(false, elsewhere: true));
+      expect(find.text(l10nEn.groupCallElsewhere), findsOneWidget);
+      expect(find.byType(FilledButton), findsNothing);
+    },
+  );
+
+  for (final (code, message) in [
+    ('group_call_elsewhere', l10nEn.groupCallErrorElsewhere),
+    ('channel_archived', l10nEn.groupCallErrorArchived),
+    ('not_a_group_member', l10nEn.groupCallErrorRemoved),
+  ]) {
+    testWidgets('refused join shows the reason for $code', (tester) async {
+      make();
+      hub.rejectWith = code;
+      expect(await manager.join('g1', 'c1'), isFalse);
+      await pumpScreen(tester);
+      expect(find.text(message), findsOneWidget);
+    });
+  }
+
+  testWidgets('a silent start explains the lack of ringing only while alone', (
     tester,
   ) async {
-    const info = GroupCallInfo(
-      groupId: 'g1',
-      callId: 'c1',
-      video: false,
-      participants: ['alice', 'bob'],
-      maxParticipants: 6,
-    );
-    var taps = 0;
-    Widget banner(bool joined) => localizedApp(
-      home: Scaffold(
-        body: GroupCallBanner(info: info, joined: joined, onJoin: () => taps++),
-      ),
-    );
-    await tester.pumpWidget(banner(false));
-    expect(find.text(l10nEn.groupCallInProgress), findsOneWidget);
+    make();
+    await manager.start('g1', video: false);
+    hub.events.add({
+      'type': 'joined',
+      'groupId': 'g1',
+      'callId': 'c1',
+      'participants': <String>[],
+      'rang': false,
+    });
+    await pumpScreen(tester);
+    expect(find.text(l10nEn.groupCallNobodyRung), findsOneWidget);
+    hub.events.add({
+      'type': 'state',
+      'groupId': 'g1',
+      'callId': 'c1',
+      'participants': ['me', 'alice'],
+    });
+    await tester.pumpAndSettle();
+    expect(find.text(l10nEn.groupCallNobodyRung), findsNothing);
     expect(find.text(l10nEn.groupCallParticipants(2)), findsOneWidget);
-    await tester.tap(find.text(l10nEn.groupCallJoin));
-    expect(taps, 1);
-
-    await tester.pumpWidget(banner(true));
-    expect(find.text(l10nEn.groupCallReturn), findsOneWidget);
   });
 
-  test('group calls: regular groups on the primary only', () {
-    expect(
-      groupCallsAllowed(group: true, business: false, companion: false),
-      isTrue,
+  test('group calls are available on any device in writable human groups', () {
+    bool allowed({
+      bool group = true,
+      bool business = false,
+      bool readOnly = false,
+      bool otherHuman = true,
+    }) => groupCallsAllowed(
+      group: group,
+      business: business,
+      readOnly: readOnly,
+      otherHuman: otherHuman,
     );
-    expect(
-      groupCallsAllowed(group: false, business: false, companion: false),
-      isFalse,
-    );
-    expect(
-      groupCallsAllowed(group: true, business: true, companion: false),
-      isFalse,
-    );
-    expect(
-      groupCallsAllowed(group: true, business: false, companion: true),
-      isFalse,
-    );
+    expect(allowed(), isTrue);
+    expect(allowed(group: false), isFalse);
+    expect(allowed(business: true), isFalse);
+    expect(allowed(readOnly: true), isFalse);
+    expect(allowed(otherHuman: false), isFalse);
   });
 }

@@ -3,29 +3,27 @@ import 'package:flutter/material.dart';
 import '../../core/network/group_call_manager.dart';
 import '../../l10n/l10n.dart';
 
-/// Whether a chat offers group calls at all (spec 2026-11-08): regular
-/// groups only (business groups keep their per-member calls, G5), and only
-/// on the primary (multi-device v1, G7). The chat also requires at least one
-/// other member who is a person (bots never take part, G6).
+/// Groups and space channels share calls across all linked devices.
+/// Business groups keep their per-member calls.
 bool groupCallsAllowed({
   required bool group,
   required bool business,
-  required bool companion,
-}) => group && !business && !companion;
+  required bool readOnly,
+  required bool otherHuman,
+}) => group && !business && !readOnly && otherHuman;
 
-/// "Group call in progress" with Join (or Back to call when this device is
-/// in it). Group calls spec G11: missing the ring must not mean missing the
-/// call.
 class GroupCallBanner extends StatelessWidget {
   const GroupCallBanner({
     super.key,
     required this.info,
     required this.joined,
+    required this.joinedElsewhere,
     required this.onJoin,
   });
 
   final GroupCallInfo info;
   final bool joined;
+  final bool joinedElsewhere;
   final VoidCallback onJoin;
 
   @override
@@ -48,7 +46,9 @@ class GroupCallBanner extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    l10n.groupCallInProgress,
+                    joinedElsewhere
+                        ? l10n.groupCallElsewhere
+                        : l10n.groupCallInProgress,
                     style: TextStyle(color: scheme.onPrimaryContainer),
                   ),
                   Text(
@@ -60,10 +60,11 @@ class GroupCallBanner extends StatelessWidget {
                 ],
               ),
             ),
-            FilledButton(
-              onPressed: onJoin,
-              child: Text(joined ? l10n.groupCallReturn : l10n.groupCallJoin),
-            ),
+            if (!joinedElsewhere)
+              FilledButton(
+                onPressed: onJoin,
+                child: Text(joined ? l10n.groupCallReturn : l10n.groupCallJoin),
+              ),
           ],
         ),
       ),

@@ -1341,7 +1341,11 @@
   "groupCallPeerFailed": "Verbindung fehlgeschlagen",
   "groupCallErrorFull": "Dieser Anruf ist voll",
   "groupCallErrorEnded": "Der Anruf ist bereits beendet",
-  "groupCallErrorRemoved": "Du wurdest aus der Gruppe entfernt",
+  "groupCallErrorRemoved": "Du bist kein Mitglied mehr.",
+  "groupCallElsewhere": "Auf einem anderen Gerät im Gespräch",
+  "groupCallErrorElsewhere": "Du nimmst bereits auf einem anderen Gerät an diesem Anruf teil.",
+  "groupCallErrorArchived": "Dieser Kanal ist archiviert. Anrufe sind deaktiviert.",
+  "groupCallNobodyRung": "Bei den Mitgliedern hat es nicht geklingelt. Sie sehen den Anruf im Chat.",
   "groupCallErrorNobodyJoined": "Niemand ist dem Anruf beigetreten",
   "callBusyElsewhere": "Beende zuerst den laufenden Anruf",
   "groupCallParticipants": "Im Anruf: {count}"

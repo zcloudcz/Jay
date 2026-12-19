@@ -1341,7 +1341,11 @@
   "groupCallPeerFailed": "连接失败",
   "groupCallErrorFull": "此通话已满",
   "groupCallErrorEnded": "通话已结束",
-  "groupCallErrorRemoved": "你已被移出群组",
+  "groupCallErrorRemoved": "你已不再是成员。",
+  "groupCallElsewhere": "已在另一台设备上加入此通话",
+  "groupCallErrorElsewhere": "你已在另一台设备上加入此通话。",
+  "groupCallErrorArchived": "此频道已归档，通话已停用。",
+  "groupCallNobodyRung": "成员的设备未响铃。他们可以在聊天中看到此通话。",
   "groupCallErrorNobodyJoined": "没有人加入通话",
   "callBusyElsewhere": "请先结束当前通话",
   "groupCallParticipants": "通话中：{count}"

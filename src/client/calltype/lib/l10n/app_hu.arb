@@ -1341,7 +1341,11 @@
   "groupCallPeerFailed": "A kapcsolat sikertelen",
   "groupCallErrorFull": "Ez a hívás megtelt",
   "groupCallErrorEnded": "A hívás már véget ért",
-  "groupCallErrorRemoved": "Eltávolítottak a csoportból",
+  "groupCallErrorRemoved": "Már nem vagy tag.",
+  "groupCallElsewhere": "Másik eszközön vagy ebben a hívásban",
+  "groupCallErrorElsewhere": "Másik eszközön már részt veszel ebben a hívásban.",
+  "groupCallErrorArchived": "Ez a csatorna archiválva van, a hívások le vannak tiltva.",
+  "groupCallNobodyRung": "A tagok eszközei nem csörögtek. A hívást látják a csevegésben.",
   "groupCallErrorNobodyJoined": "Senki sem csatlakozott a híváshoz",
   "callBusyElsewhere": "Előbb fejezd be a folyamatban lévő hívást",
   "groupCallParticipants": "A hívásban: {count}"

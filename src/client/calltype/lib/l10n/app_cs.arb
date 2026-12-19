@@ -1341,7 +1341,11 @@
   "groupCallPeerFailed": "Spojení selhalo",
   "groupCallErrorFull": "Hovor je plný",
   "groupCallErrorEnded": "Hovor už skončil",
-  "groupCallErrorRemoved": "Byli jste odebráni ze skupiny",
+  "groupCallErrorRemoved": "Už nejste členem.",
+  "groupCallElsewhere": "V tomto hovoru jste na jiném zařízení",
+  "groupCallErrorElsewhere": "Tohoto hovoru se účastníte na jiném zařízení.",
+  "groupCallErrorArchived": "Tento kanál je archivovaný, hovory jsou vypnuté.",
+  "groupCallNobodyRung": "Ostatním členům hovor nezazvonil. Vidí ho v chatu.",
   "groupCallErrorNobodyJoined": "Nikdo se k hovoru nepřipojil",
   "callBusyElsewhere": "Nejdřív ukončete probíhající hovor",
   "groupCallParticipants": "V hovoru: {count}"
