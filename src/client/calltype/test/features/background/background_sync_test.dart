@@ -10,6 +10,9 @@ import 'package:calltype/features/background/ui_push_sync.dart';
 import 'package:calltype/features/chat/message_inbox_service.dart';
 import 'package:calltype/features/contacts/contact_sync.dart';
 import 'package:calltype/features/mute/mute_controller.dart';
+import 'package:calltype/features/threads/thread_store.dart';
+import 'package:calltype_core/messaging/chat_deleted.dart';
+import 'package:calltype/features/notifications/notification_content.dart';
 import 'package:calltype/features/notifications/notification_directory.dart';
 import 'package:calltype/features/notifications/notification_service.dart';
 import 'package:calltype_core/devices/device_directory.dart';
@@ -192,6 +195,7 @@ void main() {
         mutesKnown: mutesKnown,
         pushed: {?pushed},
         readElsewhere: target.readElsewhere,
+        threadsReadElsewhere: target.threadsReadElsewhere,
       ),
       clock: clock,
       yieldRequested: yieldRequested,
@@ -248,9 +252,14 @@ void main() {
       apiClient: NoDeviceListsApi(),
     );
     addTearDown(fresh.dispose);
+    notifier.serverPushCancelled.clear();
     final again = await run(pushed: alice.id, through: fresh);
 
     expect(again.end, BackgroundSyncEnd.complete);
+    // Review 3 of 1.8.0: the run that committed these may have died
+    // before it notified. A redelivery is no proof that the user saw
+    // more than the generic notification, so that one stays.
+    expect(notifier.serverPushCancelled, isEmpty);
     expect(again.stored, 0, reason: 'known rows are only acknowledged');
     expect(await bodies(), ['one', 'two', 'three']);
     expect(
@@ -311,6 +320,41 @@ void main() {
     expect(queue.acked, hasLength(1), reason: 'what was stored is acked');
     expect(queue.pendingIds, hasLength(4));
     expect(notifier.serverPushCancelled, isNot(contains('another-chat')));
+  });
+
+  // Review 3 of 1.8.0: the budget was only looked at BEFORE a message.
+  test('the last message uses up the budget (its acknowledgement): the '
+      'run is not complete and the generic notification stays', () async {
+    queue.add(await delivery('late'));
+    final start = DateTime.utc(2026, 12, 19, 12);
+    // Eleven seconds pass while the acknowledgement is on its way.
+    DateTime clock() =>
+        queue.acked.isEmpty ? start : start.add(const Duration(seconds: 11));
+
+    final result = await run(pushed: alice.id, clock: clock);
+
+    expect(result.end, BackgroundSyncEnd.incomplete);
+    expect(result.stored, 1);
+    expect(queue.pendingIds, isEmpty);
+    expect(notifier.shown.single.body, 'late');
+    expect(notifier.serverPushCancelled, isEmpty);
+  });
+
+  test('a notification that does not finish within the budget (a slow '
+      'lookup) is not waited for past it, and nothing is withdrawn', () async {
+    queue.add(await delivery('slow'));
+    final start = DateTime.utc(2026, 12, 19, 12);
+    final names = _SlowDirectory();
+    // The budget is over as soon as the lookup has begun.
+    DateTime clock() =>
+        names.asked ? start.add(const Duration(seconds: 11)) : start;
+
+    final result = await run(pushed: alice.id, clock: clock, names: names);
+
+    expect(result.end, BackgroundSyncEnd.incomplete);
+    expect(await bodies(), ['slow']);
+    expect(queue.pendingIds, isEmpty, reason: 'stored, so acknowledged');
+    expect(notifier.serverPushCancelled, isEmpty);
   });
 
   test(
@@ -513,6 +557,78 @@ void main() {
         alice.id,
       });
       expect(notifier.shown, hasLength(1), reason: 'nothing new shown');
+    });
+
+    // Review 3 of 1.8.0: a thread notification has its own tag.
+    test('a thread read, or the chat deleted, on another device: the '
+        'thread notification goes too', () async {
+      const group = '11111111-2222-4333-8444-555555555555';
+      const root = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+      final sent = DateTime.now().subtract(const Duration(minutes: 5));
+      await bob.db
+          .into(bob.db.conversations)
+          .insert(ConversationsCompanion.insert(id: group, type: 'group'));
+      for (final id in ['reply-1', 'reply-2']) {
+        await bob.db
+            .into(bob.db.messages)
+            .insert(
+              MessagesCompanion.insert(
+                id: id,
+                conversationId: group,
+                senderId: alice.id,
+                body: const Value('in the thread'),
+                createdAt: sent,
+                threadRootId: const Value(root),
+              ),
+            );
+      }
+      await ensureThreadRow(bob.db, group, root, createdAt: sent, start: true);
+      await (bob.db.update(bob.db.threads)).write(
+        const ThreadsCompanion(
+          unreadCount: Value(2),
+          participating: Value(true),
+        ),
+      );
+      final own = MessageInboxService(
+        database: bob.db,
+        sessionManager: bob.sessions,
+        directory: () => OwnDeviceDirectory(bob),
+        incomingMessages: const Stream.empty(),
+        apiClient: NoDeviceListsApi(),
+      );
+      addTearDown(own.dispose);
+      const thread = NotificationTarget(
+        NotificationKind.groupMessage,
+        group,
+        threadRoot: root,
+      );
+
+      queue.add(
+        await delivery(
+          ReadStatePayload(
+            conversationId: group,
+            readUpTo: DateTime.now().millisecondsSinceEpoch,
+            threadRoot: root,
+          ).encode(),
+          type: readStateType,
+        ),
+      );
+      expect((await run(through: own)).end, BackgroundSyncEnd.complete);
+      expect(notifier.cancelled.map((t) => t.tag), [thread.tag]);
+
+      notifier.cancelled.clear();
+      queue.add(
+        await delivery(
+          ChatDeletedPayload(
+            conversationId: group,
+            deletedAt: DateTime.now().millisecondsSinceEpoch,
+          ).encode(),
+          type: chatDeletedType,
+        ),
+      );
+      expect((await run(through: own)).end, BackgroundSyncEnd.complete);
+      expect(await bob.db.select(bob.db.messages).get(), isEmpty);
+      expect(notifier.cancelled.map((t) => t.tag).toSet(), {group, thread.tag});
     });
 
     test('a notification the service could not build (a failed lookup) '
@@ -1233,6 +1349,32 @@ class _BrokenPrefs implements NotificationPrefsStore {
 
   @override
   Future<void> write(String key, String value) async {}
+}
+
+/// A lookup that takes longer than the run has (a profile request on a
+/// bad connection). The delay is real time: the run's own limit is too.
+class _SlowDirectory implements NotificationDirectory {
+  bool asked = false;
+
+  @override
+  String? get selfIdentityId => 'me';
+
+  @override
+  Future<({bool group, String? title})> conversation(String id) async {
+    asked = true;
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    return (group: false, title: 'Alice');
+  }
+
+  @override
+  Future<({String? name, bool? isBot})> contact(String id) async =>
+      (name: 'Alice', isBot: false);
+
+  @override
+  Future<String> identityOfDevice(String deviceId) async => deviceId;
+
+  @override
+  String? channelName(String channelId) => null;
 }
 
 /// A local database that cannot answer right now.

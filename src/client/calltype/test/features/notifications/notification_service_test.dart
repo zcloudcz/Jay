@@ -87,6 +87,37 @@ void main() {
       expect(h.notifier.shown, hasLength(1));
     });
 
+    // Review 3 of 1.8.0: a failed profile lookup read as "not a bot".
+    test('bots mute with a sender nobody can tell (failed lookup): '
+        'nothing is shown and the outcome is failed, not suppressed', () async {
+      h.directory.unknownBots.add('stranger');
+      h.mutes['team'] = MuteMode.bots;
+      expect(
+        await h.service.onMessage(
+          message(conversationId: 'team', senderId: 'stranger'),
+        ),
+        NotificationOutcome.failed,
+      );
+      expect(h.notifier.shown, isEmpty);
+
+      // The flag decides nothing without that mute, or with a full one.
+      h.mutes['team'] = MuteMode.off;
+      expect(
+        await h.service.onMessage(
+          message(id: 'm2', conversationId: 'team', senderId: 'stranger'),
+        ),
+        NotificationOutcome.shown,
+      );
+      h.mutes['team'] = MuteMode.all;
+      expect(
+        await h.service.onMessage(
+          message(id: 'm3', conversationId: 'team', senderId: 'stranger'),
+        ),
+        NotificationOutcome.suppressed,
+      );
+      expect(h.notifier.shown, hasLength(1));
+    });
+
     test('call-event log lines and tombstones never notify', () async {
       await h.service.onMessage(message(type: 'call-event'));
       await h.service.onMessage(message(deleted: true, body: null));
@@ -181,6 +212,34 @@ void main() {
         ),
       );
       expect(h.notifier.shown, isEmpty);
+    });
+
+    test('a reactor nobody can tell: failed under a bots mute and in a '
+        'push sync, shown otherwise', () async {
+      h.directory.unknownBots.add('stranger');
+      h.mutes['team'] = MuteMode.bots;
+      expect(
+        await h.service.onReaction(
+          reacted(reactor: 'stranger', conversationId: 'team'),
+        ),
+        NotificationOutcome.failed,
+      );
+      h.mutes.clear();
+      h.service.replacingServerPush = true;
+      expect(
+        await h.service.onReaction(
+          reacted(reactor: 'stranger', conversationId: 'team'),
+        ),
+        NotificationOutcome.failed,
+      );
+      expect(h.notifier.shown, isEmpty);
+      h.service.replacingServerPush = false;
+      expect(
+        await h.service.onReaction(
+          reacted(reactor: 'stranger', conversationId: 'team'),
+        ),
+        NotificationOutcome.shown,
+      );
     });
 
     test('never for a bot\'s reaction (acknowledgements, spec '

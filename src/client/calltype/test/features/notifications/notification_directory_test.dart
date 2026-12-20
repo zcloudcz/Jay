@@ -79,10 +79,13 @@ void main() {
     expect(lookups, ['groupbot', 'stranger']);
   });
 
-  test('a failed lookup counts as no bot and is asked again', () async {
+  // Review 3 of 1.8.0: "not a bot" here opened a "bots only" mute
+  // whenever the network failed.
+  test('a failed lookup is unknown, never "no bot", and is asked '
+      'again', () async {
     answers['groupbot'] = Exception('offline');
     final d = directory();
-    expect((await d.contact('groupbot')).isBot, isFalse);
+    expect((await d.contact('groupbot')).isBot, isNull);
     answers['groupbot'] = true;
     expect((await d.contact('groupbot')).isBot, isTrue);
     expect(lookups, ['groupbot', 'groupbot']);

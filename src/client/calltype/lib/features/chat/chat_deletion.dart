@@ -32,7 +32,13 @@ class ChatDeletion {
     required this.removedMedia,
     required this.conversationRemoved,
     required this.changed,
+    this.threadRoots = const {},
   });
+
+  /// Roots of the threads that lost a message: a thread notification has
+  /// its own tag (conversation + root), so whoever withdraws the chat's
+  /// notifications must name each of them.
+  final Set<String> threadRoots;
 
   /// `(messageId, body)` of every removed `media` row.
   final List<(String, String?)> removedMedia;
@@ -162,6 +168,10 @@ Future<ChatDeletion> deleteConversationRows(
     removedMedia: removedMedia,
     conversationRemoved: conversationRemoved,
     changed: conversationRemoved || ids.isNotEmpty,
+    threadRoots: {
+      for (final m in rows)
+        if (m.threadRootId != null) m.threadRootId!,
+    },
   );
 }
 
@@ -257,7 +267,7 @@ class ChatDeletionService {
     required DeviceDirectory? Function() directory,
     ApiClient? apiClient,
     MediaService? media,
-    void Function(String conversationId)? onDeleted,
+    void Function(String conversationId, Set<String> threadRoots)? onDeleted,
     DateTime Function()? clock,
   }) : _db = database,
        _sender = sender,
@@ -277,8 +287,10 @@ class ChatDeletionService {
   final ApiClient? _api;
   final MediaService? _media;
 
-  /// Told after a chat was deleted here (its notifications can go).
-  final void Function(String conversationId)? _onDeleted;
+  /// Told after a chat was deleted here (its notifications can go, also
+  /// those of the named threads).
+  final void Function(String conversationId, Set<String> threadRoots)?
+  _onDeleted;
   final DateTime Function() _clock;
 
   /// Deletes [conversationId] on this identity. The other participants keep
@@ -303,7 +315,7 @@ class ChatDeletionService {
       _media ?? MediaService.instance,
       deletion.removedMedia,
     );
-    _onDeleted?.call(conversationId);
+    _onDeleted?.call(conversationId, deletion.threadRoots);
     return _tellOwnDevices(conversationId, deletedAt);
   }
 

@@ -14,7 +14,11 @@
 //    removed when the run ended complete and showed nothing for that chat
 //    (a reaction to somebody else's message, an edit, a thread the user
 //    does not follow). Any doubt and it stays; "doubt" includes a
-//    notification the service could not build (NotificationOutcome.failed).
+//    notification the service could not build (NotificationOutcome.failed)
+//    and a REDELIVERED message: an earlier run committed it and died
+//    before the acknowledgement, maybe before its notification too, so
+//    this run cannot tell whether the user ever saw more than the generic
+//    one (review 3 of 1.8.0).
 //    The same rule serves the hand-over to a living app
 //    ([HandoverNotifications]).
 //  - Not before the end: a local notification does not cancel the generic
@@ -28,6 +32,7 @@ import 'dart:async';
 
 import 'package:calltype_core/storage/database.dart';
 
+import '../chat/message_inbox_service.dart' show ThreadReadElsewhere;
 import '../chat/reactions.dart';
 import '../notifications/local_notifier.dart';
 import '../notifications/notification_content.dart';
@@ -97,6 +102,7 @@ class HeadlessNotifications implements BackgroundSyncNotifications {
     required this.mutesKnown,
     this.pushed = const {},
     Stream<String>? readElsewhere,
+    Stream<ThreadReadElsewhere>? threadsReadElsewhere,
   }) : _service = service,
        _notifier = notifier,
        _threadDecisionOf = threadDecisionOf,
@@ -112,6 +118,13 @@ class HeadlessNotifications implements BackgroundSyncNotifications {
       // message of the same chat shows.
       _reads = _reads.then((_) => _service.onConversationRead(conversationId));
     });
+    // The same for a thread (review 3 of 1.8.0): its notification has
+    // its own tag, which the conversation's cancel does not name.
+    _threadReadSubscription = threadsReadElsewhere?.listen((thread) {
+      _reads = _reads.then(
+        (_) => _service.onThreadRead(thread.conversationId, thread.root),
+      );
+    });
   }
 
   final NotificationService _service;
@@ -119,6 +132,7 @@ class HeadlessNotifications implements BackgroundSyncNotifications {
   final RecordingNotifier _notifier;
   final ThreadNotificationDecision? Function(String) _threadDecisionOf;
   StreamSubscription<String>? _readSubscription;
+  StreamSubscription<ThreadReadElsewhere>? _threadReadSubscription;
   Future<void> _reads = Future.value();
 
   /// False: neither the server nor a snapshot told which chats are muted.
@@ -143,11 +157,15 @@ class HeadlessNotifications implements BackgroundSyncNotifications {
   }
 
   @override
-  Future<void> finish({required bool complete}) async {
+  Future<void> finish({
+    required bool complete,
+    bool redelivered = false,
+  }) async {
     try {
       // The inbox's stream delivers the last control after the event.
       await Future<void>.delayed(Duration.zero);
       await _readSubscription?.cancel();
+      await _threadReadSubscription?.cancel();
       // Awaited: the caller closes the database and ends the isolate
       // right after this.
       await _reads;
@@ -156,7 +174,8 @@ class HeadlessNotifications implements BackgroundSyncNotifications {
         _service,
         _mark,
         pushed,
-        complete: complete && mutesKnown && !_notifier.showFailed,
+        complete:
+            complete && !redelivered && mutesKnown && !_notifier.showFailed,
       );
     }
   }
@@ -197,11 +216,14 @@ class HandoverNotifications implements BackgroundSyncNotifications {
   Future<void> reaction(AppliedReaction reaction) async {}
 
   @override
-  Future<void> finish({required bool complete}) async {
+  Future<void> finish({
+    required bool complete,
+    bool redelivered = false,
+  }) async {
     // The stream listeners of the last stored message run after the
     // event; only then is its notification being worked on.
     await Future<void>.delayed(Duration.zero);
-    await _settle(_service, _mark, pushed, complete: complete);
+    await _settle(_service, _mark, pushed, complete: complete && !redelivered);
   }
 }
 

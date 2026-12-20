@@ -87,7 +87,11 @@ class FakeDirectory implements NotificationDirectory {
   @override
   String? selfIdentityId = 'me';
   final groups = <String, String?>{};
-  final contacts = <String, ({String? name, bool isBot})>{};
+  final contacts = <String, ({String? name, bool? isBot})>{};
+
+  /// Identities whose bot flag nobody can tell (no contact row and the
+  /// profile lookup failed).
+  final unknownBots = <String>{};
   final channels = <String, String>{};
   final devices = <String, String>{};
 
@@ -102,8 +106,9 @@ class FakeDirectory implements NotificationDirectory {
   }
 
   @override
-  Future<({String? name, bool isBot})> contact(String identityId) async =>
-      contacts[identityId] ?? (name: null, isBot: false);
+  Future<({String? name, bool? isBot})> contact(String identityId) async =>
+      contacts[identityId] ??
+      (name: null, isBot: unknownBots.contains(identityId) ? null : false);
 
   @override
   Future<String> identityOfDevice(String deviceId) async =>

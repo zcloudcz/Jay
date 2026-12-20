@@ -663,7 +663,8 @@ Future<void> _start() async {
     sender: ownDevices,
     directory: () => devices.isOpen ? devices.directory : null,
     apiClient: apiClient,
-    onDeleted: (id) => unawaited(notifications.onConversationRead(id)),
+    onDeleted: (id, threads) =>
+        unawaited(notifications.onConversationDeleted(id, threads)),
   );
   inbox.persistedMessages.listen(
     (m) => unawaited(
@@ -673,6 +674,11 @@ Future<void> _start() async {
   inbox.appliedReactions.listen((r) => unawaited(notifications.onReaction(r)));
   inbox.readElsewhere.listen(
     (id) => unawaited(notifications.onConversationRead(id)),
+  );
+  // A thread notification has its own tag; the conversation's cancel
+  // above does not name it.
+  inbox.threadsReadElsewhere.listen(
+    (t) => unawaited(notifications.onThreadRead(t.conversationId, t.root)),
   );
   channels.newPosts.listen((p) => unawaited(notifications.onChannelPost(p)));
   // An incoming call while the app is in the background: ring visibly. The

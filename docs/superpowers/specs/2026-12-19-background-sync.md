@@ -84,6 +84,12 @@ notification step, result
   acknowledgement. A kill between commit and acknowledgement is a redelivery, recognised by the
   row or the `control:` marker and acknowledged without decrypting. The budget is checked only
   between messages.
+- A run ends `complete` only inside its budget: the notification of each message is waited for
+  at most until the end of the budget (it goes on by itself, nobody reads its outcome), and a run
+  whose last message, notification or acknowledgement passed the end of the budget is
+  `incomplete`, so nothing is withdrawn after its time.
+- A redelivered message (`duplicate`) is told to the notification step (`finish(redelivered:)`):
+  the run that committed it may have died before it notified.
 - A failing message stays queued (as over the hub) and makes the run `incomplete`.
 - Budgets: Android 10 s with 2 s reserve; iOS 22 s (native completion at 25 s). The Android
   deadline is set ONCE, when the push handler starts: asking the UI isolate, reading the identity,
@@ -158,10 +164,13 @@ All through `NotificationService` (mute, own device, bot rules, previews, thread
 | Settings unreadable (secret store throws) | Fail closed. Headless: nothing is shown and the generic one stays. Running app: previews count as off. |
 | App lock (PIN) set | "Jay" + generic text, no names. |
 | Muted chat (`all`, or `bots` for a bot sender) | Stored, no notification. |
+| Chat muted `bots`, sender neither a contact nor answered by the server (`GET /devices/{id}/profile` failed) | The bot flag is UNKNOWN (`contact().isBot == null`), never "not a bot": nothing with sender and text is shown, outcome `failed`, the generic one stays. Same in the running app. A reaction of such a sender is `failed` in a push sync (a bot's reaction never notifies), shown as before in the running app unless the chat is muted `bots`. |
 | Mutes: fresh `GET /mutes`, else snapshot `mutes:snapshot`, else UNKNOWN | Unknown = no notification with content at all; the generic one stays. |
 | Thread reply | Only with a `show` decision of the inbox (tag per thread). |
 | Run complete, nothing shown for the pushed chat (control message, unfollowed thread) | The generic notification of that chat is withdrawn. |
 | Run incomplete, failed, out of budget, old server, platform refused a notification, or a notification that could not be built (a failed lookup: outcome `failed`) | The generic notification stays. |
+| The queue held a redelivered message (committed by an earlier run, acknowledgement lost) | Every generic notification stays, headless and handed over: that run may have died before it showed the message, and this one shows nothing for a known row. |
+| Thread read on another device (`read-state` v2 that leaves the thread read), or a chat deleted there | The inbox's `threadsReadElsewhere` names conversation and root; the headless run and the running app cancel that thread's notification (own tag `conversation#root`, which the conversation's cancel does not name). A `chat-deleted` names the root of every thread that lost a message (`ChatDeletion.threadRoots`); deleting a chat on this device does the same (`NotificationService.onConversationDeleted`). |
 | Read or deleted on another device (control message in the run) | The headless run listens to the inbox's `readElsewhere` and removes the chat's notification (local and generic) before it ends: it acknowledges the control, so the app never sees it again. In order with the messages of the run: a later message of the same chat is shown after the removal. |
 | Local notification shown, run NOT complete (a later message failed, out of budget) | The generic notification stays next to it: it is the only alert for what the run did not reach. |
 | Hand-over with a mute cache that was never filled (offline start, failed `GET /mutes`) | `MuteController.ensureKnown` first: the server (3 s), else the snapshot. Still unknown: nothing is shown in this run, outcome `failed`, the generic one stays. An unfilled cache is never stored as a snapshot. |
@@ -239,7 +248,11 @@ The bar widget in the app shell renders this state (owner rule: Flutter UI by Co
   `proxy: DENY` and the manifest key are taken from the Firebase documentation; that they start
   the handler on a phone with delegation is acceptance scenarios 1 and 4.
 - A run that is not complete leaves the generic notification NEXT to the local ones already shown
-  (two for a chat until it is opened).
+  (two for a chat until it is opened). The same after a redelivery: the generic one stays, and a
+  message whose first run died between commit and notification is not shown with its text (it is
+  in the chat and counted as unread).
+- A thread notification of a thread this device has no row for (a pending read marker) is not
+  cancelled by a read elsewhere.
 - Single writer by ports, not by an OS lock: an isolate that is blocked for longer than the bounded
   waits (UI 2 s to answer, background 15 s to release) can overlap with the other for the message
   in hand (K1). A slow run now stops at its next message, it does not keep going.

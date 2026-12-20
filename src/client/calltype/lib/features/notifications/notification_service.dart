@@ -36,8 +36,11 @@ abstract class NotificationDirectory {
   /// or the contact's name / handle for a 1:1).
   Future<({bool group, String? title})> conversation(String conversationId);
 
-  /// A contact's display name (or handle) and bot flag.
-  Future<({String? name, bool isBot})> contact(String identityId);
+  /// A contact's display name (or handle) and bot flag. `isBot` null =
+  /// UNKNOWN (no contact row and the server could not be asked). WHY not
+  /// false (review 3 of 1.8.0): a chat muted "bots only" then showed a
+  /// muted bot's text whenever the profile lookup failed.
+  Future<({String? name, bool? isBot})> contact(String identityId);
 
   /// The identity (primary device) a device belongs to: the 1:1 id a call
   /// notification opens.
@@ -538,9 +541,12 @@ class NotificationService extends ChangeNotifier {
         fromSelf:
             self != null &&
             message.senderId.toLowerCase() == self.toLowerCase(),
-        senderIsBot: sender.isBot,
+        senderIsBot: sender.isBot ?? false,
       )) {
         return suppressed;
+      }
+      if (_botRuleUndecided(target, sender.isBot)) {
+        return NotificationOutcome.failed;
       }
       final locked = await _locked();
       final text = notificationText(
@@ -598,14 +604,22 @@ class NotificationService extends ChangeNotifier {
           ? NotificationKind.groupMessage
           : NotificationKind.message;
       final sender = await _directory.contact(reaction.reactorId);
-      if (sender.isBot) return suppressed;
+      if (sender.isBot == true) return suppressed;
       final where = NotificationTarget(kind, reaction.conversationId);
       if (_skip(
         where,
         fromSelf: reaction.reactorId.toLowerCase() == self.toLowerCase(),
-        senderIsBot: sender.isBot,
+        senderIsBot: false,
       )) {
         return suppressed;
+      }
+      // A bot's reaction never notifies, whatever the mute. In a push
+      // sync an unknown reactor is therefore no proof either way (the
+      // generic notification stays); the running app keeps showing it,
+      // as before, unless the chat's mute depends on the answer.
+      if (sender.isBot == null &&
+          (sync || _botRuleUndecided(where, sender.isBot))) {
+        return NotificationOutcome.failed;
       }
       final l10n = _strings();
       final locked = await _locked();
@@ -752,6 +766,21 @@ class NotificationService extends ChangeNotifier {
     }
   }
 
+  /// A chat was deleted, here or on another own device: its notification
+  /// goes like after a read, and so does the one of every thread in
+  /// [threadRoots] (a thread notification has its own tag, which the
+  /// conversation's cancel does not name; review 3 of 1.8.0).
+  Future<void> onConversationDeleted(
+    String conversationId,
+    Iterable<String> threadRoots,
+  ) async {
+    await onConversationRead(conversationId);
+    for (final root in threadRoots) {
+      await onThreadRead(conversationId, root);
+    }
+  }
+
+  /// A thread was read completely, here or on another own device.
   Future<void> onThreadRead(String conversationId, String root) async {
     if (!_supported) return;
     try {
@@ -814,6 +843,16 @@ class NotificationService extends ChangeNotifier {
     );
     return reason != null;
   }
+
+  /// Whether showing [target] depends on a bot flag nobody could tell:
+  /// the chat is muted "bots only" and [senderIsBot] is unknown. Fail
+  /// closed: nothing with sender and text is shown (outcome `failed`, so
+  /// a push sync keeps the generic notification). Checked after [_skip],
+  /// so every rule that does not need the flag has already decided.
+  bool _botRuleUndecided(NotificationTarget target, bool? senderIsBot) =>
+      senderIsBot == null &&
+      target.kind != NotificationKind.channelPost &&
+      _muteOf(target.conversationId) == MuteMode.bots;
 
   Future<void> _show(
     NotificationTarget target,

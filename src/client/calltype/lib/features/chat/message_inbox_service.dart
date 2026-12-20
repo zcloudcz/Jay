@@ -71,6 +71,10 @@ const ownSyncTypes = {
 /// Local only: never part of a backup or a history transfer.
 const ownControlJournalPrefix = 'owncontrol:';
 
+/// A thread whose notification can go (read or deleted on another own
+/// device).
+typedef ThreadReadElsewhere = ({String conversationId, String root});
+
 /// What [MessageInboxService.process] did with one delivery.
 enum InboxResult {
   /// A message row was stored (and committed).
@@ -216,12 +220,23 @@ class MessageInboxService {
   final _contactsChanged = StreamController<void>.broadcast();
   final _ownControls = StreamController<OwnControlMessage>.broadcast();
   final _readElsewhere = StreamController<String>.broadcast();
+  final _threadsReadElsewhere =
+      StreamController<ThreadReadElsewhere>.broadcast();
   Stream<Message> get persistedMessages => _persisted.stream;
 
   /// Conversations another own device has read completely (a `read-state`
   /// brought their unread count to 0, spec 2026-11-09 S5): their
   /// notifications can go. Emitted after the transaction committed.
   Stream<String> get readElsewhere => _readElsewhere.stream;
+
+  /// Threads another own device has read completely (a `read-state` v2)
+  /// or whose messages a `chat-deleted` removed. WHY its own stream
+  /// (review 3 of 1.8.0): a thread notification has its own tag, so the
+  /// conversation's cancel never removed it; the thread's text stayed on
+  /// screen after the control was acknowledged. Emitted after the
+  /// transaction committed, before [readElsewhere] of the same delivery.
+  Stream<ThreadReadElsewhere> get threadsReadElsewhere =>
+      _threadsReadElsewhere.stream;
 
   /// A `contact-sync` from an own device changed contacts or conversation
   /// headers (already written).
@@ -373,6 +388,7 @@ class MessageInboxService {
       AppliedReaction? reacted;
       OwnControlMessage? ownControl;
       String? readConversation;
+      final readThreads = <ThreadReadElsewhere>[];
       ChatDeletion? chatDeletion;
       var contactsChanged = false;
       var spaceControlQueued = false;
@@ -511,11 +527,16 @@ class MessageInboxService {
               // A `v: 2` state names a thread (arch-threads.md section 4)
               // and never touches the MAIN unread count.
               if (read != null && read.threadRoot != null) {
-                await applyThreadReadState(
+                if (await applyThreadReadState(
                   _db,
                   read,
                   selfIdentityId: directory.selfIdentityId,
-                );
+                )) {
+                  readThreads.add((
+                    conversationId: read.conversationId,
+                    root: read.threadRoot!,
+                  ));
+                }
               } else if (read != null &&
                   await applyReadState(
                     _db,
@@ -537,6 +558,12 @@ class MessageInboxService {
                 // Its notifications can go, like after a read elsewhere.
                 if (chatDeletion!.changed) {
                   readConversation = deleted.conversationId;
+                  for (final root in chatDeletion!.threadRoots) {
+                    readThreads.add((
+                      conversationId: deleted.conversationId,
+                      root: root,
+                    ));
+                  }
                 }
               }
             } else if (type == formResponseType) {
@@ -891,6 +918,7 @@ class MessageInboxService {
             )..where((s) => s.key.equals('$ownControlJournalPrefix$messageId')))
             .go();
       }
+      readThreads.forEach(_threadsReadElsewhere.add);
       if (readConversation != null) _readElsewhere.add(readConversation!);
       final removedMedia = chatDeletion?.removedMedia ?? const [];
       if (removedMedia.isNotEmpty) {
@@ -1191,5 +1219,6 @@ class MessageInboxService {
     await _contactsChanged.close();
     await _ownControls.close();
     await _readElsewhere.close();
+    await _threadsReadElsewhere.close();
   }
 }

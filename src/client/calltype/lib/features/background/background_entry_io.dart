@@ -278,6 +278,7 @@ Future<void> _sync({
       // Read or deleted on another device: the notification goes now,
       // this run acknowledges the control and nobody sees it again.
       readElsewhere: inbox.readElsewhere,
+      threadsReadElsewhere: inbox.threadsReadElsewhere,
     ),
     yieldRequested: yieldRequested,
     // What is LEFT of the deadline set when the push arrived, not a new

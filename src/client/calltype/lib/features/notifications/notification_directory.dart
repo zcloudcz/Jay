@@ -38,7 +38,8 @@ class AppNotificationDirectory implements NotificationDirectory {
   /// The server's `isBot` for an identity that is not a contact (e.g. a bot
   /// met in a group), so its reactions stay quiet too (spec
   /// 2026-11-11-bot-ack-reactions N3). Asked once per identity and run; a
-  /// failed lookup counts as "not a bot" and is asked again next time.
+  /// failed lookup is UNKNOWN (null, never "not a bot": a "bots only"
+  /// mute must not open on a network error) and is asked again next time.
   final Future<bool> Function(String identityId)? _remoteIsBot;
   final _remoteBots = <String, Future<bool>>{};
 
@@ -59,7 +60,7 @@ class AppNotificationDirectory implements NotificationDirectory {
   }
 
   @override
-  Future<({String? name, bool isBot})> contact(String identityId) async {
+  Future<({String? name, bool? isBot})> contact(String identityId) async {
     final row = await (_db.select(
       _db.contacts,
     )..where((c) => c.deviceId.equals(identityId))).getSingleOrNull();
@@ -69,8 +70,9 @@ class AppNotificationDirectory implements NotificationDirectory {
     );
   }
 
-  Future<bool> _remoteBot(String identityId) async {
+  Future<bool?> _remoteBot(String identityId) async {
     final lookup = _remoteIsBot;
+    // Nothing to ask (a test, a build without the lookup): as before.
     if (lookup == null) return false;
     final key = identityId.toLowerCase();
     try {
@@ -79,7 +81,7 @@ class AppNotificationDirectory implements NotificationDirectory {
       ).timeout(const Duration(seconds: 5)));
     } catch (_) {
       _remoteBots.remove(key);
-      return false;
+      return null;
     }
   }
 

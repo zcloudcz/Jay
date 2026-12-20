@@ -42,5 +42,7 @@ airplane mode ON, then open Jay. The message must already be in the chat.
 
 Automated coverage (run on the branch): server `MessagePendingEndpointsTests`, `PushPayloadsTests`,
 `PushDeliveryTests`, gateway `GatewayEndpointTests`; core `pending_messages_api_test.dart`; app
-`test/features/background/*` (scenario 15: "read on another device"; 28: "mutes never loaded";
-30: "without a second sound"), `test/features/calls/active_call_test.dart` (29: `callHoldsHub`).
+`test/features/background/*` (scenario 15: "read on another device" and "a thread read, or the
+chat deleted"; 28: "mutes never loaded"; 30: "without a second sound"),
+`test/features/notifications/notification_service_test.dart` (8 with a failed profile lookup:
+"bots mute with a sender nobody can tell"), `test/features/calls/active_call_test.dart` (29: `callHoldsHub`).

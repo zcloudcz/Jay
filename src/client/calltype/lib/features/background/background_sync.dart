@@ -14,8 +14,10 @@
 // by the row or the `control:` marker and acknowledged without decrypting.
 // The budget is checked only BETWEEN messages; a transaction is never
 // abandoned on purpose. The run's own network calls (page fetch,
-// acknowledgement) are cut at what is left of the budget: a slow connection
-// must not carry the run past its deadline.
+// acknowledgement) and the notification of each message are cut at what is
+// left of the budget: a slow connection or profile lookup must not carry
+// the run past its deadline, and a run that did overrun never ends
+// `complete` (nothing is withdrawn after the budget).
 // ---------------------------------------------------------------------------
 
 import 'dart:async';
@@ -33,8 +35,9 @@ enum BackgroundSyncEnd {
   /// Every pending message was fetched and none failed.
   complete,
 
-  /// Stopped early (budget, yield, a fetch error) or a message failed:
-  /// something may still be queued. The generic notification stays.
+  /// Stopped early (budget, yield, a fetch error), a message failed or
+  /// the last message's notification ran past the budget: something may
+  /// still be queued or unshown. The generic notification stays.
   incomplete,
 
   /// The server has no pull endpoint (404): leave everything as it is.
@@ -58,8 +61,12 @@ abstract class BackgroundSyncNotifications {
   Future<void> reaction(AppliedReaction reaction);
 
   /// The run is over, however it ended (also on a server without the
-  /// endpoints). [complete] = nothing can still be queued.
-  Future<void> finish({required bool complete});
+  /// endpoints). [complete] = nothing can still be queued and the run
+  /// kept its deadline. [redelivered] = the queue held a message an
+  /// earlier run had already committed (its acknowledgement was lost):
+  /// that run may have died before it notified, so "this run showed
+  /// nothing for the chat" proves nothing about it.
+  Future<void> finish({required bool complete, bool redelivered = false});
 }
 
 /// The chats a wake names. One push names one (`conversationId`); wakes
@@ -189,6 +196,9 @@ class BackgroundSync {
     final acks = <MessageAck>[];
     var stored = 0;
     var failed = 0;
+    var redelivered = false;
+    // A notification that did not finish within the budget.
+    var overran = false;
     var end = BackgroundSyncEnd.complete;
     String? cursor;
 
@@ -247,12 +257,18 @@ class BackgroundSync {
           case InboxResult.stored:
             stored++;
             final message = outcome.message;
-            if (message != null) await _notify((n) => n.message(message));
+            if (message != null &&
+                !await _notify((n) => n.message(message), hardDeadline)) {
+              overran = true;
+            }
           case InboxResult.handled:
             final reaction = outcome.reaction;
-            if (reaction != null) await _notify((n) => n.reaction(reaction));
+            if (reaction != null &&
+                !await _notify((n) => n.reaction(reaction), hardDeadline)) {
+              overran = true;
+            }
           case InboxResult.duplicate:
-            break;
+            redelivered = true;
           case InboxResult.failed:
             failed++;
         }
@@ -264,10 +280,23 @@ class BackgroundSync {
     if (failed > 0 && end == BackgroundSyncEnd.complete) {
       end = BackgroundSyncEnd.incomplete;
     }
+    // WHY (review 3 of 1.8.0): the budget was checked only BEFORE each
+    // message, so the last one's notification and acknowledgement could
+    // use it up and the run still ended `complete`, withdrawing the
+    // generic notification after its time.
+    if (end == BackgroundSyncEnd.complete &&
+        (overran || !_clock().isBefore(hardDeadline))) {
+      end = BackgroundSyncEnd.incomplete;
+    }
     // Always: the notification step may hold state of this run (a mode
     // of the app's service, a listener) that must end with it. On an old
     // server `complete` is false, so nothing is withdrawn.
-    await _notify((n) => n.finish(complete: end == BackgroundSyncEnd.complete));
+    await _notify(
+      (n) => n.finish(
+        complete: end == BackgroundSyncEnd.complete,
+        redelivered: redelivered,
+      ),
+    );
     return BackgroundSyncResult(end, stored: stored, failed: failed);
   }
 
@@ -282,15 +311,23 @@ class BackgroundSync {
   bool _stop(DateTime deadline) =>
       _yieldRequested() || !_clock().isBefore(deadline);
 
-  Future<void> _notify(
-    Future<void> Function(BackgroundSyncNotifications n) action,
-  ) async {
+  /// False when [action] did not finish by [until] (it goes on by itself;
+  /// its outcome is no longer waited for). Without [until] it is awaited
+  /// to the end: `finish` holds state that must end with the run.
+  Future<bool> _notify(
+    Future<void> Function(BackgroundSyncNotifications n) action, [
+    DateTime? until,
+  ]) async {
     final notifications = _notifications;
-    if (notifications == null) return;
+    if (notifications == null) return true;
     try {
-      await action(notifications);
+      final running = action(notifications);
+      await (until == null ? running : running.timeout(_left(until)));
+    } on TimeoutException {
+      return false;
     } on Object {
       // A notification must never break message processing.
     }
+    return true;
   }
 }

@@ -104,7 +104,7 @@ class _Node {
       directory: () => directory,
       apiClient: api,
       media: media,
-      onDeleted: notifications.service.onConversationRead,
+      onDeleted: notifications.service.onConversationDeleted,
     );
     contactSync = ContactSyncService(
       database: device.db,
