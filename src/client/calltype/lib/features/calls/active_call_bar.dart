@@ -166,18 +166,61 @@ class _Controls extends StatelessWidget {
                 ),
               ),
             ),
-            IconButton.filled(
-              style: IconButton.styleFrom(
-                backgroundColor: colors.error,
-                foregroundColor: colors.onError,
-              ),
-              icon: Icon(Icons.call_end, semanticLabel: l10n.callEnd),
-              onPressed: onHangUp,
-            ),
+            _HangUpButton(onHangUp),
             const SizedBox(width: 8),
           ],
         ),
       ),
+    );
+  }
+}
+
+/// The lock may expose hang-up, but never call details or navigation.
+class LockedCallBar extends StatelessWidget {
+  const LockedCallBar({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = context.watch<ActiveCallController?>();
+    if (controller == null || controller.current == null) {
+      return const SizedBox.shrink();
+    }
+    final colors = Theme.of(context).colorScheme;
+    return ColoredBox(
+      color: colors.primaryContainer,
+      child: Padding(
+        padding: const EdgeInsetsDirectional.fromSTEB(16, 4, 8, 4),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                context.l10n.callInProgress,
+                style: TextStyle(color: colors.onPrimaryContainer),
+              ),
+            ),
+            _HangUpButton(controller.hangUp),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HangUpButton extends StatelessWidget {
+  const _HangUpButton(this.onHangUp);
+  final VoidCallback onHangUp;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final l10n = context.l10n;
+    return IconButton.filled(
+      style: IconButton.styleFrom(
+        backgroundColor: colors.error,
+        foregroundColor: colors.onError,
+      ),
+      icon: Icon(Icons.call_end, semanticLabel: l10n.callEnd),
+      onPressed: onHangUp,
     );
   }
 }

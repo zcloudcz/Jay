@@ -45,6 +45,10 @@
   "callStateConnected": "Connected",
   "callAccept": "Accept",
   "callDecline": "Decline",
+  "callInProgress": "Call in progress",
+  "@callInProgress": {
+    "description": "Generic lock screen label for any ongoing call. Reveals no participants or call details."
+  },
   "callEnd": "End call",
   "callClose": "Close",
   "callMic": "Mic",

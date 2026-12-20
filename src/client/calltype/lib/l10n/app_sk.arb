@@ -27,6 +27,7 @@
   "callStateConnected": "Pripojené",
   "callAccept": "Prijať",
   "callDecline": "Odmietnuť",
+  "callInProgress": "Prebieha hovor",
   "callEnd": "Ukončiť hovor",
   "callClose": "Zavrieť",
   "callMic": "Mikrofón",

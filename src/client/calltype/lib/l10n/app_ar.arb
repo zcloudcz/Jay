@@ -27,6 +27,7 @@
   "callStateConnected": "متصل",
   "callAccept": "قبول",
   "callDecline": "رفض",
+  "callInProgress": "مكالمة جارية",
   "callEnd": "إنهاء المكالمة",
   "callClose": "إغلاق",
   "callMic": "الميكروفون",

@@ -27,6 +27,7 @@
   "callStateConnected": "Соединено",
   "callAccept": "Принять",
   "callDecline": "Отклонить",
+  "callInProgress": "Идёт звонок",
   "callEnd": "Завершить звонок",
   "callClose": "Закрыть",
   "callMic": "Микр.",

@@ -27,6 +27,7 @@
   "callStateConnected": "Bağlandı",
   "callAccept": "Kabul et",
   "callDecline": "Reddet",
+  "callInProgress": "Arama devam ediyor",
   "callEnd": "Aramayı bitir",
   "callClose": "Kapat",
   "callMic": "Mikrofon",

@@ -27,6 +27,7 @@
   "callStateConnected": "Kapcsolódva",
   "callAccept": "Fogadás",
   "callDecline": "Elutasítás",
+  "callInProgress": "Hívás folyamatban",
   "callEnd": "Hívás befejezése",
   "callClose": "Bezárás",
   "callMic": "Mikró",

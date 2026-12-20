@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../core/auth/app_lock.dart';
 import '../core/network/group_call_manager.dart';
 import '../core/network/webrtc_manager.dart';
+import '../features/calls/active_call_bar.dart';
 import '../l10n/l10n.dart';
 import 'notification_routes.dart';
 import 'router.dart';
@@ -165,7 +166,9 @@ class _SessionOverlayState extends State<SessionOverlay>
       // A call screen left open on "Call ended" already shows the manager's
       // state, so it displays the new call by itself — do not stack a second one.
       if (widget.openCall == null &&
-          router.routerDelegate.currentConfiguration.uri.path.startsWith('/call/')) {
+          router.routerDelegate.currentConfiguration.uri.path.startsWith(
+            '/call/',
+          )) {
         return;
       }
       (widget.openCall ?? (id) => unawaited(router.push('/call/$id')))(remote);
@@ -298,51 +301,59 @@ class _SessionOverlayState extends State<SessionOverlay>
 
   Widget _lockScreen(BuildContext context) {
     final l10n = context.l10n;
+    final prompt = Center(
+      child: SingleChildScrollView(
+        child: SizedBox(
+          width: 320,
+          child: _checking
+              ? const Center(child: CircularProgressIndicator())
+              : Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.lock_outline, size: 48),
+                      const SizedBox(height: 16),
+                      Text(l10n.lockUnlockTitle),
+                      TextField(
+                        controller: _pin,
+                        obscureText: true,
+                        keyboardType: TextInputType.number,
+                        maxLength: 6,
+                        decoration: InputDecoration(
+                          labelText: l10n.lockPinLabel,
+                          errorText: switch (_error) {
+                            null => null,
+                            _LockError.storageUnavailable =>
+                              l10n.lockErrorStorageUnavailable,
+                            _LockError.rejected => l10n.lockErrorRejected,
+                            _LockError.unavailable => l10n.lockErrorUnavailable,
+                          },
+                        ),
+                        onSubmitted: (_) => _unlock(),
+                      ),
+                      FilledButton(
+                        onPressed: _unlock,
+                        child: Text(l10n.lockUnlockButton),
+                      ),
+                      TextButton(
+                        onPressed: () => _unlock(biometric: true),
+                        child: Text(l10n.lockUseBiometrics),
+                      ),
+                    ],
+                  ),
+                ),
+        ),
+      ),
+    );
     return Material(
       child: SafeArea(
-        child: Center(
-          child: SizedBox(
-            width: 320,
-            child: _checking
-                ? const Center(child: CircularProgressIndicator())
-                : Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.lock_outline, size: 48),
-                        const SizedBox(height: 16),
-                        Text(l10n.lockUnlockTitle),
-                        TextField(
-                          controller: _pin,
-                          obscureText: true,
-                          keyboardType: TextInputType.number,
-                          maxLength: 6,
-                          decoration: InputDecoration(
-                            labelText: l10n.lockPinLabel,
-                            errorText: switch (_error) {
-                              null => null,
-                              _LockError.storageUnavailable =>
-                                l10n.lockErrorStorageUnavailable,
-                              _LockError.rejected => l10n.lockErrorRejected,
-                              _LockError.unavailable =>
-                                l10n.lockErrorUnavailable,
-                            },
-                          ),
-                          onSubmitted: (_) => _unlock(),
-                        ),
-                        FilledButton(
-                          onPressed: _unlock,
-                          child: Text(l10n.lockUnlockButton),
-                        ),
-                        TextButton(
-                          onPressed: () => _unlock(biometric: true),
-                          child: Text(l10n.lockUseBiometrics),
-                        ),
-                      ],
-                    ),
-                  ),
-          ),
+        child: Column(
+          children: [
+            const LockedCallBar(),
+            // The lock sits above the navigator. PIN selection needs its own overlay.
+            Expanded(child: Overlay.wrap(child: prompt)),
+          ],
         ),
       ),
     );

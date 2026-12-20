@@ -27,6 +27,7 @@
   "callStateConnected": "已接通",
   "callAccept": "接听",
   "callDecline": "拒绝",
+  "callInProgress": "通话中",
   "callEnd": "挂断",
   "callClose": "关闭",
   "callMic": "麦克风",

@@ -250,6 +250,7 @@ after a failed members request, on every platform.
   `/group-call/<id>`); null without a call. An incoming call that still rings is not one (its ring
   screen owns accept and decline).
 - Back on a running call screen minimizes the call and leaves its media active.
+- While checking the lock or waiting for unlock, show only a generic call label and hang-up button. Returning to the call requires unlocking.
 - `visibleOn(path)`: true on every screen except the call's own.
 - `hangUp()`: ends whatever runs in both managers; they release microphone, camera and peer
   connections before the signalling, so a dead hub cannot keep media alive. Never throws.

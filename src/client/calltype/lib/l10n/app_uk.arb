@@ -27,6 +27,7 @@
   "callStateConnected": "З'єднано",
   "callAccept": "Прийняти",
   "callDecline": "Відхилити",
+  "callInProgress": "Триває дзвінок",
   "callEnd": "Завершити дзвінок",
   "callClose": "Закрити",
   "callMic": "Мікр.",

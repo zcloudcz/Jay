@@ -27,6 +27,7 @@
   "callStateConnected": "接続済み",
   "callAccept": "応答",
   "callDecline": "拒否",
+  "callInProgress": "通話中",
   "callEnd": "通話を終了",
   "callClose": "閉じる",
   "callMic": "マイク",

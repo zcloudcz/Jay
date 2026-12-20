@@ -27,6 +27,7 @@
   "callStateConnected": "Verbonden",
   "callAccept": "Opnemen",
   "callDecline": "Weigeren",
+  "callInProgress": "Gesprek bezig",
   "callEnd": "Ophangen",
   "callClose": "Sluiten",
   "callMic": "Micro",

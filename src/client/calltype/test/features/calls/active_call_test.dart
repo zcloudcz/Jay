@@ -1,7 +1,11 @@
 // Requirement B5 (Jay 1.8.0): the call in progress is reachable from every
 // screen. The controller sees only the two call managers, so nothing here
 // has a chat row, a member list or a database: that is the point.
+import 'dart:async';
 import 'dart:convert';
+
+import 'package:calltype/app/session_overlay.dart';
+import 'package:calltype/core/auth/app_lock.dart';
 
 import 'package:calltype/core/network/group_call_manager.dart';
 import 'package:calltype/core/network/webrtc_manager.dart';
@@ -35,6 +39,17 @@ class _FailingLeaveHub extends FakeGroupCallHub {
   @override
   Future<void> leaveGroupCall(String groupId, String callId) async =>
       throw StateError('hub down');
+}
+
+class _PinLock extends AppLock {
+  final check = Completer<bool>();
+
+  @override
+  Future<bool> isEnabled() => check.future;
+  @override
+  Future<bool> isBiometricEnabled() async => false;
+  @override
+  Future<bool> verifyPin(String pin) async => pin == '1234';
 }
 
 void main() {
@@ -125,7 +140,11 @@ void main() {
   }
 
   // No contact, group row or member directory is available to this shell.
-  Future<GoRouter> mountShell(WidgetTester tester, double width) async {
+  Future<GoRouter> mountShell(
+    WidgetTester tester,
+    double width, {
+    _PinLock? lock,
+  }) async {
     // Create stream subscriptions inside the widget test's fake clock.
     build();
     tester.view.devicePixelRatio = 1;
@@ -149,22 +168,149 @@ void main() {
     );
     addTearDown(router.dispose);
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: controller,
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: controller),
+          if (lock != null) ...[
+            Provider<AppLock>.value(value: lock),
+            ChangeNotifierProvider.value(value: direct),
+            ChangeNotifierProvider.value(value: groups),
+          ],
+        ],
         child: MaterialApp.router(
           routerConfig: router,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          builder: (_, child) => ActiveCallBar(router: router, child: child!),
+          builder: (_, child) {
+            final bar = ActiveCallBar(router: router, child: child!);
+            return lock == null
+                ? bar
+                : SessionOverlay(
+                    openCall: (_) => router.push('/call/other'),
+                    child: bar,
+                  );
+          },
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    if (lock == null || lock.check.isCompleted) await tester.pumpAndSettle();
     return router;
   }
 
+  testWidgets('hang-up works before the initial lock check finishes', (
+    tester,
+  ) async {
+    final lock = _PinLock();
+    await mountShell(tester, 360, lock: lock);
+    await direct.startCall('other');
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.text('Call in progress'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.call_end));
+    await tester.pump();
+    expect(directMedia.disposed, isTrue);
+    expect(directPeer.closed, isTrue);
+    lock.check.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Unlock'), findsOneWidget);
+    expect(find.byIcon(Icons.call_end), findsNothing);
+  });
+
   for (final width in [360.0, 1280.0]) {
     for (final isGroup in [false, true]) {
+      testWidgets(
+        'locked at $width, group=$isGroup: hang up only until PIN unlock',
+        (tester) async {
+          final lock = _PinLock()..check.complete(true);
+          await mountShell(tester, width, lock: lock);
+          final end = find.byIcon(Icons.call_end);
+          final label = find.text('Call in progress');
+          final resume = find.bySemanticsLabel(RegExp('Return to call'));
+          final title = find.text(isGroup ? 'Group voice call' : 'Video call');
+          Future<void> unlock() async {
+            await tester.enterText(find.byType(TextField), '1234');
+            await tester.tap(find.text('Unlock'));
+            await tester.pumpAndSettle();
+          }
+
+          Future<void> relock() async {
+            for (final state in [
+              AppLifecycleState.inactive,
+              AppLifecycleState.hidden,
+              AppLifecycleState.paused,
+              AppLifecycleState.hidden,
+              AppLifecycleState.inactive,
+              AppLifecycleState.resumed,
+            ]) {
+              tester.binding.handleAppLifecycleStateChanged(state);
+            }
+            await tester.pumpAndSettle();
+            expect(find.text('Unlock'), findsOneWidget);
+            expect(label, findsOneWidget);
+            expect(end.hitTestable(), findsOneWidget);
+            expect(find.bySemanticsLabel('End call'), findsOneWidget);
+            expect(resume, findsNothing);
+            expect(title, findsNothing);
+            expect(find.text('/chats'), findsNothing);
+            expect(find.textContaining(RegExp('alice|other|g1')), findsNothing);
+            final hiddenTitle = find.text(
+              isGroup ? 'Group voice call' : 'Video call',
+              skipOffstage: false,
+            );
+            expect(hiddenTitle.hitTestable(), findsNothing);
+            expect(
+              Focus.of(tester.element(hiddenTitle)).canRequestFocus,
+              isFalse,
+            );
+          }
+
+          expect(find.text('Unlock'), findsOneWidget);
+          expect(end, findsNothing);
+          expect(label, findsNothing);
+          await unlock();
+          if (isGroup) {
+            await enterGroupCall(tester: tester);
+          } else {
+            await direct.startCall('other', video: true);
+            await tester.pumpAndSettle();
+            await tester.pageBack();
+            await tester.pumpAndSettle();
+          }
+          expect(title, findsOneWidget);
+          await relock();
+          await tester.tap(label);
+          await tester.pumpAndSettle();
+          expect(find.text('Unlock'), findsOneWidget);
+          await unlock();
+          expect(find.text('/chats'), findsOneWidget);
+          expect(title.hitTestable(), findsOneWidget);
+          expect(resume, findsOneWidget);
+          expect(label, findsNothing);
+          await relock();
+          await tester.tap(end);
+          await tester.pumpAndSettle();
+          expect(controller.current, isNull);
+          expect(end, findsNothing);
+          expect(label, findsNothing);
+          expect(find.text('Unlock'), findsOneWidget);
+          expect(find.text('/chats'), findsNothing);
+          if (isGroup) {
+            expect(groupPeers.single.closed, isTrue);
+            expect(groupMedia.single.disposed, isTrue);
+            expect(
+              groupMedia.single.getTracks().every(
+                (t) => (t as FakeTrack).stopped,
+              ),
+              isTrue,
+            );
+          } else {
+            expect(directPeer.closed, isTrue);
+            expect(directMedia.disposed, isTrue);
+            expect(directMedia.tracks.every((t) => t.stopped), isTrue);
+          }
+        },
+      );
+
       testWidgets(
         'bar at $width, group=$isGroup: return, back, hang up without a chat',
         (tester) async {

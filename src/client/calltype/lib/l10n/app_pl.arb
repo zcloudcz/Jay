@@ -27,6 +27,7 @@
   "callStateConnected": "Połączono",
   "callAccept": "Odbierz",
   "callDecline": "Odrzuć",
+  "callInProgress": "Rozmowa w toku",
   "callEnd": "Zakończ połączenie",
   "callClose": "Zamknij",
   "callMic": "Mikrofon",

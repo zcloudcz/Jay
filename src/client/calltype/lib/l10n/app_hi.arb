@@ -27,6 +27,7 @@
   "callStateConnected": "कनेक्ट हो गया",
   "callAccept": "स्वीकार करें",
   "callDecline": "अस्वीकार करें",
+  "callInProgress": "कॉल जारी है",
   "callEnd": "कॉल खत्म करें",
   "callClose": "बंद करें",
   "callMic": "माइक",

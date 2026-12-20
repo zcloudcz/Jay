@@ -27,6 +27,7 @@
   "callStateConnected": "Conectat",
   "callAccept": "Acceptă",
   "callDecline": "Respinge",
+  "callInProgress": "Apel în curs",
   "callEnd": "Încheie apelul",
   "callClose": "Închide",
   "callMic": "Microfon",
