@@ -41,10 +41,28 @@ class CallScreen extends StatelessWidget {
         await manager.endCall();
         if (context.mounted) context.go('/chats');
       }
-      return PopScope(canPop: ended, onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) close();
-      }, child: Scaffold(
-        appBar: AppBar(title: Text(l10n.callTitle)),
+
+      void back() {
+        if (manager.isIncoming) {
+          close();
+        } else if (context.canPop()) {
+          context.pop();
+        } else {
+          context.go('/chats');
+        }
+      }
+
+      // Let pushed calls pop normally, including predictive Back. A call
+      // opened as the root route needs an explicit destination instead.
+      return PopScope(
+        canPop: !manager.isIncoming && ModalRoute.canPopOf(context) == true,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) back();
+        }, child: Scaffold(
+        appBar: AppBar(
+          leading: BackButton(onPressed: back),
+          title: Text(l10n.callTitle),
+        ),
         body: SafeArea(child: Column(children: [
           // Owner decision (H1/H2): a business call is metadata-logged, never
           // "recorded" — shown to BOTH sides, before the callee even accepts,
@@ -92,7 +110,7 @@ class CallScreen extends StatelessWidget {
               active: manager.isSpeakerMuted, onPressed: manager.toggleSpeaker,
               icon: Icons.volume_up, activeIcon: Icons.volume_off,
               label: l10n.callSound, activeLabel: l10n.callSoundOff),
-            FilledButton.icon(onPressed: close, icon: const Icon(Icons.call_end),
+            FilledButton.icon(onPressed: ended ? back : close, icon: const Icon(Icons.call_end),
               label: Text(ended ? l10n.callClose : manager.isIncoming ? l10n.callDecline : l10n.callEnd)),
             if (manager.isVideo && !manager.isIncoming && !ended) CallToggle(
               active: manager.isCameraOff, onPressed: manager.toggleCamera,

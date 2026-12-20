@@ -231,6 +231,7 @@ after a failed members request, on every platform.
 - `current`: kind (`direct` / `group`), id, `video`, `connected`, `route` (`/call/<id>`,
   `/group-call/<id>`); null without a call. An incoming call that still rings is not one (its ring
   screen owns accept and decline).
+- Back on a running call screen minimizes the call and leaves its media active.
 - `visibleOn(path)`: true on every screen except the call's own.
 - `hangUp()`: ends whatever runs in both managers; they release microphone, camera and peer
   connections before the signalling, so a dead hub cannot keep media alive. Never throws.

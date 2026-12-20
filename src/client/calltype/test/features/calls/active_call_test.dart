@@ -7,6 +7,7 @@ import 'package:calltype/core/network/group_call_manager.dart';
 import 'package:calltype/core/network/webrtc_manager.dart';
 import 'package:calltype/features/calls/active_call.dart';
 import 'package:calltype/features/calls/active_call_bar.dart';
+import 'package:calltype/features/calls/call_screen.dart';
 import 'package:calltype/l10n/l10n.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -17,6 +18,18 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../../core/network/webrtc_manager_test.dart'
     show TestApi, TestMedia, TestPeer, TestRenderer, TestSignal, TestTrack;
 import '../../helpers/fake_group_calls.dart';
+
+// RTCVideoView listens to the renderer even before the first frame.
+class _VideoRenderer extends TestRenderer {
+  @override
+  RTCVideoValue get value => RTCVideoValue.empty;
+  @override
+  bool get renderVideo => false;
+  @override
+  void addListener(VoidCallback listener) {}
+  @override
+  void removeListener(VoidCallback listener) {}
+}
 
 class _FailingLeaveHub extends FakeGroupCallHub {
   @override
@@ -46,7 +59,7 @@ void main() {
       apiClient: TestApi(),
       myDeviceId: 'me',
       peerFactory: (_) async => directPeer,
-      rendererFactory: TestRenderer.new,
+      rendererFactory: _VideoRenderer.new,
       mediaFactory: (_) async => directMedia,
     );
     hub = groupHub ?? FakeGroupCallHub();
@@ -123,12 +136,11 @@ void main() {
     final router = GoRouter(
       initialLocation: '/chats',
       routes: [
-        for (final path in [
-          '/chats',
-          '/settings',
-          '/call/:id',
-          '/group-call/:id',
-        ])
+        GoRoute(
+          path: '/call/:id',
+          builder: (_, _) => CallScreen(webrtcManager: direct),
+        ),
+        for (final path in ['/chats', '/settings', '/group-call/:id'])
           GoRoute(
             path: path,
             builder: (_, state) => Scaffold(body: Text(state.uri.path)),
@@ -190,11 +202,11 @@ void main() {
           await tester.tap(find.byIcon(isGroup ? Icons.call : Icons.videocam));
           await tester.pumpAndSettle();
           expect(
-            find.text(isGroup ? '/group-call/g1' : '/call/other'),
+            isGroup ? find.text('/group-call/g1') : find.byType(CallScreen),
             findsOneWidget,
           );
-          expect(end, findsNothing);
-          router.pop();
+          expect(find.bySemanticsLabel(RegExp('Return to call')), findsNothing);
+          await tester.binding.handlePopRoute();
           await tester.pumpAndSettle();
           expect(find.text('/settings'), findsOneWidget);
           // A modal barrier belongs to the navigator and must leave the
@@ -228,15 +240,65 @@ void main() {
       );
     }
 
+    testWidgets(
+      'Back minimizes a direct call at $width, End call releases it',
+      (tester) async {
+        final router = await mountShell(tester, width);
+        await direct.startCall('other');
+        router.go('/call/other');
+        await tester.pumpAndSettle();
+        expect(router.canPop(), isFalse);
+
+        // System Back from a root call, then the arrow from a pushed call.
+        for (final root in [true, false]) {
+          expect(find.byType(CallScreen), findsOneWidget);
+          expect(find.text('Audio call'), findsNothing);
+          if (root) {
+            await tester.binding.handlePopRoute();
+          } else {
+            await tester.pageBack();
+          }
+          await tester.pumpAndSettle();
+          expect(find.text('/chats'), findsOneWidget);
+          expect(router.canPop(), isFalse);
+          expect(direct.state, isNot(CallState.ended));
+          expect(directPeer.closed, isFalse);
+          expect(directMedia.disposed, isFalse);
+          expect(directMedia.tracks.every((track) => !track.stopped), isTrue);
+          expect(signal.sent, isNot(contains('hangup')));
+          await tester.tap(find.text('Audio call'));
+          await tester.pumpAndSettle();
+          expect(find.byType(CallScreen, skipOffstage: false), findsOneWidget);
+        }
+
+        await tester.tap(find.text('End call'));
+        await tester.pumpAndSettle();
+        expect(find.text('/chats'), findsOneWidget);
+        expect(find.byIcon(Icons.call_end), findsNothing);
+        expect(direct.state, CallState.ended);
+        expect(directPeer.closed, isTrue);
+        expect(directMedia.disposed, isTrue);
+        expect(signal.sent.last, 'hangup');
+      },
+    );
+
     testWidgets('incoming ring at $width does not show the bar', (
       tester,
     ) async {
-      await mountShell(tester, width);
+      final router = await mountShell(tester, width);
       ring();
       await tester.pumpAndSettle();
       expect(direct.isIncoming, isTrue);
       expect(find.byIcon(Icons.call_end), findsNothing);
-      await direct.endCall();
+      router.push('/call/other');
+      await tester.pumpAndSettle();
+      expect(find.byType(CallScreen), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('/chats'), findsOneWidget);
+      expect(direct.state, CallState.ended);
+      expect(signal.sent.last, 'hangup');
+      expect(jsonDecode(signal.payloads.last)['payload'], 'declined');
     });
   }
 
