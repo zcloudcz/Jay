@@ -1,8 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:calltype_protocol/crypto/device_list.dart';
 import '../network/api_client.dart';
 import '../storage/database.dart';
+
+/// `backup_state` key prefix of a [DeviceListChange] stored with nobody
+/// listening (see [DeviceDirectory.journalChanges]). The rest of the key
+/// sorts in the order the changes were stored.
+const deviceChangeJournalPrefix = 'devicechange:';
 
 /// What changed in an identity's device list (drives the "contact added a
 /// device" notice).
@@ -12,7 +18,31 @@ class DeviceListChange {
     required this.added,
     required this.removed,
     this.firstList = false,
+    this.at,
   });
+
+  /// A journal row's value; throws on anything else.
+  factory DeviceListChange.fromJson(Map<String, dynamic> json) =>
+      DeviceListChange(
+        identityId: json['identityId'] as String,
+        added: {for (final id in json['added'] as List) id as String},
+        removed: {for (final id in json['removed'] as List) id as String},
+        firstList: json['firstList'] == true,
+        at: DateTime.fromMillisecondsSinceEpoch(json['at'] as int),
+      );
+
+  Map<String, dynamic> toJson(DateTime at) => {
+    'identityId': identityId,
+    'added': added.toList(),
+    'removed': removed.toList(),
+    'firstList': firstList,
+    'at': at.millisecondsSinceEpoch,
+  };
+
+  /// When the list was stored, for a change replayed from the journal
+  /// (its notice belongs before the messages that followed it). Null for
+  /// a live change: now.
+  final DateTime? at;
   final String identityId;
   final Set<String> added;
   final Set<String> removed;
@@ -54,6 +84,7 @@ class DeviceDirectory {
     required String selfDeviceId,
     required Future<String> Function() selfSigningKey,
     required Future<String> Function() selfIdentityKey,
+    this.journalChanges = false,
   }) : _db = database,
        _api = apiClient,
        _selfSigningKey = selfSigningKey,
@@ -75,7 +106,38 @@ class DeviceDirectory {
   /// pull) must not interleave their read-verify-write steps.
   Future<void> _tail = Future.value();
 
+  /// True where nothing listens to [changes] (a push wake without the app,
+  /// spec 2026-12-19-background-sync): every change is also written to
+  /// `backup_state` IN the transaction that stores the list, and the app
+  /// replays it at its next start (DeviceService.replayDeviceChanges).
+  ///
+  /// WHY (review 4 of 1.8.0): the "contact added a device" line, the
+  /// companion wipe and the hand-out of keys to a new own device all hang
+  /// on [changes]. A headless run stored the verified list with no
+  /// listener; the app then found the list unchanged and never told the
+  /// user about the new reader of the conversation.
+  final bool journalChanges;
+  int _journalSeq = 0;
+
   final _changes = StreamController<DeviceListChange>.broadcast();
+
+  /// Call inside the transaction that stores the list [change] describes.
+  Future<void> _journal(DeviceListChange change) async {
+    if (!journalChanges) return;
+    if (change.added.isEmpty && change.removed.isEmpty) return;
+    final now = DateTime.now();
+    final order =
+        '${now.microsecondsSinceEpoch.toString().padLeft(20, '0')}-'
+        '${(_journalSeq++).toString().padLeft(6, '0')}';
+    await _db
+        .into(_db.backupState)
+        .insert(
+          BackupStateCompanion.insert(
+            key: '$deviceChangeJournalPrefix$order',
+            value: jsonEncode(change.toJson(now)),
+          ),
+        );
+  }
 
   /// Every change [refresh] stored, whoever asked for it (inbox, outbox
   /// reconcile, a DeviceListChanged hint). The app derives the "contact added
@@ -302,6 +364,14 @@ class DeviceDirectory {
     await _settleFormerOwners(list, primary, ensurePinned);
     final pinnedNow = await _pinKnownStandalones(list, primary, ensurePinned);
     await _settleFormerPrimaries(list, primary, ensurePinned);
+    final change = DeviceListChange(
+      identityId: primary,
+      added: after.difference(before),
+      removed: before.difference(after),
+      // `stored` is safe to use here: refreshes are serialized, and the
+      // transaction below re-checks that nothing newer arrived meanwhile.
+      firstList: stored == null,
+    );
     await _db.transaction(() async {
       final current = await (_db.select(
         _db.knownDeviceLists,
@@ -352,19 +422,12 @@ class DeviceDirectory {
             );
       }
       await _retireSessionsOf(after.difference(before).difference(pinnedNow));
+      await _journal(change);
     });
     // Our own membership may just have changed (linked or removed).
     if (before.contains(selfDeviceId) || after.contains(selfDeviceId)) {
       await load();
     }
-    final change = DeviceListChange(
-      identityId: primary,
-      added: after.difference(before),
-      removed: before.difference(after),
-      // `stored` is safe to use here: refreshes are serialized, and the
-      // transaction above re-checked that nothing newer arrived meanwhile.
-      firstList: stored == null,
-    );
     _changes.add(change);
     return change;
   }
@@ -543,6 +606,12 @@ class DeviceDirectory {
           minVersion: (stored?.version ?? 0) + 1,
         );
         if (own.devices.isNotEmpty) continue;
+        final emptied = DeviceListChange(
+          identityId: device,
+          added: const {},
+          removed: before,
+          firstList: false,
+        );
         final applied = await _db.transaction(() async {
           final current = await (_db.select(
             _db.knownDeviceLists,
@@ -561,18 +630,10 @@ class DeviceDirectory {
           await (_db.delete(
             _db.knownDeviceListMembers,
           )..where((m) => m.primaryDeviceId.equals(device))).go();
+          await _journal(emptied);
           return true;
         });
-        if (applied) {
-          _changes.add(
-            DeviceListChange(
-              identityId: device,
-              added: const {},
-              removed: before,
-              firstList: false,
-            ),
-          );
-        }
+        if (applied) _changes.add(emptied);
       } catch (_) {
         // Anything the server can cause (no such list, a malformed or
         // unverifiable answer, no network) leaves the stored list as it

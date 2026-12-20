@@ -153,12 +153,23 @@ takes them at once (row deleted); otherwise `replayOwnControls()` hands them ove
 start. Ephemeral history-transfer keys are never persisted: a transfer whose key is gone needs a
 new pairing, as before.
 
+Device-list changes: the headless `DeviceDirectory` runs with `journalChanges`. Every verified list
+it stores (a contact linked or removed a device, this device was linked or removed, a new own
+device) also writes the change to `backup_state` key `devicechange:<order>` IN the transaction that
+stores the list (`{identityId, added, removed, firstList, at}`). Nothing listens to the directory's
+`changes` in a push wake, and the app would later find the list unchanged. At its next start the
+app replays the rows in order through the same handler as a live change
+(`DeviceService.replayDeviceChanges`, after the consumers of the link events listen): the "added a
+device" line in the chat (dated `at`, so it stands before the messages that followed), the
+companion marker or wipe, keys for a new own device. A row is deleted after it was applied.
+
 ## 6. Notification rules
 
 All through `NotificationService` (mute, own device, bot rules, previews, thread decision).
 
 | Case | Result |
 |------|--------|
+| Sender (or 1:1 peer) who is no contact, e.g. met in a group | Named from the server's public profile (`GET /devices/{id}/profile`: display name, else handle), the lookup that already answers `isBot`; once per identity and run. A failed lookup names nobody and leaves the bot flag unknown (below). |
 | Message stored, not muted | Local notification with sender and text, without sound in a push sync, headless or handed over (the generic one already alerted); the OS-posted generic one is cancelled at the END of a complete run (below), not per message. Android: id 0 and BOTH possible tags (`serverPushTags`): the conversation id (direct FCM) and the collapse value `HMAC(pushKey, "collapse|" + id)` the sealed gateway uses. |
 | Previews off | Chat name + generic text (as before). |
 | Settings unreadable (secret store throws) | Fail closed. Headless: nothing is shown and the generic one stays. Running app: previews count as off. |
@@ -171,7 +182,8 @@ All through `NotificationService` (mute, own device, bot rules, previews, thread
 | Run incomplete, failed, out of budget, old server, platform refused a notification, or a notification that could not be built (a failed lookup: outcome `failed`) | The generic notification stays. |
 | The queue held a redelivered message (committed by an earlier run, acknowledgement lost) | Every generic notification stays, headless and handed over: that run may have died before it showed the message, and this one shows nothing for a known row. |
 | Thread read on another device (`read-state` v2 that leaves the thread read), or a chat deleted there | The inbox's `threadsReadElsewhere` names conversation and root; the headless run and the running app cancel that thread's notification (own tag `conversation#root`, which the conversation's cancel does not name). A `chat-deleted` names the root of every thread that lost a message (`ChatDeletion.threadRoots`); deleting a chat on this device does the same (`NotificationService.onConversationDeleted`). |
-| Read or deleted on another device (control message in the run) | The headless run listens to the inbox's `readElsewhere` and removes the chat's notification (local and generic) before it ends: it acknowledges the control, so the app never sees it again. In order with the messages of the run: a later message of the same chat is shown after the removal. |
+| Read or deleted on another device (control message in the run) | The headless run listens to the inbox's `readElsewhere` and removes the chat's LOCAL notification before it ends (`LocalNotifier.cancelLocal`): it acknowledges the control, so the app never sees it again. In order with the messages of the run: a later message of the same chat is shown after the removal. The GENERIC one is only named for the end of the run, like after a message shown: a read state for an older message may be followed by a newer message that fails or misses the budget, and the generic one is then its only alert. Same in a handed-over run. |
+| Deleted for everyone (`delete` control), and nothing newer from somebody else was stored in the same chat or thread | The inbox's `previewsDeleted` names the conversation (and thread root); the headless run and the running app cancel the LOCAL notification of that target, whose text was the deleted message. Derived from the database (stored later = rowid), not from a record of what was shown: the notification usually comes from an earlier push wake. With a newer message the notification shows that one and stays. |
 | Local notification shown, run NOT complete (a later message failed, out of budget) | The generic notification stays next to it: it is the only alert for what the run did not reach. |
 | Hand-over with a mute cache that was never filled (offline start, failed `GET /mutes`) | `MuteController.ensureKnown` first: the server (3 s), else the snapshot. Still unknown: nothing is shown in this run, outcome `failed`, the generic one stays. An unfilled cache is never stored as a snapshot. |
 | Sync run by the UI isolate (Android hand-over) | The app's ordinary listeners notify. The push's conversation id is handed over with it, and after a complete run the same withdrawal rule applies (`HandoverNotifications`): a message the listeners deliberately do not show (muted chat, unfollowed thread, reaction to somebody else's message) takes the generic one away. |
@@ -182,6 +194,12 @@ Push sync mode: for the length of a headless or handed-over run the service is i
 collected instead of cancelled, unknown mutes show nothing. `settleServerPushes` ends it: after a
 complete run with no `failed` outcome the generic notification goes for every chat a local one was
 shown for and for every pushed chat; otherwise all of them stay.
+
+Bounded end: the last step of a run (`finish`) waits for notification work still in hand only
+until the run's deadline (at least 500 ms), then 500 ms more for the withdrawal itself. Work that
+is later (a profile lookup, a platform call that does not answer) goes on by itself, still without
+sound, withdraws nothing, and the generic notifications stay. The database is closed and the inbox
+released without waiting for it.
 
 Outcomes: `NotificationService.onMessage` / `onReaction` answer `shown`, `suppressed` (a rule
 decided) or `failed` (nothing known) and the service keeps their history (`outcomeMark`,
@@ -218,7 +236,7 @@ began; a swallowed exception is never read as "nothing to show".
 | Bots, web, desktop | Untouched. |
 
 Database: no server migration, no client `schemaVersion` bump. New local `backup_state` keys
-`owncontrol:<messageId>` and `mutes:snapshot`, never part of a backup (the export is a whitelist).
+`owncontrol:<messageId>`, `devicechange:<order>` and `mutes:snapshot`, never part of a backup (the export is a whitelist).
 Deploy order: server first.
 
 ## 9. Call in progress (B5)
@@ -252,6 +270,10 @@ The bar widget in the app shell renders this state (owner rule: Flutter UI by Co
   (two for a chat until it is opened). The same after a redelivery: the generic one stays, and a
   message whose first run died between commit and notification is not shown with its text (it is
   in the chat and counted as unread).
+- A notification whose message was EDITED keeps the old text until the next message; one that shows
+  a reaction is withdrawn with the deleted message it stands next to (same tag).
+- Device-change journal: a crash between applying a row and deleting it repeats one "added a
+  device" line at the next start.
 - A thread notification of a thread this device has no row for (a pending read marker) is not
   cancelled by a read elsewhere.
 - Single writer by ports, not by an OS lock: an isolate that is blocked for longer than the bounded

@@ -39,10 +39,16 @@ airplane mode ON, then open Jay. The message must already be in the chat.
 | 30 | App in the background but alive, one message | One sound, not two | NOT_RUN | n/a |
 | 26 | B5: in a group call leave the call screen, delete or leave the chat, open Settings | The call bar is on every screen; hang-up there ends the call and the microphone indicator of the OS goes off (phone and web) | NOT_RUN | NOT_RUN |
 | 27 | B5: 1:1 call, go back to the chat list, tap the bar | Returns to the call screen; the bar is not shown on the call screen itself | NOT_RUN | NOT_RUN |
+| 31 | Message arrives and is notified while the app is closed; the sender then deletes it for everyone | The notification with its text disappears without opening the app | NOT_RUN | n/a |
+| 32 | A contact links a new device and writes from it while Jay is closed; open the chat | The chat shows the "added a device" line before that message | NOT_RUN | NOT_RUN |
+| 33 | Group message from a member who is not a saved contact, app closed | The notification names the sender (profile name or handle) | NOT_RUN | n/a |
+| 34 | B5 with app PIN: minimize a call, background the app, return to the lock screen | The call can be ended from the lock screen without the PIN; returning to it needs the PIN | NOT_RUN | NOT_RUN |
 
 Automated coverage (run on the branch): server `MessagePendingEndpointsTests`, `PushPayloadsTests`,
 `PushDeliveryTests`, gateway `GatewayEndpointTests`; core `pending_messages_api_test.dart`; app
 `test/features/background/*` (scenario 15: "read on another device" and "a thread read, or the
-chat deleted"; 28: "mutes never loaded"; 30: "without a second sound"),
+chat deleted"; 28: "mutes never loaded"; 30: "without a second sound"; 31: "deleted for everyone"; 33: "a
+sender who is no contact"), `test/features/devices/device_service_test.dart` (32: "stored by a
+headless run"),
 `test/features/notifications/notification_service_test.dart` (8 with a failed profile lookup:
 "bots mute with a sender nobody can tell"), `test/features/calls/active_call_test.dart` (29: `callHoldsHub`).

@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 import 'package:calltype_core/storage/database.dart';
 import 'package:calltype/features/devices/device_service.dart';
 import 'package:calltype_core/crypto/device_list.dart';
+import 'package:calltype_core/devices/device_directory.dart';
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:flutter_test/flutter_test.dart';
@@ -167,6 +170,65 @@ void main() {
       expect(await deviceLines(phone), hasLength(3));
     },
   );
+
+  // Review 4 of 1.8.0: a push wake without the app stored Bob's new list
+  // (DeviceDirectory.journalChanges); the app then saw nothing change.
+  test('a contact\'s new device stored by a headless run gets its line '
+      'at the next start, once, dated when the list was stored', () async {
+    await addChat(phone, bobId);
+    await server.link(bob, [bobWeb], version: 1);
+    final headless = DeviceDirectory(
+      database: phone.db,
+      apiClient: FakeDeviceApi(server),
+      selfDeviceId: phoneId,
+      selfSigningKey: () async =>
+          (await phone.keys.getSignedIdentityBundle())['signingKey']!,
+      selfIdentityKey: phone.keys.getPublicIdentityKey,
+      journalChanges: true,
+    );
+    await headless.load();
+    await headless.refresh(bobId, ensurePinned: server.pinFor(phone));
+    expect(await deviceLines(phone), isEmpty, reason: 'nobody listened');
+    // As if the wake had been yesterday.
+    final stored = DateTime.now().subtract(const Duration(days: 1));
+    final row = await (phone.db.select(
+      phone.db.backupState,
+    )..where((s) => s.key.like('$deviceChangeJournalPrefix%'))).getSingle();
+    await (phone.db.update(
+      phone.db.backupState,
+    )..where((s) => s.key.equals(row.key))).write(
+      BackupStateCompanion(
+        value: Value(
+          jsonEncode({
+            ...jsonDecode(row.value) as Map<String, dynamic>,
+            'at': stored.millisecondsSinceEpoch,
+          }),
+        ),
+      ),
+    );
+
+    // The app starts: the stored list is unchanged for its directory.
+    final service = await server.deviceServiceFor(phone);
+    await service.replayDeviceChanges();
+
+    final line = (await deviceLines(phone)).single;
+    expect(line.body, 'added');
+    expect(line.conversationId, bobId);
+    expect(
+      line.createdAt.difference(stored).abs(),
+      lessThan(const Duration(seconds: 2)),
+      reason: 'before the messages that followed, not "now"',
+    );
+    // Applied once: the journal is empty, a second replay adds nothing.
+    await service.replayDeviceChanges();
+    expect(await deviceLines(phone), hasLength(1));
+    expect(
+      await (phone.db.select(
+        phone.db.backupState,
+      )..where((s) => s.key.like('$deviceChangeJournalPrefix%'))).get(),
+      isEmpty,
+    );
+  });
 
   test('removing a companion signs the next version and stores it', () async {
     await server.link(phone, [web], version: 1);

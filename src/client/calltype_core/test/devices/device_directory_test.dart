@@ -1004,4 +1004,51 @@ void main() {
     expect(seen[1].removed, {bobWeb});
     expect(seen[1].firstList, isFalse);
   });
+
+  // Review 4 of 1.8.0: a push wake without the app stored the list with
+  // nobody listening, and the app never announced the new device.
+  test('journalChanges: a stored change is also written to backup_state, '
+      'in order, and reads back', () async {
+    final headless = DeviceDirectory(
+      database: self.db,
+      apiClient: api,
+      selfDeviceId: me,
+      selfSigningKey: () async =>
+          (await self.keys.getSignedIdentityBundle())['signingKey']!,
+      selfIdentityKey: self.keys.getPublicIdentityKey,
+      journalChanges: true,
+    );
+    await headless.load();
+    Future<List<BackupStateData>> journal() =>
+        (self.db.select(self.db.backupState)
+              ..where((s) => s.key.like('$deviceChangeJournalPrefix%'))
+              ..orderBy([(s) => OrderingTerm.asc(s.key)]))
+            .get();
+
+    api.served[bob] = await bobList(1, [bobCompanion]);
+    await headless.refresh(bob, ensurePinned: pinBob);
+    // The same list again stores nothing, so journals nothing.
+    await headless.refresh(bob, ensurePinned: pinBob);
+    api.served[bob] = await bobList(2, []);
+    await headless.refresh(bob, ensurePinned: pinBob);
+
+    final changes = [
+      for (final row in await journal())
+        DeviceListChange.fromJson(
+          jsonDecode(row.value) as Map<String, dynamic>,
+        ),
+    ];
+    expect(changes, hasLength(2));
+    expect(changes[0].identityId, bob);
+    expect(changes[0].added, {bobWeb});
+    expect(changes[0].firstList, isTrue);
+    expect(changes[0].at, isNotNull);
+    expect(changes[1].removed, {bobWeb});
+    expect(changes[1].firstList, isFalse);
+
+    // The app's directory (a listener is there) writes nothing.
+    api.served[bob] = await bobList(3, [bobCompanion]);
+    await directory.refresh(bob, ensurePinned: pinBob);
+    expect(await journal(), hasLength(2));
+  });
 }

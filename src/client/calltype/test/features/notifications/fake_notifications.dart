@@ -60,6 +60,13 @@ class FakeNotifier implements LocalNotifier {
   @override
   Future<void> cancel(NotificationTarget target) async => cancelled.add(target);
 
+  /// Cancels that must leave the server push alone.
+  final cancelledLocal = <NotificationTarget>[];
+
+  @override
+  Future<void> cancelLocal(NotificationTarget target) async =>
+      cancelledLocal.add(target);
+
   @override
   Future<void> cancelServerPush(String conversationId) async =>
       serverPushCancelled.add(conversationId);

@@ -75,6 +75,11 @@ const ownControlJournalPrefix = 'owncontrol:';
 /// device).
 typedef ThreadReadElsewhere = ({String conversationId, String root});
 
+/// A conversation (or, with [root], one of its threads) whose newest
+/// incoming message was deleted for everyone: a notification of it may
+/// still show the deleted text.
+typedef PreviewDeleted = ({String conversationId, String? root});
+
 /// What [MessageInboxService.process] did with one delivery.
 enum InboxResult {
   /// A message row was stored (and committed).
@@ -238,6 +243,19 @@ class MessageInboxService {
   Stream<ThreadReadElsewhere> get threadsReadElsewhere =>
       _threadsReadElsewhere.stream;
 
+  /// A legitimate delete-for-everyone removed the message a notification
+  /// may be showing (review 4 of 1.8.0: the tombstone was stored and the
+  /// control acknowledged, but the text stayed in the notification).
+  /// Emitted after the transaction committed.
+  ///
+  /// WHY derived from the database and not from a record of what was
+  /// shown: the notification is usually made by one push wake and the
+  /// deletion handled by a later one, in a new isolate with no memory. A
+  /// notification target shows its NEWEST message, so the rule is: nothing
+  /// newer from anybody else in the same timeline.
+  Stream<PreviewDeleted> get previewsDeleted => _previewsDeleted.stream;
+  final _previewsDeleted = StreamController<PreviewDeleted>.broadcast();
+
   /// A `contact-sync` from an own device changed contacts or conversation
   /// headers (already written).
   Stream<void> get contactsChanged => _contactsChanged.stream;
@@ -389,6 +407,7 @@ class MessageInboxService {
       OwnControlMessage? ownControl;
       String? readConversation;
       final readThreads = <ThreadReadElsewhere>[];
+      PreviewDeleted? previewDeleted;
       ChatDeletion? chatDeletion;
       var contactsChanged = false;
       var spaceControlQueued = false;
@@ -694,10 +713,11 @@ class MessageInboxService {
             type == groupTopicType) {
           switch (type) {
             case 'delete':
-              await _applyDelete(
+              previewDeleted = await _applyDelete(
                 targetId: payload['body'] as String,
                 senderId: route.senderIdentityId,
                 conversationId: conversationId,
+                selfIdentityId: directory.selfIdentityId,
               );
             case 'edit':
               // Contract section 1 of agent messaging.
@@ -918,6 +938,7 @@ class MessageInboxService {
             )..where((s) => s.key.equals('$ownControlJournalPrefix$messageId')))
             .go();
       }
+      if (previewDeleted != null) _previewsDeleted.add(previewDeleted!);
       readThreads.forEach(_threadsReadElsewhere.add);
       if (readConversation != null) _readElsewhere.add(readConversation!);
       final removedMedia = chatDeletion?.removedMedia ?? const [];
@@ -961,31 +982,63 @@ class MessageInboxService {
 
   /// Tombstones [targetId] if, and only if, the delete is legitimate.
   /// Illegitimate deletes are silently ignored (the caller still acks them so
-  /// they leave the server queue).
-  Future<void> _applyDelete({
+  /// they leave the server queue). Answers the notification target that
+  /// may still show the deleted text (see [previewsDeleted]), else null.
+  Future<PreviewDeleted?> _applyDelete({
     required String targetId,
     required String senderId,
     required String conversationId,
+    required String selfIdentityId,
   }) async {
     final target = await (_db.select(
       _db.messages,
     )..where((m) => m.id.equals(targetId))).getSingleOrNull();
-    if (target == null) return;
+    if (target == null) return null;
     // SECURITY: the relay authenticates only the sender of THIS control
     // message, so we must check the target is that sender's own message in
     // that same conversation. Without it any contact could erase anybody's
     // messages by guessing or learning an id.
     if (target.conversationId != conversationId ||
         target.senderId != senderId) {
-      return;
+      return null;
     }
     final conversation = await (_db.select(
       _db.conversations,
     )..where((c) => c.id.equals(conversationId))).getSingleOrNull();
     // Business conversations are archived for audit; they never support
     // deleting for everyone (the client does not send it either).
-    if (conversation == null || conversation.organizationId != null) return;
+    if (conversation == null || conversation.organizationId != null) {
+      return null;
+    }
     await tombstoneMessage(_db, targetId);
+    final root = target.threadRootId;
+    // "Newer" = stored later (rowid): that is the order notifications
+    // replaced each other in, and timestamps are whole seconds.
+    final rowId =
+        await (_db.selectOnly(_db.messages)
+              ..addColumns([_db.messages.rowId])
+              ..where(_db.messages.id.equals(targetId)))
+            .map((r) => r.read(_db.messages.rowId))
+            .getSingle();
+    // Log lines (a call, a device change) never replace a notification.
+    final newer =
+        await (_db.select(_db.messages)
+              ..where(
+                (m) =>
+                    m.conversationId.equals(conversationId) &
+                    (root == null
+                        ? m.threadRootId.isNull()
+                        : m.threadRootId.equals(root)) &
+                    m.senderId.equals(selfIdentityId).not() &
+                    m.deleted.equals(false) &
+                    m.type.isNotIn(const ['call-event', 'device-change']) &
+                    m.rowId.isBiggerThanValue(rowId ?? 0),
+              )
+              ..limit(1))
+            .get();
+    final PreviewDeleted? preview = newer.isEmpty
+        ? (conversationId: conversationId, root: root)
+        : null;
     if (target.type == 'media') {
       // After the transaction (the caller's), outside its zone: the file
       // is not part of the database state and must not hold it open.
@@ -998,6 +1051,7 @@ class MessageInboxService {
         ),
       );
     }
+    return preview;
   }
 
   /// Applies a `type: reaction` if it is legitimate and newer than the
@@ -1218,6 +1272,7 @@ class MessageInboxService {
     await _errors.close();
     await _contactsChanged.close();
     await _ownControls.close();
+    await _previewsDeleted.close();
     await _readElsewhere.close();
     await _threadsReadElsewhere.close();
   }

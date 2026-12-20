@@ -44,11 +44,12 @@ void main() {
     database: device.db,
     devices: devices,
     channels: channels.controller,
-    remoteIsBot: (id) async {
+    remoteProfile: (id) async {
       lookups.add(id);
       final answer = answers[id];
       if (answer is Exception) throw answer;
-      return answer == true;
+      if (answer is Map<String, dynamic>) return remoteProfileOf(answer);
+      return (isBot: answer == true, name: null);
     },
   );
 
@@ -77,6 +78,28 @@ void main() {
     expect((await d.contact('GROUPBOT')).isBot, isTrue);
     expect((await d.contact('stranger')).isBot, isFalse);
     expect(lookups, ['groupbot', 'stranger']);
+  });
+
+  // Review 4 of 1.8.0: only `isBot` was kept of the profile, so a group
+  // message of somebody who is no contact named nobody.
+  test('no contact: the profile also gives the name, the display name '
+      'before the handle', () async {
+    answers['named'] = <String, dynamic>{
+      'isBot': false,
+      'displayName': 'Carol',
+      'userHandle': 'CT-CARO-0001',
+    };
+    answers['handle-only'] = <String, dynamic>{
+      'isBot': false,
+      'displayName': ' ',
+      'userHandle': 'CT-DAVE-0002',
+    };
+    final d = directory();
+    expect((await d.contact('named')).name, 'Carol');
+    expect((await d.contact('handle-only')).name, 'CT-DAVE-0002');
+    // A 1:1 chat without a title or contact row is named the same way.
+    expect((await d.conversation('named')).title, 'Carol');
+    expect(lookups, ['named', 'handle-only']);
   });
 
   // Review 3 of 1.8.0: "not a bot" here opened a "bots only" mute

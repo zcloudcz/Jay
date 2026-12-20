@@ -25,14 +25,21 @@
 //    one of its chat when it is shown, only when the run is known to be
 //    complete (NotificationService.replacingServerPush). A newer message
 //    of the same chat that failed or did not fit the budget keeps its
-//    alert that way.
+//    alert that way. The same for a cancel made during the run (read or
+//    deleted on another device, review 4 of 1.8.0): only this app's own
+//    notification goes at once.
+//  - Bounded end: the run's last step waits for notification work in
+//    hand only until the run's deadline. Work that is later than that
+//    (a profile lookup, a stalled platform call) goes on by itself and
+//    withdraws nothing.
 // ---------------------------------------------------------------------------
 
 import 'dart:async';
 
 import 'package:calltype_core/storage/database.dart';
 
-import '../chat/message_inbox_service.dart' show ThreadReadElsewhere;
+import '../chat/message_inbox_service.dart'
+    show PreviewDeleted, ThreadReadElsewhere;
 import '../chat/reactions.dart';
 import '../notifications/local_notifier.dart';
 import '../notifications/notification_content.dart';
@@ -83,6 +90,10 @@ class RecordingNotifier implements LocalNotifier {
   Future<void> cancel(NotificationTarget target) => _inner.cancel(target);
 
   @override
+  Future<void> cancelLocal(NotificationTarget target) =>
+      _inner.cancelLocal(target);
+
+  @override
   Future<void> cancelServerPush(String conversationId) =>
       _inner.cancelServerPush(conversationId);
 
@@ -103,6 +114,7 @@ class HeadlessNotifications implements BackgroundSyncNotifications {
     this.pushed = const {},
     Stream<String>? readElsewhere,
     Stream<ThreadReadElsewhere>? threadsReadElsewhere,
+    Stream<PreviewDeleted>? previewsDeleted,
   }) : _service = service,
        _notifier = notifier,
        _threadDecisionOf = threadDecisionOf,
@@ -125,6 +137,16 @@ class HeadlessNotifications implements BackgroundSyncNotifications {
         (_) => _service.onThreadRead(thread.conversationId, thread.root),
       );
     });
+    // Deleted for everyone (review 4 of 1.8.0): the text an earlier run
+    // put into a notification must not outlive the message.
+    _deletedSubscription = previewsDeleted?.listen((preview) {
+      _reads = _reads.then(
+        (_) => _service.onPreviewDeleted(
+          preview.conversationId,
+          threadRoot: preview.root,
+        ),
+      );
+    });
   }
 
   final NotificationService _service;
@@ -133,6 +155,7 @@ class HeadlessNotifications implements BackgroundSyncNotifications {
   final ThreadNotificationDecision? Function(String) _threadDecisionOf;
   StreamSubscription<String>? _readSubscription;
   StreamSubscription<ThreadReadElsewhere>? _threadReadSubscription;
+  StreamSubscription<PreviewDeleted>? _deletedSubscription;
   Future<void> _reads = Future.value();
 
   /// False: neither the server nor a snapshot told which chats are muted.
@@ -160,22 +183,32 @@ class HeadlessNotifications implements BackgroundSyncNotifications {
   Future<void> finish({
     required bool complete,
     bool redelivered = false,
+    Duration? limit,
   }) async {
+    final until = limit == null ? null : DateTime.now().add(limit);
+    var inTime = false;
     try {
       // The inbox's stream delivers the last control after the event.
       await Future<void>.delayed(Duration.zero);
       await _readSubscription?.cancel();
       await _threadReadSubscription?.cancel();
+      await _deletedSubscription?.cancel();
       // Awaited: the caller closes the database and ends the isolate
-      // right after this.
-      await _reads;
+      // right after this. Not past the limit: a cancel the platform
+      // does not answer must not hold both.
+      inTime = await _within(until, _reads);
     } finally {
       await _settle(
         _service,
         _mark,
         pushed,
+        until: until,
         complete:
-            complete && !redelivered && mutesKnown && !_notifier.showFailed,
+            inTime &&
+            complete &&
+            !redelivered &&
+            mutesKnown &&
+            !_notifier.showFailed,
       );
     }
   }
@@ -219,11 +252,19 @@ class HandoverNotifications implements BackgroundSyncNotifications {
   Future<void> finish({
     required bool complete,
     bool redelivered = false,
+    Duration? limit,
   }) async {
+    final until = limit == null ? null : DateTime.now().add(limit);
     // The stream listeners of the last stored message run after the
     // event; only then is its notification being worked on.
     await Future<void>.delayed(Duration.zero);
-    await _settle(_service, _mark, pushed, complete: complete && !redelivered);
+    await _settle(
+      _service,
+      _mark,
+      pushed,
+      until: until,
+      complete: complete && !redelivered,
+    );
   }
 }
 
@@ -239,19 +280,54 @@ class HandoverNotifications implements BackgroundSyncNotifications {
 /// `failed` (a lookup, the text or the platform threw: the service
 /// catches that itself, so no exception tells) is not proof of either,
 /// and every generic one stays.
+///
+/// [until] bounds the wait (review 4 of 1.8.0: it waited without end for
+/// the same slow lookup the run had already given up on, with the
+/// database open and the next push queued behind it). Work that is not
+/// done by then is no proof either: nothing is withdrawn. It goes on by
+/// itself, still without sound and still only NAMING its chat for a later
+/// settle (both were decided when the message entered the service), so a
+/// late one cannot withdraw anything.
 Future<void> _settle(
   NotificationService service,
   int mark,
   Set<String> pushed, {
   required bool complete,
+  DateTime? until,
 }) async {
+  var inTime = false;
   try {
-    await service.settled();
+    inTime = await _within(until, service.settled());
   } finally {
     service.replacingServerPush = false;
   }
-  await service.settleServerPushes(
-    withdraw: complete && !service.failedSince(mark),
-    pushed: pushed,
+  await _within(
+    // The withdrawal itself gets a moment even at the deadline; a
+    // platform that does not answer is left behind.
+    until == null ? null : _later(until, DateTime.now().add(_settleGrace)),
+    service.settleServerPushes(
+      withdraw: inTime && complete && !service.failedSince(mark),
+      pushed: pushed,
+    ),
   );
+}
+
+const _settleGrace = Duration(milliseconds: 500);
+
+DateTime _later(DateTime a, DateTime b) => a.isAfter(b) ? a : b;
+
+/// True when [work] ended by [until] (null: wait to the end). Otherwise
+/// it goes on by itself; its error, if any, is not waited for either.
+Future<bool> _within(DateTime? until, Future<void> work) async {
+  if (until == null) {
+    await work;
+    return true;
+  }
+  final left = until.difference(DateTime.now());
+  try {
+    await work.timeout(left.isNegative ? Duration.zero : left);
+    return true;
+  } on TimeoutException {
+    return false;
+  }
 }

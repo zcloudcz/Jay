@@ -212,6 +212,9 @@ Future<void> _sync({
     selfSigningKey: () async =>
         (await keys.getSignedIdentityBundle())['signingKey']!,
     selfIdentityKey: keys.getPublicIdentityKey,
+    // Nobody listens to its changes here; the app replays them at its
+    // next start (DeviceService.replayDeviceChanges).
+    journalChanges: true,
   );
   await directory.load();
   final inbox = MessageInboxService(
@@ -251,8 +254,8 @@ Future<void> _sync({
     directory: AppNotificationDirectory.headless(
       database: db,
       directory: directory,
-      remoteIsBot: (id) async =>
-          (await api.getDeviceProfile(id))['isBot'] == true,
+      remoteProfile: (id) async =>
+          remoteProfileOf(await api.getDeviceProfile(id)),
     ),
     currentPath: () => null,
     appFocused: () => false,
@@ -279,6 +282,7 @@ Future<void> _sync({
       // this run acknowledges the control and nobody sees it again.
       readElsewhere: inbox.readElsewhere,
       threadsReadElsewhere: inbox.threadsReadElsewhere,
+      previewsDeleted: inbox.previewsDeleted,
     ),
     yieldRequested: yieldRequested,
     // What is LEFT of the deadline set when the push arrived, not a new

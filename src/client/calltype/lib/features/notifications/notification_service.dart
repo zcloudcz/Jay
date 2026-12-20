@@ -754,14 +754,50 @@ class NotificationService extends ChangeNotifier {
   /// 2026-11-09-auto-resend-read-sync, S5): its notification goes, whether
   /// this device showed it or the OS showed a server push with the same tag
   /// (Android, web). Best effort, never throws.
+  ///
+  /// During a push sync ([replacingServerPush]) only this app's own
+  /// notification goes at once; the generic one waits for
+  /// [settleServerPushes] like after a message shown. WHY (review 4 of
+  /// 1.8.0): a read state for an OLDER message is followed in the queue
+  /// by a newer message of the same chat; cancelled here, the generic
+  /// alert was gone before that message failed or missed the budget.
   Future<void> onConversationRead(String conversationId) async {
     if (!_supported) return;
+    final sync = replacingServerPush;
     for (final kind in const [
       NotificationKind.message,
       NotificationKind.groupMessage,
     ]) {
+      final target = NotificationTarget(kind, conversationId);
       try {
-        await _notifier.cancel(NotificationTarget(kind, conversationId));
+        await (sync ? _notifier.cancelLocal(target) : _notifier.cancel(target));
+      } catch (_) {}
+    }
+    if (sync) {
+      _deferredServerPush.putIfAbsent(
+        conversationId.toLowerCase(),
+        () => conversationId,
+      );
+    }
+  }
+
+  /// The message a notification of [conversationId] (or of its thread
+  /// [threadRoot]) may still show was deleted for everyone: that
+  /// notification goes, its text must not outlive the message (review 4
+  /// of 1.8.0). Only what this app showed: a generic server push says
+  /// nothing about the message and may stand for another one.
+  Future<void> onPreviewDeleted(
+    String conversationId, {
+    String? threadRoot,
+  }) async {
+    if (!_supported) return;
+    for (final kind in threadRoot != null
+        ? const [NotificationKind.groupMessage]
+        : const [NotificationKind.message, NotificationKind.groupMessage]) {
+      try {
+        await _notifier.cancelLocal(
+          NotificationTarget(kind, conversationId, threadRoot: threadRoot),
+        );
       } catch (_) {}
     }
   }

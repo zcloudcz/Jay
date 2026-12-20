@@ -408,6 +408,10 @@ Future<void> _start() async {
   // Own-device requests a background sync stored while nobody listened
   // (spec 2026-12-19-background-sync): both consumers listen now.
   unawaited(inbox.replayOwnControls().catchError((Object _) {}));
+  // The same for device-list changes such a run stored (a contact's new
+  // device, this device linked or removed): every consumer of the link
+  // events listens by now.
+  unawaited(devices.replayDeviceChanges().catchError((Object _) {}));
 
   // Automatic resend of failed own messages (spec
   // 2026-11-09-auto-resend-read-sync, part 1): app-wide, so a message that
@@ -555,8 +559,8 @@ Future<void> _start() async {
       database: db,
       devices: devices,
       channels: channels,
-      remoteIsBot: (id) async =>
-          (await apiClient.getDeviceProfile(id))['isBot'] == true,
+      remoteProfile: (id) async =>
+          remoteProfileOf(await apiClient.getDeviceProfile(id)),
     ),
     currentPath: () {
       try {
@@ -679,6 +683,12 @@ Future<void> _start() async {
   // above does not name it.
   inbox.threadsReadElsewhere.listen(
     (t) => unawaited(notifications.onThreadRead(t.conversationId, t.root)),
+  );
+  // Deleted for everyone: the notification that still shows its text goes.
+  inbox.previewsDeleted.listen(
+    (p) => unawaited(
+      notifications.onPreviewDeleted(p.conversationId, threadRoot: p.root),
+    ),
   );
   channels.newPosts.listen((p) => unawaited(notifications.onChannelPost(p)));
   // An incoming call while the app is in the background: ring visibly. The

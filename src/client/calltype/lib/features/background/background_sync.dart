@@ -65,8 +65,14 @@ abstract class BackgroundSyncNotifications {
   /// kept its deadline. [redelivered] = the queue held a message an
   /// earlier run had already committed (its acknowledgement was lost):
   /// that run may have died before it notified, so "this run showed
-  /// nothing for the chat" proves nothing about it.
-  Future<void> finish({required bool complete, bool redelivered = false});
+  /// nothing for the chat" proves nothing about it. [limit] = how long
+  /// this may wait for notification work still in hand; what is not done
+  /// by then goes on by itself and nothing is withdrawn.
+  Future<void> finish({
+    required bool complete,
+    bool redelivered = false,
+    Duration? limit,
+  });
 }
 
 /// The chats a wake names. One push names one (`conversationId`); wakes
@@ -291,10 +297,15 @@ class BackgroundSync {
     // Always: the notification step may hold state of this run (a mode
     // of the app's service, a listener) that must end with it. On an old
     // server `complete` is false, so nothing is withdrawn.
+    // WHY a limit (review 4 of 1.8.0): `finish` waits for the service's
+    // work in hand, which is the very lookup or platform call the
+    // per-message wait above gave up on. Unbounded, a stalled one kept
+    // the database open and the next push (a call) waiting.
     await _notify(
       (n) => n.finish(
         complete: end == BackgroundSyncEnd.complete,
         redelivered: redelivered,
+        limit: _left(hardDeadline),
       ),
     );
     return BackgroundSyncResult(end, stored: stored, failed: failed);
@@ -313,7 +324,8 @@ class BackgroundSync {
 
   /// False when [action] did not finish by [until] (it goes on by itself;
   /// its outcome is no longer waited for). Without [until] it is awaited
-  /// to the end: `finish` holds state that must end with the run.
+  /// to the end: `finish` holds state that must end with the run, and
+  /// bounds its own waits by the limit it is given.
   Future<bool> _notify(
     Future<void> Function(BackgroundSyncNotifications n) action, [
     DateTime? until,

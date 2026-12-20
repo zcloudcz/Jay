@@ -163,6 +163,8 @@ void main() {
     Future<PendingMessagesPage> Function(String?)? fetch,
     NotificationPrefsStore? settings,
     NotificationDirectory? names,
+    Duration budget = const Duration(seconds: 10),
+    Duration reserve = const Duration(seconds: 2),
   }) async {
     final recording = RecordingNotifier(notifier);
     final service = NotificationService(
@@ -196,13 +198,11 @@ void main() {
         pushed: {?pushed},
         readElsewhere: target.readElsewhere,
         threadsReadElsewhere: target.threadsReadElsewhere,
+        previewsDeleted: target.previewsDeleted,
       ),
       clock: clock,
       yieldRequested: yieldRequested,
-    ).run(
-      budget: const Duration(seconds: 10),
-      reserve: const Duration(seconds: 2),
-    );
+    ).run(budget: budget, reserve: reserve);
   }
 
   Future<List<String?>> bodies() async => [
@@ -355,6 +355,30 @@ void main() {
     expect(await bodies(), ['slow']);
     expect(queue.pendingIds, isEmpty, reason: 'stored, so acknowledged');
     expect(notifier.serverPushCancelled, isEmpty);
+  });
+
+  // Review 4 of 1.8.0: the per-message wait gave up at the deadline, and
+  // the end of the run then waited for the same lookup without limit.
+  test('a lookup that never answers cannot hold the end of the run: it '
+      'returns at the deadline and withdraws nothing', () async {
+    queue.add(await delivery('stuck'));
+    final watch = Stopwatch()..start();
+
+    // Real time: the limits under test are real time too.
+    final result = await run(
+      pushed: alice.id,
+      names: _SlowDirectory(never: true),
+      budget: const Duration(seconds: 3),
+      reserve: const Duration(seconds: 1),
+    );
+
+    // The budget, then the minimum wait and the settle grace (500 ms
+    // each); without the limit this never returned.
+    expect(watch.elapsed, lessThan(const Duration(seconds: 8)));
+    expect(result.end, BackgroundSyncEnd.incomplete);
+    expect(await bodies(), ['stuck']);
+    expect(notifier.serverPushCancelled, isEmpty);
+    expect(notifier.shown, isEmpty);
   });
 
   test(
@@ -527,6 +551,7 @@ void main() {
       await run(pushed: alice.id);
       expect(notifier.shown.single.body, 'hello');
       expect(notifier.cancelled, isEmpty);
+      notifier.serverPushCancelled.clear();
 
       // The next push wake brings only the own device's read state.
       final own = MessageInboxService(
@@ -553,9 +578,12 @@ void main() {
       expect(result.end, BackgroundSyncEnd.complete);
       expect(queue.acked, contains(read['messageId']));
       // Already done when the run returns: the isolate ends right after.
-      expect(notifier.cancelled.map((t) => t.conversationId).toSet(), {
+      expect(notifier.cancelledLocal.map((t) => t.conversationId).toSet(), {
         alice.id,
       });
+      // The generic one only at the end of the complete run.
+      expect(notifier.cancelled, isEmpty);
+      expect(notifier.serverPushCancelled, [alice.id]);
       expect(notifier.shown, hasLength(1), reason: 'nothing new shown');
     });
 
@@ -628,8 +656,123 @@ void main() {
       );
       expect((await run(through: own)).end, BackgroundSyncEnd.complete);
       expect(await bob.db.select(bob.db.messages).get(), isEmpty);
-      expect(notifier.cancelled.map((t) => t.tag).toSet(), {group, thread.tag});
+      expect(
+        {
+          ...notifier.cancelled.map((t) => t.tag),
+          ...notifier.cancelledLocal.map((t) => t.tag),
+        },
+        {group, thread.tag},
+      );
     });
+
+    // Review 4 of 1.8.0: the read state of an OLDER message cancelled the
+    // generic notification at once; the newer message behind it failed.
+    test('a read control followed by a message that fails: only the '
+        'local notification goes, the generic one stays', () async {
+      final own = MessageInboxService(
+        database: bob.db,
+        sessionManager: bob.sessions,
+        directory: () => OwnDeviceDirectory(bob),
+        incomingMessages: const Stream.empty(),
+        apiClient: NoDeviceListsApi(),
+      );
+      addTearDown(own.dispose);
+      await bob.db
+          .into(bob.db.conversations)
+          .insert(
+            ConversationsCompanion.insert(
+              id: alice.id,
+              type: 'direct',
+              unreadCount: const Value(1),
+            ),
+            mode: InsertMode.insertOrIgnore,
+          );
+      queue.add(
+        await delivery(
+          ReadStatePayload(
+            conversationId: alice.id,
+            readUpTo: DateTime.now().millisecondsSinceEpoch,
+          ).encode(),
+          type: readStateType,
+        ),
+      );
+      queue.add({
+        'messageId': 'broken',
+        'senderId': alice.id,
+        'encryptedBody': base64Encode(utf8.encode('{"not":"an envelope"}')),
+        'groupId': null,
+      });
+
+      final result = await run(through: own, pushed: alice.id);
+
+      expect(result.end, BackgroundSyncEnd.incomplete);
+      expect(notifier.cancelledLocal.map((t) => t.conversationId).toSet(), {
+        alice.id,
+      });
+      expect(notifier.cancelled, isEmpty);
+      expect(
+        notifier.serverPushCancelled,
+        isEmpty,
+        reason: 'the only alert for the message that failed',
+      );
+    });
+
+    // Review 4 of 1.8.0: the tombstone was stored, the text stayed in the
+    // notification an earlier run had shown.
+    test('deleted for everyone: the notification that shows the message '
+        'goes; one that shows a newer message stays', () async {
+      queue
+        ..add(await delivery('first', id: 'first'))
+        ..add(await delivery('secret', id: 'secret'));
+      await run(pushed: alice.id);
+      expect(notifier.shown.last.body, 'secret');
+
+      // A later wake: the older one is deleted. The notification shows
+      // the newer message, so it stays.
+      queue.add(await delivery('first', type: 'delete'));
+      expect((await run(pushed: alice.id)).end, BackgroundSyncEnd.complete);
+      expect(notifier.cancelledLocal, isEmpty);
+
+      // Now the one on screen.
+      queue.add(await delivery('secret', type: 'delete'));
+      expect((await run(pushed: alice.id)).end, BackgroundSyncEnd.complete);
+      expect(notifier.cancelledLocal.map((t) => t.conversationId).toSet(), {
+        alice.id,
+      });
+      expect(await bodies(), everyElement(isNot('secret')));
+      expect(notifier.shown, hasLength(2), reason: 'nothing new shown');
+    });
+
+    // Review 4 of 1.8.0, acceptance scenario 2: somebody met in a group
+    // who is no contact.
+    test(
+      'a sender who is no contact is named from the server profile',
+      () async {
+        queue.add(await delivery('hi there'));
+        final asked = <String>[];
+
+        await run(
+          pushed: alice.id,
+          names: AppNotificationDirectory.headless(
+            database: bob.db,
+            directory: bob.directory,
+            remoteProfile: (id) async {
+              asked.add(id);
+              return remoteProfileOf({
+                'isBot': false,
+                'displayName': 'Alice A.',
+                'userHandle': 'CT-ALIC-0001',
+              });
+            },
+          ),
+        );
+
+        expect(asked, isNotEmpty);
+        final shown = notifier.shown.single;
+        expect('${shown.title} ${shown.body}', contains('Alice A.'));
+        expect(shown.body, contains('hi there'));
+      },
+    );
 
     test('a notification the service could not build (a failed lookup) '
         'keeps the generic one', () async {
@@ -1354,6 +1497,10 @@ class _BrokenPrefs implements NotificationPrefsStore {
 /// A lookup that takes longer than the run has (a profile request on a
 /// bad connection). The delay is real time: the run's own limit is too.
 class _SlowDirectory implements NotificationDirectory {
+  _SlowDirectory({this.never = false});
+
+  /// The lookup never answers at all (a stalled request).
+  final bool never;
   bool asked = false;
 
   @override
@@ -1362,6 +1509,7 @@ class _SlowDirectory implements NotificationDirectory {
   @override
   Future<({bool group, String? title})> conversation(String id) async {
     asked = true;
+    if (never) await Completer<void>().future;
     await Future<void>.delayed(const Duration(milliseconds: 1500));
     return (group: false, title: 'Alice');
   }

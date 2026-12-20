@@ -461,6 +461,49 @@ class DeviceService extends ChangeNotifier {
     await _noteDeviceChange(change);
   }
 
+  /// Applies the device-list changes a push wake without the app stored
+  /// (DeviceDirectory.journalChanges, spec 2026-12-19-background-sync), in
+  /// order and through the same [_onChange] as a live one: the "added a
+  /// device" line, this device linked or removed, new own devices to
+  /// serve. Call once the consumers of [ownLinkEvents] listen.
+  ///
+  /// WHY (review 4 of 1.8.0): the headless run stored the verified list
+  /// with no listener, the app then saw an unchanged list, and the new
+  /// reader of a conversation was never announced.
+  ///
+  /// A row is deleted after it was applied; a crash in between repeats
+  /// one line at the next start, which is the safe side of the two.
+  Future<void> replayDeviceChanges() {
+    final run = _changeTail.then((_) async {
+      final rows =
+          await (_db.select(_db.backupState)
+                ..where((s) => s.key.like('$deviceChangeJournalPrefix%'))
+                ..orderBy([(s) => OrderingTerm.asc(s.key)]))
+              .get();
+      for (final row in rows) {
+        if (_directory == null || _disposed) return;
+        try {
+          await _onChange(
+            DeviceListChange.fromJson(
+              jsonDecode(row.value) as Map<String, dynamic>,
+            ),
+          );
+        } on Object {
+          // An unreadable row cannot be retried into sense; drop it.
+        }
+        try {
+          await (_db.delete(
+            _db.backupState,
+          )..where((s) => s.key.equals(row.key))).go();
+        } on Object {
+          // Stays for the next start.
+        }
+      }
+    });
+    _changeTail = run.catchError((Object _) {});
+    return run;
+  }
+
   /// Spec Part A, "What a peer sees": nothing happens silently, same
   /// principle as the visible auditor. One line per direction, not per
   /// device: the fact matters, not the count.
@@ -471,7 +514,9 @@ class DeviceService extends ChangeNotifier {
     // ponytail: direct conversations only. A group would need the line in
     // every group shared with that person; add it when users ask for it.
     if (conversation == null || conversation.type != 'direct') return;
-    final now = DateTime.now();
+    // A replayed change keeps the time the list was stored: the line
+    // belongs before the messages the new device sent after it.
+    final now = change.at ?? DateTime.now();
     for (final (kind, devices) in [
       ('added', change.added),
       ('removed', change.removed),

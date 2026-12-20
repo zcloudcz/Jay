@@ -93,6 +93,12 @@ abstract class LocalNotifier {
 
   Future<void> cancel(NotificationTarget target);
 
+  /// Like [cancel], but never touches the generic notification of a
+  /// server push: only what this app showed for [target]. For a cancel
+  /// made DURING a push sync (review 4 of 1.8.0): the generic one may be
+  /// the only alert for a newer message the run has not stored yet.
+  Future<void> cancelLocal(NotificationTarget target);
+
   /// Removes the generic notification the OS itself showed for a server
   /// push of [conversationId] ("New message"), where the platform can name
   /// it (Android: id 0, tag = conversation, see PushPayloads.Fcm). Called
@@ -131,6 +137,9 @@ class NoopLocalNotifier implements LocalNotifier {
 
   @override
   Future<void> cancel(NotificationTarget target) async {}
+
+  @override
+  Future<void> cancelLocal(NotificationTarget target) async {}
 
   @override
   Future<void> cancelServerPush(String conversationId) async {}

@@ -199,8 +199,12 @@ class PluginLocalNotifier implements LocalNotifier {
   }
 
   @override
+  Future<void> cancelLocal(NotificationTarget target) =>
+      _plugin.cancel(id: target.id, tag: target.tag);
+
+  @override
   Future<void> cancel(NotificationTarget target) async {
-    await _plugin.cancel(id: target.id, tag: target.tag);
+    await cancelLocal(target);
     // Android: a server push the OS showed (FCM `notification` block) has
     // the conversation as tag and id 0, see PushPayloads.Fcm. iOS and macOS
     // keep APNs pushes: the plugin cannot remove a delivered notification
