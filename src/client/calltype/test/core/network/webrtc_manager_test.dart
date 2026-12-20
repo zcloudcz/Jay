@@ -101,6 +101,7 @@ class TestRtpSender implements RTCRtpSender {
 
 class TestPeer implements RTCPeerConnection {
   bool closed = false;
+  bool disposed = false;
   bool answered = false;
   List<StatsReport>? stats;
   @override
@@ -133,6 +134,11 @@ class TestPeer implements RTCPeerConnection {
   @override
   Future<void> close() async {
     closed = true;
+  }
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
   }
 
   @override
@@ -173,6 +179,7 @@ void main() {
       expect(manager.state, CallState.ended);
       expect(media.disposed, isTrue);
       expect(peer.closed, isTrue);
+      expect(peer.disposed, isTrue, reason: 'native resources freed');
       expect(signal.sent, isNot(contains('offer')));
       manager.dispose();
       await signal.signals.close();

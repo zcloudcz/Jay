@@ -210,6 +210,7 @@ void main() {
     await tester.pump();
     expect(directMedia.disposed, isTrue);
     expect(directPeer.closed, isTrue);
+    expect(directPeer.disposed, isTrue);
     lock.check.complete(true);
     await tester.pumpAndSettle();
     expect(find.text('Unlock'), findsOneWidget);

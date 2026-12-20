@@ -751,6 +751,14 @@ class WebRTCManager extends ChangeNotifier {
     try {
       await peer?.close();
     } catch (_) {}
+    // close() alone leaks (review 5 of 1.8.0): flutter_webrtc frees the
+    // native observer, and on Android stops its audio routing manager,
+    // only in dispose(). Without it every finished call left the audio
+    // route and native objects behind. Its own try: a close() that threw
+    // must not skip it. Same order as GroupCallManager._releasePeer.
+    try {
+      await peer?.dispose();
+    } catch (_) {}
     for (final renderer in [localVideo, remoteVideo]) {
       try {
         renderer?.srcObject = null;

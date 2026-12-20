@@ -19,106 +19,113 @@ void main() {
     options: ['Pizza', 'Sushi'],
   );
 
-  test('round trip keeps polls, votes and pins; in-flight control rows stay '
-      'out', () async {
-    final source = AppDatabase.forTesting(NativeDatabase.memory());
-    final target = AppDatabase.forTesting(NativeDatabase.memory());
-    addTearDown(source.close);
-    addTearDown(target.close);
-    await source
-        .into(source.conversations)
-        .insert(ConversationsCompanion.insert(id: 'chat', type: 'direct'));
-    for (final (id, type, body) in [
-      ('poll', pollMessageType, lunch.encode()),
-      ('pinctl', 'pin', '{"targetId":"poll","pinned":true}'),
-      ('votectl', pollVoteType, '{"pollId":"poll","options":[0]}'),
-    ]) {
+  test(
+    'round trip keeps polls, votes and pins; in-flight control rows stay '
+    'out',
+    () async {
+      final source = AppDatabase.forTesting(NativeDatabase.memory());
+      final target = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(source.close);
+      addTearDown(target.close);
       await source
-          .into(source.messages)
+          .into(source.conversations)
+          .insert(ConversationsCompanion.insert(id: 'chat', type: 'direct'));
+      for (final (id, type, body) in [
+        ('poll', pollMessageType, lunch.encode()),
+        ('pinctl', 'pin', '{"targetId":"poll","pinned":true}'),
+        ('votectl', pollVoteType, '{"pollId":"poll","options":[0]}'),
+      ]) {
+        await source
+            .into(source.messages)
+            .insert(
+              MessagesCompanion.insert(
+                id: id,
+                conversationId: 'chat',
+                senderId: 'peer',
+                body: Value(body),
+                type: Value(type),
+                createdAt: DateTime.utc(2026),
+              ),
+            );
+      }
+      await source
+          .into(source.messagePins)
           .insert(
-            MessagesCompanion.insert(
-              id: id,
+            MessagePinsCompanion.insert(
               conversationId: 'chat',
-              senderId: 'peer',
-              body: Value(body),
-              type: Value(type),
-              createdAt: DateTime.utc(2026),
+              messageId: 'poll',
+              pinned: true,
+              pinnedBy: 'peer',
+              changedAt: 1767225600123,
             ),
           );
-    }
-    await source
-        .into(source.messagePins)
-        .insert(
-          MessagePinsCompanion.insert(
-            conversationId: 'chat',
-            messageId: 'poll',
-            pinned: true,
-            pinnedBy: 'peer',
-            changedAt: 1767225600123,
+      await source
+          .into(source.pollVotes)
+          .insert(
+            PollVotesCompanion.insert(
+              pollId: 'poll',
+              voterId: 'peer',
+              conversationId: 'chat',
+              options: '[1]',
+              votedAt: 1767225600456,
+            ),
+          );
+      Uint8List? encrypted;
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) async {
+              dynamic data;
+              if (options.method == 'POST') {
+                final file = (options.data as FormData).files.single.value;
+                encrypted = Uint8List.fromList(
+                  await file.finalize().expand((bytes) => bytes).toList(),
+                );
+                data = {'id': 1};
+              } else if (options.path.endsWith('/1')) {
+                data = encrypted;
+              } else {
+                data = [
+                  {'id': 1},
+                ];
+              }
+              handler.resolve(Response(requestOptions: options, data: data));
+            },
           ),
         );
-    await source
-        .into(source.pollVotes)
-        .insert(
-          PollVotesCompanion.insert(
-            pollId: 'poll',
-            voterId: 'peer',
-            conversationId: 'chat',
-            options: '[1]',
-            votedAt: 1767225600456,
-          ),
-        );
-    Uint8List? encrypted;
-    final dio = Dio()
-      ..interceptors.add(
-        InterceptorsWrapper(
-          onRequest: (options, handler) async {
-            dynamic data;
-            if (options.method == 'POST') {
-              final file = (options.data as FormData).files.single.value;
-              encrypted = Uint8List.fromList(
-                await file.finalize().expand((bytes) => bytes).toList(),
-              );
-              data = {'id': 1};
-            } else if (options.path.endsWith('/1')) {
-              data = encrypted;
-            } else {
-              data = [
-                {'id': 1},
-              ];
-            }
-            handler.resolve(Response(requestOptions: options, data: data));
-          },
-        ),
+      final api = ApiClient(baseUrl: 'https://example.test', dio: dio);
+      final creator = BackupController(
+        database: source,
+        apiClient: api,
+        accountId: 'account',
       );
-    final api = ApiClient(baseUrl: 'https://example.test', dio: dio);
-    final creator = BackupController(
-      database: source,
-      apiClient: api,
-      accountId: 'account',
-    );
-    await creator.createBackup('roundtrip passphrase');
-    expect(creator.status, BackupStatus.done);
-    final restore = BackupController(
-      database: target,
-      apiClient: api,
-      accountId: 'account',
-    );
-    await restore.restore('roundtrip passphrase');
-    expect(restore.status, BackupStatus.done);
+      await creator.createBackup('roundtrip passphrase');
+      expect(creator.status, BackupStatus.done);
+      final restore = BackupController(
+        database: target,
+        apiClient: api,
+        accountId: 'account',
+      );
+      await restore.restore('roundtrip passphrase');
+      expect(restore.status, BackupStatus.done);
 
-    final message = (await target.select(target.messages).get()).single;
-    expect(message.id, 'poll');
-    expect(message.type, pollMessageType);
-    expect(PollPayload.tryDecode(message.body), lunch);
-    final pin = (await target.select(target.messagePins).get()).single;
-    expect(pin.messageId, 'poll');
-    expect(pin.pinned, isTrue);
-    expect(pin.changedAt, 1767225600123);
-    final vote = (await target.select(target.pollVotes).get()).single;
-    expect(decodeVoteOptions(vote.options), [1]);
-    expect(vote.votedAt, 1767225600456);
-  });
+      final message = (await target.select(target.messages).get()).single;
+      expect(message.id, 'poll');
+      expect(message.type, pollMessageType);
+      expect(PollPayload.tryDecode(message.body), lunch);
+      final pin = (await target.select(target.messagePins).get()).single;
+      expect(pin.messageId, 'poll');
+      expect(pin.pinned, isTrue);
+      expect(pin.changedAt, 1767225600123);
+      final vote = (await target.select(target.pollVotes).get()).single;
+      expect(decodeVoteOptions(vote.options), [1]);
+      expect(vote.votedAt, 1767225600456);
+    },
+    // Real passphrase key derivation twice (backup and restore) and two
+    // databases, like backup_controller_test: over the default 30 s when
+    // the host is loaded (it failed the 1.8.0 release gate).
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
 
   group('importBackup', () {
     late AppDatabase db;

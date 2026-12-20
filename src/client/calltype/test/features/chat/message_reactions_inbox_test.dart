@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:calltype_core/storage/database.dart';
 import 'package:calltype/features/chat/message_inbox_service.dart';
 import 'package:calltype/features/chat/reactions.dart';
+import 'package:calltype/features/threads/thread_notifications.dart';
+import 'package:calltype/features/threads/thread_store.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -145,6 +147,51 @@ void main() {
     expect(errors, isEmpty);
     expect(applied.single.target?.id, 'target');
     expect(applied.single.reactorId, 'alice');
+  });
+
+  test('a reaction to a thread reply carries that thread\'s notify mode; '
+      'a main-timeline target or an unknown thread carries none', () async {
+    await seed();
+    await deliver(alice, reaction('👍'));
+    expect(applied.single.threadNotify, isNull);
+
+    Future<void> reply(String id, String root) => bob.db
+        .into(bob.db.messages)
+        .insert(
+          MessagesCompanion.insert(
+            id: id,
+            conversationId: 'alice',
+            senderId: 'bob',
+            body: const Value('in the thread'),
+            createdAt: DateTime.utc(2026),
+            threadRootId: Value(root),
+          ),
+        );
+    await reply('reply', 'root');
+    await ensureThreadRow(
+      bob.db,
+      'alice',
+      'root',
+      createdAt: DateTime.utc(2026),
+      start: true,
+    );
+    await deliver(alice, reaction('👍', target: 'reply'));
+    expect(applied.last.target!.threadRootId, 'root');
+    expect(applied.last.threadNotify, ThreadNotifyMode.defaultMode);
+
+    await bob.db
+        .update(bob.db.threads)
+        .write(const ThreadsCompanion(notify: Value('none')));
+    await deliver(
+      alice,
+      reaction('❤️', target: 'reply', createdAt: '2026-11-07T10:05:00.000Z'),
+    );
+    expect(applied.last.threadNotify, ThreadNotifyMode.none);
+
+    await reply('orphan', 'no-such-thread');
+    await deliver(alice, reaction('👍', target: 'orphan'));
+    expect(applied.last.target!.id, 'orphan');
+    expect(applied.last.threadNotify, isNull);
   });
 
   test('a media message (voice, video, large file) takes reactions', () async {

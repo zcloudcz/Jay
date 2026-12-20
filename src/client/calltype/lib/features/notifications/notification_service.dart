@@ -593,6 +593,19 @@ class NotificationService extends ChangeNotifier {
     if (reaction.emoji.isEmpty || reaction.replaced) return suppressed;
     if (target == null || self == null) return suppressed;
     if (target.senderId.toLowerCase() != self.toLowerCase()) return suppressed;
+    // A reaction to my reply in a thread belongs to that thread (review 5
+    // of 1.8.0): it obeys the thread's setting, collapses under the
+    // thread's tag and opens the thread. Having written the reply, I take
+    // part, so `default` and `all` notify and `none` never does. A thread
+    // nobody could read the setting of stays quiet, like a thread message
+    // without a decision: it must not show a name and a quoted text of a
+    // thread the user silenced.
+    final root = target.threadRootId;
+    if (root != null &&
+        (reaction.threadNotify ?? ThreadNotifyMode.none) ==
+            ThreadNotifyMode.none) {
+      return suppressed;
+    }
     if (suppressMessages) return suppressed;
     if (_settingsUnknown) return NotificationOutcome.failed;
     if (sync && !_mutesAreKnown()) return NotificationOutcome.failed;
@@ -600,12 +613,18 @@ class NotificationService extends ChangeNotifier {
       final conversation = await _directory.conversation(
         reaction.conversationId,
       );
-      final kind = conversation.group
+      final kind = conversation.group || root != null
           ? NotificationKind.groupMessage
           : NotificationKind.message;
       final sender = await _directory.contact(reaction.reactorId);
       if (sender.isBot == true) return suppressed;
-      final where = NotificationTarget(kind, reaction.conversationId);
+      // With the thread root: the open-thread rule, the tag and the tap
+      // target are then those of a message of that thread.
+      final where = NotificationTarget(
+        kind,
+        reaction.conversationId,
+        threadRoot: root,
+      );
       if (_skip(
         where,
         fromSelf: reaction.reactorId.toLowerCase() == self.toLowerCase(),
@@ -641,6 +660,8 @@ class NotificationService extends ChangeNotifier {
               reaction.emoji,
               quoted,
             )
+          : root != null
+          ? l10n.threadNotificationReply
           : genericNotificationBody(l10n, kind);
       await _show(where, NotificationText(heading, body), quiet: sync);
       await _replaceServerPush(where, defer: sync);

@@ -1101,12 +1101,22 @@ class MessageInboxService {
       reactedAt: (createdAt ?? DateTime.now()).millisecondsSinceEpoch,
     );
     if (!applied) return null;
+    // A reaction to a thread reply notifies under that thread's own
+    // setting (review 5 of 1.8.0): read here, in the same transaction as
+    // the reaction, because the notification service has no database.
+    final root = target?.threadRootId;
+    final thread = root == null
+        ? null
+        : await threadRow(_db, conversationId, root);
     return AppliedReaction(
       conversationId: conversationId,
       reactorId: senderId,
       emoji: reaction.emoji,
       target: target,
       replaced: previous != null,
+      threadNotify: thread == null
+          ? null
+          : ThreadNotifyMode.parse(thread.notify),
     );
   }
 

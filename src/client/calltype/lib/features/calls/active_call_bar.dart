@@ -42,7 +42,7 @@ class _ActiveCallBarState extends State<ActiveCallBar> {
   void _routeChanged() {
     // Router can publish its initial route while this ancestor is building.
     Future.microtask(() {
-      if (mounted && context.read<ActiveCallController>().current != null) {
+      if (mounted && context.read<ActiveCallController?>()?.current != null) {
         setState(() {});
       }
     });
@@ -50,14 +50,20 @@ class _ActiveCallBarState extends State<ActiveCallBar> {
 
   @override
   Widget build(BuildContext context) {
-    final controller = context.watch<ActiveCallController>();
+    // Nullable on purpose: the bar wraps EVERY route, also the ones shown
+    // before (or without) the call stack exists: registration, onboarding,
+    // a widget test of one screen. No controller means no call, never a
+    // ProviderNotFoundException that takes the whole screen down.
+    final controller = context.watch<ActiveCallController?>();
     final router = widget.router;
     final delegate = router.routerDelegate;
     // A push keeps the base URI in currentConfiguration. The last
     // match's state includes the pushed page, even on browser back.
     final config = delegate.currentConfiguration;
     final path = config.isEmpty ? null : delegate.state.uri.toString();
-    final call = controller.visibleOn(path) ? controller.current : null;
+    final call = controller != null && controller.visibleOn(path)
+        ? controller.current
+        : null;
     // Keep the router in the same slot so toggling the bar preserves
     // navigation history, focus and unsent drafts.
     return Column(
@@ -66,11 +72,11 @@ class _ActiveCallBarState extends State<ActiveCallBar> {
           _Controls(
             call: call,
             onReturn: () {
-              if (controller.current?.route == call.route) {
+              if (controller?.current?.route == call.route) {
                 router.push(call.route);
               }
             },
-            onHangUp: controller.hangUp,
+            onHangUp: () => controller?.hangUp(),
           )
         else
           const SizedBox.shrink(),

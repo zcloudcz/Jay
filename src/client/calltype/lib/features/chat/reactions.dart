@@ -2,6 +2,8 @@ import 'package:drift/drift.dart';
 
 import 'package:calltype_core/storage/database.dart';
 
+import '../threads/thread_notifications.dart' show ThreadNotifyMode;
+
 export 'package:calltype_core/messaging/reaction.dart';
 
 /// Message types a reaction may target: real chat bubbles (a poll too). A
@@ -145,6 +147,7 @@ class AppliedReaction {
     required this.emoji,
     required this.target,
     this.replaced = false,
+    this.threadNotify,
   });
 
   final String conversationId;
@@ -159,4 +162,10 @@ class AppliedReaction {
   /// The same reactor already had a reaction row on this message (also a
   /// removed one): this one replaces it, e.g. a bot's 👀 becoming ✅.
   final bool replaced;
+
+  /// The notify mode of the thread [target] is a reply in, read by the
+  /// inbox with the reaction. Null when the target is no thread reply, or
+  /// its thread is not known here: the notification service then stays
+  /// quiet for a thread reply (it has no database to ask).
+  final ThreadNotifyMode? threadNotify;
 }

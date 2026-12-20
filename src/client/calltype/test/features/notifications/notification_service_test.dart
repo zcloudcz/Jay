@@ -6,7 +6,9 @@ import 'package:calltype/features/chat/reactions.dart';
 import 'package:calltype/features/notifications/local_notifier.dart';
 import 'package:calltype/features/notifications/notification_content.dart';
 import 'package:calltype/features/notifications/notification_service.dart';
+import 'package:calltype/features/threads/thread_notifications.dart';
 import 'package:calltype_core/network/group_dtos.dart' show MuteMode;
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_notifications.dart';
@@ -280,6 +282,73 @@ void main() {
       await h.service.setPreviews(false);
       await h.service.onReaction(reacted());
       expect(h.notifier.shown.single.body, 'New message');
+    });
+
+    group('to my reply in a thread (review 5 of 1.8.0)', () {
+      AppliedReaction inThread(ThreadNotifyMode? notify) => AppliedReaction(
+        conversationId: 'team',
+        reactorId: 'bob',
+        emoji: '👍',
+        target: message(
+          conversationId: 'team',
+          senderId: 'me',
+          body: 'Ship it?',
+        ).copyWith(threadRootId: const Value('root')),
+        threadNotify: notify,
+      );
+      const thread = NotificationTarget(
+        NotificationKind.groupMessage,
+        'team',
+        threadRoot: 'root',
+      );
+
+      test('a followed thread: shown under the thread, which a tap '
+          'opens', () async {
+        for (final mode in [
+          ThreadNotifyMode.defaultMode,
+          ThreadNotifyMode.all,
+        ]) {
+          expect(
+            await h.service.onReaction(inThread(mode)),
+            NotificationOutcome.shown,
+          );
+          final n = h.notifier.shown.last;
+          expect(n.body, 'Bob reacted 👍 to: Ship it?');
+          expect(n.target, thread);
+          expect(n.target!.tag, isNot('team'), reason: 'the thread tag');
+        }
+      });
+
+      test('a muted thread (notify none), or one with an unknown setting: '
+          'no name, no quoted text, nothing', () async {
+        for (final mode in [ThreadNotifyMode.none, null]) {
+          expect(
+            await h.service.onReaction(inThread(mode)),
+            NotificationOutcome.suppressed,
+          );
+        }
+        expect(h.notifier.shown, isEmpty);
+      });
+
+      test('the chat mute and the open thread still apply', () async {
+        h.mutes['team'] = MuteMode.all;
+        await h.service.onReaction(inThread(ThreadNotifyMode.all));
+        h.mutes.clear();
+        h.path = '/chats/team?thread=root';
+        await h.service.onReaction(inThread(ThreadNotifyMode.all));
+        expect(h.notifier.shown, isEmpty);
+        // The main timeline of the same chat is not the thread.
+        h.path = '/chats/team';
+        await h.service.onReaction(inThread(ThreadNotifyMode.all));
+        expect(h.notifier.shown.single.target, thread);
+      });
+
+      test('previews off: the generic thread text, no name or quote', () async {
+        await h.service.setPreviews(false);
+        await h.service.onReaction(inThread(ThreadNotifyMode.defaultMode));
+        expect(h.notifier.shown.single.body, 'New reply in a thread');
+        expect(h.notifier.shown.single.target, thread);
+      });
     });
 
     test('a photo is named, not quoted', () async {

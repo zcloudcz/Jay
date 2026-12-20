@@ -8,6 +8,7 @@ import 'package:calltype/features/background/background_sync.dart';
 import 'package:calltype/features/background/headless_notifications.dart';
 import 'package:calltype/features/background/ui_push_sync.dart';
 import 'package:calltype/features/chat/message_inbox_service.dart';
+import 'package:calltype/features/chat/reactions.dart';
 import 'package:calltype/features/contacts/contact_sync.dart';
 import 'package:calltype/features/mute/mute_controller.dart';
 import 'package:calltype/features/threads/thread_store.dart';
@@ -208,6 +209,50 @@ void main() {
   Future<List<String?>> bodies() async => [
     for (final m in await bob.db.select(bob.db.messages).get()) m.body,
   ];
+
+  const threadRoot = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+
+  /// Bob's own reply in a thread of the chat with alice, the thread set to
+  /// [notify], and alice's reaction to it waiting in the queue.
+  Future<void> reactionToMyThreadReply(String notify) async {
+    final sent = DateTime.now().subtract(const Duration(minutes: 5));
+    await bob.db
+        .into(bob.db.conversations)
+        .insert(ConversationsCompanion.insert(id: alice.id, type: 'direct'));
+    await bob.db
+        .into(bob.db.messages)
+        .insert(
+          MessagesCompanion.insert(
+            id: 'my-reply',
+            conversationId: alice.id,
+            senderId: bob.directory.selfIdentityId,
+            body: const Value('my secret reply'),
+            createdAt: sent,
+            threadRootId: const Value(threadRoot),
+          ),
+        );
+    await ensureThreadRow(
+      bob.db,
+      alice.id,
+      threadRoot,
+      createdAt: sent,
+      start: true,
+    );
+    await bob.db
+        .update(bob.db.threads)
+        .write(
+          ThreadsCompanion(
+            notify: Value(notify),
+            participating: const Value(true),
+          ),
+        );
+    queue.add(
+      await delivery(
+        ReactionPayload(targetId: 'my-reply', emoji: '👍').encode(),
+        type: 'reaction',
+      ),
+    );
+  }
 
   test('fetches, stores, acknowledges after the commit and replaces the '
       'generic notification with sender text', () async {
@@ -585,6 +630,37 @@ void main() {
       expect(notifier.cancelled, isEmpty);
       expect(notifier.serverPushCancelled, [alice.id]);
       expect(notifier.shown, hasLength(1), reason: 'nothing new shown');
+    });
+
+    // Review 5 of 1.8.0: a reaction follows the thread of its target.
+    test('a reaction to my reply in a muted thread: nothing with a name '
+        'or the quoted text', () async {
+      await reactionToMyThreadReply('none');
+
+      final result = await run(pushed: alice.id);
+
+      expect(result.end, BackgroundSyncEnd.complete);
+      expect(await bob.db.select(bob.db.messageReactions).get(), hasLength(1));
+      expect(notifier.shown, isEmpty);
+    });
+
+    test('a reaction to my reply in a followed thread: shown under the '
+        'thread, which a tap opens', () async {
+      await reactionToMyThreadReply('default');
+
+      final result = await run(pushed: alice.id);
+
+      expect(result.end, BackgroundSyncEnd.complete);
+      final n = notifier.shown.single;
+      expect(n.body, contains('my secret reply'));
+      expect(
+        n.target,
+        NotificationTarget(
+          NotificationKind.groupMessage,
+          alice.id,
+          threadRoot: threadRoot,
+        ),
+      );
     });
 
     // Review 3 of 1.8.0: a thread notification has its own tag.
@@ -1267,6 +1343,10 @@ void main() {
           ),
         );
         addTearDown(sub.cancel);
+        final reactions = inbox.appliedReactions.listen(
+          (r) => unawaited(service.onReaction(r)),
+        );
+        addTearDown(reactions.cancel);
         return UiPushSync(
           fetch: fetch ?? queue.fetch,
           acknowledge: queue.ack,
@@ -1298,6 +1378,35 @@ void main() {
 
         expect(await bodies(), ['quiet']);
         expect(notifier.shown, isEmpty);
+        expect(notifier.serverPushCancelled, [alice.id]);
+      });
+
+      // Review 5 of 1.8.0: a reaction follows the thread of its target.
+      test('a reaction to my reply in a muted thread shows nothing; the '
+          'generic notification goes', () async {
+        await reactionToMyThreadReply('none');
+
+        await (await app()).run(uiPushSyncBudget, push: push());
+
+        expect(notifier.shown, isEmpty);
+        expect(notifier.serverPushCancelled, [alice.id]);
+      });
+
+      test('a reaction to my reply in a followed thread is shown under '
+          'the thread', () async {
+        await reactionToMyThreadReply('all');
+
+        await (await app()).run(uiPushSyncBudget, push: push());
+
+        expect(notifier.shown.single.body, contains('my secret reply'));
+        expect(
+          notifier.shown.single.target,
+          NotificationTarget(
+            NotificationKind.groupMessage,
+            alice.id,
+            threadRoot: threadRoot,
+          ),
+        );
         expect(notifier.serverPushCancelled, [alice.id]);
       });
 
