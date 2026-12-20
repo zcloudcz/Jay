@@ -83,6 +83,16 @@
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="messages" />
+        <!-- Background message sync (spec 2026-12-19-background-sync D1):
+             with notification delegation Google Play services may show a
+             push without starting the app, and then nothing is synced
+             after a swipe-away or a reboot. The app's own FCM SDK shows
+             it instead, which runs the Dart background handler. The server
+             says the same per message (android.notification.proxy DENY);
+             this covers a server that does not. -->
+        <meta-data
+            android:name="firebase_messaging_notification_delegation_enabled"
+            android:value="false" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

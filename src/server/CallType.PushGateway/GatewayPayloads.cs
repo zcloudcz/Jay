@@ -40,11 +40,13 @@ public static class GatewayPayloads
         };
         if (r.Ttl is { } ttl)
             android["ttl"] = $"{Math.Min(ttl, MaxFcmTtlSeconds)}s";
-        android["notification"] = new JsonObject
-        {
-            ["tag"] = r.Collapse,
-            ["channel_id"] = PushPayloads.AndroidChannel(r.Kind),
-        };
+        // Same block as the direct path, proxy DENY for a chat message
+        // included: without it Play services may show the notification
+        // without starting the app, and the background sync never runs.
+        android["notification"] = PushPayloads.AndroidNotification(
+            r.Collapse,
+            r.Kind,
+            chatMessage: r.Kind is GatewayKinds.Message or GatewayKinds.GroupMessage);
         return new JsonObject
         {
             ["message"] = new JsonObject

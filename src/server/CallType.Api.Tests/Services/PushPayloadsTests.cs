@@ -24,8 +24,25 @@ public class PushPayloadsTests
             "{\"message\":{\"token\":\"tok\"," +
             "\"notification\":{\"title\":\"Jay\",\"body\":\"Nová zpráva\"}," +
             "\"android\":{\"priority\":\"high\",\"collapse_key\":\"" + Conv + "\"," +
-            "\"notification\":{\"tag\":\"" + Conv + "\",\"channel_id\":\"messages\"}}," +
+            "\"notification\":{\"tag\":\"" + Conv + "\",\"channel_id\":\"messages\",\"proxy\":\"DENY\"}}," +
             "\"data\":{\"type\":\"message\",\"conversationId\":\"" + Conv + "\",\"v\":\"1\"}}}");
+    }
+
+    // Background sync (spec 2026-12-19-background-sync D1): a chat message
+    // must start the app's background handler, so Play services may not
+    // show it on the app's behalf. Other visible pushes stay as they were.
+    [Theory]
+    [InlineData(PushTypes.Message, true)]
+    [InlineData(PushTypes.GroupMessage, true)]
+    [InlineData(PushTypes.IncomingCall, false)]
+    [InlineData(PushTypes.ChannelPost, false)]
+    public void Fcm_chat_message_denies_notification_delegation(string type, bool denied)
+    {
+        var message = PushPayloads.Fcm("t", new PushNotification(type, Conv), null)["message"]!;
+        var notification = message["android"]!["notification"]!.AsObject();
+
+        if (denied) notification["proxy"]!.GetValue<string>().Should().Be("DENY");
+        else notification.ContainsKey("proxy").Should().BeFalse();
     }
 
     [Theory]

@@ -270,6 +270,25 @@ void main() {
     expect(signal.sent, contains('hangup'));
   });
 
+  // Review 2 of 1.8.0: `ended` is where the manager rests after a call.
+  test('a finished 1:1 call no longer holds the hub: a later push wake '
+      'may park it again', () async {
+    build();
+    expect(callHoldsHub(calls: direct, groupCalls: groups), isFalse);
+
+    await direct.startCall('other');
+    expect(callHoldsHub(calls: direct, groupCalls: groups), isTrue);
+
+    await controller.hangUp();
+    expect(direct.state, CallState.ended, reason: 'never back to idle');
+    expect(callHoldsHub(calls: direct, groupCalls: groups), isFalse);
+
+    await enterGroupCall();
+    expect(callHoldsHub(calls: direct, groupCalls: groups), isTrue);
+    await controller.hangUp();
+    expect(callHoldsHub(calls: direct, groupCalls: groups), isFalse);
+  });
+
   test('an incoming call that still rings is the ring screen\'s, not the '
       'bar\'s', () async {
     build();

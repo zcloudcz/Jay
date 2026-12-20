@@ -73,6 +73,10 @@ public class GatewayEndpointTests
         message["android"]!["notification"]!["tag"]!.GetValue<string>().Should().Be(collapse);
         message["android"]!["notification"]!["channel_id"]!.GetValue<string>().Should().Be(channel);
         message["android"]!["ttl"]!.GetValue<string>().Should().Be("600s");
+        // A chat message must start the app (background sync), so Play
+        // services may not show it on the app's behalf; others unchanged.
+        var proxy = message["android"]!["notification"]!["proxy"]?.GetValue<string>();
+        proxy.Should().Be(kind is "message" or "group_message" ? "DENY" : null);
         message["data"]!.ToJsonString().Should().Be($"{{\"v\":\"2\",\"d\":\"{d}\"}}");
     }
 

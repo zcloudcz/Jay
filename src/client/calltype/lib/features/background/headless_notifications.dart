@@ -17,7 +17,14 @@
 //    notification the service could not build (NotificationOutcome.failed).
 //    The same rule serves the hand-over to a living app
 //    ([HandoverNotifications]).
+//  - Not before the end: a local notification does not cancel the generic
+//    one of its chat when it is shown, only when the run is known to be
+//    complete (NotificationService.replacingServerPush). A newer message
+//    of the same chat that failed or did not fit the budget keeps its
+//    alert that way.
 // ---------------------------------------------------------------------------
+
+import 'dart:async';
 
 import 'package:calltype_core/storage/database.dart';
 
@@ -88,41 +95,70 @@ class HeadlessNotifications implements BackgroundSyncNotifications {
     required ThreadNotificationDecision? Function(String messageId)
     threadDecisionOf,
     required this.mutesKnown,
-    this.pushedConversationId,
+    this.pushed = const {},
+    Stream<String>? readElsewhere,
   }) : _service = service,
        _notifier = notifier,
        _threadDecisionOf = threadDecisionOf,
-       _mark = service.outcomeMark;
+       _mark = service.outcomeMark {
+    _service.replacingServerPush = true;
+    // WHY here (review 2 of 1.8.0): a "read on another device" or "chat
+    // deleted" control is committed and acknowledged by this run, so the
+    // app never sees it again. With nobody listening, the notification
+    // it was meant to remove stayed on screen with its text.
+    _readSubscription = readElsewhere?.listen((conversationId) {
+      // One after another and before the next message's notification: a
+      // cancel that is still on its way must not remove what a later
+      // message of the same chat shows.
+      _reads = _reads.then((_) => _service.onConversationRead(conversationId));
+    });
+  }
 
   final NotificationService _service;
   final int _mark;
   final RecordingNotifier _notifier;
   final ThreadNotificationDecision? Function(String) _threadDecisionOf;
+  StreamSubscription<String>? _readSubscription;
+  Future<void> _reads = Future.value();
 
   /// False: neither the server nor a snapshot told which chats are muted.
   final bool mutesKnown;
 
-  /// The chat the push named (the generic notification's tag); null when
-  /// the push data was unreadable.
-  final String? pushedConversationId;
+  /// The chats the push(es) named (the generic notifications' tags);
+  /// empty when the push data was unreadable.
+  final Set<String> pushed;
 
   @override
   Future<void> message(Message message) async {
+    await _reads;
     if (!mutesKnown) return;
     await _service.onMessage(message, thread: _threadDecisionOf(message.id));
   }
 
   @override
   Future<void> reaction(AppliedReaction reaction) async {
+    await _reads;
     if (!mutesKnown) return;
     await _service.onReaction(reaction);
   }
 
   @override
   Future<void> finish({required bool complete}) async {
-    if (!complete || !mutesKnown) return;
-    if (_notifier.showFailed) return;
-    await _withdrawOnProof(_service, _mark, pushedConversationId);
+    try {
+      // The inbox's stream delivers the last control after the event.
+      await Future<void>.delayed(Duration.zero);
+      await _readSubscription?.cancel();
+      // Awaited: the caller closes the database and ends the isolate
+      // right after this.
+      await _reads;
+    } finally {
+      await _settle(
+        _service,
+        _mark,
+        pushed,
+        complete: complete && mutesKnown && !_notifier.showFailed,
+      );
+    }
   }
 }
 
@@ -135,16 +171,23 @@ class HeadlessNotifications implements BackgroundSyncNotifications {
 /// reaction to somebody else's message or a muted chat they show nothing
 /// on purpose, and "New message" stayed in the tray for a message the user
 /// was never meant to be told about.
+///
+/// For the length of the run the app's service is in
+/// `replacingServerPush` mode (review 2 of 1.8.0): its notifications make
+/// no sound (the generic one did), the generic ones go only at the end,
+/// and with an unfilled mute cache nothing is shown at all.
 class HandoverNotifications implements BackgroundSyncNotifications {
   HandoverNotifications({
     required NotificationService service,
-    required this.pushedConversationId,
+    this.pushed = const {},
   }) : _service = service,
-       _mark = service.outcomeMark;
+       _mark = service.outcomeMark {
+    _service.replacingServerPush = true;
+  }
 
   final NotificationService _service;
   final int _mark;
-  final String? pushedConversationId;
+  final Set<String> pushed;
 
   // Shown by the listeners of the inbox's streams.
   @override
@@ -155,31 +198,38 @@ class HandoverNotifications implements BackgroundSyncNotifications {
 
   @override
   Future<void> finish({required bool complete}) async {
-    if (!complete) return;
     // The stream listeners of the last stored message run after the
     // event; only then is its notification being worked on.
     await Future<void>.delayed(Duration.zero);
-    await _withdrawOnProof(_service, _mark, pushedConversationId);
+    await _settle(_service, _mark, pushed, complete: complete);
   }
 }
 
-/// Removes the generic notification of [pushed] when every message and
-/// reaction since [mark] ended with a known outcome.
+/// Ends the push sync mode of [service] and settles the generic
+/// notifications: they go when the run was [complete] and every message
+/// and reaction since [mark] ended with a known outcome.
 ///
-/// Two cases, one action. Nothing was shown for the pushed chat: the run
-/// proved there is nothing to show, the generic one goes. Something was
-/// shown: remove the generic one once more, because the FCM SDK posts it
-/// on its own thread and may have come after the first cancel (then both
-/// would stay). An outcome `failed` (a lookup, the text or the platform
-/// threw: the service catches that itself, so no exception tells) is not
-/// proof of either, and the generic one stays.
-Future<void> _withdrawOnProof(
+/// Which ones: each chat a local notification was shown for (it says
+/// more), and each [pushed] chat, shown or not: with nothing shown the
+/// run proved there is nothing to show. The cancel comes at the END of
+/// the run also because the FCM SDK posts the generic one on its own
+/// thread and may be later than a cancel made per message. An outcome
+/// `failed` (a lookup, the text or the platform threw: the service
+/// catches that itself, so no exception tells) is not proof of either,
+/// and every generic one stays.
+Future<void> _settle(
   NotificationService service,
   int mark,
-  String? pushed,
-) async {
-  if (pushed == null) return;
-  await service.settled();
-  if (service.failedSince(mark)) return;
-  await service.withdrawServerPush(pushed);
+  Set<String> pushed, {
+  required bool complete,
+}) async {
+  try {
+    await service.settled();
+  } finally {
+    service.replacingServerPush = false;
+  }
+  await service.settleServerPushes(
+    withdraw: complete && !service.failedSince(mark),
+    pushed: pushed,
+  );
 }

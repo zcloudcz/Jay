@@ -109,6 +109,41 @@ class MuteController extends ChangeNotifier {
   final Map<String, MuteSetting> _mutes = {};
   Timer? _expiryTimer;
   bool _disposed = false;
+  bool _known = false;
+
+  /// False until the cache was filled once, by the server or from the
+  /// snapshot. An empty cache that was never filled says nothing about
+  /// what is muted (an offline start, a failed `GET /mutes`), and a push
+  /// sync must not read it as "nothing is muted" (review 2 of 1.8.0).
+  bool get known => _known;
+
+  /// Makes the cache known if it can: the server first (at most
+  /// [timeout]), else the stored snapshot. Does nothing once known: this
+  /// device is the only writer of its own mutes.
+  Future<bool> ensureKnown({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    if (_known) return true;
+    try {
+      await load().timeout(timeout);
+    } on Object {
+      // Offline: the snapshot is next.
+    }
+    if (_known || _disposed) return _known;
+    try {
+      final stored = await _snapshot?.load();
+      if (stored != null && !_known && !_disposed) {
+        _mutes
+          ..clear()
+          ..addAll(stored);
+        _known = true;
+        _changed();
+      }
+    } on Object {
+      // Stays unknown.
+    }
+    return _known;
+  }
 
   /// Replaces the cache with the server's list. Failures propagate so the
   /// caller decides; the previous cache stays (stale icons beat no icons).
@@ -118,6 +153,7 @@ class MuteController extends ChangeNotifier {
     _mutes
       ..clear()
       ..addAll(MuteSnapshot.fromEntries(entries));
+    _known = true;
     _changed();
     _store();
   }
@@ -125,6 +161,9 @@ class MuteController extends ChangeNotifier {
   void _store() {
     final snapshot = _snapshot;
     if (snapshot == null) return;
+    // A cache that was never filled plus one change is not the list of
+    // mutes: stored, a push wake would take it for the whole truth.
+    if (!_known) return;
     // Best effort: a failed write only leaves an older snapshot.
     unawaited(
       snapshot.save(Map.of(_mutes)).then<void>((_) {}, onError: (Object _) {}),

@@ -114,7 +114,11 @@ Future<String?> readHeadlessIdentity(
   }
 }
 
-final _wakes = CoalescedWakes<Map<String, String>, void>(_runOnce);
+final _wakes = CoalescedWakes<Map<String, String>, void>(
+  _runOnce,
+  // The follow-up run settles the chat of EVERY push that came meanwhile.
+  merge: mergePushes,
+);
 
 /// One run at a time in this isolate. A push that arrives during a run
 /// waits for it AND for one more run after it: its message may have been
@@ -270,7 +274,10 @@ Future<void> _sync({
       notifier: recording,
       threadDecisionOf: inbox.threadDecisionOf,
       mutesKnown: mutes != null,
-      pushedConversationId: push['conversationId'],
+      pushed: pushedConversations(push),
+      // Read or deleted on another device: the notification goes now,
+      // this run acknowledges the control and nobody sees it again.
+      readElsewhere: inbox.readElsewhere,
     ),
     yieldRequested: yieldRequested,
     // What is LEFT of the deadline set when the push arrived, not a new

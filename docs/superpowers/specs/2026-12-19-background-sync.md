@@ -12,7 +12,7 @@ only over its live hub connection.
 
 | # | Decision | Why |
 |---|----------|-----|
-| D1 | The FCM message is unchanged (`notification` + `data`, high priority). | Android shows the generic "New message" itself and hands the same message to the app's background handler. If the app's code never runs (battery manager, crash), the user still gets the notification. |
+| D1 | The FCM message stays visible (`notification` + `data`, high priority). A chat message gains the constant `android.notification.proxy: "DENY"`, and the app's manifest turns notification delegation off. | Android shows the generic "New message" itself and hands the same message to the app's background handler. If the app's code never runs (battery manager, crash), the user still gets the notification. Without DENY, Google Play services may show the notification on the app's behalf WITHOUT starting the app: nothing is synced after a swipe-away or a reboot. With DENY the app's own FCM SDK shows it, which starts the handler. |
 | D2 | The background fetch uses two REST endpoints, never a hub connection. | A hub connection makes the device "online": it would take live messages and call offers away from push and ring, and a socket that dies silently hides the next pushes. REST on an old server is a plain 404 and the feature switches itself off. |
 | D3 | Identity-bound queue rows (space keys and other per-identity secrets) never leave through REST. | They may leave only under the device-list lock held from the membership check until the frame is sent (`MessengerHub.SendPendingAsync`). They are silent sends (no push) and arrive at the next hub connect. |
 | D4 | One inbox path: `MessageInboxService.process`. | Hub stream and background sync share decrypt, ratchet transaction, dedup and acknowledgement rules. |
@@ -52,8 +52,17 @@ scoped to the caller. 400 `invalid_request`, 401.
 
 For `message` / `group_message` to a device whose `Capabilities` contain `bgsync1`:
 `aps` gains `"content-available": 1` after `mutable-content`. Push type stays `alert`, priority 10,
-alert, sound, `thread-id` unchanged. Never for `incoming_call` or `channel_post`. FCM, Web Push,
-FCM ring and VoIP bodies are unchanged byte for byte.
+alert, sound, `thread-id` unchanged. Never for `incoming_call` or `channel_post`. Web Push, FCM
+ring and VoIP bodies are unchanged byte for byte.
+
+### FCM body
+
+For `message` / `group_message`: `android.notification` gains `"proxy": "DENY"` after
+`channel_id` (D1), on the direct path and through the gateway (`PushPayloads.AndroidNotification`
+builds both). `incoming_call` and `channel_post` are unchanged byte for byte. The value is a
+constant; nothing about the message reaches Google with it. The app says the same for itself in
+`AndroidManifest.xml` (`firebase_messaging_notification_delegation_enabled` = `false`), which
+covers a server or gateway that does not send the field.
 
 Gateway (`CallType.PushGateway`, not deployed): the API adds `"bg": true` to `POST /v1/push` for the
 same case; the gateway adds the same flag to its APNs alert. Only a JSON boolean is accepted. An
@@ -84,7 +93,12 @@ notification step, result
   5 s.
 - One run at a time per isolate, and no wake is lost (`CoalescedWakes`): a push that arrives
   during a run gets ONE more run after it, because its message may have been queued after the
-  running sync read its last page. Callers complete with the last run.
+  running sync read its last page. Callers complete with the last run. The follow-up run carries
+  the chats of ALL wakes that came meanwhile (`mergePushes`, `pushedConversations`), so each of
+  their generic notifications is settled, not only the last one's.
+- A run of the UI isolate has a DEADLINE set when its push arrived, not a fresh budget when it
+  starts: what runs before it (parking the hub, loading mutes, a run that is still busy) draws on
+  the same window.
 - Token: the headless `AuthService` keeps its JWT in the secret store (`ct_auth_token_cache`,
   bound to the device id, next to the device secret that mints it), so a burst of pushes spends
   one `POST /auth/token` and not one per wake (the `auth` policy allows 10 a minute per address).
@@ -139,7 +153,7 @@ All through `NotificationService` (mute, own device, bot rules, previews, thread
 
 | Case | Result |
 |------|--------|
-| Message stored, not muted | Local notification with sender and text, without sound in the headless run (the generic one already alerted); the OS-posted generic one is cancelled. Android: id 0 and BOTH possible tags (`serverPushTags`): the conversation id (direct FCM) and the collapse value `HMAC(pushKey, "collapse|" + id)` the sealed gateway uses. |
+| Message stored, not muted | Local notification with sender and text, without sound in a push sync, headless or handed over (the generic one already alerted); the OS-posted generic one is cancelled at the END of a complete run (below), not per message. Android: id 0 and BOTH possible tags (`serverPushTags`): the conversation id (direct FCM) and the collapse value `HMAC(pushKey, "collapse|" + id)` the sealed gateway uses. |
 | Previews off | Chat name + generic text (as before). |
 | Settings unreadable (secret store throws) | Fail closed. Headless: nothing is shown and the generic one stays. Running app: previews count as off. |
 | App lock (PIN) set | "Jay" + generic text, no names. |
@@ -148,8 +162,17 @@ All through `NotificationService` (mute, own device, bot rules, previews, thread
 | Thread reply | Only with a `show` decision of the inbox (tag per thread). |
 | Run complete, nothing shown for the pushed chat (control message, unfollowed thread) | The generic notification of that chat is withdrawn. |
 | Run incomplete, failed, out of budget, old server, platform refused a notification, or a notification that could not be built (a failed lookup: outcome `failed`) | The generic notification stays. |
+| Read or deleted on another device (control message in the run) | The headless run listens to the inbox's `readElsewhere` and removes the chat's notification (local and generic) before it ends: it acknowledges the control, so the app never sees it again. In order with the messages of the run: a later message of the same chat is shown after the removal. |
+| Local notification shown, run NOT complete (a later message failed, out of budget) | The generic notification stays next to it: it is the only alert for what the run did not reach. |
+| Hand-over with a mute cache that was never filled (offline start, failed `GET /mutes`) | `MuteController.ensureKnown` first: the server (3 s), else the snapshot. Still unknown: nothing is shown in this run, outcome `failed`, the generic one stays. An unfilled cache is never stored as a snapshot. |
 | Sync run by the UI isolate (Android hand-over) | The app's ordinary listeners notify. The push's conversation id is handed over with it, and after a complete run the same withdrawal rule applies (`HandoverNotifications`): a message the listeners deliberately do not show (muted chat, unfollowed thread, reaction to somebody else's message) takes the generic one away. |
 | iOS push wake | No local message notification (D8). |
+
+Push sync mode: for the length of a headless or handed-over run the service is in
+`replacingServerPush` mode, read when a message enters it: no sound, the generic notifications
+collected instead of cancelled, unknown mutes show nothing. `settleServerPushes` ends it: after a
+complete run with no `failed` outcome the generic notification goes for every chat a local one was
+shown for and for every pushed chat; otherwise all of them stay.
 
 Outcomes: `NotificationService.onMessage` / `onReaction` answer `shown`, `suppressed` (a rule
 decided) or `failed` (nothing known) and the service keeps their history (`outcomeMark`,
@@ -166,14 +189,19 @@ began; a swallowed exception is never read as "nothing to show".
   not called.
 - Dart (`UiPushSync.onIosBackgroundPush`): resumed -> only a reconnect look; otherwise the hub is
   stopped until the app is resumed (never during a call), message notifications are suppressed,
-  one sync runs.
+  one sync runs. One deadline (22 s) from the moment the callback enters Dart: stopping the hub
+  waits at most 3 s (`iosHubParkLimit`), then the sync goes on with what is left.
+- "During a call" is `callHoldsHub`: a group call, or a 1:1 call that rings, connects or is
+  connected. A finished 1:1 call rests in `ended` (never back in `idle`) and does not count:
+  otherwise the first call of an app run would keep the hub from being parked for good, every
+  later wake would leave a suspended socket "online" and the server would stop pushing.
 - `UIBackgroundModes` already contains `remote-notification`; no entitlement exists for it.
 
 ## 8. Compatibility
 
 | Combination | Behaviour |
 |-------------|-----------|
-| New server, old Android app | FCM body identical; the old handler ignores message pushes. |
+| New server, old Android app | FCM body as before plus `proxy: DENY` on chat messages: the notification is shown by the app's SDK as before delegation existed; the old handler ignores message pushes. |
 | New server, old iOS app | No capability, no `content-available`. |
 | New Android app, old server | 404 on the first fetch: nothing written, generic notification stays. |
 | New iOS app, old server | Capability ignored; no wake. |
@@ -208,6 +236,10 @@ The bar widget in the app shell renders this state (owner rule: Flutter UI by Co
   stays queued); iOS throttling (Low Power Mode, a force-quit app gets no wake).
 - Android: not run on a phone yet (FCM delivery to the background isolate, plugin registration in
   the background engine, OEM battery managers). Settings > Force stop blocks FCM entirely.
+  `proxy: DENY` and the manifest key are taken from the Firebase documentation; that they start
+  the handler on a phone with delegation is acceptance scenarios 1 and 4.
+- A run that is not complete leaves the generic notification NEXT to the local ones already shown
+  (two for a chat until it is opened).
 - Single writer by ports, not by an OS lock: an isolate that is blocked for longer than the bounded
   waits (UI 2 s to answer, background 15 s to release) can overlap with the other for the message
   in hand (K1). A slow run now stops at its next message, it does not keep going.

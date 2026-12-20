@@ -60,6 +60,7 @@ import 'package:calltype_core/spaces/capabilities.dart'
 import 'package:calltype_core/spaces/space_control_sender.dart'
     show HubSpaceControlSender;
 import 'features/spaces/space_controller.dart';
+import 'features/background/background_sync.dart' show pushedConversations;
 import 'features/background/headless_notifications.dart';
 import 'features/calls/active_call.dart';
 import 'features/background/inbox_ownership.dart';
@@ -571,6 +572,7 @@ Future<void> _start() async {
         webDocumentFocused,
     openRoute: (route) => pendingNotificationRoute.value = route,
     muteOf: mutes.modeOf,
+    mutesKnown: () => mutes.known,
     apiClient: apiClient,
     pushProvider: createPushProvider(
       apiClient,
@@ -615,7 +617,7 @@ Future<void> _start() async {
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
     parkHub: () async {
       // Never under a call: its signalling runs over the hub.
-      if (groupCalls.inCall || webrtcManager.state != CallState.idle) return;
+      if (callHoldsHub(calls: webrtcManager, groupCalls: groupCalls)) return;
       hubParked = true;
       await signalRClient.disconnect();
     },
@@ -627,8 +629,16 @@ Future<void> _start() async {
     notificationsFor: (push) => isAndroid
         ? HandoverNotifications(
             service: notifications,
-            pushedConversationId: push['conversationId'],
+            pushed: pushedConversations(push),
           )
+        : null,
+    // The hand-over fetches the queue of EVERY chat. After an offline
+    // start the mute cache was never filled: ask the server, else the
+    // snapshot; still unknown = the service shows nothing in this run.
+    prepare: isAndroid
+        ? () async {
+            await mutes.ensureKnown();
+          }
         : null,
   );
   iosBackgroundPush = pushSync.onIosBackgroundPush;

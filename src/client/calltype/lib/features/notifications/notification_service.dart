@@ -115,8 +115,10 @@ class NotificationService extends ChangeNotifier {
     VoipTokenSource? voip,
     PushSealing? pushSealing,
     Future<bool> Function()? contentLocked,
+    bool Function()? mutesKnown,
   }) : _notifier = notifier,
        _contentLocked = contentLocked,
+       _mutesKnown = mutesKnown,
        _prefs = prefs,
        _strings = strings,
        _directory = directory,
@@ -157,6 +159,31 @@ class NotificationService extends ChangeNotifier {
   /// 2026-12-19-background-sync, notification rules): the user locked the
   /// app, so the lock screen must not show what the app hides.
   final Future<bool> Function()? _contentLocked;
+
+  /// False while the mute cache behind `muteOf` was never filled (no
+  /// answer of `GET /mutes`, no stored snapshot). Asked only during a push
+  /// sync ([replacingServerPush]): that run fetches the queued messages of
+  /// EVERY chat, so an empty cache read as "nothing is muted" would show a
+  /// muted chat's text (review 2 of 1.8.0). Unknown = outcome `failed`,
+  /// nothing shown, the generic notification stays.
+  final bool Function()? _mutesKnown;
+
+  /// True while a push sync on Android replaces the generic notifications
+  /// the OS showed (headless run, or the hand-over to the living app).
+  /// Three rules hang on it, all read when a message ENTERS the service:
+  ///  - no sound: the generic notification already alerted (a living app
+  ///    in the background alerted twice per message before);
+  ///  - the generic one is not cancelled per message but collected, and
+  ///    [settleServerPushes] removes it once the run is known to be
+  ///    complete. Cancelled at once, an older message that was shown took
+  ///    away the alert for a newer one of the same chat that then failed
+  ///    or did not fit the budget;
+  ///  - unknown mutes show nothing (see [_mutesKnown]).
+  bool replacingServerPush = false;
+
+  /// Chats whose generic notification waits for [settleServerPushes],
+  /// lower case -> the spelling to cancel.
+  final _deferredServerPush = <String, String>{};
 
   /// True while a push wake runs on iOS: the APNs alert for these very
   /// messages is already on screen and made the sound, a local one next
@@ -469,11 +496,20 @@ class NotificationService extends ChangeNotifier {
   Future<NotificationOutcome> onMessage(
     Message message, {
     ThreadNotificationDecision? thread,
-  }) => _tracked(message.conversationId, () => _onMessage(message, thread));
+  }) {
+    // Read now, not after the lookups: the run that set it may be over
+    // by then, and this message still belongs to it.
+    final sync = replacingServerPush;
+    return _tracked(
+      message.conversationId,
+      () => _onMessage(message, thread, sync),
+    );
+  }
 
   Future<NotificationOutcome> _onMessage(
     Message message,
     ThreadNotificationDecision? thread,
+    bool sync,
   ) async {
     const suppressed = NotificationOutcome.suppressed;
     // A call-event is a log line, a tombstone has nothing to show.
@@ -484,6 +520,7 @@ class NotificationService extends ChangeNotifier {
     }
     if (suppressMessages) return suppressed;
     if (_settingsUnknown) return NotificationOutcome.failed;
+    if (sync && !_mutesAreKnown()) return NotificationOutcome.failed;
     try {
       final conversation = await _directory.conversation(
         message.conversationId,
@@ -516,8 +553,8 @@ class NotificationService extends ChangeNotifier {
         senderName: sender.name,
         isThread: target.threadRoot != null,
       );
-      await _show(target, text);
-      await _replaceServerPush(target);
+      await _show(target, text, quiet: sync);
+      await _replaceServerPush(target, defer: sync);
       return NotificationOutcome.shown;
     } catch (_) {
       // A notification must never break message processing.
@@ -532,10 +569,18 @@ class NotificationService extends ChangeNotifier {
   /// same person's earlier one on that message, nor any reaction of a bot:
   /// a bot's 👀 then ✅ acknowledges every message and would double the
   /// notifications of a bot chat.
-  Future<NotificationOutcome> onReaction(AppliedReaction reaction) =>
-      _tracked(reaction.conversationId, () => _onReaction(reaction));
+  Future<NotificationOutcome> onReaction(AppliedReaction reaction) {
+    final sync = replacingServerPush;
+    return _tracked(
+      reaction.conversationId,
+      () => _onReaction(reaction, sync),
+    );
+  }
 
-  Future<NotificationOutcome> _onReaction(AppliedReaction reaction) async {
+  Future<NotificationOutcome> _onReaction(
+    AppliedReaction reaction,
+    bool sync,
+  ) async {
     const suppressed = NotificationOutcome.suppressed;
     final target = reaction.target;
     final self = _directory.selfIdentityId;
@@ -544,6 +589,7 @@ class NotificationService extends ChangeNotifier {
     if (target.senderId.toLowerCase() != self.toLowerCase()) return suppressed;
     if (suppressMessages) return suppressed;
     if (_settingsUnknown) return NotificationOutcome.failed;
+    if (sync && !_mutesAreKnown()) return NotificationOutcome.failed;
     try {
       final conversation = await _directory.conversation(
         reaction.conversationId,
@@ -582,8 +628,8 @@ class NotificationService extends ChangeNotifier {
               quoted,
             )
           : genericNotificationBody(l10n, kind);
-      await _show(where, NotificationText(heading, body));
-      await _replaceServerPush(where);
+      await _show(where, NotificationText(heading, body), quiet: sync);
+      await _replaceServerPush(where, defer: sync);
       return NotificationOutcome.shown;
     } catch (_) {
       // Best effort, like every notification.
@@ -769,19 +815,68 @@ class NotificationService extends ChangeNotifier {
     return reason != null;
   }
 
-  Future<void> _show(NotificationTarget target, NotificationText text) =>
-      _notifier.show(
-        LocalNotification(target: target, title: text.title, body: text.body),
-      );
+  Future<void> _show(
+    NotificationTarget target,
+    NotificationText text, {
+    bool quiet = false,
+  }) => _notifier.show(
+    LocalNotification(
+      target: target,
+      title: text.title,
+      body: text.body,
+      silent: quiet,
+    ),
+  );
+
+  bool _mutesAreKnown() {
+    try {
+      return _mutesKnown?.call() ?? true;
+    } on Object {
+      return false;
+    }
+  }
 
   /// The local notification just shown says more than the generic one the
   /// OS posted for the server push of the same chat: that one goes, so the
   /// user does not see two for one message (Android; a no-op elsewhere).
-  Future<void> _replaceServerPush(NotificationTarget target) async {
+  ///
+  /// [defer]: during a push sync it only goes when the whole run proved
+  /// complete ([settleServerPushes]).
+  Future<void> _replaceServerPush(
+    NotificationTarget target, {
+    bool defer = false,
+  }) async {
+    if (defer) {
+      final id = target.conversationId;
+      _deferredServerPush.putIfAbsent(id.toLowerCase(), () => id);
+      return;
+    }
     try {
       await _notifier.cancelServerPush(target.conversationId);
     } catch (_) {
       // Best effort: at worst both stay.
+    }
+  }
+
+  /// The end of a push sync. [withdraw] = the run was complete and every
+  /// message since it began has a known outcome: the generic notification
+  /// goes for each chat a local one was shown for and for each [pushed]
+  /// chat (shown or proven to have nothing to show). Otherwise every
+  /// generic notification stays, next to the local ones already shown:
+  /// two for a chat is the price of never losing the alert for a message
+  /// the run did not reach.
+  Future<void> settleServerPushes({
+    required bool withdraw,
+    Iterable<String> pushed = const [],
+  }) async {
+    final ids = Map.of(_deferredServerPush);
+    _deferredServerPush.clear();
+    if (!withdraw) return;
+    for (final id in pushed) {
+      ids.putIfAbsent(id.toLowerCase(), () => id);
+    }
+    for (final id in ids.values) {
+      await withdrawServerPush(id);
     }
   }
 

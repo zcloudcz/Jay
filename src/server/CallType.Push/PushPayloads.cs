@@ -32,6 +32,13 @@ public static class PushPayloads
     /// only case a server push matters. tag + collapse_key collapse one chat
     /// into one notification; channel_id must match the app's Android
     /// notification channels (messages, calls, channels).
+    ///
+    /// A chat message also says proxy DENY (spec 2026-12-19-background-sync
+    /// D1): with notification delegation Google Play services may show the
+    /// notification itself WITHOUT starting the app, and then the
+    /// background sync never runs (app swiped away, after a reboot). DENY
+    /// makes the app's own FCM SDK show it, which starts the app's
+    /// background handler. A constant, it tells Google nothing new.
     /// </summary>
     public static JsonObject Fcm(string token, PushNotification n, string? locale) => new()
     {
@@ -47,15 +54,29 @@ public static class PushPayloads
             {
                 ["priority"] = "high",
                 ["collapse_key"] = n.ConversationId,
-                ["notification"] = new JsonObject
-                {
-                    ["tag"] = n.ConversationId,
-                    ["channel_id"] = AndroidChannel(n.Type),
-                },
+                ["notification"] = AndroidNotification(n.ConversationId, n.Type, n.IsChatMessage),
             },
             ["data"] = Data(n),
         },
     };
+
+    /// <summary>
+    /// The android.notification block of a visible FCM message, shared with
+    /// the gateway so both paths wake the app the same way.
+    /// </summary>
+    public static JsonObject AndroidNotification(string tag, string type, bool chatMessage)
+    {
+        var notification = new JsonObject
+        {
+            ["tag"] = tag,
+            ["channel_id"] = AndroidChannel(type),
+        };
+        if (chatMessage) notification["proxy"] = AndroidProxyDeny;
+        return notification;
+    }
+
+    /// <summary>FCM HTTP v1 AndroidNotification.Proxy value: never shown by Play services on the app's behalf.</summary>
+    public const string AndroidProxyDeny = "DENY";
 
     /// <summary>
     /// APNs body. thread-id groups a chat in Notification Center;

@@ -55,7 +55,8 @@ Visible part: title "Jay", body by type and language:
 - `channel_post`: cs "Nový příspěvek v kanálu", en "New post in a channel"
 Provider specifics:
 - FCM: `message.notification {title, body}`, `android {priority: high, collapse_key: <conversationId>, notification
-  {tag: <conversationId>, channel_id: "messages"|"calls"|"channels"}}`, `data` as above. 404/UNREGISTERED -> clear
+  {tag: <conversationId>, channel_id: "messages"|"calls"|"channels"}}` (chat messages also `proxy: "DENY"`, spec
+  `2026-12-19-background-sync` D1), `data` as above. 404/UNREGISTERED -> clear
   the device token (existing behaviour, keep).
 - APNs: `POST /3/device/<token>`, headers `apns-push-type: alert`, `apns-topic: <BundleId>`, `apns-priority: 10`,
   `apns-collapse-id: <conversationId>` (max 64 bytes), body `{"aps": {"alert": {"title", "body"}, "sound": "default",

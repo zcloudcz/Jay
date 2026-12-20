@@ -109,7 +109,9 @@ never pushes; bots use it for their reactions.
 Background sync (spec `2026-12-19-background-sync`, Jay 1.8.0): a message push
 also wakes the app, which fetches its queue over `GET /messages/pending`, stores
 it through the normal inbox and replaces the generic notification with a local
-one (Android). The FCM body is unchanged. The APNs alert of `message` /
+one (Android). The FCM body of a chat message gains the constant
+`android.notification.proxy: "DENY"` (the app must be started, not shown by
+Google Play services on its behalf). The APNs alert of `message` /
 `group_message` gains `"content-available": 1` ONLY for a device that published
 capability `bgsync1` (the iOS app from 1.8.0); nothing else new leaves the
 server. The gateway route passes the same flag as `"bg": true`.

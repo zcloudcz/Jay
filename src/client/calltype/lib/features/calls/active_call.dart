@@ -65,6 +65,25 @@ class ActiveCall {
   int get hashCode => Object.hash(kind, id, video, connected);
 }
 
+/// Whether a call needs the hub right now (its signalling runs over it),
+/// so a push wake must not stop it (UiPushSync, iOS).
+///
+/// WHY not `state != CallState.idle` (review 2 of 1.8.0): a finished 1:1
+/// call leaves the manager in `ended` until the next call, never back in
+/// `idle`. After the first call of an app run the hub was therefore never
+/// parked again: every push wake left a socket behind that iOS suspended,
+/// the server took the device for online and sent no further pushes.
+bool callHoldsHub({
+  required WebRTCManager calls,
+  required GroupCallManager groupCalls,
+}) {
+  if (groupCalls.inCall) return true;
+  return switch (calls.state) {
+    CallState.idle || CallState.ended => false,
+    CallState.ringing || CallState.connecting || CallState.connected => true,
+  };
+}
+
 class ActiveCallController extends ChangeNotifier {
   ActiveCallController({
     required WebRTCManager calls,

@@ -14,6 +14,7 @@ import 'package:calltype/features/notifications/notification_directory.dart';
 import 'package:calltype/features/notifications/notification_service.dart';
 import 'package:calltype_core/devices/device_directory.dart';
 import 'package:calltype_core/network/api_client.dart';
+import 'package:calltype_core/messaging/read_state.dart';
 import 'package:calltype_core/network/group_dtos.dart';
 import 'package:dio/dio.dart';
 import 'package:calltype_core/storage/database.dart';
@@ -189,7 +190,8 @@ void main() {
         notifier: recording,
         threadDecisionOf: target.threadDecisionOf,
         mutesKnown: mutesKnown,
-        pushedConversationId: pushed,
+        pushed: {?pushed},
+        readElsewhere: target.readElsewhere,
       ),
       clock: clock,
       yieldRequested: yieldRequested,
@@ -410,7 +412,109 @@ void main() {
     });
   });
 
+  test('wakes for several chats during one run: the follow-up run names '
+      'them all, not only the last', () async {
+    final runs = <Map<String, String>>[];
+    final gate = Completer<void>();
+    final wakes = CoalescedWakes<Map<String, String>, void>((push) async {
+      runs.add(push);
+      if (runs.length == 1) await gate.future;
+    }, merge: mergePushes);
+
+    final all = [
+      wakes.wake({'type': 'message', 'conversationId': 'a'}),
+      wakes.wake({'type': 'message', 'conversationId': 'b'}),
+      wakes.wake({'type': 'group_message', 'conversationId': 'c'}),
+      // A push whose data named no chat adds none and loses none.
+      wakes.wake({'type': 'message'}),
+    ];
+    gate.complete();
+    await Future.wait(all);
+
+    expect(runs, hasLength(2));
+    expect(pushedConversations(runs[0]), {'a'});
+    expect(pushedConversations(runs[1]), {'b', 'c'});
+    expect(pushedConversations(const {}), isEmpty);
+  });
+
   group('notification rules', () {
+    test('an older message shown and a newer one of the same chat that '
+        'failed: the generic notification of that chat stays', () async {
+      queue.add(await delivery('older'));
+      queue.add({
+        'messageId': 'broken',
+        'senderId': alice.id,
+        'encryptedBody': base64Encode(utf8.encode('{"not":"an envelope"}')),
+        'groupId': null,
+      });
+
+      final result = await run(pushed: alice.id);
+
+      expect(result.end, BackgroundSyncEnd.incomplete);
+      expect(notifier.shown.single.body, 'older');
+      expect(
+        notifier.serverPushCancelled,
+        isEmpty,
+        reason: 'it is the only alert for the message that failed',
+      );
+    });
+
+    test('out of budget after the first message: shown, and the generic '
+        'notification stays for the rest', () async {
+      queue
+        ..add(await delivery('first'))
+        ..add(await delivery('second'));
+      var now = DateTime.utc(2026, 12, 19, 12);
+      var looks = 0;
+      DateTime clock() =>
+          looks++ == 0 ? now : now = now.add(const Duration(seconds: 2));
+
+      final result = await run(pushed: alice.id, clock: clock);
+
+      expect(result.end, BackgroundSyncEnd.incomplete);
+      expect(notifier.shown.single.body, 'first');
+      expect(notifier.serverPushCancelled, isEmpty);
+    });
+
+    // Acceptance scenario 15 (docs/acceptance/background-sync.md).
+    test('read on another device: the run that takes the control removes '
+        'the notification before it ends', () async {
+      queue.add(await delivery('hello'));
+      await run(pushed: alice.id);
+      expect(notifier.shown.single.body, 'hello');
+      expect(notifier.cancelled, isEmpty);
+
+      // The next push wake brings only the own device's read state.
+      final own = MessageInboxService(
+        database: bob.db,
+        sessionManager: bob.sessions,
+        directory: () => OwnDeviceDirectory(bob),
+        incomingMessages: const Stream.empty(),
+        apiClient: NoDeviceListsApi(),
+      );
+      addTearDown(own.dispose);
+      final read = await delivery(
+        ReadStatePayload(
+          conversationId: alice.id,
+          readUpTo: DateTime.now()
+              .add(const Duration(minutes: 1))
+              .millisecondsSinceEpoch,
+        ).encode(),
+        type: readStateType,
+      );
+      queue.add(read);
+
+      final result = await run(through: own);
+
+      expect(result.end, BackgroundSyncEnd.complete);
+      expect(queue.acked, contains(read['messageId']));
+      // Already done when the run returns: the isolate ends right after.
+      expect(notifier.cancelled.map((t) => t.conversationId).toSet(), {
+        alice.id,
+      });
+      expect(notifier.shown, hasLength(1), reason: 'nothing new shown');
+    });
+
     test('a notification the service could not build (a failed lookup) '
         'keeps the generic one', () async {
       queue.add(await delivery('unnamed'));
@@ -573,7 +677,7 @@ void main() {
           notifier: recording,
           threadDecisionOf: inbox.threadDecisionOf,
           mutesKnown: true,
-          pushedConversationId: alice.id,
+          pushed: {alice.id},
         ),
       ).run(budget: const Duration(seconds: 10));
       expect(failing.serverPushCancelled, isEmpty);
@@ -692,6 +796,47 @@ void main() {
     });
   });
 
+  group('mutes of the running app (MuteController.known)', () {
+    test('never loaded is unknown; an offline start falls back to the '
+        'snapshot, and one change alone is never stored as the whole '
+        'list', () async {
+      final snapshot = MuteSnapshot(bob.db);
+      final api = _MuteApi()..offline = true;
+      final controller = MuteController(apiClient: api, snapshot: snapshot);
+      addTearDown(controller.dispose);
+
+      expect(controller.known, isFalse);
+      expect(await controller.ensureKnown(), isFalse, reason: 'no snapshot');
+      controller.applyGroupMute('g-2', const MuteSetting(mode: MuteMode.all));
+      await bob.db.customSelect('SELECT 1').get();
+      expect(await snapshot.load(), isNull, reason: 'a partial list');
+
+      await snapshot.save({'g-1': const MuteSetting(mode: MuteMode.all)});
+      expect(await controller.ensureKnown(), isTrue);
+      expect(controller.modeOf('G-1'), MuteMode.all);
+
+      // Back online: the server's list replaces the snapshot's.
+      api
+        ..offline = false
+        ..mutes = [];
+      await controller.load();
+      expect(controller.known, isTrue);
+      expect(controller.modeOf('g-1'), MuteMode.off);
+    });
+
+    test('a server that does not answer is cut at the limit', () async {
+      final api = _MuteApi()..hang = true;
+      final controller = MuteController(apiClient: api);
+      addTearDown(controller.dispose);
+      expect(
+        await controller.ensureKnown(
+          timeout: const Duration(milliseconds: 500),
+        ),
+        isFalse,
+      );
+    });
+  });
+
   group('sync run by the UI isolate (iOS push wake, Android hand-over)', () {
     late List<String> events;
     late bool resumed;
@@ -741,6 +886,49 @@ void main() {
       expect(await broken.onIosBackgroundPush(), 'failed');
     });
 
+    test('a hub that does not stop cannot use up the wake: the sync runs '
+        'after the limit, on what is left of ONE deadline', () async {
+      queue.add(await delivery('still fetched'));
+      final never = Completer<void>();
+      var now = DateTime.utc(2026, 12, 19, 12);
+      final sync = UiPushSync(
+        fetch: queue.fetch,
+        acknowledge: queue.ack,
+        inbox: inbox,
+        ready: () => true,
+        resumed: () => false,
+        parkHub: () {
+          // The stalled close cost five seconds of the window.
+          now = now.add(const Duration(seconds: 5));
+          return never.future;
+        },
+        suppressNotifications: (_) {},
+        reconnect: () {},
+        hubParkLimit: const Duration(milliseconds: 500),
+        clock: () => now,
+      );
+
+      expect(await sync.onIosBackgroundPush(), 'newData');
+      expect(await bodies(), ['still fetched']);
+
+      // Nothing left of the window: no fetch at all, reported as failed.
+      queue.add(await delivery('too late'));
+      final spent = UiPushSync(
+        fetch: queue.fetch,
+        acknowledge: queue.ack,
+        inbox: inbox,
+        ready: () => true,
+        resumed: () => false,
+        parkHub: () async => now = now.add(iosPushWakeBudget),
+        suppressNotifications: (_) {},
+        reconnect: () {},
+        clock: () => now,
+      );
+      final fetches = queue.fetches;
+      expect(await spent.onIosBackgroundPush(), 'failed');
+      expect(queue.fetches, fetches);
+    });
+
     test('in the foreground the hub delivers: only a reconnect look', () async {
       resumed = true;
       queue.add(await delivery('later'));
@@ -787,9 +975,12 @@ void main() {
 
     group('Android hand-over to the living app', () {
       late NotificationService service;
+      var mutesKnown = true;
+      setUp(() => mutesKnown = true);
       Future<UiPushSync> app({
         NotificationDirectory? names,
         Future<PendingMessagesPage> Function(String?)? fetch,
+        Future<void> Function()? prepare,
       }) async {
         service = NotificationService(
           notifier: notifier,
@@ -806,6 +997,7 @@ void main() {
           openRoute: (_) {},
           muteOf: (id) => (mutes[id.toLowerCase()] ?? MuteSetting.off)
               .effectiveMode(DateTime.now()),
+          mutesKnown: () => mutesKnown,
         );
         addTearDown(service.dispose);
         await service.start();
@@ -827,8 +1019,9 @@ void main() {
           reconnect: () {},
           notificationsFor: (push) => HandoverNotifications(
             service: service,
-            pushedConversationId: push['conversationId'],
+            pushed: pushedConversations(push),
           ),
+          prepare: prepare,
         );
       }
 
@@ -859,13 +1052,105 @@ void main() {
         expect(notifier.serverPushCancelled, [alice.id]);
       });
 
-      test('a shown message replaces the generic notification', () async {
+      test('a shown message replaces the generic notification, without '
+          'a second sound', () async {
         queue.add(await delivery('hello'));
 
         await (await app()).run(uiPushSyncBudget, push: push());
 
         expect(notifier.shown.single.body, contains('hello'));
-        expect(notifier.serverPushCancelled, contains(alice.id));
+        expect(
+          notifier.shown.single.silent,
+          isTrue,
+          reason: 'the generic notification of the push already alerted',
+        );
+        expect(notifier.serverPushCancelled, [alice.id]);
+        expect(service.replacingServerPush, isFalse);
+
+        // Afterwards the app notifies as usual (a message over the hub).
+        await service.onMessage(
+          (await bob.db.select(bob.db.messages).get()).single,
+        );
+        expect(notifier.shown.last.silent, isFalse);
+      });
+
+      test('mutes never loaded (offline start): nothing is shown and the '
+          'generic notification stays; the snapshot makes them known '
+          'before the run', () async {
+        mutesKnown = false;
+        queue.add(await delivery('maybe muted'));
+
+        await (await app()).run(uiPushSyncBudget, push: push());
+
+        expect(await bodies(), ['maybe muted']);
+        expect(notifier.shown, isEmpty);
+        expect(notifier.serverPushCancelled, isEmpty);
+
+        // With a snapshot: `prepare` fills the cache first, and the chat
+        // it names as muted stays quiet.
+        queue.add(await delivery('muted for sure'));
+        final sync = await app(
+          prepare: () async {
+            mutes[alice.id] = const MuteSetting(mode: MuteMode.all);
+            mutesKnown = true;
+          },
+        );
+        await sync.run(uiPushSyncBudget, push: push());
+
+        expect(await bodies(), ['maybe muted', 'muted for sure']);
+        expect(notifier.shown, isEmpty);
+        expect(notifier.serverPushCancelled, [alice.id]);
+      });
+
+      test('an old server (404) leaves the app notifying as before', () async {
+        final sync = await app(
+          fetch: (_) async => throw DioException(
+            requestOptions: RequestOptions(path: '/messages/pending'),
+            response: Response(
+              requestOptions: RequestOptions(path: '/messages/pending'),
+              statusCode: 404,
+            ),
+          ),
+        );
+        await sync.run(uiPushSyncBudget, push: push());
+
+        expect(service.replacingServerPush, isFalse);
+        expect(notifier.serverPushCancelled, isEmpty);
+      });
+
+      test('pushes for two chats during one run: the follow-up run settles '
+          'both generic notifications', () async {
+        mutes[alice.id] = const MuteSetting(mode: MuteMode.all);
+        final firstFetch = Completer<void>();
+        final release = Completer<void>();
+        final sync = await app(
+          fetch: (after) async {
+            final page = await queue.fetch(after);
+            if (!firstFetch.isCompleted) {
+              firstFetch.complete();
+              await release.future;
+            }
+            return page;
+          },
+        );
+        final first = sync.run(uiPushSyncBudget, push: push());
+        await firstFetch.future;
+        queue.add(await delivery('quiet'));
+        final second = sync.run(
+          uiPushSyncBudget,
+          push: {'type': 'group_message', 'conversationId': 'group-a'},
+        );
+        final third = sync.run(
+          uiPushSyncBudget,
+          push: {'type': 'group_message', 'conversationId': 'group-b'},
+        );
+        release.complete();
+        await Future.wait([first, second, third]);
+
+        expect(
+          notifier.serverPushCancelled,
+          unorderedEquals([alice.id, 'group-a', 'group-b']),
+        );
       });
 
       test('a listener that could not build its notification keeps the '
@@ -923,9 +1208,15 @@ void main() {
 class _MuteApi extends ApiClient {
   _MuteApi() : super(baseUrl: 'http://unused');
   List<MuteEntry> mutes = [];
+  bool offline = false;
+  bool hang = false;
 
   @override
-  Future<List<MuteEntry>> getMutes() async => mutes;
+  Future<List<MuteEntry>> getMutes() async {
+    if (hang) await Completer<void>().future;
+    if (offline) throw StateError('offline');
+    return mutes;
+  }
 
   @override
   Future<void> setDirectMute(String peerDeviceId, MuteSetting mute) async {}

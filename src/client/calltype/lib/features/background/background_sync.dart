@@ -57,8 +57,36 @@ abstract class BackgroundSyncNotifications {
   Future<void> message(Message message);
   Future<void> reaction(AppliedReaction reaction);
 
-  /// The run is over. [complete] = nothing can still be queued.
+  /// The run is over, however it ended (also on a server without the
+  /// endpoints). [complete] = nothing can still be queued.
   Future<void> finish({required bool complete});
+}
+
+/// The chats a wake names. One push names one (`conversationId`); wakes
+/// that were merged while a run was busy name several, comma separated
+/// (ids are GUIDs or hex collapse values, never with a comma). Empty when
+/// the push data was unreadable.
+Set<String> pushedConversations(Map<String, String> push) => {
+  for (final id in (push['conversationId'] ?? '').split(','))
+    if (id.trim().isNotEmpty) id.trim(),
+};
+
+/// [later] on top of [earlier], naming the chats of BOTH.
+///
+/// WHY (review 2 of 1.8.0): the follow-up run kept only the latest wake.
+/// With pushes for chats A and B during one run, A's generic notification
+/// was never settled when its message was one nobody is told about (a
+/// reaction to somebody else's message, an unfollowed thread).
+Map<String, String> mergePushes(
+  Map<String, String> earlier,
+  Map<String, String> later,
+) {
+  final ids = {...pushedConversations(earlier), ...pushedConversations(later)};
+  return {
+    ...earlier,
+    ...later,
+    if (ids.isNotEmpty) 'conversationId': ids.join(','),
+  };
 }
 
 /// One run at a time, and no wake is lost: a wake that arrives DURING a run
@@ -70,9 +98,14 @@ abstract class BackgroundSyncNotifications {
 /// the run's last page query found nothing to join: its message stayed on
 /// the server until another push or the next app start.
 class CoalescedWakes<T, R> {
-  CoalescedWakes(this._run);
+  CoalescedWakes(this._run, {T Function(T pending, T next)? merge})
+    : _merge = merge;
 
   final Future<R> Function(T wake) _run;
+
+  /// Combines the wakes that arrive during ONE run into the data of the
+  /// follow-up run; without it the latest wake wins.
+  final T Function(T pending, T next)? _merge;
   Future<R>? _running;
   T? _pending;
   bool _hasPending = false;
@@ -80,11 +113,15 @@ class CoalescedWakes<T, R> {
   bool get running => _running != null;
 
   /// Starts a run for [data], or marks the running one for a follow-up
-  /// with [data] (the latest wake wins). Completes with the LAST run.
+  /// with [data] (merged with what already waits). Completes with the
+  /// LAST run.
   Future<R> wake(T data) {
     final running = _running;
     if (running != null) {
-      _pending = data;
+      final merge = _merge;
+      _pending = _hasPending && merge != null
+          ? merge(_pending as T, data)
+          : data;
       _hasPending = true;
       return running;
     }
@@ -227,11 +264,10 @@ class BackgroundSync {
     if (failed > 0 && end == BackgroundSyncEnd.complete) {
       end = BackgroundSyncEnd.incomplete;
     }
-    if (end != BackgroundSyncEnd.unsupported) {
-      await _notify(
-        (n) => n.finish(complete: end == BackgroundSyncEnd.complete),
-      );
-    }
+    // Always: the notification step may hold state of this run (a mode
+    // of the app's service, a listener) that must end with it. On an old
+    // server `complete` is false, so nothing is withdrawn.
+    await _notify((n) => n.finish(complete: end == BackgroundSyncEnd.complete));
     return BackgroundSyncResult(end, stored: stored, failed: failed);
   }
 
