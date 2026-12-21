@@ -1381,5 +1381,6 @@
   "callSpeaker": "Luidspreker",
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Geluid dempen",
-  "chatSelectText": "Tekst selecteren"
+  "chatSelectText": "Tekst selecteren",
+  "callsBluetoothPermission": "Geef Jay in de app-instellingen toegang tot apparaten in de buurt om te bellen met een Bluetooth-headset."
 }

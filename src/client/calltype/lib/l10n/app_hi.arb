@@ -1381,5 +1381,6 @@
   "callSpeaker": "स्पीकर",
   "callBluetooth": "ब्लूटूथ",
   "callMuteSound": "आवाज़ बंद करें",
-  "chatSelectText": "टेक्स्ट चुनें"
+  "chatSelectText": "टेक्स्ट चुनें",
+  "callsBluetoothPermission": "कॉल के लिए ब्लूटूथ हेडसेट इस्तेमाल करने हेतु Jay ऐप की सेटिंग में आस-पास के डिवाइस की अनुमति दें।"
 }

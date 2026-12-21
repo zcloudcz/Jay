@@ -1381,5 +1381,6 @@
   "callSpeaker": "Altoparlante",
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Disattiva audio",
-  "chatSelectText": "Seleziona testo"
+  "chatSelectText": "Seleziona testo",
+  "callsBluetoothPermission": "Per usare le cuffie Bluetooth durante le chiamate, consenti l’accesso ai dispositivi nelle vicinanze nelle impostazioni di Jay."
 }

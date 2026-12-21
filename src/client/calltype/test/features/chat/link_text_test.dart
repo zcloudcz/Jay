@@ -213,6 +213,59 @@ void main() {
     }
   });
 
+  testWidgets('touch selection uses only the visible attachment caption', (
+    tester,
+  ) async {
+    for (final (caption, deleted) in [
+      ('@Bob see https://a.cz', false),
+      (null, false),
+      ('', false),
+      ('deleted caption', true),
+    ]) {
+      final visible = !deleted && caption != null && caption.isNotEmpty;
+      await tester.pumpWidget(
+        localizedApp(
+          home: Scaffold(
+            body: MessageBubble(
+              text: 'encoded attachment',
+              isText: false,
+              content: const Icon(Icons.photo),
+              caption: caption,
+              mentions: visible
+                  ? const [
+                      MentionView(start: 0, end: 4, id: 'bob', label: 'Robert'),
+                    ]
+                  : const [],
+              deleted: deleted,
+              time: '10:00',
+              isMine: false,
+              actions: [
+                MessageAction(icon: Icons.reply, label: 'Reply', onSelected: () {}),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.longPress(visible ? find.byIcon(Icons.photo) : find.text('10:00'));
+      await tester.pumpAndSettle();
+      expect(find.text('Reply'), findsOneWidget);
+      final select = find.text(l10nEn.chatSelectText);
+      if (visible) {
+        await tester.tap(select);
+        await tester.pumpAndSettle();
+        final view = tester.widget<SelectableText>(find.byType(SelectableText));
+        expect(
+          view.textSpan!.toPlainText(includeSemanticsLabels: false),
+          '@Robert see https://a.cz',
+        );
+      } else {
+        expect(select, findsNothing);
+      }
+      Navigator.pop(tester.element(find.byType(MessageBubble)));
+      await tester.pumpAndSettle();
+    }
+  });
+
   testWidgets('tap on a link launches its Uri, tap on text does not', (
     tester,
   ) async {

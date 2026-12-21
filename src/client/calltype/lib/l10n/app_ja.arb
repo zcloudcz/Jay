@@ -1381,5 +1381,6 @@
   "callSpeaker": "スピーカー",
   "callBluetooth": "Bluetooth",
   "callMuteSound": "音声をミュート",
-  "chatSelectText": "テキストを選択"
+  "chatSelectText": "テキストを選択",
+  "callsBluetoothPermission": "通話で Bluetooth ヘッドセットを使うには、Jay のアプリ設定で「付近のデバイス」を許可してください。"
 }

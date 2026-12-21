@@ -1381,5 +1381,6 @@
   "callSpeaker": "مكبر الصوت",
   "callBluetooth": "بلوتوث",
   "callMuteSound": "كتم الصوت",
-  "chatSelectText": "تحديد النص"
+  "chatSelectText": "تحديد النص",
+  "callsBluetoothPermission": "لاستخدام سماعة بلوتوث في المكالمات، اسمح بالوصول إلى الأجهزة المجاورة في إعدادات تطبيق Jay."
 }

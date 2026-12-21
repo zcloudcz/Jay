@@ -1381,5 +1381,6 @@
   "callSpeaker": "Alto-falante",
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Silenciar som",
-  "chatSelectText": "Selecionar texto"
+  "chatSelectText": "Selecionar texto",
+  "callsBluetoothPermission": "Para usar fones Bluetooth em chamadas, permita o acesso a dispositivos próximos nas configurações do aplicativo Jay."
 }

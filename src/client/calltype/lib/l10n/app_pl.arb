@@ -1381,5 +1381,6 @@
   "callSpeaker": "Głośnik",
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Wycisz dźwięk",
-  "chatSelectText": "Zaznacz tekst"
+  "chatSelectText": "Zaznacz tekst",
+  "callsBluetoothPermission": "Aby używać zestawu Bluetooth podczas połączeń, zezwól na dostęp do urządzeń w pobliżu w ustawieniach aplikacji Jay."
 }

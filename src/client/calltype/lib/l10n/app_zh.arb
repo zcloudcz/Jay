@@ -1381,5 +1381,6 @@
   "callSpeaker": "扬声器",
   "callBluetooth": "蓝牙",
   "callMuteSound": "静音",
-  "chatSelectText": "选择文本"
+  "chatSelectText": "选择文本",
+  "callsBluetoothPermission": "如需使用蓝牙耳机通话，请在 Jay 应用设置中授予“附近的设备”权限。"
 }

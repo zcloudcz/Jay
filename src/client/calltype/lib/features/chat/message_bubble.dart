@@ -151,7 +151,13 @@ class MessageBubble extends StatelessWidget {
         TargetPlatform.linux,
       }.contains(defaultTargetPlatform);
 
-  bool get _canSelect => isText && !deleted && content == null && text.isNotEmpty;
+  String get _selectionText {
+    if (deleted) return '';
+    if (content != null) return caption ?? '';
+    return isText ? text : '';
+  }
+
+  bool get _canSelect => _selectionText.isNotEmpty;
 
   void _selectText(BuildContext context) {
     showModalBottomSheet<void>(
@@ -163,7 +169,7 @@ class MessageBubble extends StatelessWidget {
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
           child: LinkifiedText(
-            text,
+            _selectionText,
             selectable: true,
             mentions: mentions,
             onMention: onMention,
@@ -416,7 +422,9 @@ class MessageBubble extends StatelessWidget {
                                   padding: const EdgeInsets.only(top: 6),
                                   child: LinkifiedText(
                                     caption!,
-                                    mouseSelection: _desktop,
+                                    mouseSelection: _desktop && _canSelect,
+                                    mentions: mentions,
+                                    onMention: onMention,
                                     style: theme.textTheme.bodyMedium?.copyWith(
                                       color: textColor,
                                     ),

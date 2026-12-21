@@ -1381,5 +1381,6 @@
   "callSpeaker": "Haut-parleur",
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Couper le son",
-  "chatSelectText": "Sélectionner le texte"
+  "chatSelectText": "Sélectionner le texte",
+  "callsBluetoothPermission": "Pour utiliser un casque Bluetooth pendant les appels, autorisez l’accès aux appareils à proximité dans les paramètres de Jay."
 }

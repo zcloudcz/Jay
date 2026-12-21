@@ -1381,5 +1381,6 @@
   "callSpeaker": "Difuzor",
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Dezactivează sunetul",
-  "chatSelectText": "Selectează textul"
+  "chatSelectText": "Selectează textul",
+  "callsBluetoothPermission": "Pentru a folosi căști Bluetooth în apeluri, permite accesul la dispozitivele din apropiere în setările aplicației Jay."
 }

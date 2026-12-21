@@ -2,11 +2,15 @@ package cz.zcloud.jay
 
 import android.Manifest
 import android.app.KeyguardManager
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -39,6 +43,27 @@ class MainActivity : FlutterFragmentActivity() {
                     result.success(null)
                 } else {
                     result.notImplemented()
+                }
+            }
+        // Settings only checks access. The call flow owns permission prompts.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jay/call_settings")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "needsBluetoothPermission" -> result.success(
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
+                            PackageManager.PERMISSION_GRANTED
+                    )
+                    "openAppSettings" -> {
+                        try {
+                            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", packageName, null)))
+                            result.success(null)
+                        } catch (_: ActivityNotFoundException) {
+                            result.error("unavailable", null, null)
+                        }
+                    }
+                    else -> result.notImplemented()
                 }
             }
         // Spec 2026-12-21-call-ring-fix-and-bug-report, E1: before a call

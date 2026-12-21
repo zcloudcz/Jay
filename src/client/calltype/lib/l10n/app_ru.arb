@@ -1381,5 +1381,6 @@
   "callSpeaker": "Динамик",
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Выключить звук",
-  "chatSelectText": "Выделить текст"
+  "chatSelectText": "Выделить текст",
+  "callsBluetoothPermission": "Чтобы использовать Bluetooth-гарнитуру для звонков, разрешите доступ к устройствам поблизости в настройках приложения Jay."
 }

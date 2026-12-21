@@ -4146,5 +4146,9 @@
   "chatSelectText": "Select text",
   "@chatSelectText": {
     "description": "Open message for partial text selection"
+  },
+  "callsBluetoothPermission": "To use a Bluetooth headset for calls, allow Nearby devices in Jay’s app settings.",
+  "@callsBluetoothPermission": {
+    "description": "Opens Android app settings when Bluetooth access is missing for calls"
   }
 }

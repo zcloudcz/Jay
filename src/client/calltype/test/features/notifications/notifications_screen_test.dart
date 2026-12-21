@@ -9,6 +9,7 @@ import 'package:calltype/features/notifications/notification_service.dart';
 import 'package:calltype/features/notifications/notifications_screen.dart';
 import 'package:calltype_core/network/group_dtos.dart' show MuteMode;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
@@ -235,6 +236,39 @@ void main() {
       expect(find.byType(AlertDialog), findsNothing);
     });
   }
+
+  testWidgets('Bluetooth hint opens app settings and refreshes on resume', (
+    tester,
+  ) async {
+    const channel = MethodChannel('jay/call_settings');
+    var missing = true;
+    final calls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      calls.add(call.method);
+      return call.method == 'needsBluetoothPermission' ? missing : null;
+    });
+    await pump(
+      tester,
+      child: Provider<FullScreenIntentAccess?>.value(
+        value: FakeFullScreenAccess(),
+        child: const NotificationsScreen(),
+      ),
+    );
+    final hint = find.text(l10nEn.callsBluetoothPermission);
+    expect(calls, ['needsBluetoothPermission']);
+    await tester.ensureVisible(hint);
+    await tester.tap(hint);
+    await tester.pumpAndSettle();
+    expect(calls.last, 'openAppSettings');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    missing = false;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(calls.last, 'needsBluetoothPermission');
+    expect(hint, findsNothing);
+  });
 
   testWidgets('Android 14+: a missing full-screen call permission shows a '
       'row that opens the system setting', (tester) async {

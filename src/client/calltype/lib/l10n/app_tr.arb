@@ -1381,5 +1381,6 @@
   "callSpeaker": "Hoparlör",
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Sesi kapat",
-  "chatSelectText": "Metin seç"
+  "chatSelectText": "Metin seç",
+  "callsBluetoothPermission": "Aramalarda Bluetooth kulaklık kullanmak için Jay uygulama ayarlarında Yakındaki cihazlar iznini verin."
 }

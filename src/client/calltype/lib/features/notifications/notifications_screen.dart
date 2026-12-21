@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/auth/app_lock.dart';
@@ -25,6 +26,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   /// null elsewhere.
   FullScreenIntentAccess? _fullScreen;
   bool _fullScreenAllowed = true;
+  static const _callSettings = MethodChannel('jay/call_settings');
+  bool _needsBluetoothPermission = false;
   AppLifecycleListener? _lifecycle;
   late final Future<bool>? _pinEnabled;
 
@@ -37,10 +40,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     unawaited(context.read<NotificationService>().refreshPermission());
     _fullScreen = context.read<FullScreenIntentAccess?>();
     if (_fullScreen != null) {
-      unawaited(_checkFullScreen());
+      _refreshCallPermissions();
       // Back from the system setting the permission may have changed.
       _lifecycle = AppLifecycleListener(
-        onResume: () => unawaited(_checkFullScreen()),
+        onResume: _refreshCallPermissions,
       );
     }
   }
@@ -49,6 +52,34 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   void dispose() {
     _lifecycle?.dispose();
     super.dispose();
+  }
+
+  void _refreshCallPermissions() {
+    unawaited(_checkFullScreen());
+    unawaited(_checkBluetooth());
+  }
+
+  Future<void> _checkBluetooth() async {
+    try {
+      final missing = await _callSettings.invokeMethod<bool>(
+        'needsBluetoothPermission',
+      );
+      if (mounted && missing != null && missing != _needsBluetoothPermission) {
+        setState(() => _needsBluetoothPermission = missing);
+      }
+    } on MissingPluginException {
+      // No Android settings integration on this host.
+    } on PlatformException {
+      // Only show the hint when Android confirms access is missing.
+    }
+  }
+
+  Future<void> _openAppSettings() async {
+    try {
+      await _callSettings.invokeMethod<void>('openAppSettings');
+    } on PlatformException {
+      // The hint also describes how to grant access manually.
+    }
   }
 
   Future<void> _checkFullScreen() async {
@@ -163,6 +194,13 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               subtitle: Text(l10n.notificationsFullScreenSubtitle),
               trailing: const Icon(Icons.open_in_new),
               onTap: _requestFullScreen,
+            ),
+          if (_needsBluetoothPermission)
+            ListTile(
+              leading: const Icon(Icons.bluetooth_disabled),
+              title: Text(l10n.callsBluetoothPermission),
+              trailing: const Icon(Icons.open_in_new),
+              onTap: _openAppSettings,
             ),
           if (_fullScreen != null)
             ListTile(

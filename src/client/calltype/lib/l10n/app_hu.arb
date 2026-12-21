@@ -1381,5 +1381,6 @@
   "callSpeaker": "Kihangosító",
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Hang némítása",
-  "chatSelectText": "Szöveg kijelölése"
+  "chatSelectText": "Szöveg kijelölése",
+  "callsBluetoothPermission": "Bluetooth-headsetes hívásokhoz engedélyezd a közeli eszközök elérését a Jay alkalmazás beállításaiban."
 }

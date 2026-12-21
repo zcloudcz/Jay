@@ -1381,5 +1381,6 @@
   "callSpeaker": "Reproduktor",
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Ztlumit zvuk",
-  "chatSelectText": "Vybrat text"
+  "chatSelectText": "Vybrat text",
+  "callsBluetoothPermission": "Pro hovory přes Bluetooth sluchátka povolte v nastavení aplikace Jay přístup k zařízením v okolí."
 }
