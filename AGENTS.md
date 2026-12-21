@@ -118,11 +118,11 @@ server. The gateway route passes the same flag as `"bg": true`.
 An `offer` call signal to an offline device sends `incoming_call` (muted only by
 a 1:1 mute in mode `all`), unless the device can RING (iOS VoIP token, or
 Android registered with `ringCalls`): then the hub keeps a pending call (offer +
-ICE, 45 s, in memory, `PendingCallStore`), answers the caller `ringing` and
+ICE, 60 s since 1.9.0, in memory, `PendingCallStore`), answers the caller `ringing` and
 sends a VoIP push (`apns-push-type: voip`, topic `<BundleId>.voip`) or a
 data-only FCM ring instead; hub `RequestPendingCalls` / `DeclinePendingCall`,
 signals `ringing` / `cancelled`, Android `call_cancelled` push. Contract:
-`docs/superpowers/specs/2026-11-06-call-ringing.md`. Dead tokens are cleared: FCM 404 `UNREGISTERED`,
+`docs/superpowers/specs/2026-11-06-call-ringing.md`; ring windows (60 s on every side), phone apps going offline in the background and the device diagnostic log: `docs/superpowers/specs/2026-12-21-call-ring-fix-and-bug-report.md`. Dead tokens are cleared: FCM 404 `UNREGISTERED`,
 APNs 410 or 400 `BadDeviceToken`/`Unregistered`, Web Push 404/410.
 
 Code: shared library `src/server/CallType.Push/` (`IPushSender` per provider: `FcmSender`, `ApnsSender`,

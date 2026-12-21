@@ -20,6 +20,10 @@ import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/spaces/space_api.dart' show SpaceApiClient;
 import 'package:calltype_core/storage/drift_protocol_store.dart';
 import 'core/network/signalr_client.dart';
+import 'core/app_version.dart';
+import 'core/diag/diag_store.dart';
+import 'core/network/hub_lifecycle.dart';
+import 'core/network/push_service.dart' show PushStatus, PushTransport;
 import 'core/network/reconnect_triggers.dart';
 import 'core/network/group_call_manager.dart';
 import 'core/network/webrtc_manager.dart';
@@ -84,9 +88,32 @@ import 'l10n/l10n.dart';
 /// for connection identity).
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Device diagnostic log (spec 2026-12-21, C2): opened first, so a failing
+  // start is in it too.
+  openDiag('ui');
+  _logUncaughtErrors();
+  Diag.log('app', 'start', {
+    'version': appVersion,
+    'platform': kIsWeb ? 'web' : defaultTargetPlatform.name,
+  });
   configureSpaceInviteUrl(spaceInviteIntent.capture);
 
   await _start();
+}
+
+/// Uncaught errors go to the diagnostic log (type and code locations, never
+/// the message) and on to whoever handled them before.
+void _logUncaughtErrors() {
+  final previous = FlutterError.onError;
+  FlutterError.onError = (details) {
+    Diag.error('flutter_error', details.exception, details.stack);
+    previous?.call(details);
+  };
+  final previousPlatform = PlatformDispatcher.instance.onError;
+  PlatformDispatcher.instance.onError = (error, stack) {
+    Diag.error('uncaught', error, stack);
+    return previousPlatform?.call(error, stack) ?? false;
+  };
 }
 
 /// Single writer across isolates (spec 2026-12-19-background-sync): on
@@ -595,6 +622,7 @@ Future<void> _start() async {
       }
       // A message push while the app is visible means the hub was down:
       // look at the connection now, the hub replay brings the messages.
+      Diag.log('push', 'foreground', {'type': data['type']});
       if (data['type'] == 'message' || data['type'] == 'group_message') {
         unawaited(signalRClient.reconnectNow());
       }
@@ -611,7 +639,35 @@ Future<void> _start() async {
   // Background sync run by THIS isolate (spec 2026-12-19-background-sync):
   // an Android push handed over by the background isolate, or an iOS
   // content-available wake. Same inbox, same queue as the hub stream.
-  var hubParked = false;
+  // Phones park the hub in the background so the server rings them through
+  // the push path (HubLifecycle says why); desktop and web never do.
+  CallRingCoordinator? coordinatorForHub;
+  final hubLifecycle = HubLifecycle(
+    holdsHub: () =>
+        callHoldsHub(
+          calls: webrtcManager,
+          groupCalls: groupCalls,
+          ringing: coordinatorForHub?.hasRing ?? false,
+        ) ||
+        // A file being uploaded: its message is sent over the hub when the
+        // upload ends, also when the user switched to another app.
+        MediaService.instance.uploading,
+    canRingOffline: () =>
+        ringPlatform != null &&
+        notifications.pushStatus == PushStatus.registered &&
+        (!isIos || notifications.voipTransport != PushTransport.none),
+    disconnect: signalRClient.disconnect,
+    connect: () {
+      if (devices.isOpen) {
+        unawaited(signalRClient.connect().catchError((Object _) {}));
+      }
+    },
+    reconnectNow: () => unawaited(signalRClient.reconnectNow()),
+    // iOS suspends within seconds; Android gets a grace so a quick look at
+    // another app does not rebuild the connection.
+    grace: isIos ? Duration.zero : const Duration(seconds: 5),
+  );
+  signalRClient.onDiag = (event, fields) => Diag.log('hub', event, fields);
   final pushSync = UiPushSync(
     fetch: (after) => apiClient.getPendingMessages(after: after),
     acknowledge: apiClient.acknowledgeMessages,
@@ -620,10 +676,9 @@ Future<void> _start() async {
     resumed: () =>
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
     parkHub: () async {
-      // Never under a call: its signalling runs over the hub.
-      if (callHoldsHub(calls: webrtcManager, groupCalls: groupCalls)) return;
-      hubParked = true;
-      await signalRClient.disconnect();
+      // Never under a call or a system ring that waits for its offer: its
+      // signalling runs over the hub.
+      await hubLifecycle.park(force: true);
     },
     suppressNotifications: (value) => notifications.suppressMessages = value,
     reconnect: () => unawaited(signalRClient.reconnectNow()),
@@ -645,9 +700,16 @@ Future<void> _start() async {
           }
         : null,
   );
-  iosBackgroundPush = pushSync.onIosBackgroundPush;
+  iosBackgroundPush = () async {
+    Diag.log('sync', 'ios_wake');
+    final result = await pushSync.onIosBackgroundPush();
+    Diag.log('sync', 'ios_wake_done', {'result': result});
+    return result;
+  };
   _inboxOwner.onSync = (push) async {
+    Diag.log('sync', 'ui_handover', {'type': push['type']});
     await pushSync.run(uiPushSyncBudget, push: push);
+    Diag.log('sync', 'ui_handover_done');
   };
   if (ringPlatform != null) {
     ringCoordinator = CallRingCoordinator(
@@ -655,7 +717,15 @@ Future<void> _start() async {
       calls: webrtcManager,
       signalR: signalRClient,
       onMissedCall: notifications.onMissedCall,
+      // Phones only (ringPlatform is null elsewhere).
+      // Unknown (null, the first moments of a start) counts as visible:
+      // the in-app ringing screen is about to be there.
+      inBackground: () {
+        final state = WidgetsBinding.instance.lifecycleState;
+        return state != null && state != AppLifecycleState.resumed;
+      },
     );
+    coordinatorForHub = ringCoordinator;
     // Subscribes before SignalR connects: the hub delivers pending calls and
     // `cancelled` tombstones right on connect.
     unawaited(ringCoordinator.start());
@@ -694,6 +764,7 @@ Future<void> _start() async {
   // An incoming call while the app is in the background: ring visibly. The
   // notification is withdrawn as soon as the call stops ringing.
   var ringingFrom = '';
+  webrtcManager.addListener(hubLifecycle.onCallsChanged);
   webrtcManager.addListener(() {
     final remote = webrtcManager.remoteDeviceId;
     // A call ringing in CallKit / the Android call screen needs no second
@@ -726,21 +797,19 @@ Future<void> _start() async {
   // Back from the system settings (or another app): the permission may have
   // changed there.
   AppLifecycleListener(
+    onStateChange: (state) {
+      Diag.log('app', 'lifecycle', {'state': state});
+      // The process may be frozen right after: write what is buffered.
+      if (state != AppLifecycleState.resumed) unawaited(Diag.flush());
+    },
+    onPause: () {
+      if (isAndroid || isIos) hubLifecycle.onBackground();
+    },
     onResume: () {
       unawaited(notifications.refreshPermission());
-      if (hubParked) {
-        // An iOS push wake stopped the hub (UiPushSync); reconnectNow does
-        // nothing for a connection nobody wants, so connect again.
-        hubParked = false;
-        if (devices.isOpen) {
-          unawaited(signalRClient.connect().catchError((Object _) {}));
-        }
-      } else {
-        // Spec 2026-12-15-send-reliability C3: a phone back from sleep
-        // often holds a dead socket that still looks connected. Look now
-        // instead of waiting for the transport's timeout or for the user.
-        unawaited(signalRClient.reconnectNow());
-      }
+      // A parked hub (background, or an iOS push wake) is connected again;
+      // otherwise the connection is probed (send-reliability C3).
+      hubLifecycle.onForeground();
       // Back in the foreground: failed messages get a try now (R2), and
       // the chat on screen counts as read now (S2).
       unawaited(resend.trigger());

@@ -215,7 +215,7 @@ public class GatewayEndpointTests
         AssertNoClearRouting(request.BodyText);
         var message = JsonNode.Parse(request.BodyText)!["message"]!;
         message["notification"].Should().BeNull("a ring is data-only");
-        message["android"]!.ToJsonString().Should().Be("{\"priority\":\"high\",\"ttl\":\"45s\"}");
+        message["android"]!.ToJsonString().Should().Be("{\"priority\":\"high\",\"ttl\":\"60s\"}");
         message["data"]!.ToJsonString().Should().Be($"{{\"v\":\"2\",\"k\":\"{k}\",\"callId\":\"{Uuid}\",\"d\":\"{d}\"}}");
     }
 

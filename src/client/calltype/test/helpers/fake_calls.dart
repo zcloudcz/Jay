@@ -30,6 +30,27 @@ class CallTestSignal extends SignalRClient {
   bool online;
   int connects = 0;
 
+  /// `businessGroupId` of every CallSignal sent, in order.
+  final scopes = <String?>[];
+
+  /// Throws from `sendCallSignal` for this signal type (a dropped socket).
+  String? failSendOf;
+
+  /// The transport says "connected" but nothing answers (a phone back from
+  /// sleep): hub calls hang until a probe replaced it.
+  bool dead = false;
+  int probes = 0;
+
+  @override
+  Future<void> reconnectNow() async {
+    probes++;
+    if (dead) {
+      dead = false;
+      online = false;
+      await connect();
+    }
+  }
+
   /// Runs when the app asks for its pending calls (the server delivers the
   /// offer then).
   void Function()? onRequestPendingCalls;
@@ -45,6 +66,7 @@ class CallTestSignal extends SignalRClient {
 
   @override
   Future<void> requestPendingCalls() async {
+    if (dead) return Completer<void>().future;
     hub.add('RequestPendingCalls');
     onRequestPendingCalls?.call();
   }
@@ -64,7 +86,9 @@ class CallTestSignal extends SignalRClient {
     String? businessGroupId,
   }) async {
     final inner = (jsonDecode(payload) as Map)['payload'];
+    if (type == failSendOf) throw StateError('socket closed');
     sent.add('$type $inner'.trim());
+    scopes.add(businessGroupId);
   }
 
   /// Delivers a call signal from [sender] the way the hub relays it.
@@ -121,6 +145,10 @@ class CallTestSender implements RTCRtpSender {
 
 class CallTestPeer implements RTCPeerConnection {
   bool closed = false;
+
+  /// `addCandidate` throws for candidates containing this text.
+  String? rejectCandidates;
+  final candidates = <String>[];
   @override
   void Function(RTCIceCandidate)? onIceCandidate;
   @override
@@ -140,7 +168,13 @@ class CallTestPeer implements RTCPeerConnection {
   @override
   Future<void> setRemoteDescription(RTCSessionDescription description) async {}
   @override
-  Future<void> addCandidate(RTCIceCandidate candidate) async {}
+  Future<void> addCandidate(RTCIceCandidate candidate) async {
+    final text = candidate.candidate ?? '';
+    final reject = rejectCandidates;
+    if (reject != null && text.contains(reject)) throw StateError('bad');
+    candidates.add(text);
+  }
+
   @override
   Future<void> close() async {
     closed = true;
@@ -160,6 +194,7 @@ class CallTestPeer implements RTCPeerConnection {
 WebRTCManager testCallManager(
   CallTestSignal signal, {
   List<CallTestPeer>? peers,
+  Future<MediaStream> Function(Map<String, dynamic>)? mediaFactory,
 }) => WebRTCManager(
   signalRClient: signal,
   apiClient: CallTestApi(),
@@ -170,7 +205,7 @@ WebRTCManager testCallManager(
     return peer;
   },
   rendererFactory: CallTestRenderer.new,
-  mediaFactory: (_) async => CallTestMedia(),
+  mediaFactory: mediaFactory ?? (_) async => CallTestMedia(),
 );
 
 /// The system call UI (CallKit / Android call screen) as a recorder.
@@ -190,7 +225,12 @@ class FakeRingPlatform implements CallRingPlatform {
   Stream<RingEvent> get events => controller.stream;
 
   @override
-  Future<void> showIncoming(IncomingRing ring) async => shown.add(ring.callId);
+  Future<void> showIncoming(IncomingRing ring) async {
+    if (failShow) throw StateError('no system ui');
+    shown.add(ring.callId);
+  }
+
+  bool failShow = false;
 
   @override
   Future<void> end(String callId) async => ended.add(callId);

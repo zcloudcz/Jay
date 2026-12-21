@@ -736,7 +736,7 @@ public sealed class GroupCallService(IHubContext<MessengerHub> hub, IServiceScop
             .ToList();
         // Online devices first and all at once: a ring is one hub send and
         // must never wait behind a push provider (10 s and more per stalled
-        // request would eat the 45 s the ring and the 60 s the starter has).
+        // request would eat the 60 s the ring and the 60 s the starter has).
         var offline = eligible.Where(d => !MessengerHub.TryGetConnection(d, out _)).ToList();
         await Task.WhenAll(eligible.Except(offline).Select(device => Guarded(() => SendAsync(device, ring))));
         // Generic alert, same as a 1:1 call to an offline phone (N5):

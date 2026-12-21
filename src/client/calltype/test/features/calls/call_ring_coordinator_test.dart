@@ -21,6 +21,8 @@ void main() {
   late List<CallTestPeer> peers;
   late CallRingCoordinator coordinator;
 
+  var background = false;
+
   CallRingCoordinator build({bool showsMissed = false}) {
     platform = FakeRingPlatform(showsMissedOnTimeout: showsMissed);
     return coordinator = CallRingCoordinator(
@@ -28,6 +30,7 @@ void main() {
       calls: calls,
       signalR: signal,
       onMissedCall: (caller) async => missed.add(caller),
+      inBackground: () => background,
     );
   }
 
@@ -36,6 +39,112 @@ void main() {
     peers = [];
     calls = testCallManager(signal, peers: peers);
     missed = [];
+    background = false;
+  });
+
+  // -- 1.9.0 (spec 2026-12-21-call-ring-fix-and-bug-report) -----------------
+
+  test('D7: an offer over the hub while the app is in the background rings '
+      'in the system call UI, and accept there answers it', () async {
+    build();
+    await coordinator.start();
+    background = true;
+    var sawInAppRinging = false;
+    calls.addListener(() {
+      if (calls.isIncoming && !calls.ringsInSystemUi) sawInAppRinging = true;
+    });
+
+    signal.deliver('caller', 'offer', callId);
+    await pumpEventQueue();
+    expect(platform.shown, [callId]);
+    expect(calls.ringsInSystemUi, isTrue);
+    expect(coordinator.hasRing, isTrue);
+    // Listeners added after the coordinator (the app's notification and
+    // ring screen) never see an in-app ring.
+    expect(sawInAppRinging, isFalse);
+
+    platform.controller.add(const RingAccepted(callId));
+    await pumpEventQueue();
+    expect(calls.state, CallState.connecting);
+    expect(signal.sent, contains(startsWith('answer')));
+  });
+
+  test('D7: in the foreground a hub offer keeps the in-app ringing', () async {
+    build();
+    await coordinator.start();
+    signal.deliver('caller', 'offer', callId);
+    await pumpEventQueue();
+    expect(platform.shown, isEmpty);
+    expect(calls.ringsInSystemUi, isFalse);
+    expect(calls.isIncoming, isTrue);
+  });
+
+  test(
+    'D7: when the system UI cannot be shown the call rings in the app',
+    () async {
+      build();
+      platform.failShow = true;
+      await coordinator.start();
+      background = true;
+      signal.deliver('caller', 'offer', callId);
+      await pumpEventQueue();
+      expect(calls.isIncoming, isTrue);
+      expect(calls.ringsInSystemUi, isFalse);
+      expect(coordinator.hasRing, isFalse);
+    },
+  );
+
+  test('D9: a dead socket that still says "connected" is probed and '
+      'replaced before the pending call is requested', () async {
+    signal
+      ..online = true
+      ..dead = true;
+    build();
+    await coordinator.start();
+    signal.onRequestPendingCalls = () =>
+        signal.deliver('caller', 'offer', callId);
+
+    platform.controller.add(const RingAccepted(callId));
+    await pumpEventQueue();
+    expect(signal.probes, 1);
+    expect(signal.connects, 1, reason: 'the dead transport was replaced');
+    expect(signal.hub, ['RequestPendingCalls']);
+    expect(calls.state, CallState.connecting);
+  });
+
+  test('D10: an offer that arrives after the accept timeout is ended at '
+      'once with a plain hangup instead of ringing invisibly', () {
+    calls.dispose();
+    fakeAsync((async) {
+      // Built inside the fake zone: the manager's signal handling runs on
+      // microtasks of the zone it subscribed in.
+      signal = CallTestSignal();
+      calls = testCallManager(signal, peers: peers);
+      build();
+      coordinator.start();
+      async.flushMicrotasks();
+      platform.controller.add(const RingAccepted(callId));
+      async.elapse(const Duration(seconds: 21));
+      expect(platform.ended, [callId]);
+      expect(missed, [null]);
+
+      signal.deliver('caller', 'offer', callId);
+      async.flushMicrotasks();
+      expect(calls.state, CallState.ended);
+      expect(signal.sent, ['hangup'], reason: 'not "declined"');
+    });
+  });
+
+  test('D10: a ring timeout of the system UI is a plain hangup', () async {
+    build();
+    await coordinator.start();
+    platform.controller.add(const RingIncoming(callId));
+    signal.deliver('caller', 'offer', callId);
+    await pumpEventQueue();
+    platform.controller.add(const RingTimedOut(callId));
+    await pumpEventQueue();
+    expect(calls.state, CallState.ended);
+    expect(signal.sent, ['hangup']);
   });
 
   tearDown(() async {
@@ -90,7 +199,7 @@ void main() {
     expect(signal.sent, contains('answer v=0'));
   });
 
-  test('accept without an offer within 10 s ends the system call and '
+  test('accept without an offer within 20 s ends the system call and '
       'reports a missed call', () {
     fakeAsync((async) {
       build();
@@ -98,7 +207,7 @@ void main() {
       async.flushMicrotasks();
       platform.controller.add(const RingAccepted(callId));
       async.flushMicrotasks();
-      async.elapse(const Duration(seconds: 9));
+      async.elapse(const Duration(seconds: 19));
       expect(platform.ended, isEmpty);
       async.elapse(const Duration(seconds: 2));
       expect(platform.ended, [callId]);

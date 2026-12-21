@@ -788,6 +788,12 @@ Widget _searchScreen(
   );
 }
 
+/// A chat controller for sending into conversation [id] from outside its
+/// screen (the bug report sends a file to the support bot). The caller
+/// disposes it.
+ChatController chatControllerFor(BuildContext ctx, String id) =>
+    _chatController(ctx, id);
+
 ChatController _chatController(BuildContext ctx, String id, {String? root}) {
   final devices = ctx.read<DeviceService>();
   final contacts = ctx.read<ContactsController>();

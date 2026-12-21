@@ -83,6 +83,9 @@ import flutter_callkit_incoming
       self?.handleApnsCall(call, result: result)
     }
     apnsChannel = channel
+    // The app is open now: the "tap to open" call notice has done its job.
+    UNUserNotificationCenter.current().removeDeliveredNotifications(
+      withIdentifiers: [AppDelegate.callWithoutEngineNotification])
     if let token = voipToken {
       SwiftFlutterCallkitIncomingPlugin.sharedInstance?.setDevicePushTokenVoIP(token)
     }
@@ -276,6 +279,11 @@ import flutter_callkit_incoming
       update.hasVideo = false
       fallbackProvider.reportNewIncomingCall(with: uuid, update: update) { [weak self] _ in
         self?.fallbackProvider.reportCall(with: uuid, endedAt: Date(), reason: .failed)
+        // 1.9.0 (spec 2026-12-21, D12): CallKit cannot ring here, because
+        // without an engine no Dart code could answer. Leave something the
+        // user can act on: the pending offer waits on the server for the
+        // ring time, so opening Jay from this notification still rings.
+        AppDelegate.notifyCallWithoutEngine()
         completion()
       }
       return
@@ -295,8 +303,8 @@ import flutter_callkit_incoming
     // R9: keep Jay calls out of the Phone app's Recents (privacy).
     data.includesCallsInRecents = false
     data.audioSessionMode = "voiceChat"
-    // The caller rings for 45 s; so does CallKit.
-    data.duration = 45000
+    // The caller rings for 60 s (WebRTCManager.ringTimeout); so does CallKit.
+    data.duration = 60000
     // The plugin's missed-call notification is not localized; the Dart side
     // shows a localized one instead.
     data.isShowMissedCallNotification = false
@@ -311,6 +319,24 @@ import flutter_callkit_incoming
     plugin.showCallkitIncoming(data, fromPushKit: true) {
       completion()
     }
+  }
+
+  static let callWithoutEngineNotification = "jay-incoming-call"
+
+  /// A plain local notification for a call that arrived while no Flutter
+  /// engine exists (the app was terminated). No caller data, like every
+  /// push (R4). Czech for a `cs` device, else English: the same rule the
+  /// server uses for push texts; the ARB strings are not reachable here.
+  static func notifyCallWithoutEngine() {
+    let content = UNMutableNotificationContent()
+    content.title = "Jay"
+    let czech = Locale.preferredLanguages.first?.hasPrefix("cs") ?? false
+    content.body =
+      czech ? "Příchozí hovor. Klepnutím otevřete Jay." : "Incoming call. Tap to open Jay."
+    content.sound = UNNotificationSound.default
+    let request = UNNotificationRequest(
+      identifier: callWithoutEngineNotification, content: content, trigger: nil)
+    UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
   }
 
   /// What a VoIP push asks for. v2: the clear `callId` decides; `d` only adds

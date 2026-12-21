@@ -15,12 +15,12 @@ A messenger whose calls never ring on a locked phone is not usable for calls.
 
 | # | Decision | Why |
 |---|---|---|
-| R1 | The server keeps a **pending call** for an offline callee that can ring (R2): the offer envelope plus the caller's later `ice-candidate` signals, in memory (`IMemoryCache`, single B1 instance), for **45 s** (the caller's ring timeout). On the callee's next hub connect they are delivered as ordinary `CallSignal`s, in order. | Ringing needs the offer to survive until the callee's app is up |
+| R1 | The server keeps a **pending call** for an offline callee that can ring (R2): the offer envelope plus the caller's later `ice-candidate` signals, in memory (`IMemoryCache`, single B1 instance), for **60 s** (45 s before 1.9.0) (the caller's ring timeout). On the callee's next hub connect they are delivered as ordinary `CallSignal`s, in order. | Ringing needs the offer to survive until the callee's app is up |
 | R2 | "Can ring" = iOS device with a **VoIP token** (PushKit), or Android device whose FCM registration declared `ringCalls: true`. Anything else (web, desktop, old app versions) keeps today's behaviour exactly: `unavailable` + alert push. | Old clients must not regress; capability is explicit, never guessed |
-| R3 | iOS: VoIP push (`apns-push-type: voip`, topic `<BundleId>.voip`, priority 10, expiration 0) with the same `.p8` token auth. The app MUST report it to CallKit immediately (iOS kills apps that do not). Android: data-only high-priority FCM message, `ttl` 45 s; the app's background handler shows a full-screen call notification. | Platform rules; no new Apple asset needed (token auth covers the voip topic) |
+| R3 | iOS: VoIP push (`apns-push-type: voip`, topic `<BundleId>.voip`, priority 10, expiration 0) with the same `.p8` token auth. The app MUST report it to CallKit immediately (iOS kills apps that do not). Android: data-only high-priority FCM message, `ttl` 60 s; the app's background handler shows a full-screen call notification. | Platform rules; no new Apple asset needed (token auth covers the voip topic) |
 | R4 | Push payload stays metadata-free like N2: `type`, `callId` (random UUID the caller generated), `conversationId` (same value as today's call push), `v`. **No caller name or device id.** CallKit / Android first show "Jay" + localized "Incoming call"; once the offer arrives over SignalR the app may update the displayed name from its local contacts. | E2E/metadata stance of N2 |
-| R5 | The caller is told the callee is being rung: `CallSignal { signalType: "ringing" }` instead of `unavailable`. The caller keeps ringing until answer, hangup or its existing 45 s timeout. An old caller app ignores the unknown signal and simply rings to its timeout. | Caller UX; backward compatible |
-| R6 | Cancel: caller `hangup` (or 45 s expiry) of a pending call removes it and leaves a **tombstone** for 2 min. A callee connecting with a tombstone gets `CallSignal { signalType: "cancelled" }` for that call; the app ends the CallKit call / dismisses the notification and shows a local "Missed call" notification. Android additionally gets a data-only FCM `call_cancelled` right away. iOS gets nothing extra (a VoIP push would have to report a NEW call). | iOS VoIP rule; Android can dismiss immediately |
+| R5 | The caller is told the callee is being rung: `CallSignal { signalType: "ringing" }` instead of `unavailable`. The caller keeps ringing until answer, hangup or its ring timeout (60 s; 45 s before 1.9.0). An old caller app ignores the unknown signal and simply rings to its timeout. | Caller UX; backward compatible |
+| R6 | Cancel: caller `hangup` (or 60 s expiry) of a pending call removes it and leaves a **tombstone** for 2 min. A callee connecting with a tombstone gets `CallSignal { signalType: "cancelled" }` for that call; the app ends the CallKit call / dismisses the notification and shows a local "Missed call" notification. Android additionally gets a data-only FCM `call_cancelled` right away. iOS gets nothing extra (a VoIP push would have to report a NEW call). | iOS VoIP rule; Android can dismiss immediately |
 | R7 | Decline on the lock screen: the app calls hub `DeclinePendingCall(callId)`; the server removes the pending call and relays `CallSignal { signalType: "hangup", payload: <envelope with callId, payload "declined"> }` to the caller (if online). | Caller learns at once, no need to wait for the offer |
 | R8 | Mutes unchanged: a 1:1 mute in mode `all` means no push and no pending call (caller gets `unavailable`, as today). | N5 |
 | R9 | Out of scope: video preview in CallKit, call history integration in the iOS Phone app ("Recents" is CallKit default, leave `includesCallsInRecents` = false for privacy), group calls, desktop. | Size |
@@ -41,7 +41,7 @@ Offer to an OFFLINE target, not muted (R8):
 - Parse the offer payload envelope `{"v":1,"callId":"...","payload":"..."}`. If it does not parse or `callId` is
   missing/longer than 64 chars -> today's path (`unavailable` + `ForCall` alert push).
 - If the target can ring (R2): store `PendingCall { CallId, CallerDeviceId, TargetDeviceId, BusinessGroupId,
-  Signals: [(signalType, payload)], CreatedAt }` keyed by `(target, callId)`, absolute expiry 45 s; reply to the
+  Signals: [(signalType, payload)], CreatedAt }` keyed by `(target, callId)`, absolute expiry 60 s; reply to the
   caller `CallSignal { senderId: target, signalType: "ringing", payload: <offer envelope echoed>, businessGroupId }`;
   send the ring push (1.3). Several pending calls per target are allowed (different callers).
 - Else: today's path, unchanged.
@@ -50,7 +50,7 @@ Other signals to an offline target:
   extra dropped). Otherwise dropped as today.
 - `hangup` matching a pending call from the same caller -> remove it, write tombstone `(target, callId)` 2 min, send
   Android `call_cancelled` push if the target is an FCM ring device.
-- 45 s expiry -> tombstone as well (use a PostEvictionCallback or check expiry lazily; must be covered by a test).
+- 60 s expiry -> tombstone as well (use a PostEvictionCallback or check expiry lazily; must be covered by a test).
 On callee hub connect (`OnConnectedAsync`, after `SendPendingAsync`) and in a new hub method
 `RequestPendingCalls()` (idempotent, for an app that registered its listeners late):
 - For each pending call of this device: send its signals in order as `CallSignal { senderId: caller, signalType,
@@ -70,7 +70,7 @@ carries `BusinessGroupId` and delivery repeats it.
   `{"aps":{},"type":"incoming_call","callId":"...","conversationId":"...","v":"1"}`. 400 BadDeviceToken / 410
   Unregistered -> clear `VoipPushToken` only.
 - Android ring (`FcmSender`): data-only message, NO `notification` block:
-  `{"message":{"token":..., "android":{"priority":"high","ttl":"45s"}, "data":{"type":"incoming_call","callId":...,
+  `{"message":{"token":..., "android":{"priority":"high","ttl":"60s"}, "data":{"type":"incoming_call","callId":...,
   "conversationId":...,"v":"1"}}}`; `call_cancelled` same shape with `type: "call_cancelled"`.
 - A ring push replaces the alert `incoming_call` push for ring-capable devices (never both).
 - Golden tests in `PushPayloadsTests` for the three new bodies; sender header tests for voip.

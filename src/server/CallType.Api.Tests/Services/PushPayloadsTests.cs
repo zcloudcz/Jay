@@ -120,14 +120,14 @@ public class PushPayloadsTests
     private const string CallId = "8c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
 
     [Fact]
-    public void Fcm_ring_is_data_only_high_priority_with_45s_ttl()
+    public void Fcm_ring_is_data_only_high_priority_with_60s_ttl()
     {
         var json = PushPayloads.Serialize(PushPayloads.FcmRing("tok",
             PushNotification.ForRing(Guid.Parse(Conv), CallId)));
 
         json.Should().Be(
             "{\"message\":{\"token\":\"tok\"," +
-            "\"android\":{\"priority\":\"high\",\"ttl\":\"45s\"}," +
+            "\"android\":{\"priority\":\"high\",\"ttl\":\"60s\"}," +
             "\"data\":{\"type\":\"incoming_call\",\"callId\":\"" + CallId + "\"," +
             "\"conversationId\":\"" + Conv + "\",\"v\":\"1\"}}}");
     }
@@ -140,7 +140,7 @@ public class PushPayloadsTests
 
         json.Should().Be(
             "{\"message\":{\"token\":\"tok\"," +
-            "\"android\":{\"priority\":\"high\",\"ttl\":\"45s\"}," +
+            "\"android\":{\"priority\":\"high\",\"ttl\":\"60s\"}," +
             "\"data\":{\"type\":\"call_cancelled\",\"callId\":\"" + CallId + "\"," +
             "\"conversationId\":\"" + Conv + "\",\"v\":\"1\"}}}");
     }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:calltype/app/notification_routes.dart';
@@ -22,6 +23,38 @@ import '../features/notifications/fake_notifications.dart';
 import '../helpers/localized_app.dart';
 
 void main() {
+  // 1.9.0, D5: a tap on the "Incoming call" notification opened the chat
+  // with go(), which removed the incoming call screen for good.
+  testWidgets('a notification opened while a call rings keeps the call '
+      'screen on top', (tester) async {
+    Widget page(BuildContext context, GoRouterState state) =>
+        Scaffold(body: Text(state.uri.path));
+    final router = GoRouter(
+      initialLocation: '/chats',
+      routes: [
+        GoRoute(path: '/chats', builder: page),
+        GoRoute(path: '/chats/:id', builder: page),
+        GoRoute(path: '/call/:id', builder: page),
+      ],
+    );
+    addTearDown(router.dispose);
+    await tester.pumpWidget(MaterialApp.router(routerConfig: router));
+    unawaited(router.push<void>('/call/peer'));
+    await tester.pumpAndSettle();
+    expect(find.text('/call/peer'), findsOneWidget);
+
+    openNotificationRoute(router, '/chats/peer', ringingCallPeer: 'peer');
+    await tester.pumpAndSettle();
+    expect(find.text('/call/peer'), findsOneWidget);
+    expect(router.canPop(), isTrue, reason: 'the chat is underneath');
+
+    // No call ringing: the chat, as before.
+    openNotificationRoute(router, '/chats/peer');
+    await tester.pumpAndSettle();
+    expect(find.text('/chats/peer'), findsOneWidget);
+    expect(find.text('/call/peer'), findsNothing);
+  });
+
   testWidgets('opened pushes and local taps resolve through the router', (
     tester,
   ) async {

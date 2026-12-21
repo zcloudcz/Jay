@@ -191,6 +191,11 @@ class MediaService extends ChangeNotifier {
   /// Upload progress of an own message, by message id.
   MediaProgress? uploadOf(String messageId) => _uploads[messageId];
 
+  /// An upload is running. Its message goes out over the hub right after,
+  /// so a phone in the background keeps the hub until then (HubLifecycle).
+  bool get uploading =>
+      _uploads.values.any((p) => p.phase == MediaPhase.uploading);
+
   /// Download progress, by media id.
   MediaProgress? downloadOf(String mediaId) => _downloads[mediaId];
 

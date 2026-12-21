@@ -614,7 +614,7 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
     /// between two devices for voice/video calls. These must be delivered in
     /// real-time and are never stored in the message queue. The one exception
     /// is a callee whose phone can ring while the app is closed: its offer and
-    /// ICE wait in memory for at most 45 s (PendingCallStore, spec
+    /// ICE wait in memory for at most 60 s (PendingCallStore, spec
     /// 2026-11-06-call-ringing).
     /// </summary>
     public Task CallSignal(Guid targetDeviceId, string signalType, string payload) =>
@@ -749,7 +749,7 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
         }
 
         // Tell the caller right away instead of letting their UI ring into
-        // the void for the full 45 s timeout (beta feedback). Only the
+        // the void for the full ring timeout (beta feedback). Only the
         // initial offer is answered this way: later signals of a call that
         // is not pending are still dropped silently. The original envelope
         // is echoed back so the client can match the reply to its callId.
@@ -785,7 +785,7 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
                     new PendingCallSignal(signalType, payload));
             case "hangup":
                 // A hangup also reaches a call whose ring already timed out
-                // (the caller app hangs up at its own 45 s timeout), so the
+                // (the caller app hangs up at its own ring timeout), so the
                 // Android notification is dismissed then as well.
                 if (online && !pendingCalls.HasPending(targetDeviceId, callId, senderDeviceId)) return false;
                 var tombstone = pendingCalls.Cancel(targetDeviceId, callId, senderDeviceId);

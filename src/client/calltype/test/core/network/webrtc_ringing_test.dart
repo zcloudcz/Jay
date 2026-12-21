@@ -51,14 +51,14 @@ void main() {
     },
   );
 
-  test('ringing does not end the call early; the 45 s timeout still does', () {
+  test('ringing does not end the call early; the 60 s timeout still does', () {
     fakeAsync((async) {
       final local = CallTestSignal(online: true);
       final caller = testCallManager(local);
       caller.startCall('callee');
       async.flushMicrotasks();
       local.deliver('callee', 'ringing', caller.callId!);
-      async.elapse(const Duration(seconds: 44));
+      async.elapse(const Duration(seconds: 59));
       expect(caller.state, CallState.ringing);
       expect(caller.isRemoteRinging, isTrue);
       async.elapse(const Duration(seconds: 2));

@@ -18,7 +18,16 @@ final pendingNotificationRoute = ValueNotifier<String?>(null);
 const notificationTapParameter = 'notificationTap';
 const notificationUnavailableParameter = 'notificationUnavailable';
 
-void openNotificationRoute(GoRouter router, String route) {
+/// [ringingCallPeer]: the peer of a 1:1 call that rings in the app right
+/// now. WHY: `go()` below replaces the stack, and with it the incoming call
+/// screen; the overlay opens that screen once per call, so after a tap on
+/// the "Incoming call" notification the user stood in the chat with no way
+/// to accept (1.9.0, D5). The call screen is put back on top.
+void openNotificationRoute(
+  GoRouter router,
+  String route, {
+  String? ringingCallPeer,
+}) {
   final uri = Uri.parse(route);
   final destination = uri
       .replace(
@@ -33,6 +42,9 @@ void openNotificationRoute(GoRouter router, String route) {
     unawaited(router.push<void>(destination));
   } else {
     router.go(destination);
+  }
+  if (ringingCallPeer != null && !uri.path.startsWith('/call/')) {
+    unawaited(router.push<void>('/call/$ringingCallPeer'));
   }
 }
 

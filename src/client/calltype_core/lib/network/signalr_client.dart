@@ -136,6 +136,11 @@ class SignalRClient {
   /// When the next automatic attempt is planned (tests, diagnostics).
   bool get reconnectScheduled => _retryTimer != null;
 
+  /// Optional observer of connection events for the app's device
+  /// diagnostic log (event code + bools and numbers only, never payloads
+  /// or addresses). Null for the bots: nothing is recorded.
+  void Function(String event, Map<String, Object?> fields)? onDiag;
+
   final HubTransportFactory _transportFactory;
 
   final String _baseUrl;
@@ -267,12 +272,18 @@ class SignalRClient {
     if (_connecting != null) return _connecting;
     _cancelRetry();
     _connecting = _connect();
+    onDiag?.call('connect_start', {'attempt': _attempt});
     try {
       await _connecting;
       _refused = false;
+      onDiag?.call('connect_ok', {'connected': connected});
     } catch (e) {
       _refused = _connectionRefused(e);
       if (_refused) _refreshToken = true;
+      onDiag?.call('connect_failed', {
+        'refused': _refused,
+        'timeout': e is TimeoutException,
+      });
       rethrow;
     } finally {
       _connecting = null;
@@ -295,6 +306,10 @@ class SignalRClient {
               ? _attempt
               : reconnectDelays.length - 1];
     _attempt++;
+    onDiag?.call('retry_planned', {
+      'attempt': _attempt,
+      'ms': wait.inMilliseconds,
+    });
     _retryTimer = _newTimer(wait, () {
       _retryTimer = null;
       if (!_wanted || _disposed) return;
@@ -318,6 +333,7 @@ class SignalRClient {
       _attempt = 0;
     }
     _connectedAt = null;
+    onDiag?.call('closed', {'wanted': _wanted});
     _notify();
     _scheduleRetry();
   }
@@ -339,6 +355,7 @@ class SignalRClient {
     final probed = _hubConnection;
     if (probed != null && probed.isConnected) {
       if (await _alive(probed)) return;
+      onDiag?.call('probe_dead', const {});
       if (_disposed || !_wanted) return;
       // Another caller may have replaced the transport while this probe
       // waited: the healthy new one must not be dropped for the old one.
@@ -528,6 +545,7 @@ class SignalRClient {
   ///
   /// Also ends the reconnect loop until the next [connect].
   Future<void> disconnect() async {
+    onDiag?.call('disconnect', {'connected': connected});
     _wanted = false;
     _cancelRetry();
     _pendingTimer?.cancel();

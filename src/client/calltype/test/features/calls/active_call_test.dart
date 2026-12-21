@@ -498,6 +498,16 @@ void main() {
     expect(callHoldsHub(calls: direct, groupCalls: groups), isFalse);
   });
 
+  // 1.9.0, D8: CallKit rings, the offer is not here yet (manager idle).
+  test('a system ring that waits for its offer holds the hub', () {
+    build();
+    expect(callHoldsHub(calls: direct, groupCalls: groups), isFalse);
+    expect(
+      callHoldsHub(calls: direct, groupCalls: groups, ringing: true),
+      isTrue,
+    );
+  });
+
   test('an incoming call that still rings is the ring screen\'s, not the '
       'bar\'s', () async {
     build();

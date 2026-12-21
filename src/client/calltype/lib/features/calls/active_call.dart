@@ -73,11 +73,16 @@ class ActiveCall {
 /// `idle`. After the first call of an app run the hub was therefore never
 /// parked again: every push wake left a socket behind that iOS suspended,
 /// the server took the device for online and sent no further pushes.
+///
+/// [ringing] (1.9.0, D8): a call that rings in the system UI and still
+/// waits for its offer. The manager is idle then, but the offer arrives
+/// over this very connection: parking it lost the call.
 bool callHoldsHub({
   required WebRTCManager calls,
   required GroupCallManager groupCalls,
+  bool ringing = false,
 }) {
-  if (groupCalls.inCall) return true;
+  if (ringing || groupCalls.inCall) return true;
   return switch (calls.state) {
     CallState.idle || CallState.ended => false,
     CallState.ringing || CallState.connecting || CallState.connected => true,

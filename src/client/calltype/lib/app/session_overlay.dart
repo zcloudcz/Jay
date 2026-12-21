@@ -256,7 +256,13 @@ class _SessionOverlayState extends State<SessionOverlay>
       final route = pendingNotificationRoute.value;
       if (route == null) return;
       pendingNotificationRoute.value = null;
-      openNotificationRoute(router, route);
+      openNotificationRoute(
+        router,
+        route,
+        ringingCallPeer: _calls.isIncoming && !_calls.ringsInSystemUi
+            ? _calls.remoteDeviceId
+            : null,
+      );
     });
     WidgetsBinding.instance.scheduleFrame();
   }

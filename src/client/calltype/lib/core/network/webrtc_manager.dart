@@ -4,6 +4,7 @@ import 'package:uuid/uuid.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:calltype_core/network/api_client.dart';
+import '../diag/diag.dart';
 import 'signalr_client.dart';
 
 enum CallState { idle, ringing, connecting, connected, ended }
@@ -73,11 +74,14 @@ class WebRTCManager extends ChangeNotifier {
     _subscription = _signalR.onCallSignal.listen((data) {
       final generation = _generation;
       _signals = _signals.then((_) => _handleSignal(data)).catchError((
-        Object _,
+        Object e,
+        StackTrace stack,
       ) async {
+        Diag.error('call_signal_failed', e, stack);
         if (generation == _generation && !_disposed) {
-          _error = CallError.connectionFailed;
-          await _cleanup();
+          // R6 (1.9.0): the peer is told. A silent local end left the other
+          // phone in the call with a live microphone until its ICE failed.
+          await _fail(CallError.connectionFailed, 'signal_error');
         }
       });
     });
@@ -186,15 +190,58 @@ class WebRTCManager extends ChangeNotifier {
     if (!_active(generation)) throw _CancelledCall();
   }
 
-  void _armTimeout() {
+  /// How long a call rings, on both sides (1.9.0: 60 s, was 45 s).
+  static const ringTimeout = Duration(seconds: 60);
+
+  /// Caller: TURN credentials, permission prompt and media before the offer.
+  static const setupTimeout = Duration(seconds: 60);
+
+  /// From the answer (caller) or the accept (callee) to connected media.
+  static const connectTimeout = Duration(seconds: 45);
+
+  /// One watchdog per phase. WHY not one clock for the whole call (the
+  /// 1.8.1 defect): a single 45 s timer armed at `startCall` also counted
+  /// the caller's TURN request and microphone prompt, so an offer that left
+  /// late rang only for the rest, and a call accepted near the end was cut
+  /// by the "no answer" timer while it was connecting.
+  void _arm(String name, Duration wait, CallError error) {
     _timeout?.cancel();
     final generation = _generation;
-    _timeout = Timer(const Duration(seconds: 45), () {
+    Diag.log('call', 'timer_arm', {
+      'timer': name,
+      'ms': wait,
+      'call': Diag.call(_callId),
+    });
+    _timeout = Timer(wait, () {
       if (_active(generation) && _state != CallState.connected) {
-        _error = CallError.noAnswer;
-        unawaited(endCall());
+        Diag.log('call', 'timer_fired', {
+          'timer': name,
+          'call': Diag.call(_callId),
+        });
+        unawaited(_fail(error, 'timeout_$name'));
       }
     });
+  }
+
+  void _setState(CallState next) {
+    if (next == _state) return;
+    Diag.log('call', 'state', {
+      'from': _state,
+      'to': next,
+      'call': Diag.call(_callId),
+    });
+    _state = next;
+  }
+
+  /// Why the current call ends, for the diagnostic log only.
+  String? _endCause;
+
+  /// Ends the call because of a local [error]. The peer gets a plain
+  /// `hangup` (never `declined`: nobody declined), media is released first.
+  Future<void> _fail(CallError error, String cause) {
+    _error = error;
+    _endCause ??= cause;
+    return endCall(reason: '');
   }
 
   Future<void> startCall(
@@ -216,9 +263,16 @@ class WebRTCManager extends ChangeNotifier {
     _remoteRinging = false;
     _isVideo = video;
     _businessGroupId = businessGroupId;
-    _state = CallState.connecting;
+    _setState(CallState.connecting);
     notifyListeners();
-    _armTimeout();
+    Diag.log('call', 'out_start', {
+      'call': Diag.call(_callId),
+      'to': Diag.id(targetDeviceId),
+      'video': video,
+      'business': businessGroupId != null,
+    });
+    _arm('setup', setupTimeout, CallError.cannotStart);
+    var offered = false;
     try {
       await _prepare(video, generation);
       _check(generation);
@@ -228,8 +282,11 @@ class WebRTCManager extends ChangeNotifier {
       await peer.setLocalDescription(offer);
       _check(generation);
       // Set this before sending; the remote answer can beat invoke completion.
-      _state = CallState.ringing;
+      _setState(CallState.ringing);
+      // The ring window starts when the offer leaves, not at the tap.
+      _arm('ring', ringTimeout, CallError.noAnswer);
       notifyListeners();
+      offered = true;
       await _sendSignal(targetDeviceId, 'offer', offer.sdp!);
       _check(generation);
       // Only reached once the hub accepted the offer — a business rejection
@@ -240,8 +297,9 @@ class WebRTCManager extends ChangeNotifier {
       await _sendBufferedIce(generation);
     } on _CancelledCall {
       return;
-    } catch (e) {
+    } catch (e, stack) {
       if (!_active(generation)) return;
+      Diag.error('call_start_failed', e, stack);
       final message = e.toString();
       if (businessGroupId != null && message.contains('auditor_unavailable')) {
         _error = CallError.auditorUnavailable;
@@ -251,7 +309,15 @@ class WebRTCManager extends ChangeNotifier {
       } else {
         _error = CallError.cannotStart;
       }
-      await _cleanup();
+      _endCause ??= 'start_failed';
+      if (offered && _error == CallError.cannotStart) {
+        // The invoke can fail AFTER the hub relayed the offer (the socket
+        // was replaced meanwhile): the callee would ring on for a call
+        // that no longer exists here. Best effort, like every hangup.
+        await endCall(reason: '');
+      } else {
+        await _cleanup();
+      }
       rethrow;
     }
   }
@@ -269,8 +335,10 @@ class WebRTCManager extends ChangeNotifier {
   }) async {
     if (_remoteDeviceId != callerDeviceId || !isIncoming) return;
     final generation = _generation;
-    _state = CallState.connecting;
+    _setState(CallState.connecting);
     _offer = null;
+    // Accepted: the ring clock must not cut a call that is connecting.
+    _arm('connect', connectTimeout, CallError.connectionFailed);
     notifyListeners();
     try {
       await _prepare(video, generation);
@@ -289,10 +357,10 @@ class WebRTCManager extends ChangeNotifier {
       await _sendBufferedIce(generation);
     } on _CancelledCall {
       return;
-    } catch (_) {
+    } catch (e, stack) {
       if (!_active(generation)) return;
-      _error = CallError.cannotAccept;
-      await endCall();
+      Diag.error('call_accept_failed', e, stack);
+      await _fail(CallError.cannotAccept, 'accept_failed');
     }
   }
 
@@ -305,6 +373,7 @@ class WebRTCManager extends ChangeNotifier {
     try {
       final credentials = await _api.getTurnCredentials(_signalR.deviceId);
       _check(generation);
+      Diag.log('call', 'turn_ready', {'call': Diag.call(_callId)});
       final servers = <Map<String, dynamic>>[];
       final urls = credentials['urls'];
       if (urls is List && urls.isNotEmpty ||
@@ -347,15 +416,18 @@ class WebRTCManager extends ChangeNotifier {
       };
       peer.onIceConnectionState = (state) {
         if (!_active(generation)) return;
+        Diag.log('call', 'ice_state', {
+          'ice': state.name.replaceFirst('RTCIceConnectionState', ''),
+          'call': Diag.call(_callId),
+        });
         if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
             state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
           _timeout?.cancel();
-          _state = CallState.connected;
+          _setState(CallState.connected);
           _callConnectedOnce = true;
           notifyListeners();
         } else if (state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
-          _error = CallError.connectionFailed;
-          unawaited(_cleanup());
+          unawaited(_fail(CallError.connectionFailed, 'ice_failed'));
         }
       };
       media = await _mediaFactory({
@@ -384,6 +456,7 @@ class WebRTCManager extends ChangeNotifier {
             : false,
       });
       _check(generation);
+      Diag.log('call', 'media_ready', {'call': Diag.call(_callId)});
       for (final track in media.getTracks()) {
         await peer.addTrack(track, media);
         _check(generation);
@@ -410,14 +483,31 @@ class WebRTCManager extends ChangeNotifier {
   }) {
     final id = callId ?? _callId;
     if (id == null) return Future.value();
-    // Every signal of a business call (offer, ice, hangup, answer) carries
-    // the same businessGroupId, on both sides — see H1 for why this must be
-    // a separate hub method rather than a 4th CallSignal argument.
+    return _sendRaw(target, type, payload, id, _businessGroupId);
+  }
+
+  /// Every signal of a business call (offer, ice, hangup, answer) carries
+  /// the same businessGroupId, on both sides. See H1 for why this must be
+  /// a separate hub method rather than a 4th CallSignal argument. The scope
+  /// is a parameter because a hangup is sent after the cleanup cleared it.
+  Future<void> _sendRaw(
+    String target,
+    String type,
+    String payload,
+    String callId,
+    String? businessGroupId,
+  ) {
+    Diag.log('call', 'signal_out', {
+      'type': type,
+      'call': Diag.call(callId),
+      'to': Diag.id(target),
+      if (type == 'hangup' && payload.isNotEmpty) 'reason': payload,
+    });
     return _signalR.sendCallSignal(
       target,
       type,
-      jsonEncode({'v': 1, 'callId': id, 'payload': payload}),
-      businessGroupId: _businessGroupId,
+      jsonEncode({'v': 1, 'callId': callId, 'payload': payload}),
+      businessGroupId: businessGroupId,
     );
   }
 
@@ -450,7 +540,17 @@ class WebRTCManager extends ChangeNotifier {
     _earlyIce.clear();
     for (final candidate in pending) {
       _check(generation);
-      await _peer!.addCandidate(candidate);
+      await _addCandidate(candidate);
+    }
+  }
+
+  /// One candidate the peer connection refuses (a network family this
+  /// device lacks, a duplicate) must not end the call: the others connect.
+  Future<void> _addCandidate(RTCIceCandidate candidate) async {
+    try {
+      await _peer?.addCandidate(candidate);
+    } catch (_) {
+      Diag.log('call', 'ice_candidate_rejected', {'call': Diag.call(_callId)});
     }
   }
 
@@ -480,11 +580,30 @@ class WebRTCManager extends ChangeNotifier {
     }
     final payload = decoded['payload'] as String;
     if (sender == null || type == null) return;
+    if (type != 'ice-candidate') {
+      Diag.log('call', 'signal_in', {
+        'type': type,
+        'call': Diag.call(callId),
+        'from': Diag.id(sender),
+        if (type == 'hangup' && payload.isNotEmpty) 'reason': payload,
+      });
+    }
     if (type == 'offer') {
       if (_finishedCalls.contains(callId) || callId == _callId) return;
       if (_state != CallState.idle && _state != CallState.ended ||
           (otherCallActive?.call() ?? false)) {
-        await _sendSignal(sender, 'hangup', 'busy', callId: callId);
+        // The reply belongs to the OTHER caller's offer: its scope, and a
+        // failure to send it must not end the call that is running.
+        final scope = data['businessGroupId'];
+        try {
+          await _sendRaw(
+            sender,
+            'hangup',
+            'busy',
+            callId,
+            scope is String ? scope : null,
+          );
+        } catch (_) {}
         return;
       }
       if (!payload.startsWith('v=0')) return;
@@ -502,8 +621,8 @@ class WebRTCManager extends ChangeNotifier {
       _callRole = 'callee';
       _callStartedAt = DateTime.now();
       _callConnectedOnce = false;
-      _state = CallState.ringing;
-      _armTimeout();
+      _setState(CallState.ringing);
+      _arm('ring', ringTimeout, CallError.noAnswer);
       notifyListeners();
       return;
     }
@@ -518,19 +637,27 @@ class WebRTCManager extends ChangeNotifier {
           _check(generation);
           await _flushIce(generation);
           _check(generation);
-          if (_state != CallState.connected) _state = CallState.connecting;
+          if (_state != CallState.connected) {
+            _setState(CallState.connecting);
+            // Answered: from here only the connect watchdog may end it.
+            _arm('connect', connectTimeout, CallError.connectionFailed);
+          }
           notifyListeners();
         }
       case 'ice-candidate':
         final parts = payload.split('|');
-        if (parts.length != 3 || _earlyIce.length >= 256) return;
+        // An empty candidate is the end-of-candidates mark of some
+        // browsers; flutter_webrtc throws on it on some platforms.
+        if (parts.length != 3 || parts[0].isEmpty || _earlyIce.length >= 256) {
+          return;
+        }
         final candidate = RTCIceCandidate(
           parts[0],
           parts[1] == 'null' ? null : parts[1],
           int.tryParse(parts[2]),
         );
         if (_remoteDescriptionSet && _peer != null) {
-          await _peer!.addCandidate(candidate);
+          await _addCandidate(candidate);
         } else {
           _earlyIce.add(candidate);
         }
@@ -542,10 +669,11 @@ class WebRTCManager extends ChangeNotifier {
             _state == CallState.ringing) {
           _error = CallError.declined;
         }
+        _endCause ??= 'remote_hangup';
         await _cleanup();
       case 'ringing':
         // R5: the callee is offline but its phone rings through a VoIP / ring
-        // push. Keep ringing until answer, hangup or the 45 s timeout.
+        // push. Keep ringing until answer, hangup or the ring timeout.
         if (_offer == null && _state == CallState.ringing && !_remoteRinging) {
           _remoteRinging = true;
           notifyListeners();
@@ -553,14 +681,16 @@ class WebRTCManager extends ChangeNotifier {
       case 'cancelled':
         // R6: the caller gave up before this device received the offer.
         if (_offer != null && _state == CallState.ringing) {
+          _endCause ??= 'remote_cancelled';
           await _cleanup();
         }
       case 'unavailable':
         // Server-generated reply to our offer: the callee has no live
-        // connection, so ringing on would only end in the 45 s timeout.
+        // connection, so ringing on would only end in the ring timeout.
         // Only meaningful for the caller while still ringing.
         if (_offer == null && _state == CallState.ringing) {
           _error = CallError.userOffline;
+          _endCause ??= 'remote_unavailable';
           await _cleanup();
         }
     }
@@ -593,20 +723,30 @@ class WebRTCManager extends ChangeNotifier {
     };
   }
 
-  Future<void> endCall() async {
+  /// Ends the call from this side. [reason] is the hangup payload; by
+  /// default an unanswered incoming call is `declined` (R7), so the caller
+  /// can tell "declined" apart from a hang-up. A timeout or a failure
+  /// passes an empty reason: nobody declined.
+  Future<void> endCall({String? reason}) async {
     final target = _remoteDeviceId;
     final callId = _callId;
-    // An unanswered incoming call is declined (R7 payload), so the caller can
-    // tell "declined" apart from a hang-up.
-    final reason = isIncoming ? 'declined' : '';
+    final scope = _businessGroupId;
+    final payload = reason ?? (isIncoming ? 'declined' : '');
+    _endCause ??= payload.isEmpty ? 'local_hangup' : 'local_declined';
     // Detach immediately; slow network signalling must not keep media active.
     final cleanup = _cleanup();
-    if (target != null) {
+    if (target != null && callId != null) {
       try {
-        await _sendSignal(target, 'hangup', reason, callId: callId);
+        await _sendRaw(target, 'hangup', payload, callId, scope);
       } catch (_) {}
     }
     await cleanup;
+  }
+
+  /// Takes back [markSystemCall] when the system call UI could not be shown,
+  /// so the in-app ringing screen and notification take the call.
+  void unmarkSystemCall(String callId) {
+    if (_systemCalls.remove(callId.toLowerCase())) notifyListeners();
   }
 
   /// Mute from the system call UI (CallKit / Android call notification).
@@ -696,8 +836,18 @@ class WebRTCManager extends ChangeNotifier {
   Future<void> _cleanup() async {
     ++_generation;
     _timeout?.cancel();
+    if (_callId != null) {
+      Diag.log('call', 'end', {
+        'call': Diag.call(_callId),
+        'cause': _endCause ?? 'cleanup',
+        'state': _state,
+        'error': _error,
+        'connected': _callConnectedOnce,
+      });
+    }
+    _endCause = null;
     _emitReportIfNeeded();
-    _state = CallState.ended;
+    _setState(CallState.ended);
     _offer = null;
     _remoteDescriptionSet = false;
     _localDescriptionSent = false;
@@ -769,9 +919,28 @@ class WebRTCManager extends ChangeNotifier {
 
   @override
   void dispose() {
+    // Leaving a call by tearing the app's session down (account wipe,
+    // restart of the services) is still leaving a call: the peer is told.
+    final target = _remoteDeviceId;
+    final callId = _callId;
+    if (target != null &&
+        callId != null &&
+        _state != CallState.idle &&
+        _state != CallState.ended) {
+      unawaited(
+        _sendRaw(
+          target,
+          'hangup',
+          '',
+          callId,
+          _businessGroupId,
+        ).catchError((Object _) {}),
+      );
+    }
     _disposed = true;
     _subscription.cancel();
     _timeout?.cancel();
+    _endCause ??= 'disposed';
     unawaited(_cleanup());
     _callReports.close();
     super.dispose();

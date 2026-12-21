@@ -133,7 +133,7 @@ public static class PushPayloads
     /// FCM ring message (incoming_call or call_cancelled with a call id):
     /// data-only, NO "notification" block, so Android hands it to the app's
     /// background handler even when the app is killed, and the app shows a
-    /// full-screen call notification instead of a plain one. ttl 45 s = the
+    /// full-screen call notification instead of a plain one. ttl 60 s = the
     /// caller's ring timeout: a ring delivered later than that would ring for
     /// a call that no longer exists.
     /// </summary>
@@ -145,7 +145,7 @@ public static class PushPayloads
             ["android"] = new JsonObject
             {
                 ["priority"] = "high",
-                ["ttl"] = "45s",
+                ["ttl"] = "60s",
             },
             ["data"] = RingData(n),
         },

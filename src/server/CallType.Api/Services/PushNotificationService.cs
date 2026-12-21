@@ -226,7 +226,7 @@ public class PushNotificationService
     /// FCM with ringCalls via the gateway, (4) legacy FCM with ringCalls. The
     /// first that applies AND whose sender is configured wins: a ring that
     /// cannot be sent must not tell the caller "ringing" and leave them
-    /// waiting 45 s for nothing. <paramref name="voipAllowed"/> false (cancel)
+    /// waiting the whole ring time for nothing. <paramref name="voipAllowed"/> false (cancel)
     /// skips both VoIP routes: every VoIP push must be reported to CallKit as
     /// a NEW call. Gateway routes need a UUID call id (the only clear
     /// identifier the gateway accepts) when <paramref name="callId"/> is given.

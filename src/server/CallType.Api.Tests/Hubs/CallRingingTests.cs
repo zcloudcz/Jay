@@ -44,7 +44,7 @@ public class CallRingingTests : IntegrationTestBase
     /// <summary>
     /// All providers configured, all talking to <see cref="_push"/>; the
     /// pending call store runs on <see cref="_clock"/> so the ring timeout
-    /// can be crossed without waiting 45 s.
+    /// can be crossed without waiting 60 s.
     /// </summary>
     private WebApplicationFactory<Program> RingFactory()
     {

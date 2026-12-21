@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import '../../core/diag/diag.dart';
 import '../../core/network/signalr_client.dart';
 import '../../core/network/webrtc_manager.dart';
 import 'call_ring.dart';
@@ -29,10 +30,12 @@ class CallRingCoordinator {
     required WebRTCManager calls,
     required SignalRClient signalR,
     required Future<void> Function(String? callerDeviceId) onMissedCall,
-    this.acceptTimeout = const Duration(seconds: 10),
-    this.staleAfter = const Duration(seconds: 60),
+    this.acceptTimeout = const Duration(seconds: 20),
+    this.staleAfter = const Duration(seconds: 75),
+    bool Function()? inBackground,
     DateTime Function()? now,
   }) : _platform = platform,
+       _inBackground = inBackground,
        _calls = calls,
        _signalR = signalR,
        _onMissedCall = onMissedCall,
@@ -44,7 +47,13 @@ class CallRingCoordinator {
   final Future<void> Function(String? callerDeviceId) _onMissedCall;
   final DateTime Function() _now;
 
-  /// How long an accepted call waits for its offer (spec: 10 s).
+  /// True while the app is not on screen: an offer that reaches it over the
+  /// hub then rings in the system call UI (1.9.0, D7), because the in-app
+  /// ringing screen and a plain notification do not ring like a phone.
+  final bool Function()? _inBackground;
+
+  /// How long an accepted call waits for its offer (1.9.0: 20 s, was 10 s:
+  /// a cold start on a slow network needs token + connect + replay).
   final Duration acceptTimeout;
 
   /// Calls the platform still lists after this long are leftovers.
@@ -56,12 +65,24 @@ class CallRingCoordinator {
   /// Calls already reported as missed (a timeout, then the tombstone's
   /// `cancelled` on the next connect, must not notify twice).
   final _missed = <String>{};
+
+  /// Calls this side gave up on without a decline (accept timeout, ring
+  /// timeout of the system UI). Their offer may still arrive: it must not
+  /// ring invisibly (the call is marked as a system call) for a minute.
+  final _abandoned = <String>{};
+
+  /// Hub offers already handed to the system UI (one attempt per call).
+  final _shownFromHub = <String>{};
   final _subscriptions = <StreamSubscription<Object?>>[];
   bool _started = false;
 
   /// Lowercase ids of the calls currently tracked (tests, diagnostics).
   @visibleForTesting
   Iterable<String> get trackedCalls => _rings.keys;
+
+  /// A system ring is tracked (it may still wait for its offer): the hub
+  /// must stay up, see `callHoldsHub`.
+  bool get hasRing => _rings.isNotEmpty;
 
   /// Starts listening and picks up calls the system UI already shows (an
   /// accept on the lock screen that launched the app). Never throws.
@@ -117,9 +138,22 @@ class CallRingCoordinator {
 
   void _onEvent(RingEvent event) {
     final callId = event.callId.toLowerCase();
+    Diag.log('ring', 'system_event', {
+      'event': switch (event) {
+        RingIncoming() => 'incoming',
+        RingAccepted() => 'accepted',
+        RingDeclined() => 'declined',
+        RingEnded() => 'ended',
+        RingTimedOut() => 'timed_out',
+        RingMuted() => 'muted',
+      },
+      'call': Diag.call(callId),
+      'offer_here': _offerReady(callId),
+    });
     switch (event) {
       case RingIncoming():
         _track(callId);
+        unawaited(_logRingAccess());
         // Fetch the offer while it rings: accepting is faster and a caller
         // who gives up is seen (`cancelled`) while the phone still rings.
         unawaited(_fetchPending());
@@ -169,8 +203,10 @@ class CallRingCoordinator {
 
   Future<void> _acceptTimedOut(_Ring ring) async {
     if (_rings[ring.callId] != ring || ring.answering) return;
+    Diag.log('ring', 'accept_timeout', {'call': Diag.call(ring.callId)});
     _rings.remove(ring.callId);
     _remember(_missed, ring.callId);
+    _remember(_abandoned, ring.callId);
     await _safe(() => _platform.end(ring.callId));
     await _safe(() => _onMissedCall(null));
   }
@@ -200,9 +236,11 @@ class CallRingCoordinator {
   Future<void> _timedOut(String callId) async {
     final ring = _rings.remove(callId);
     ring?.timer?.cancel();
+    // Nobody declined: the caller gets a plain hangup, and an offer that
+    // arrives after this is ended the same way.
+    _remember(_abandoned, callId);
     if (_offerReady(callId)) {
-      _remember(_declined, callId);
-      await _safe(_calls.endCall);
+      await _safe(() => _calls.endCall(reason: ''));
     }
     _remember(_missed, callId);
     if (!_platform.showsMissedOnTimeout) {
@@ -247,6 +285,22 @@ class CallRingCoordinator {
       unawaited(_safe(_calls.endCall));
       return;
     }
+    if (current != null &&
+        _calls.isIncoming &&
+        _abandoned.contains(current) &&
+        !_rings.containsKey(current)) {
+      unawaited(_safe(() => _calls.endCall(reason: '')));
+      return;
+    }
+    if (current != null &&
+        _calls.isIncoming &&
+        !_calls.ringsInSystemUi &&
+        !_rings.containsKey(current) &&
+        (_inBackground?.call() ?? false) &&
+        _remember(_shownFromHub, current)) {
+      unawaited(_ringFromHub(current));
+      return;
+    }
     for (final ring in List.of(_rings.values)) {
       if (current == ring.callId && active) {
         ring.seen = true;
@@ -278,10 +332,52 @@ class CallRingCoordinator {
 
   /// Connects the hub if needed, then runs [action]. Best effort: a failure
   /// surfaces as the accept timeout, never as an exception.
+  ///
+  /// WHY the probe: a phone woken by a ring push often holds a socket that
+  /// still says "connected" but is dead. The hub call then waited for its
+  /// 60 s invoke timeout, longer than the ring. `reconnectNow` finds a
+  /// dead transport in a few seconds and replaces it.
   Future<void> _fetch(Future<void> Function() action) async {
     try {
+      if (_signalR.connected) await _signalR.reconnectNow();
       if (!_signalR.connected) await _signalR.connect();
       await action();
+    } catch (e, stack) {
+      Diag.error('ring_fetch_failed', e, stack);
+    }
+  }
+
+  /// An offer that came over the hub while the app is in the background:
+  /// show the system call UI for it. If that fails the call goes back to
+  /// the in-app ringing screen and notification.
+  Future<void> _ringFromHub(String callId) async {
+    final ring = _track(callId);
+    ring.seen = true;
+    Diag.log('ring', 'hub_offer_in_background', {'call': Diag.call(callId)});
+    unawaited(_logRingAccess());
+    try {
+      await _platform.showIncoming(
+        IncomingRing(callId: callId, conversationId: _calls.remoteDeviceId),
+      );
+    } catch (e, stack) {
+      Diag.error('ring_show_failed', e, stack);
+      if (_rings[callId] == ring && !ring.accepted) {
+        _rings.remove(callId);
+        _calls.unmarkSystemCall(callId);
+      }
+    }
+  }
+
+  /// Android 14+: without the full-screen permission the call is only a
+  /// heads-up notification. Recorded with every ring (D13).
+  Future<void> _logRingAccess() async {
+    final platform = _platform;
+    if (platform is! FullScreenIntentAccess) return;
+    try {
+      final access = platform as FullScreenIntentAccess;
+      Diag.log('ring', 'full_screen_access', {
+        'granted': await access.canUseFullScreenIntent(),
+      });
     } catch (_) {}
   }
 

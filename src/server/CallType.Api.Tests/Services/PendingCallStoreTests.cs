@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 // The store holds offers for offline callees whose phone is ringing (spec
 // 2026-11-06-call-ringing 1.2). Its rules are checked here without a hub or
-// database: 45 s ring timeout -> tombstone, 2 min tombstone life, caps, and
+// database: 60 s ring timeout -> tombstone, 2 min tombstone life, caps, and
 // "delivered once". CallRingingTests covers the same store through SignalR.
 // ---------------------------------------------------------------------------
 
@@ -117,7 +117,7 @@ public class PendingCallStoreTests
         store.Cancel(_target, "live", _caller).Should().NotBeNull();
         store.Cancel(_target, "live", _caller).Should().BeNull("the push went out already");
 
-        // The caller app hangs up at its own 45 s timeout, right after the
+        // The caller app hangs up at its own ring timeout, right after the
         // store already turned the call into a tombstone: still one push.
         _clock.Advance(TimeSpan.FromSeconds(40));
         store.Cancel(_target, "timed-out", Guid.NewGuid()).Should().BeNull("only the caller cancels");

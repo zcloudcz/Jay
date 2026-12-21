@@ -5,11 +5,11 @@
 // When an offer reaches an offline callee that can ring (VoIP / Android
 // ringCalls), the offer and the caller's trickled ICE candidates wait here
 // until the callee's app is woken by the ring push and connects. A caller
-// hangup (or the 45 s ring timeout) turns the call into a short-lived
+// hangup (or the 60 s ring timeout) turns the call into a short-lived
 // TOMBSTONE, so the callee's app, which may be showing CallKit or a
 // full-screen notification by then, learns the call is gone.
 //
-// In memory on purpose: a pending call lives 45 s, and the API runs as ONE
+// In memory on purpose: a pending call lives 60 s, and the API runs as ONE
 // App Service instance (AGENTS.md design decision 6). A restart loses at most
 // the calls ringing at that moment; the caller then times out as before.
 // Move this to a shared store together with the SignalR backplane if the API
@@ -69,8 +69,12 @@ public sealed record PendingCallDelivery(IReadOnlyList<PendingCall> Calls, IRead
 
 public sealed class PendingCallStore(TimeProvider clock)
 {
-    /// <summary>The caller app's ring timeout (R1): a pending call is useless after it.</summary>
-    public static readonly TimeSpan RingTimeout = TimeSpan.FromSeconds(45);
+    /// <summary>
+    /// The caller app's ring timeout (R1): a pending call is useless after it.
+    /// 60 s since 1.9.0 (spec 2026-12-21-call-ring-fix-and-bug-report, D2). A
+    /// 1.8.x caller still hangs up at 45 s; its hangup cancels the pending call.
+    /// </summary>
+    public static readonly TimeSpan RingTimeout = TimeSpan.FromSeconds(60);
 
     /// <summary>How long a cancelled call is remembered for the callee (R6).</summary>
     public static readonly TimeSpan TombstoneLifetime = TimeSpan.FromMinutes(2);

@@ -9,6 +9,7 @@ import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 import '../../core/network/push_service.dart';
 import '../../l10n/l10n.dart';
 import '../background/background_entry.dart';
+import '../../core/diag/diag_store.dart';
 import 'call_ring.dart';
 
 /// [CallRingPlatform] on flutter_callkit_incoming (pinned in pubspec.yaml):
@@ -166,8 +167,9 @@ CallKitParams ringParams(IncomingRing ring, AppLocalizations l10n) =>
       appName: 'Jay',
       handle: l10n.notificationIncomingCall,
       type: 0,
-      // The caller rings for 45 s (WebRTCManager); so does this side.
-      duration: 45000,
+      // The caller rings for 60 s (WebRTCManager.ringTimeout); so does
+      // this side.
+      duration: 60000,
       extra: <String, dynamic>{
         'callId': ring.callId,
         'conversationId': ?ring.conversationId,
@@ -230,8 +232,17 @@ Future<void> handleRingPush(
   final params = ringParams(action.ring, ringStrings());
   switch (action) {
     case RingPushShow():
+      var fullScreen = true;
+      try {
+        fullScreen = await FlutterCallkitIncoming.canUseFullScreenIntent();
+      } catch (_) {}
+      Diag.log('ring', 'push_show', {
+        'call': Diag.call(action.ring.callId),
+        'full_screen': fullScreen,
+      });
       await FlutterCallkitIncoming.showCallkitIncoming(params);
     case RingPushCancel():
+      Diag.log('ring', 'push_cancel', {'call': Diag.call(action.ring.callId)});
       await FlutterCallkitIncoming.endCall(params.id);
       await FlutterCallkitIncoming.showMissCallNotification(params);
   }
@@ -247,11 +258,21 @@ Future<void> handleRingPush(
 /// user has opened the new version once.
 @pragma('vm:entry-point')
 Future<void> ringPushBackgroundHandler(RemoteMessage message) async {
+  // Its own log writer: the UI isolate (if any) writes other files.
+  openDiag('bg');
   try {
-    if (await handleMessagePush(message.data)) return;
+    if (await handleMessagePush(message.data)) {
+      Diag.log('push', 'bg_message');
+      return;
+    }
+    Diag.log('push', 'bg_other');
     await handleRingPush(message.data);
-  } catch (_) {
-    // Nothing to report to in a background isolate; the next hub connect
-    // still delivers the pending call or its `cancelled` tombstone.
+  } catch (e, stack) {
+    // The next hub connect still delivers the pending call or its
+    // `cancelled` tombstone; the log keeps why this wake failed.
+    Diag.error('bg_push_failed', e, stack);
+  } finally {
+    // The isolate may be frozen right after this returns.
+    await Diag.flush();
   }
 }

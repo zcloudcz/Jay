@@ -5,6 +5,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'package:calltype_core/network/api_client.dart';
 
+import '../diag/diag.dart';
 import 'signalr_client.dart';
 
 /// Group calls (spec docs/superpowers/specs/2026-11-08-group-calls.md).
@@ -141,7 +142,7 @@ class GroupCallManager extends ChangeNotifier {
     Future<RTCPeerConnection> Function(Map<String, dynamic>)? peerFactory,
     Future<MediaStream> Function(Map<String, dynamic>)? mediaFactory,
     RTCVideoRenderer Function()? rendererFactory,
-    this.ringTimeout = const Duration(seconds: 45),
+    this.ringTimeout = const Duration(seconds: 60),
     this.aloneTimeout = const Duration(seconds: 60),
     this.pairTimeout = const Duration(seconds: 10),
     this.groupSeen,
@@ -451,6 +452,7 @@ class GroupCallManager extends ChangeNotifier {
   Future<void> leave() async {
     final groupId = _groupId;
     final callId = _callId;
+    Diag.log('gcall', 'leave', {'call': Diag.call(callId)});
     final teardown = _teardown();
     if (groupId != null && callId != null) {
       try {
@@ -776,9 +778,14 @@ class GroupCallManager extends ChangeNotifier {
       callerId: callerId.toLowerCase(),
       video: e['video'] == true,
     );
+    Diag.log('gcall', 'ring', {
+      'call': Diag.call(callId),
+      'group': Diag.id(groupId),
+    });
     _ringTimer?.cancel();
     _ringTimer = Timer(ringTimeout, () {
       if (_incoming?.callId == callId) {
+        Diag.log('gcall', 'ring_timeout', {'call': Diag.call(callId)});
         _clearIncoming();
         notifyListeners();
       }
@@ -789,6 +796,9 @@ class GroupCallManager extends ChangeNotifier {
   }
 
   void _clearIncoming() {
+    if (_incoming != null) {
+      Diag.log('gcall', 'ring_cleared', {'call': Diag.call(_incoming!.callId)});
+    }
     _ringTimer?.cancel();
     _ringTimer = null;
     _incoming = null;

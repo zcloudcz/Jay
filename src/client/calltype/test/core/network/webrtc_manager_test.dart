@@ -694,7 +694,7 @@ void main() {
       unawaited(manager.startCall('other'));
       async.flushMicrotasks();
       expect(manager.state, CallState.ringing);
-      async.elapse(const Duration(seconds: 45));
+      async.elapse(const Duration(seconds: 60));
       async.flushMicrotasks();
       expect(manager.state, CallState.ended);
       expect(peer.closed, isTrue);
@@ -816,7 +816,7 @@ void main() {
       manager.callReports.listen(reports.add);
       unawaited(manager.startCall('other', businessGroupId: 'group-3'));
       async.flushMicrotasks();
-      async.elapse(const Duration(seconds: 45));
+      async.elapse(const Duration(seconds: 60));
       async.flushMicrotasks();
       expect(reports, hasLength(1));
       expect(reports.single.outcome, 'missed');

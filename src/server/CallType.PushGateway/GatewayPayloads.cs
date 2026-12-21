@@ -20,7 +20,7 @@ public static class GatewayPayloads
     public const string Version = "2";
 
     /// <summary>A ring later than the caller's ring timeout would ring for a call that no longer exists.</summary>
-    public const int RingTtlSeconds = 45;
+    public const int RingTtlSeconds = 60;
 
     /// <summary>FCM's own maximum (28 days).</summary>
     public const int MaxFcmTtlSeconds = 2_419_200;

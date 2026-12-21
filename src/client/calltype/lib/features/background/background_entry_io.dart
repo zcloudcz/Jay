@@ -13,6 +13,7 @@
 // (4) close the database, THEN release the inbox.
 // ---------------------------------------------------------------------------
 
+import '../../core/diag/diag.dart';
 import 'dart:async';
 
 import 'package:calltype_core/auth/auth_service.dart';
@@ -123,7 +124,15 @@ final _wakes = CoalescedWakes<Map<String, String>, void>(
 /// One run at a time in this isolate. A push that arrives during a run
 /// waits for it AND for one more run after it: its message may have been
 /// queued after the running sync fetched its last page.
-Future<void> runMessagePushSync(Map<String, String> push) => _wakes.wake(push);
+Future<void> runMessagePushSync(Map<String, String> push) async {
+  final started = DateTime.now();
+  Diag.log('sync', 'bg_start', {'type': push['type']});
+  try {
+    await _wakes.wake(push);
+  } finally {
+    Diag.log('sync', 'bg_end', {'ms': DateTime.now().difference(started)});
+  }
+}
 
 Future<void> _runOnce(Map<String, String> push) async {
   final deadline = DateTime.now().add(backgroundSyncBudget);
