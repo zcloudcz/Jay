@@ -42,6 +42,11 @@ import 'package:hermes_bridge/hermes_bridge.dart';
 /// owner's message (`[react:]` removes it; only that line = no text), see
 /// README "The bot reacting".
 ///
+/// Support bot (optional, see README "Bug reports from Jay users"):
+/// - `REPORT_INTAKE_DIR`      directory for the app's bug report files from
+///                            ANY Jay user (mode 700). Implies
+///                            `BOT_INBOUND=open`. Unset = off.
+///
 /// Received files (all optional, see README "Voice messages, images and
 /// files"):
 /// - `MEDIA_MODE`             `on` (default) or `off` (the agent sees only the
@@ -524,6 +529,20 @@ Future<void> main(List<String> args) async {
   // Hermes) hears the conversation's canvas and topic again (AC-F15).
   HermesBridge? running;
   hermes.onSessionCreated = (key) async => running?.freshSessionPreamble(key);
+  // Support bot (README "Bug reports from Jay users"): report files of
+  // ANY Jay user are stored in this directory; they never reach Hermes.
+  final reportDir = env['REPORT_INTAKE_DIR']?.trim() ?? '';
+  var inbound = env[botInboundEnv];
+  if (reportDir.isNotEmpty) {
+    bot.onBugReports(BugReportIntake(directory: reportDir, log: log));
+    // The server drops strangers' 1:1 messages under `owners`: no report
+    // would arrive. The bridge still answers only its owners.
+    if ((inbound ?? '').trim().toLowerCase() != 'open') {
+      log('REPORT_INTAKE_DIR is set: $botInboundEnv is treated as "open".');
+      inbound = 'open';
+    }
+    log('Bug report intake: on, files in $reportDir.');
+  }
   final HermesBridge bridge;
   try {
     bridge = await runBridge(
@@ -533,7 +552,7 @@ Future<void> main(List<String> args) async {
       deleteSession: hermes.deleteSession,
       allowedHandles: parseAllowedHandles(env['ALLOWED_HANDLES']),
       peerHandles: parseAllowedHandles(env['PEER_BOT_HANDLES']),
-      inbound: env[botInboundEnv],
+      inbound: inbound,
       peerTurnsCap: peerTurnsCap,
       stream: hermes.chat,
       approve: hermes.approve,

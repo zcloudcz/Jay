@@ -83,6 +83,10 @@ bool callHoldsHub({
   bool ringing = false,
 }) {
   if (ringing || groupCalls.inCall) return true;
+  // A call that ended HERE while its hangup / leave is still being sent:
+  // parking now would close the connection under it, and the other side
+  // would stay in the call (review 1 of 1.9.0).
+  if (calls.sendingFinalSignal || groupCalls.sendingFinalSignal) return true;
   return switch (calls.state) {
     CallState.idle || CallState.ended => false,
     CallState.ringing || CallState.connecting || CallState.connected => true,

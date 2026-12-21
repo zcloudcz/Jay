@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../app/router.dart' show chatControllerFor;
+import '../../core/diag/device_model.dart';
 import '../../core/diag/diag.dart';
 import '../chat/attachment_media.dart';
 import '../chat_list/chat_list_controller.dart';
@@ -30,6 +31,7 @@ BugReportService bugReportService(BuildContext context) {
     selfDeviceId: context.read<DeviceService>().directory.selfDeviceId,
     platform: kIsWeb ? 'web' : defaultTargetPlatform.name,
     osVersion: osVersionText(),
+    deviceModel: DeviceModel.code,
     openConversation: (deviceId, handle) async {
       // Same steps as adding the bot by its handle: contact, then chat.
       await contacts.addContact(

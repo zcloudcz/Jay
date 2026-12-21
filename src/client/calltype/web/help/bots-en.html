@@ -352,7 +352,7 @@ Start-ScheduledTask -TaskName 'Jay bot &lt;name&gt;'</code></pre>
 <p>API keys are never written to the log. Among other things the log shows a switch to a fallback model (<code>LLM: Claude Code CLI failed (...), trying Codex CLI.</code>) and the configured actions.</p>
 
 <h2 id="troubleshooting">13. Troubleshooting</h2>
-<p>Jay keeps a technical log of calls, connections and errors from the last 15 minutes on this device. It contains no message content, names, keys or addresses. You can review it under <strong>Settings &gt; Report a bug</strong>. Jay sends the log to Jay support with end-to-end encryption only when you choose to send a report. You can also save a file that is readable outside Jay.</p>
+<p>Jay keeps a technical log of calls, connections and errors from the last 15 minutes on this device. A report also carries the app version, the system version and the phone model (never the name you gave the device). It contains no message content, names, keys or addresses. You can review it under <strong>Settings &gt; Report a bug</strong>. Jay sends the log to Jay support with end-to-end encryption only when you choose to send a report. You can also save a file that is readable outside Jay.</p>
 <table>
 <tr><th>Symptom</th><th>Cause and fix</th></tr>
 <tr><td>No 👀 on your message</td><td>The bot did not take the message: it is not running (check the service and <code>bot.log</code>), or it ignores the message because you are not an owner, no owner is in the group, the message does not address the bot, or the bot conversation limit is used up.</td></tr>

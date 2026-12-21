@@ -38,6 +38,7 @@ class BugReport {
     required this.appVersion,
     required this.platform,
     required this.osVersion,
+    this.deviceModel = '',
   });
 
   /// `jay-report-<utc>.json.gz`: no name, handle or device id in it.
@@ -60,6 +61,10 @@ class BugReport {
   final String appVersion;
   final String platform;
   final String osVersion;
+
+  /// Hardware model code (`samsung_SM-G991B`, `iPhone14_5`); empty on web
+  /// and where the platform gives none. Never the device's name.
+  final String deviceModel;
 }
 
 enum BugReportResult {
@@ -93,6 +98,7 @@ class BugReportService {
     required String selfDeviceId,
     required this.platform,
     required this.osVersion,
+    this.deviceModel = '',
     this.handle = supportHandle,
     DateTime Function()? now,
   }) : _snapshot = snapshot,
@@ -114,6 +120,9 @@ class BugReportService {
   /// string. No device name, serial or browser user agent.
   final String platform;
   final String osVersion;
+
+  /// See [BugReport.deviceModel].
+  final String deviceModel;
   final String handle;
 
   static const minInterval = Duration(minutes: 1);
@@ -132,6 +141,7 @@ class BugReportService {
       'created': now.toIso8601String(),
       'app': {'version': appVersion, 'platform': platform},
       'os': os,
+      if (deviceModel.isNotEmpty) 'device': deviceModel,
       'range': {
         'from': log.from?.toIso8601String(),
         'to': log.to?.toIso8601String(),
@@ -156,6 +166,7 @@ class BugReportService {
       appVersion: appVersion,
       platform: platform,
       osVersion: os,
+      deviceModel: deviceModel,
     );
   }
 

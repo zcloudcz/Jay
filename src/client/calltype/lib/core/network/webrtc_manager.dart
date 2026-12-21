@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:calltype_core/network/api_client.dart';
 import '../diag/diag.dart';
+import 'call_audio.dart';
 import 'signalr_client.dart';
 
 enum CallState { idle, ringing, connecting, connected, ended }
@@ -64,6 +65,7 @@ class WebRTCManager extends ChangeNotifier {
     Future<RTCPeerConnection> Function(Map<String, dynamic>)? peerFactory,
     Future<MediaStream> Function(Map<String, dynamic>)? mediaFactory,
     RTCVideoRenderer Function()? rendererFactory,
+    this.audio,
   }) : _signalR = signalRClient,
        _api = apiClient,
        _peerFactory = peerFactory ?? ((config) => createPeerConnection(config)),
@@ -88,6 +90,31 @@ class WebRTCManager extends ChangeNotifier {
   }
   final SignalRClient _signalR;
   final ApiClient _api;
+
+  /// Audio output of the call (E1): earpiece for voice, loudspeaker for
+  /// video, a connected headset first. Null in tests and for bots.
+  final CallAudioRouter? audio;
+  bool _audioBegun = false;
+  late final _echo = EchoProbe(
+    stats: () async => await _peer?.getStats() ?? const <StatsReport>[],
+    callId: () => _callId,
+    output: () => audio?.output,
+  );
+
+  /// Hangups of calls that already ended here and are still on their way
+  /// to the peer.
+  int _finalSignals = 0;
+
+  /// True while the last signal of an ended call is being sent. WHY the
+  /// hub must know (review 1 of 1.9.0): the call state is `ended` as soon
+  /// as media is released, and a phone in the background parks its hub
+  /// the moment no call holds it. The hangup was then sent into a closing
+  /// connection, and the other phone stayed in the call with a live
+  /// microphone. See [callHoldsHub].
+  bool get sendingFinalSignal => _finalSignals > 0;
+
+  /// The longest a final signal may hold the hub.
+  static const finalSignalTimeout = Duration(seconds: 10);
   /// Diagnostic switch (Settings → Diagnostics): when true, new calls use
   /// `iceTransportPolicy: relay`, so media can only flow through TURN. Used to
   /// prove the TURN provider really relays audio/video. Deliberately kept in
@@ -423,6 +450,12 @@ class WebRTCManager extends ChangeNotifier {
         if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
             state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
           _timeout?.cancel();
+          if (!_callConnectedOnce) {
+            // CallKit activates the audio session at the answer: the
+            // route chosen at media time is applied to that session.
+            unawaited(audio?.reapply());
+            _echo.start();
+          }
           _setState(CallState.connected);
           _callConnectedOnce = true;
           notifyListeners();
@@ -467,6 +500,8 @@ class WebRTCManager extends ChangeNotifier {
       localRenderer = localVideo;
       remoteRenderer = remoteVideo;
       published = true;
+      _audioBegun = audio != null;
+      unawaited(audio?.begin(video: video));
       notifyListeners();
     } finally {
       // Until publication these resources belong to this preparation, never to
@@ -498,10 +533,11 @@ class WebRTCManager extends ChangeNotifier {
     String? businessGroupId,
   ) {
     Diag.log('call', 'signal_out', {
-      'type': type,
+      'type': Diag.oneOf(type, diagSignalTypes),
       'call': Diag.call(callId),
       'to': Diag.id(target),
-      if (type == 'hangup' && payload.isNotEmpty) 'reason': payload,
+      if (type == 'hangup' && payload.isNotEmpty)
+        'reason': Diag.oneOf(payload, diagHangupReasons),
     });
     return _signalR.sendCallSignal(
       target,
@@ -581,11 +617,15 @@ class WebRTCManager extends ChangeNotifier {
     final payload = decoded['payload'] as String;
     if (sender == null || type == null) return;
     if (type != 'ice-candidate') {
+      // Type and reason are the PEER's words: only known ones are
+      // written, anything else as `other` (a hangup payload could carry a
+      // name or any text into the log and a bug report).
       Diag.log('call', 'signal_in', {
-        'type': type,
+        'type': Diag.oneOf(type, diagSignalTypes),
         'call': Diag.call(callId),
         'from': Diag.id(sender),
-        if (type == 'hangup' && payload.isNotEmpty) 'reason': payload,
+        if (type == 'hangup' && payload.isNotEmpty)
+          'reason': Diag.oneOf(payload, diagHangupReasons),
       });
     }
     if (type == 'offer') {
@@ -733,12 +773,27 @@ class WebRTCManager extends ChangeNotifier {
     final scope = _businessGroupId;
     final payload = reason ?? (isIncoming ? 'declined' : '');
     _endCause ??= payload.isEmpty ? 'local_hangup' : 'local_declined';
+    final send = target != null && callId != null;
+    // Counted BEFORE the cleanup notifies: its listeners park the hub of a
+    // backgrounded phone at once when nothing holds it.
+    if (send) _finalSignals++;
     // Detach immediately; slow network signalling must not keep media active.
     final cleanup = _cleanup();
-    if (target != null && callId != null) {
+    if (send) {
       try {
-        await _sendRaw(target, 'hangup', payload, callId, scope);
-      } catch (_) {}
+        await _sendRaw(
+          target,
+          'hangup',
+          payload,
+          callId,
+          scope,
+        ).timeout(finalSignalTimeout);
+      } catch (_) {
+      } finally {
+        _finalSignals--;
+        // The hub is free again: a backgrounded phone parks it now.
+        notifyListeners();
+      }
     }
     await cleanup;
   }
@@ -836,6 +891,11 @@ class WebRTCManager extends ChangeNotifier {
   Future<void> _cleanup() async {
     ++_generation;
     _timeout?.cancel();
+    _echo.stop();
+    if (_audioBegun) {
+      _audioBegun = false;
+      audio?.end();
+    }
     if (_callId != null) {
       Diag.log('call', 'end', {
         'call': Diag.call(_callId),

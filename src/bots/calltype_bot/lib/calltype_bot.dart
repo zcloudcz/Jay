@@ -59,6 +59,7 @@ import 'src/media_tools.dart';
 import 'src/media_upload.dart';
 import 'src/run_budget.dart';
 import 'src/mutation_boundary.dart';
+import 'src/report_intake.dart';
 import 'src/run_control.dart';
 import 'src/untrusted_names.dart';
 import 'src/ws_hub_transport.dart';
@@ -117,6 +118,7 @@ export 'src/bot_context.dart';
 export 'src/bot_spaces.dart'
     show botRuntimeCapabilities, EncryptedCanvasCache, EncryptedSpaceKeyStore;
 export 'src/mutation_boundary.dart';
+export 'src/report_intake.dart';
 export 'src/run_budget.dart';
 export 'src/run_control.dart';
 export 'package:calltype_core/messaging/thread.dart'
@@ -1277,6 +1279,18 @@ class CallTypeBot {
   /// [close] can wait for them.
   final _pendingActions = <Future<void>>{};
   bool Function(String senderId)? _allowSender;
+  BugReportIntake? _reportIntake;
+
+  /// Makes this bot a SUPPORT bot: a 1:1 message of a sender the bot
+  /// otherwise refuses is decrypted, and when it is a Jay bug report file
+  /// (the app's "Report a bug"), the file is stored by [intake]. Such a
+  /// sender still never reaches the handler, gets no answer and no
+  /// reaction; anything else it sends is dropped as before. Call before
+  /// [onMessage] (which connects). Null turns it off.
+  ///
+  /// The server must deliver strangers' 1:1 messages for this: inbound
+  /// policy `open` (see `publishInboundPolicy`).
+  void onBugReports(BugReportIntake? intake) => _reportIntake = intake;
   GroupSenderCheck? _allowGroupSender;
   DirectSenderCheck? _allowDirectSender;
   GroupServesCheck? _servesGroup;
@@ -2761,7 +2775,21 @@ class CallTypeBot {
         spaceOnly = false; // fail closed
       }
     }
-    if (!allowed && !contextOnly && !formOnly && !spaceOnly && !rootOnly) {
+    // Support bot (app spec 2026-12-21, C3): a refused sender's 1:1
+    // message is decrypted to see whether it is a bug report file; kept
+    // only then (below). The intake limits how many per sender.
+    final reportOnly =
+        !allowed &&
+        !contextOnly &&
+        groupId == null &&
+        identity != deviceId.toLowerCase() &&
+        (_reportIntake?.admit(identity) ?? false);
+    if (!allowed &&
+        !contextOnly &&
+        !formOnly &&
+        !spaceOnly &&
+        !rootOnly &&
+        !reportOnly) {
       await _ack(senderId, messageId);
       return;
     }
@@ -2899,7 +2927,12 @@ class CallTypeBot {
       await _ack(senderId, messageId);
       return;
     }
-    if (rootOnly && !allowed && !spaceOnly && !formOnly && !contextOnly) {
+    if (rootOnly &&
+        !allowed &&
+        !spaceOnly &&
+        !formOnly &&
+        !contextOnly &&
+        !reportOnly) {
       await _ack(senderId, messageId);
       return;
     }
@@ -2934,6 +2967,25 @@ class CallTypeBot {
       }
       await _ack(senderId, messageId);
       return;
+    }
+    if (reportOnly) {
+      final intake = _reportIntake;
+      final kind = payload['type'] ?? 'text';
+      final report = (kind == 'text' || kind == 'media')
+          ? BotAttachment.fromMedia(payload['media'], _fetchMedia)
+          : null;
+      if (intake != null && report != null && intake.isReport(report)) {
+        // Stored off the crypto queue (a download); never a turn, never
+        // the handler, no reaction, no answer.
+        _trackRunOp(intake.receive(route.senderIdentityId, report));
+        await _ack(senderId, messageId);
+        return;
+      }
+      // Not a report: only what another rule admitted goes on.
+      if (!formOnly && !spaceOnly) {
+        await _ack(senderId, messageId);
+        return;
+      }
     }
     if (spaceOnly && !allowed && !formOnly) {
       await _ack(senderId, messageId);

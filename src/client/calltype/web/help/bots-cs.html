@@ -352,7 +352,7 @@ Start-ScheduledTask -TaskName 'Jay bot &lt;jméno&gt;'</code></pre>
 <p>API klíče se do logu nikdy nezapisují. Log obsahuje mimo jiné přepnutí na záložní model (<code>LLM: Claude Code CLI failed (...), trying Codex CLI.</code>) a nastavené akce.</p>
 
 <h2 id="problemy">13. Řešení problémů</h2>
-<p>Jay na tomto zařízení uchovává technický záznam hovorů, připojení a chyb za posledních 15 minut. Neobsahuje obsah zpráv, jména, klíče ani adresy. V části <strong>Nastavení &gt; Nahlásit chybu</strong> si ho můžete prohlédnout. Odešle se jen na váš pokyn, s koncovým šifrováním podpoře Jay. Můžete ho také uložit do souboru čitelného i mimo Jay.</p>
+<p>Jay na tomto zařízení uchovává technický záznam hovorů, připojení a chyb za posledních 15 minut. Hlášení obsahuje také verzi aplikace, verzi systému a model telefonu (nikdy název, který jste zařízení dali). Neobsahuje obsah zpráv, jména, klíče ani adresy. V části <strong>Nastavení &gt; Nahlásit chybu</strong> si ho můžete prohlédnout. Odešle se jen na váš pokyn, s koncovým šifrováním podpoře Jay. Můžete ho také uložit do souboru čitelného i mimo Jay.</p>
 <table>
 <tr><th>Příznak</th><th>Příčina a řešení</th></tr>
 <tr><td>Na zprávu nepřijde 👀</td><td>Bot zprávu nepřevzal: neběží (zkontrolujte službu a <code>bot.log</code>), nebo zprávu ignoruje, protože nejste vlastník, ve skupině není vlastník, zpráva bota neoslovuje, nebo je vyčerpaný limit konverzace botů.</td></tr>

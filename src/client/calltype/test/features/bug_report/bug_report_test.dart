@@ -79,6 +79,30 @@ void main() {
     expect(json.keys, {'v', 'created', 'app', 'os', 'range', 'text', 'log'});
   });
 
+  test('the device model is in the file when known, and left out when '
+      'not', () async {
+    Map<String, dynamic> content(BugReport r) =>
+        jsonDecode(r.json) as Map<String, dynamic>;
+    final plain = await build().prepare('');
+    expect(content(plain).containsKey('device'), isFalse);
+    expect(plain.deviceModel, '');
+
+    final phone = BugReportService(
+      snapshot: log.snapshot,
+      findByHandle: (_) async => found,
+      openConversation: (_, _) async {},
+      sendFile: (_, _, _) async {},
+      selfDeviceId: self,
+      platform: 'android',
+      osVersion: 'TQ3A.230805.001',
+      deviceModel: 'samsung_SM_G991B',
+      now: () => now,
+    );
+    final report = await phone.prepare('');
+    expect(content(report)['device'], 'samsung_SM_G991B');
+    expect(report.deviceModel, 'samsung_SM_G991B');
+  });
+
   test('an empty log and an empty note still make a report; a long note is '
       'cut', () async {
     final service = build();

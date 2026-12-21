@@ -54,6 +54,13 @@ class GroupInfoController extends ChangeNotifier {
         unawaited(load());
       }
     });
+    // S3 (1.9.0): the viewer's names follow the contacts. Read once per
+    // load, a nickname synced or changed later showed only after the
+    // screen was opened again.
+    _namesSub = _db.select(_db.contacts).watch().listen((contacts) {
+      names = MemberNames.fromContacts(contacts);
+      if (!_disposed) notifyListeners();
+    });
     // Drift watches: the topic changes when the inbox applies a new one,
     // the name with the next group message.
     _topicSub = watchGroupTopic(_db, groupId).listen((t) {
@@ -83,6 +90,7 @@ class GroupInfoController extends ChangeNotifier {
   StreamSubscription<Map<String, dynamic>>? _hint;
   StreamSubscription<StoredGroupTopic?>? _topicSub;
   StreamSubscription<Conversation?>? _conversationSub;
+  StreamSubscription<List<Contact>>? _namesSub;
   bool _disposed = false;
 
   bool loading = true;
@@ -241,6 +249,7 @@ class GroupInfoController extends ChangeNotifier {
     _hint?.cancel();
     _topicSub?.cancel();
     _conversationSub?.cancel();
+    _namesSub?.cancel();
     super.dispose();
   }
 }

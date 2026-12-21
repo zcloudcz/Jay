@@ -8,6 +8,7 @@ import 'package:calltype/app/session_overlay.dart';
 import 'package:calltype/core/auth/app_lock.dart';
 
 import 'package:calltype/core/network/group_call_manager.dart';
+import 'package:calltype/core/network/hub_lifecycle.dart';
 import 'package:calltype/core/network/webrtc_manager.dart';
 import 'package:calltype/features/calls/active_call.dart';
 import 'package:calltype/features/calls/active_call_bar.dart';
@@ -496,6 +497,72 @@ void main() {
     expect(callHoldsHub(calls: direct, groupCalls: groups), isTrue);
     await controller.hangUp();
     expect(callHoldsHub(calls: direct, groupCalls: groups), isFalse);
+  });
+
+  // Review 1 of 1.9.0: iOS parks the hub with no grace. The cleanup of an
+  // ended call notified first, the hub closed, and the hangup went into a
+  // closing connection: the other phone stayed in the call.
+  late List<String> order;
+  late HubLifecycle lifecycle;
+
+  void background() {
+    order = [];
+    lifecycle = HubLifecycle(
+      holdsHub: () => callHoldsHub(calls: direct, groupCalls: groups),
+      canRingOffline: () => true,
+      disconnect: () async => order.add(
+        'disconnect after ${[...signal.sent, for (final i in hub.invocations) i.first].join(',')}',
+      ),
+      connect: () {},
+      reconnectNow: () {},
+    );
+    addTearDown(lifecycle.dispose);
+    direct.addListener(lifecycle.onCallsChanged);
+    groups.addListener(lifecycle.onCallsChanged);
+  }
+
+  test('1:1: the hangup leaves before the hub is parked', () async {
+    build();
+    background();
+    await direct.startCall('other');
+    lifecycle.onBackground();
+    await pumpEventQueue();
+    expect(order, isEmpty, reason: 'the call holds the hub');
+
+    await direct.endCall();
+    await pumpEventQueue();
+    expect(directMedia.disposed, isTrue);
+    expect(direct.sendingFinalSignal, isFalse);
+    expect(order.single, endsWith(',hangup'));
+    expect(lifecycle.parked, isTrue);
+  });
+
+  test('1:1: a hangup that cannot be sent does not hold the hub for '
+      'ever', () async {
+    build();
+    background();
+    await direct.startCall('other');
+    lifecycle.onBackground();
+    signal.rejectWith = 'socket closed';
+    await direct.endCall();
+    await pumpEventQueue();
+    expect(direct.sendingFinalSignal, isFalse);
+    expect(order, hasLength(1));
+  });
+
+  test('group: the leave goes out before the hub is parked', () async {
+    build();
+    background();
+    await enterGroupCall();
+    lifecycle.onBackground();
+    await pumpEventQueue();
+    expect(order, isEmpty);
+
+    await groups.leave();
+    await pumpEventQueue();
+    expect(groups.sendingFinalSignal, isFalse);
+    expect(order, hasLength(1));
+    expect(order.single, endsWith('LeaveGroupCall'));
   });
 
   // 1.9.0, D8: CallKit rings, the offer is not here yet (manager idle).

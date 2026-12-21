@@ -14,6 +14,12 @@ Spec: `docs/superpowers/specs/2026-12-21-call-ring-fix-and-bug-report.md`. Věte
 | Diagnostický log | `test/core/diag/diag_test.dart` | PASS |
 | Nahlášení chyby (logika) | `test/features/bug_report/bug_report_test.dart` | PASS |
 | Server: 60 s, FCM ttl | `PendingCallStoreTests`, `PushPayloadsTests`, `GatewayEndpointTests` | PASS |
+| Zavěšení na pozadí drží hub, dokud neodejde hangup / leave | `test/features/calls/active_call_test.dart` | PASS |
+| Výstup zvuku, echo metriky, slova protistrany v logu | `test/core/network/call_audio_test.dart` | PASS |
+| Model zařízení | `test/core/diag/device_model_test.dart` | PASS |
+| Jména členů živě | `test/shared/live_member_names_test.dart`, `test/features/spaces/space_flow_test.dart` | PASS |
+| Vytvoření kanálu: jeden požadavek | `calltype_core/test/spaces/space_service_test.dart` | PASS |
+| Příjem hlášení od cizího uživatele (bot) | `bots/calltype_bot/test/report_intake_test.dart` | PASS |
 | iOS Swift (`AppDelegate.swift`) | nelze přeložit na Linuxu | NOT_RUN |
 | Obrazovka "Nahlásit chybu", výzva k oprávnění | UI balík | NOT_RUN |
 
@@ -48,5 +54,15 @@ aplikací, stav volaného (popředí / jiná aplikace / zamčený / aplikace zav
 | M20 | Nahlásit chybu z A, I, webu a desktopu | soubor `jay-report-*.json.gz` dorazí botovi CT-96NG-BRG4 v šifrovaném chatu; obsahuje jen kódy, časy a zkrácená id | NOT_RUN |
 | M21 | Nahlásit chybu: Sdílet / stáhnout | soubor se uloží nebo otevře dialog sdílení | NOT_RUN |
 | M22 | Log po 20 min bez aktivity | hlášení neobsahuje záznamy starší 15 min | NOT_RUN |
+| M23 | I: Jay ukončen (swipe), telefon ODEMČENÝ, A volá | CallKit zvoní, přijetí spojí hovor; po otevření Jay hovor běží dál (D12b, neověřeno) | NOT_RUN |
+| M24 | I: Jay ukončen, telefon ZAMČENÝ, A volá | ZNÁMÉ OMEZENÍ: notifikace, po odemčení a otevření zvoní v aplikaci | NOT_RUN |
+| M25 | I i A: zavěsit ze zamčené obrazovky / z notifikace na pozadí | druhý telefon skončí hovor do 2 s, mikrofon zhasne | NOT_RUN |
+| M26 | Hlasový hovor A i I | začne ve sluchátku; přepínač: reproduktor, sluchátko; s Bluetooth sluchátky začne v nich | NOT_RUN |
+| M27 | Videohovor A i I | začne na reproduktoru; Bluetooth má přednost | NOT_RUN |
+| M28 | Skupinový hovor: přepínač výstupu | stejné chování jako 1:1 | NOT_RUN |
+| M29 | Po hovoru Nahlásit chybu | hlášení obsahuje `audio_route`, `echo` (na Androidu i `erl`/`erle`, pokud je zařízení hlásí) a model telefonu, žádné jméno zařízení | NOT_RUN |
+| M30 | Cizí uživatel (není vlastník bota) pošle Nahlásit chybu | soubor je v `REPORT_INTAKE_DIR` na hostu bota, bot neodpoví | NOT_RUN |
+| M31 | Prostor: Nový kanál (otevřený i soukromý s členy) | kanál je v seznamu do 1 s; člen soukromého kanálu ho přečte do několika sekund | NOT_RUN |
+| M32 | Web jako propojené zařízení: přezdívka kontaktu nastavená na telefonu | v seznamu členů prostoru se objeví bez znovuotevření; přejmenování na telefonu se projeví | NOT_RUN |
 
 Blokující pro vydání do obchodů: M1, M2, M4, M5, M6, M8, M12, M17, M18. M9 je známé omezení (spec, sekce 6).

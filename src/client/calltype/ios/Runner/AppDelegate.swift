@@ -72,20 +72,73 @@ import flutter_callkit_incoming
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
+  /// Registry key of the app's own channel. It also marks an engine whose
+  /// plugins are registered (`hasPlugin`), see `startEngineForCall`.
+  static let appChannelKey = "JayAppChannel"
+
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
-    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
-    // With the UIScene lifecycle the engine is created implicitly, so an
-    // application-level channel is registered here, not in didFinishLaunching.
+    let registry = engineBridge.pluginRegistry
+    // WHY the check: an engine started for a call without a scene
+    // (`startEngineForCall`) is the one the storyboard's view controller
+    // takes over when the user opens Jay, and this callback runs for it
+    // too. Registering every plugin a second time on the same engine
+    // would double their channels. A new engine has no such key.
+    if !registry.hasPlugin(AppDelegate.appChannelKey) {
+      GeneratedPluginRegistrant.register(with: registry)
+      // With the UIScene lifecycle the engine is created implicitly, so an
+      // application-level channel is registered here, not in
+      // didFinishLaunching.
+      if let registrar = registry.registrar(forPlugin: AppDelegate.appChannelKey) {
+        setUpAppChannel(registrar.messenger())
+      }
+    }
+    // The app is open now: the "tap to open" call notice has done its job.
+    UNUserNotificationCenter.current().removeDeliveredNotifications(
+      withIdentifiers: [AppDelegate.callWithoutEngineNotification])
+    if let token = voipToken {
+      SwiftFlutterCallkitIncomingPlugin.sharedInstance?.setDevicePushTokenVoIP(token)
+    }
+  }
+
+  private func setUpAppChannel(_ messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(
-      name: "cz.zcloud.jay/apns",
-      binaryMessenger: engineBridge.applicationRegistrar.messenger())
+      name: "cz.zcloud.jay/apns", binaryMessenger: messenger)
     channel.setMethodCallHandler { [weak self] call, result in
       self?.handleApnsCall(call, result: result)
     }
     apnsChannel = channel
-    // The app is open now: the "tap to open" call notice has done its job.
-    UNUserNotificationCenter.current().removeDeliveredNotifications(
-      withIdentifiers: [AppDelegate.callWithoutEngineNotification])
+  }
+
+  /// Starts the Flutter engine for a call that arrives while no scene
+  /// exists (Jay was swiped away or never opened since the phone started;
+  /// spec 2026-12-21-call-ring-fix-and-bug-report, C5 / D12).
+  ///
+  /// WHY: with the UIScene lifecycle the engine is created by the first
+  /// scene. A VoIP push launches the app in the background WITHOUT a
+  /// scene, so there was no engine, no flutter_callkit_incoming and no
+  /// Dart code that could answer: the call was ended at once and only a
+  /// notification was left.
+  ///
+  /// HOW: FlutterAppDelegate is a plugin registry. Asked for a registrar
+  /// while no Flutter view controller exists, it creates its "launch
+  /// engine" and runs `main()` headless (the path every app used before
+  /// the scene lifecycle). When the user opens Jay later, the storyboard's
+  /// view controller takes this same engine over: one Dart isolate, one
+  /// database connection, a running call goes on.
+  ///
+  /// Only while protected data is available (the phone is unlocked): the
+  /// database key and the identity keys are keychain items readable only
+  /// then, and a `main()` that cannot read them must not run. A locked
+  /// phone with Jay terminated keeps the notification fallback.
+  ///
+  /// UNVERIFIED until a TestFlight build: this host cannot compile Swift.
+  private func startEngineForCall() {
+    guard UIApplication.shared.isProtectedDataAvailable else { return }
+    // Nil when the launch engine was already handed to a view controller:
+    // then there is nothing to start here.
+    guard let registrar = self.registrar(forPlugin: AppDelegate.appChannelKey) else { return }
+    GeneratedPluginRegistrant.register(with: self)
+    setUpAppChannel(registrar.messenger())
     if let token = voipToken {
       SwiftFlutterCallkitIncomingPlugin.sharedInstance?.setDevicePushTokenVoIP(token)
     }
@@ -269,10 +322,18 @@ import flutter_callkit_incoming
       return
     }
 
+    if SwiftFlutterCallkitIncomingPlugin.sharedInstance == nil {
+      // Launched by this push with no scene: bring the engine and the
+      // plugins up now, synchronously, so the call is reported through
+      // the plugin below and Dart can answer it.
+      startEngineForCall()
+    }
+
     guard let plugin = SwiftFlutterCallkitIncomingPlugin.sharedInstance else {
-      // The Flutter engine (and with it the plugin) is not up yet. Report and
-      // end the call at once so iOS does not terminate the app; the caller's
-      // hangup reaches the app later as a missed call.
+      // No engine could be started (the phone is locked and Jay was
+      // terminated, see startEngineForCall). Report and end the call at
+      // once so iOS does not terminate the app; the caller's hangup
+      // reaches the app later as a missed call.
       let update = CXCallUpdate()
       update.remoteHandle = CXHandle(type: .generic, value: "Jay")
       update.localizedCallerName = "Jay"
@@ -282,7 +343,8 @@ import flutter_callkit_incoming
         // 1.9.0 (spec 2026-12-21, D12): CallKit cannot ring here, because
         // without an engine no Dart code could answer. Leave something the
         // user can act on: the pending offer waits on the server for the
-        // ring time, so opening Jay from this notification still rings.
+        // ring time, so unlocking and opening Jay from this notification
+        // still rings.
         AppDelegate.notifyCallWithoutEngine()
         completion()
       }

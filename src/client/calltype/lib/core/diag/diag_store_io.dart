@@ -12,19 +12,30 @@ import 'diag.dart';
 /// the things the log has to record. A writer appends only to its own
 /// newest segment, so nothing is shared and nothing is locked.
 ///
-/// Bounds: a segment is closed at [segmentBytes]; a writer's oldest
-/// segments go when it is over its budget; any segment not written for
-/// [diagRetention] goes (every line in it is older than that).
+/// Bounds: a segment is closed at [segmentBytes] or when it is
+/// [segmentAge] old; a writer's oldest segments go when it is over its
+/// budget; a segment goes as soon as its FIRST line is older than
+/// [diagRetention].
+///
+/// WHY by age and by the name, not by the modification time (review 1 of
+/// 1.9.0): a quiet session appends a line now and then to the same small
+/// segment, which kept its modification time fresh and hours of old lines
+/// with it. A segment now holds at most [segmentAge] of lines and its name
+/// says when it began, so nothing older than the retention stays on disk;
+/// the price is that the oldest [segmentAge] of the window may already be
+/// gone.
 class FileDiagStore implements DiagStore {
   FileDiagStore(
     this._directory, {
     this.segmentBytes = 128 * 1024,
+    this.segmentAge = const Duration(seconds: 30),
     Map<String, int>? budgets,
     this.defaultBudget = 128 * 1024,
   }) : budgets = budgets ?? const {'ui': 1536 * 1024, 'bg': 384 * 1024};
 
   final Future<Directory> Function() _directory;
   final int segmentBytes;
+  final Duration segmentAge;
 
   /// Bytes per writer; together about 2 MiB.
   final Map<String, int> budgets;
@@ -34,6 +45,7 @@ class FileDiagStore implements DiagStore {
 
   final _current = <String, File>{};
   final _size = <String, int>{};
+  final _started = <String, DateTime>{};
 
   @override
   Future<void> append(String writer, List<String> lines, DateTime now) async {
@@ -44,14 +56,23 @@ class FileDiagStore implements DiagStore {
     var file = _current[writer];
     // A new run starts its own segment: the previous run may have been
     // killed in the middle of a line.
-    if (file == null || (_size[writer] ?? 0) + text.length > segmentBytes) {
-      var start = now.millisecondsSinceEpoch;
+    final started = _started[writer];
+    if (file == null ||
+        started == null ||
+        (_size[writer] ?? 0) + text.length > segmentBytes ||
+        now.difference(started) >= segmentAge ||
+        now.isBefore(started)) {
+      // Named after its first line (written a moment before this call).
+      final first = diagLineTime(lines.first);
+      final begin = first != null && first.isBefore(now) ? first : now;
+      var start = begin.millisecondsSinceEpoch;
       while (File(_path(directory, writer, start)).existsSync()) {
         start++;
       }
       file = File(_path(directory, writer, start));
       _current[writer] = file;
       _size[writer] = 0;
+      _started[writer] = now;
       await _prune(directory, writer, now, keep: file.path);
     }
     await file.writeAsString(text, mode: FileMode.append, flush: true);
@@ -73,11 +94,11 @@ class FileDiagStore implements DiagStore {
       final match = _name.firstMatch(entity.uri.pathSegments.last);
       if (match == null) continue;
       try {
-        final stat = await entity.stat();
-        if (now.difference(stat.modified) > diagRetention) {
+        final start = int.parse(match.group(2)!);
+        if (_expired(start, now)) {
           await entity.delete();
         } else if (match.group(1) == writer) {
-          own.add((int.parse(match.group(2)!), entity, stat.size));
+          own.add((start, entity, (await entity.stat()).size));
         }
       } catch (_) {
         // Another isolate removed it first.
@@ -94,6 +115,43 @@ class FileDiagStore implements DiagStore {
         await file.delete();
       } catch (_) {}
     }
+  }
+
+  /// A segment that began before the window, or in a future the clock has
+  /// left since (it was set back): no line of it can be in a report.
+  bool _expired(int startMs, DateTime now) {
+    final age = now.millisecondsSinceEpoch - startMs;
+    return age > diagRetention.inMilliseconds ||
+        age < -segmentAge.inMilliseconds;
+  }
+
+  @override
+  Future<bool> prune(DateTime now) async {
+    final directory = await _directory();
+    if (!await directory.exists()) return false;
+    var left = false;
+    await for (final entity in directory.list()) {
+      if (entity is! File) continue;
+      final match = _name.firstMatch(entity.uri.pathSegments.last);
+      if (match == null) continue;
+      if (!_expired(int.parse(match.group(2)!), now)) {
+        left = true;
+        continue;
+      }
+      try {
+        await entity.delete();
+      } catch (_) {
+        // Another isolate removed it first.
+      }
+      // The own open segment went: the next line starts a new one.
+      _current.removeWhere((writer, file) {
+        if (file.path != entity.path) return false;
+        _size.remove(writer);
+        _started.remove(writer);
+        return true;
+      });
+    }
+    return left;
   }
 
   @override
@@ -120,6 +178,7 @@ class FileDiagStore implements DiagStore {
   Future<void> clear() async {
     _current.clear();
     _size.clear();
+    _started.clear();
     final directory = await _directory();
     if (await directory.exists()) await directory.delete(recursive: true);
   }

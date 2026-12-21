@@ -126,7 +126,9 @@ final _wakes = CoalescedWakes<Map<String, String>, void>(
 /// queued after the running sync fetched its last page.
 Future<void> runMessagePushSync(Map<String, String> push) async {
   final started = DateTime.now();
-  Diag.log('sync', 'bg_start', {'type': push['type']});
+  Diag.log('sync', 'bg_start', {
+    'type': Diag.oneOf(push['type'], diagPushTypes),
+  });
   try {
     await _wakes.wake(push);
   } finally {

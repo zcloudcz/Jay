@@ -100,15 +100,116 @@ the plugin events (accepted, declined, ended, timed out).
   asks for it; the file is readable outside Jay.
 - No server change. The report is an ordinary message in the support chat (it stays there and syncs like any
   other).
-- OS: `Platform.operatingSystemVersion`; `web` in a browser. No device model (no new native plugin in 1.9.0).
+- OS: `Platform.operatingSystemVersion`; `web` in a browser. Device model (review 1): `device_info_plus`,
+  hardware model only, as a code (`samsung_SM_G991B`, `iPhone14_5`; Android manufacturer + model, iOS
+  `utsname.machine`, macOS model). Never the user-given device name, a serial or the browser user agent; web
+  and the other desktops send none. Field `device` of the report, line `app/device` of the log.
 
-Limit on the receiving side: the support bot's bridge answers only its allowed handles, so a report from any other
-user is dropped until the bridge gets an intake mode that stores report files without passing them to the agent.
+Receiving side (review 1): a bridge answers only its allowed handles and drops everybody else before
+decryption, so reports of ordinary users were lost. `calltype_bot` has a report intake (`BugReportIntake`,
+`CallTypeBot.onBugReports`), `hermes_bridge` turns it on with `REPORT_INTAKE_DIR`:
 
-## 6. Open after this package
+| Rule | Value |
+|------|-------|
+| Who | a 1:1 message of a sender no other rule admits; never a group message |
+| What is kept | a media file named `jay-report-<8 digits>T<6 digits>Z.json.gz`, 1 byte..4 MiB, that is a gzip (at most 32 MiB unpacked) of ONE JSON object with `v` = 1, `app` object, `log` list, `text` string |
+| Where | `<dir>/<received utc>-<first 4 of the sender identity>-<n>.json.gz`, directory 700, file 600; the newest 500 files |
+| Limits | per sender per hour: 6 reports, 40 decrypted messages; 120 reports per hour in total |
+| What the sender gets | nothing: no turn, no handler, no answer, no reaction, no typing. Any other message or file is acknowledged and dropped |
+| Server | the bot's inbound policy must be `open` (the hub drops strangers' 1:1 sends under `owners`); `REPORT_INTAKE_DIR` sets it. With an owner-signed delegation list the server follows that list: reports of people outside it do not arrive |
 
-1. iOS, app terminated: CallKit does not ring (D12 is a notification). The fix is a Flutter engine that exists
-   without a scene; it changes every iOS launch and needs a Mac / TestFlight loop.
+The support bot on the dev host (`CT-96NG-BRG4`) needs the new bridge build and `REPORT_INTAKE_DIR` before
+reports of other users arrive: a deploy step of the release, not of the app.
+
+## 6. Review round 1 (2026-12-21)
+
+| Finding | Decision |
+|---------|----------|
+| Background hangup: the hub was parked before the hangup left | The class: a call that ended HERE still holds the hub while its last signal is on its way. `WebRTCManager.sendingFinalSignal` and `GroupCallManager.sendingFinalSignal` are counted BEFORE the cleanup notifies (the listener parks at once on iOS), `callHoldsHub` reads them, the send is bounded by 10 s, then the hub is parked. Media is released at once as before. Group `leave` had the same order and is fixed the same way. |
+| A start without a screen never parks | An app started by a push (iOS VoIP launch, Android) gets no pause event. A start that is not `resumed` after 10 s counts as the background (`HubLifecycle.onBackground`), `onResume` undoes it. |
+| C5: terminated iPhone | See D12b. |
+| Peer text in the log | Signal type, hangup reason and push type are written only when they are one of the known words (`diagSignalTypes`, `diagHangupReasons`, `diagPushTypes`), else `other`. An exception contributes only a KNOWN error code (`diagErrorCodes`), never "a message that looks like a code". The report check drops stored lines with another `reason` or `msg`. |
+| Retention on disk | Segments are closed by age (30 s) as well as by size and named after their first line; a segment whose first line is older than 15 min is deleted, by the writer on its next segment and by a one-minute pass that runs while anything is stored (also in a quiet app) and before every report. Price: the oldest 30 s of the window may already be gone. Web: the same pass over localStorage. |
+| E1 | Below. |
+| S1, S4, the E1 switch | UI (`ui-todo.md`). |
+| S2, S3 | Below. |
+
+### D12b. iOS: a call for a terminated app (UNVERIFIED until TestFlight)
+
+Before: a VoIP push launches the app in the background without a scene; with the UIScene lifecycle the engine
+is created by the first scene, so there was no engine, no plugin and no Dart: the call was ended at once.
+
+Now `AppDelegate.startEngineForCall` runs in the PushKit callback when the plugin is missing: it asks the
+`FlutterAppDelegate` (a plugin registry) for a registrar, which creates and RUNS the framework's launch engine
+(`FlutterLaunchEngine`, the pre-scene path), registers the plugins and the app channel on it, and the push is
+reported through flutter_callkit_incoming as for a running app. `main()` runs headless, the coordinator finds
+the ringing or accepted CallKit call (`activeCalls`) and fetches the pending offer. When the user opens Jay, the
+storyboard view controller takes the SAME engine (`takeLaunchEngine`); `didInitializeImplicitFlutterEngine`
+skips the registration for an engine that already has the app's registry key.
+
+Limits, to be said plainly:
+
+- Only while the phone is unlocked (`isProtectedDataAvailable`). The database key and the identity keys are
+  keychain items readable only when unlocked; a `main()` that cannot read them must not run. A LOCKED iPhone
+  with Jay terminated still gets the D12 notification. The fix is moving those items to "after first unlock",
+  a migration of key material that needs its own package and a device test.
+- A locked iPhone with Jay suspended in the background (the usual case) rings through CallKit (D7).
+- Framework behaviour this relies on (read from the Flutter 3.41.9 engine sources, not run): the storyboard
+  view controller has a nib name, so it takes the launch engine instead of discarding it.
+
+### E1. Audio output and echo diagnostics
+
+`lib/core/network/call_audio.dart`, one `CallAudioRouter` for 1:1 and group calls (provider, phones only):
+
+| Rule | Behaviour |
+|------|-----------|
+| Start | voice: earpiece; video: loudspeaker; a connected Bluetooth headset first in both |
+| Platform calls | `Helper.setSpeakerphoneOn(false)` (system route: headset, else earpiece), `setSpeakerphoneOn(true)`, `setSpeakerphoneOnButPreferBluetooth()`; Android earpiece with a headset connected: `Helper.selectAudioOutput(<earpiece>)`; iOS cannot force the earpiece past a headset through flutter_webrtc and falls back to the system route |
+| When | at local media, again at the first connected state (CallKit activates the audio session at the answer), at every device change |
+| Switch | `select(output)`; holds until the call ends, a headset connects (it takes the call) or the chosen headset disconnects (back to the default) |
+| Failure | best effort; the call goes on where the system put it |
+| Web, desktop | not supported, the switch is hidden |
+
+Diagnostics: `call/audio_route` (`out`, `why`, `bt`, `video`, `ok`) at every routing; `call/echo` every 10 s of
+a connected call with `erl`, `erle` (dB, from `echoReturnLoss` / `echoReturnLossEnhancement` of `getStats` when
+the platform reports them), `mic` (level in thousandths), `out` and the call id; a platform without the metrics
+says so once per call. With `app/device` (model) in the same log a report of echo names the phone and the route.
+Native routing is UNVERIFIED until a phone test.
+
+### S2. Creating a channel
+
+Measured on the code path (requests the creator waited for, in line, `space_service.dart` before the change):
+
+| Step | Open channel | Private channel |
+|------|--------------|-----------------|
+| `POST /spaces/{id}/channels` (`_runChannelCreateSteps`) | 1 | 1 |
+| `refresh`: `GET /spaces/{id}`, plus a blob GET per changed state and key requests | 1+ | 1+ |
+| `GET /groups/{id}/members` (`_channelCreated`) | - | 1 |
+| key message per device of every picked member and bot, one hub send each, in line (`_deliverKey`) | - | n |
+| own devices (`_serveOwnDevicesAfter`) | - | m |
+| then the controller: the channel showed only after the hub's `SpaceChanged` caused another `GET /spaces/{id}` | 1 | 1 |
+
+Now the creator waits for ONE request, the create. The channel is then listed locally with its name (and, for a
+private channel, its promoted key), the controller shows local rows the server listing does not have yet, and
+everything else runs behind the call from the same durable outbox entry (`created: true` in its payload, so a
+resume does not create twice). A failure behind the call no longer fails the create; the entry stays and
+`resumeOutbox` finishes it. `SpaceService.settled()` waits for the work behind (tests, the agent bot).
+Guard: `space_service_test.dart`, "creating a channel waits for one request". Server timings were not
+measured (no access to production timing from this host); the endpoint is one transaction.
+
+### S3. Member names
+
+One rule (`MemberNames`: my nickname > profile name > handle) and one LIVE source: `LiveMemberNames` (provider)
+follows the contacts table. Found and fixed: the space member list and the group info were snapshots of one load
+(a nickname synced to a web or desktop companion after the screen was built, or renamed on the phone, never
+showed: the reported case); group call tiles skipped the nickname altogether; the invite preview had its own
+rule. Chat sender labels, mentions and reactions already read the watched contacts (`senderLabel`). Remaining
+widget-level snapshots (invite list, bot talk screen, group create) are UI work.
+
+## 7. Open after this package
+
+1. iOS, app terminated AND locked: CallKit does not ring (D12 notification). Needs the keychain items readable
+   after the first unlock (D12b). Terminated and unlocked: D12b, unverified.
 2. Android 14+: without the full-screen permission the plugin stops the ringtone when the screen turns off. Needs
    the Play Console full-screen-intent declaration, the in-app prompt (UI) and a phone test.
 3. A 1:1 call rings one device id only (a phone that is a linked device does not ring).

@@ -26,6 +26,11 @@ abstract class DiagStore {
   /// Every stored line of every writer, in no particular order.
   Future<List<String>> read();
 
+  /// Removes what is older than [diagRetention] at [now], whether or not
+  /// anything is being written. True while lines are still stored (the
+  /// log then asks again later).
+  Future<bool> prune(DateTime now);
+
   Future<void> clear();
 }
 
@@ -40,7 +45,86 @@ class MemoryDiagStore implements DiagStore {
   Future<List<String>> read() async => List.of(lines);
 
   @override
+  Future<bool> prune(DateTime now) async {
+    final oldest = now.toUtc().subtract(diagRetention);
+    lines.removeWhere((line) {
+      final at = diagLineTime(line);
+      return at == null || at.isBefore(oldest);
+    });
+    return lines.isNotEmpty;
+  }
+
+  @override
   Future<void> clear() async => lines.clear();
+}
+
+/// Call signal types the hub relays. WHY a list: the type and the hangup
+/// payload come from the OTHER side of a call. A code-shaped check alone
+/// lets a peer write any short word (a name, a file name) into this log
+/// and from there into a bug report; only these words are ever stored.
+const diagSignalTypes = {
+  'offer',
+  'answer',
+  'ice-candidate',
+  'hangup',
+  'ringing',
+  'cancelled',
+  'unavailable',
+};
+
+/// What a `hangup` may say.
+const diagHangupReasons = {'declined', 'busy'};
+
+/// Push types of the notifications contract.
+const diagPushTypes = {
+  'message',
+  'group_message',
+  'incoming_call',
+  'channel_post',
+  'call_cancelled',
+};
+
+/// Error codes an exception text may contribute to the log: the hub's
+/// `HubException` codes and the app's own call errors. Any other text of
+/// an exception is dropped, however code-like it looks.
+const diagErrorCodes = {
+  'auditor_unavailable',
+  'audit_recipient_missing',
+  'business_conversation_required',
+  'channel_archived',
+  'device_list_stale',
+  'fanout_too_many_devices',
+  'fanout_unsupported_in_business_group',
+  'group_call_bot',
+  'group_call_business_unsupported',
+  'group_call_elsewhere',
+  'group_call_full',
+  'group_call_not_found',
+  'invalid_group_call_signal',
+  'link_target_offline',
+  'not_a_business_member',
+  'not_a_group_member',
+  'not_identity_device',
+  'not_in_group_call',
+  'not_own_device',
+  'recipient_is_not_primary',
+  'busy_in_group_call',
+  'media_expired',
+  'media_not_found',
+  'media_quota_exceeded',
+  'media_rate_limited',
+  'media_too_large',
+};
+
+final _codeWord = RegExp(r'[a-z]+(?:_[a-z0-9]+)+');
+
+/// The known error code named in [text], or null.
+String? diagErrorCode(String text) {
+  for (final match in _codeWord.allMatches(text)) {
+    final word = match.group(0)!;
+    if (diagErrorCodes.contains(word)) return word;
+  }
+  return null;
 }
 
 final _uuid = RegExp(
@@ -103,6 +187,7 @@ class DiagLog {
     required this.store,
     DateTime Function()? now,
     this.flushDelay = const Duration(milliseconds: 500),
+    this.pruneEvery = const Duration(minutes: 1),
   }) : writer = diagCode(writer),
        _now = now ?? DateTime.now;
 
@@ -110,6 +195,13 @@ class DiagLog {
   final DiagStore store;
   final DateTime Function() _now;
   final Duration flushDelay;
+
+  /// How often stored lines past [diagRetention] are removed while any
+  /// are stored. WHY a clock of its own: a quiet session writes nothing
+  /// for hours, and removal that only ran on a write kept the old lines
+  /// on disk all that time.
+  final Duration pruneEvery;
+  Timer? _pruneTimer;
 
   final _pending = <String>[];
   Future<void> _writing = Future.value();
@@ -171,24 +263,22 @@ class DiagLog {
   }
 
   /// An error with its stack. WHY no message: exception texts quote what
-  /// failed to parse or send (a FormatException carries its input), so
-  /// only the type, a message that is itself a short code (hub error
-  /// codes such as `not_own_device`) and the code locations are kept.
+  /// failed to parse or send (a FormatException carries its input, a
+  /// StateError may be one word of it), so only the type, a KNOWN error
+  /// code the text names ([diagErrorCodes], such as `not_own_device`) and
+  /// the code locations are kept.
   void addError(String where, Object error, [StackTrace? stack]) {
     var text = '';
     try {
       text = error.toString();
     } catch (_) {}
-    for (final prefix in const ['Bad state: ', 'Exception: ']) {
-      if (text.startsWith(prefix)) text = text.substring(prefix.length);
-    }
-    final message = diagCode(text.trim());
+    final message = diagErrorCode(text);
     add('err', where, {
       'type': error.runtimeType.toString().replaceAll(
         RegExp('[^A-Za-z0-9_]'),
         '_',
       ),
-      if (message != 'invalid') 'msg': message,
+      'msg': ?message,
     }, frames: stack == null ? null : diagFrames(stack));
   }
 
@@ -203,7 +293,28 @@ class DiagLog {
       } catch (_) {
         _lost += lines.length;
       }
+      _pruneLater();
     });
+  }
+
+  void _pruneLater() {
+    _pruneTimer ??= Timer(pruneEvery, () async {
+      _pruneTimer = null;
+      var more = false;
+      try {
+        more = await store.prune(_now());
+      } catch (_) {}
+      // Stops by itself once nothing is stored: no timer in an idle app.
+      if (more || _pending.isNotEmpty) _pruneLater();
+    });
+  }
+
+  /// Stops the timers (tests, a log that is replaced).
+  void close() {
+    _timer?.cancel();
+    _timer = null;
+    _pruneTimer?.cancel();
+    _pruneTimer = null;
   }
 
   /// The log as a report may send it: only lines of the last
@@ -212,6 +323,7 @@ class DiagLog {
     await flush();
     List<String> raw;
     try {
+      await store.prune(_now());
       raw = await store.read();
     } catch (_) {
       raw = const [];
@@ -275,6 +387,16 @@ DateTime? diagLineTime(String line) {
         final value = entry.value;
         if (value is bool || value is num) continue;
         if (value is! String || diagCode(value) != value) return null;
+        // Values that come from a peer or an exception: the lists again,
+        // so a line written by an older build is not sent either.
+        if (entry.key == 'reason' &&
+            value != 'other' &&
+            !diagHangupReasons.contains(value)) {
+          return null;
+        }
+        if (entry.key == 'msg' && !diagErrorCodes.contains(value)) {
+          return null;
+        }
       }
     }
     final frames = decoded['st'];
@@ -309,6 +431,11 @@ abstract final class Diag {
       _log?.addError(where, error, stack);
 
   static Future<void> flush() => _log?.flush() ?? Future.value();
+
+  /// [value] when it is one of the [known] words, else `other`: for text
+  /// that arrives from outside (a peer's signal, a push, a platform).
+  static String oneOf(Object? value, Set<String> known) =>
+      value is String && known.contains(value) ? value : 'other';
 
   /// First 4 characters of a device, group or conversation id (or handle).
   static String? id(String? value) {

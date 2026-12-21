@@ -1736,6 +1736,7 @@ void main() {
         visibility: 'private',
         memberIds: [bob.id, carol.id],
       );
+      await owner.svc.settled();
       await deliverAll([bob, carol]);
       expect(
         (await bob.svc.channels(spaceId)).map((c) => c.name),
@@ -1881,6 +1882,96 @@ void main() {
 
     // Review 6: the key of a new private channel is promoted before it is
     // distributed, so a retry finds no pending key any more.
+    // S2 (1.9.0, "creating a channel takes long"): the creator waited for
+    // the create, a full refetch of the space, the member list and one
+    // key message per member device, in line. Guard: ONE request.
+    test('creating a channel waits for one request; the refetch and the '
+        'key distribution run behind it', () async {
+      final (owner, bob, carol, spaceId) = await threeMembers();
+      net.queue.clear();
+      List<String> requests() => server.acceptedBy(owner.id);
+
+      server.requestLog.clear();
+      final open = await owner.svc.createChannel(spaceId, name: 'ops');
+      expect(requests(), ['createChannel'], reason: 'open channel');
+      var row = await (owner.device.db.select(
+        owner.device.db.conversations,
+      )..where((c) => c.id.equals(open))).getSingle();
+      expect(row.title, 'ops', reason: 'listed with its name at once');
+      expect(row.spaceId, spaceId);
+      expect(
+        await owner.device.db.select(owner.device.db.spaceOutbox).get(),
+        isEmpty,
+        reason: 'nothing of an open channel is left to deliver',
+      );
+      await owner.svc.settled();
+
+      server.requestLog.clear();
+      final board = await owner.svc.createChannel(
+        spaceId,
+        name: 'board',
+        visibility: 'private',
+        memberIds: [bob.id, carol.id],
+      );
+      expect(requests(), ['createChannel'], reason: 'private channel');
+      row = await (owner.device.db.select(
+        owner.device.db.conversations,
+      )..where((c) => c.id.equals(board))).getSingle();
+      expect(row.title, 'board');
+      expect(
+        await owner.svc.keys.current(board),
+        isNotNull,
+        reason: 'the creator can write at once',
+      );
+      expect(net.to(bob.id), isEmpty, reason: 'keys go out behind the create');
+      expect(
+        await owner.device.db.select(owner.device.db.spaceOutbox).get(),
+        hasLength(1),
+        reason: 'durable until the keys left',
+      );
+
+      await owner.svc.settled();
+      expect(requests(), containsAll(['getSpace', 'channelMembers']));
+      expect(net.to(bob.id), hasLength(1));
+      expect(net.to(carol.id), hasLength(1));
+      expect(
+        await owner.device.db.select(owner.device.db.spaceOutbox).get(),
+        isEmpty,
+      );
+      await deliverAll([bob, carol]);
+      expect(await bob.svc.keys.current(board), isNotNull);
+    });
+
+    test('a channel created by a run that died before the distribution is '
+        'not created twice on the resume', () async {
+      final (owner, bob, _, spaceId) = await threeMembers();
+      net.queue.clear();
+      server.beforeCall = (device, method) {
+        if (device == owner.id && method == 'getSpace') {
+          throw SpaceApiException(0, 'offline');
+        }
+      };
+      final board = await owner.svc.createChannel(
+        spaceId,
+        name: 'board',
+        visibility: 'private',
+        memberIds: [bob.id],
+      );
+      await owner.svc.settled();
+      server.beforeCall = null;
+      expect(net.to(bob.id), isEmpty);
+
+      server.requestLog.clear();
+      await owner.svc.resumeOutbox();
+      expect(
+        server.acceptedBy(owner.id),
+        isNot(contains('createChannel')),
+        reason: 'the entry remembers that the server has the channel',
+      );
+      expect(net.to(bob.id), hasLength(1));
+      expect(server.spaces[spaceId]!.channels.keys, contains(board));
+    });
+
     test('a private channel whose first key distribution was interrupted '
         'finishes it on the retry: people and bots get the key once, a '
         'member removed meanwhile gets none', () async {
@@ -1905,16 +1996,16 @@ void main() {
           groupId = server.spaces[spaceId]!.channels.keys.last;
         }
       };
-      await expectLater(
-        owner.svc.createChannel(
-          spaceId,
-          name: 'board',
-          visibility: 'private',
-          memberIds: [bob.id, carol.id, dave.id],
-          botIds: [bot.id],
-        ),
-        throwsStateError,
+      // The create itself succeeds (1.9.0, S2): the distribution runs
+      // behind it and its failure stays in the outbox.
+      await owner.svc.createChannel(
+        spaceId,
+        name: 'board',
+        visibility: 'private',
+        memberIds: [bob.id, carol.id, dave.id],
+        botIds: [bot.id],
       );
+      await owner.svc.settled();
       server.afterCall = null;
       final channel = server.spaces[spaceId]!.channels[groupId]!;
       expect(channel.members, {owner.id, bob.id, carol.id, dave.id, bot.id});
@@ -1968,16 +2059,14 @@ void main() {
         server.beforeCall = (device, method) {
           if (device == owner.id && method == 'channelMembers') throw failure;
         };
-        await expectLater(
-          owner.svc.createChannel(
-            spaceId,
-            name: 'board ${failure.status}',
-            visibility: 'private',
-            memberIds: [bob.id, carol.id],
-            botIds: [bot.id],
-          ),
-          throwsA(failure),
+        await owner.svc.createChannel(
+          spaceId,
+          name: 'board ${failure.status}',
+          visibility: 'private',
+          memberIds: [bob.id, carol.id],
+          botIds: [bot.id],
         );
+        await owner.svc.settled();
         server.afterCall = null;
         expect(net.to(bob.id), isEmpty);
         expect(
@@ -2234,6 +2323,7 @@ void main() {
         name: 'board',
         visibility: 'private',
       );
+      await web.svc.settled();
       // As on a linked device that still waits for the space key.
       await web.keyStore.removeScope(spaceId);
       net.queue.clear();

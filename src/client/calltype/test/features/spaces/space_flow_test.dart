@@ -345,6 +345,45 @@ void main() {
       carolId,
     ]);
 
+    // S3 (1.9.0): the names were a snapshot of the load. A nickname that
+    // arrives later (contact sync on a companion) or changes (a rename on
+    // the phone) now shows in the open space without any reload by the
+    // screen: no sync(), no loadDetail() below.
+    String? shownFor(String id) => owner.spaces
+        .detail(spaceId)!
+        .people
+        .firstWhere((p) => p.identityId == id)
+        .displayName;
+    Future<void> shows(String id, String? name) async {
+      final limit = DateTime.now().add(const Duration(seconds: 5));
+      while (shownFor(id) != name && DateTime.now().isBefore(limit)) {
+        await pumpEventQueue();
+      }
+      expect(shownFor(id), name);
+    }
+
+    await (owner.db.update(owner.db.contacts)
+          ..where((c) => c.deviceId.equals(bobId)))
+        .write(const ContactsCompanion(displayName: Value('Robert')));
+    await shows(bobId, 'Robert');
+    await owner.db
+        .into(owner.db.contacts)
+        .insert(
+          ContactsCompanion.insert(
+            deviceId: carolId,
+            userHandle: 'CT-CAR0-0000',
+            displayName: const Value('Caroline'),
+            identityKey: Uint8List(0),
+            addedAt: DateTime.utc(2026, 12, 21),
+          ),
+        );
+    await shows(carolId, 'Caroline');
+    // The nickname removed again: back to the handle.
+    await (owner.db.delete(
+      owner.db.contacts,
+    )..where((c) => c.deviceId.equals(carolId))).go();
+    await shows(carolId, null);
+
     final onWeb = (await web.spaces.invites(spaceId)).single;
     // Created on the phone. With the identity key on the web (C2) the
     // link secret follows from it (review 12 of 1.5.0); as 1.5.0 ships

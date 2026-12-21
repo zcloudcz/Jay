@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:calltype/core/diag/diag.dart';
 import 'package:calltype/core/diag/diag_store_io.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const deviceId = '3f2a91c4-5566-4788-9900-aabbccddeeff';
@@ -142,6 +143,76 @@ void main() {
     expect((await log.snapshot()).lines, isEmpty);
   });
 
+  // Review 1 of 1.9.0: a code-shaped check is not enough for text that
+  // comes from the other side of a call or from an exception.
+  test('words from a peer or an exception are written only when they are '
+      'known ones', () async {
+    expect(Diag.oneOf('declined', diagHangupReasons), 'declined');
+    expect(Diag.oneOf('Alice', diagHangupReasons), 'other');
+    expect(Diag.oneOf('invoice.pdf', diagHangupReasons), 'other');
+    expect(Diag.oneOf(null, diagSignalTypes), 'other');
+    expect(Diag.oneOf('offer', diagSignalTypes), 'offer');
+
+    log.addError('call_signal_failed', StateError('Alice'));
+    log.addError('call_signal_failed', Exception('invoice.pdf'));
+    log.addError('call_signal_failed', StateError('abc123'));
+    log.addError('hub', Exception('HubException: not_own_device'));
+    await log.flush();
+    final written = store.lines.join('\n');
+    for (final leak in ['Alice', 'invoice', 'abc123']) {
+      expect(written, isNot(contains(leak)));
+    }
+    final data = [
+      for (final l in store.lines) (jsonDecode(l) as Map)['d'] as Map,
+    ];
+    expect(data.map((d) => d['msg']), [null, null, null, 'not_own_device']);
+    expect(data.first['type'], 'StateError');
+  });
+
+  test('a stored line with an unknown hangup reason or error text is not '
+      'part of a report (a line of an older build)', () async {
+    String line(Map<String, Object?> d, [String c = 'call']) => jsonEncode({
+      't': now.toIso8601String(),
+      'i': 'ui',
+      'n': 1,
+      'c': c,
+      'e': 'signal_in',
+      'd': d,
+    });
+    store.lines.addAll([
+      line({'type': 'hangup', 'reason': 'Alice'}),
+      line({'type': 'hangup', 'reason': 'declined'}),
+      line({'type': 'hangup', 'reason': 'other'}),
+      line({'type': 'StateError', 'msg': 'invoice.pdf'}, 'err'),
+      line({'type': 'StateError', 'msg': 'not_own_device'}, 'err'),
+    ]);
+    final kept = (await log.snapshot()).lines.join('\n');
+    expect(kept, isNot(contains('Alice')));
+    expect(kept, isNot(contains('invoice')));
+    expect(kept, contains('declined'));
+    expect(kept, contains('not_own_device'));
+    expect((await log.snapshot()).lines, hasLength(3));
+  });
+
+  test('a quiet session: stored lines go after 15 minutes without any '
+      'further write, and the timer stops', () {
+    fakeAsync((async) {
+      var clock = DateTime.utc(2026, 12, 21, 19);
+      final memory = MemoryDiagStore();
+      final quiet = DiagLog(
+        writer: 'ui',
+        store: memory,
+        now: () => clock.add(async.elapsed),
+      );
+      quiet.add('call', 'state', {'to': 'ringing'});
+      async.elapse(const Duration(minutes: 14));
+      expect(memory.lines, hasLength(1));
+      async.elapse(const Duration(minutes: 2));
+      expect(memory.lines, isEmpty, reason: 'nothing was written meanwhile');
+      expect(async.pendingTimers, isEmpty, reason: 'an idle log has no timer');
+    });
+  });
+
   test('a store that fails loses lines, never the caller', () async {
     final failing = DiagLog(writer: 'ui', store: _Failing(), now: () => now);
     failing.add('call', 'state', {});
@@ -186,6 +257,50 @@ void main() {
       },
     );
 
+    // Review 1 of 1.9.0: sparse writes kept one small segment "fresh" and
+    // hours of lines with it.
+    test('sparse writes over two hours: nothing older than 15 minutes '
+        'stays on disk', () async {
+      final store = FileDiagStore(() async => dir);
+      final writer = open('ui', store);
+      final start = now;
+      for (var minute = 0; minute <= 120; minute += 2) {
+        now = start.add(Duration(minutes: minute));
+        writer.add('hub', 'retry_planned', {'attempt': minute});
+        await writer.flush();
+        await store.prune(now);
+      }
+      final oldest = now.subtract(diagRetention);
+      final times = [
+        for (final file in dir.listSync().whereType<File>())
+          for (final line in file.readAsLinesSync())
+            DateTime.parse((jsonDecode(line) as Map)['t'] as String),
+      ];
+      expect(times, isNotEmpty);
+      expect(times.where((t) => t.isBefore(oldest)), isEmpty);
+      expect(times.length, inInclusiveRange(7, 8));
+
+      // Nothing is written any more: the next pass empties the directory.
+      now = now.add(const Duration(minutes: 16));
+      expect(await store.prune(now), isFalse);
+      expect(dir.listSync(), isEmpty);
+      // And the writer starts a new segment afterwards.
+      writer.add('app', 'start', {});
+      await writer.flush();
+      expect((await writer.snapshot()).lines, hasLength(1));
+    });
+
+    test('a segment is closed after 30 s, whatever its size', () async {
+      final store = FileDiagStore(() async => dir);
+      final writer = open('ui', store);
+      for (var i = 0; i < 4; i++) {
+        writer.add('hub', 'closed', {});
+        await writer.flush();
+        now = now.add(const Duration(seconds: 20));
+      }
+      expect(dir.listSync(), hasLength(2));
+    });
+
     test(
       'disk use stays inside the writer budget and old segments go',
       () async {
@@ -211,14 +326,9 @@ void main() {
         // 16 minutes later the next write starts a segment and the stale
         // ones (every line in them is too old) are deleted.
         now = now.add(const Duration(minutes: 16));
-        final old = DateTime.now().subtract(const Duration(minutes: 16));
-        for (final file in dir.listSync().whereType<File>()) {
-          file.setLastModifiedSync(old);
-        }
-        final next = DiagLog(
-          writer: 'ui',
-          store: FileDiagStore(() async => dir, segmentBytes: 2000),
-          now: DateTime.now,
+        final next = open(
+          'ui',
+          FileDiagStore(() async => dir, segmentBytes: 2000),
         );
         next.add('app', 'start', {});
         await next.flush();
@@ -229,6 +339,8 @@ void main() {
 }
 
 class _Failing implements DiagStore {
+  @override
+  Future<bool> prune(DateTime now) async => false;
   @override
   Future<void> append(String writer, List<String> lines, DateTime now) =>
       throw const FileSystemException('disk full');

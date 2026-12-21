@@ -428,6 +428,16 @@ class SpaceController extends ChangeNotifier {
           .watch()
           .listen((_) => unawaited(load())),
     );
+    // S3 (1.9.0): the member rows of an open space carry the viewer's
+    // names for them. They were read once per load, so a nickname that
+    // arrived later (contact sync on a companion, a rename on the phone)
+    // or a member row the service wrote later never showed.
+    _subscriptions.add(
+      _db.select(_db.contacts).watch().listen((_) => _reloadDetails()),
+    );
+    _subscriptions.add(
+      _db.select(_db.spaceMembers).watch().listen((_) => _reloadDetails()),
+    );
     await load();
   }
 
@@ -754,6 +764,26 @@ class SpaceController extends ChangeNotifier {
     return run;
   }
 
+  bool _detailReload = false;
+
+  /// Rebuilds every loaded space detail from the local tables (no
+  /// request). Changes that arrive together are one pass.
+  void _reloadDetails() {
+    if (_detailReload || _disposed || _details.isEmpty) return;
+    _detailReload = true;
+    scheduleMicrotask(() async {
+      _detailReload = false;
+      for (final spaceId in _details.keys.toList()) {
+        if (_disposed) return;
+        try {
+          await loadDetail(spaceId, refresh: false);
+        } catch (_) {
+          // A space that just went away: its own event removes the detail.
+        }
+      }
+    });
+  }
+
   Future<void> _loadLoop() async {
     do {
       _loadAgain = false;
@@ -904,8 +934,17 @@ class SpaceController extends ChangeNotifier {
         SpaceSettings.fromJson(_decodeMap(row.settingsJson ?? '{}'));
     final defaultChannel = dto?.defaultChannelId ?? row.defaultChannelId;
     // Server listing order = creation order (A3), else the local rows.
+    // Plus local rows the listing does not have yet: a channel this
+    // device just created is shown before the next listing arrives (S2).
+    // A row the server no longer lists is removed by the same refresh
+    // that brings the listing, so nothing stale is added here.
+    final listed = {for (final c in dto?.channels ?? const []) c.groupId};
     final ids = dto != null
-        ? [for (final c in dto.channels) c.groupId]
+        ? [
+            for (final c in dto.channels) c.groupId,
+            for (final c in convs.values)
+              if (!listed.contains(c.id)) c.id,
+          ]
         : [for (final c in convs.values) c.id];
     final arranged = (state ?? const SpaceState(name: '-')).arrange(ids);
     final channels = <SpaceChannelRow>[];
@@ -1056,7 +1095,12 @@ class SpaceController extends ChangeNotifier {
       state: preview.state,
       memberCount: preview.memberCount,
       inviterId: preview.inviterId,
-      inviterName: inviter?.displayName ?? inviter?.userHandle,
+      // The one naming rule; the preview carries no profile name.
+      inviterName: inviter == null
+          ? null
+          : MemberNames.fromContacts([
+              inviter,
+            ]).title(identityId: inviter.deviceId, handle: inviter.userHandle),
       alreadyMember: local != null && !local.deleted,
     );
   });

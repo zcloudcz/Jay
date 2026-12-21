@@ -14,7 +14,10 @@
 // one person look like two.
 // ---------------------------------------------------------------------------
 
+import 'dart:async';
+
 import 'package:calltype_core/storage/database.dart';
+import 'package:flutter/foundation.dart';
 
 class MemberNames {
   MemberNames(Map<String, String> nicknames)
@@ -69,5 +72,57 @@ class MemberNames {
     return nick != null && profile.isNotEmpty && profile != nick
         ? profile
         : null;
+  }
+}
+
+/// [MemberNames] that follow the contacts table: ONE live resolver for
+/// every place that labels a member (spec 2026-12-21, S3).
+///
+/// WHY live: lists loaded the names once. On a web or desktop companion
+/// the nicknames arrive from the phone AFTER the first screen is built
+/// (contact sync), and a rename on the phone arrives later still, so a
+/// space member list kept showing the CT code until the app restarted.
+/// Listeners rebuild whenever a contact is added, renamed or removed.
+class LiveMemberNames extends ChangeNotifier {
+  LiveMemberNames(AppDatabase db) {
+    _subscription = db.select(db.contacts).watch().listen((contacts) {
+      _names = MemberNames.fromContacts(contacts);
+      _loaded = true;
+      if (!_disposed) notifyListeners();
+    });
+  }
+
+  /// Fixed names, for tests and previews.
+  LiveMemberNames.fixed(MemberNames names) : _names = names, _loaded = true;
+
+  StreamSubscription<List<Contact>>? _subscription;
+  MemberNames _names = MemberNames.empty;
+  bool _loaded = false;
+  bool _disposed = false;
+
+  /// The names as of the last change of the contacts.
+  MemberNames get names => _names;
+
+  /// False until the contacts were read once.
+  bool get loaded => _loaded;
+
+  /// Shorthands for [names].
+  String? nickname(String identityId) => _names.nickname(identityId);
+
+  String title({
+    required String identityId,
+    String? profileName,
+    String? handle,
+  }) => _names.title(
+    identityId: identityId,
+    profileName: profileName,
+    handle: handle,
+  );
+
+  @override
+  void dispose() {
+    _disposed = true;
+    unawaited(_subscription?.cancel());
+    super.dispose();
   }
 }

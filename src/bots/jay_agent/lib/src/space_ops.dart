@@ -474,6 +474,9 @@ class ServiceSpaceOps implements SpaceOps {
       memberIds: memberIds,
       botIds: botIds,
     );
+    // The app returns as soon as the channel exists (1.9.0, S2). An agent
+    // goes on to use the channel in the same step: wait for the keys.
+    await _s.settled();
     if (category != null) await _placeInCategory(spaceId, groupId, category);
     return groupId;
   });

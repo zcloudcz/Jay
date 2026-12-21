@@ -24,7 +24,14 @@ class WebDiagStore implements DiagStore {
 
   @override
   Future<void> append(String writer, List<String> lines, DateTime now) async {
-    final all = _load(writer)..addAll(lines);
+    _load(writer).addAll(lines);
+    _trim(writer, now);
+  }
+
+  /// Drops expired lines of [writer] and what is over the budget, then
+  /// mirrors the rest. True while lines are left.
+  bool _trim(String writer, DateTime now) {
+    final all = _load(writer);
     final oldest = now.toUtc().subtract(diagRetention);
     all.removeWhere((line) {
       final at = diagLineTime(line);
@@ -35,10 +42,25 @@ class WebDiagStore implements DiagStore {
       size -= all.removeAt(0).length + 1;
     }
     try {
-      web.window.localStorage.setItem('$_prefix$writer', all.join('\n'));
+      if (all.isEmpty) {
+        web.window.localStorage.removeItem('$_prefix$writer');
+      } else {
+        web.window.localStorage.setItem('$_prefix$writer', all.join('\n'));
+      }
     } catch (_) {
       // Private mode or a full quota: the lines stay in memory.
     }
+    return all.isNotEmpty;
+  }
+
+  @override
+  Future<bool> prune(DateTime now) async {
+    _load('ui');
+    var left = false;
+    for (final writer in _lines.keys.toList()) {
+      if (_trim(writer, now)) left = true;
+    }
+    return left;
   }
 
   @override

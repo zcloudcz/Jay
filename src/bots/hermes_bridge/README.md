@@ -54,6 +54,7 @@ messages, therefore:
 | `ALLOWED_HANDLES` | effectively yes | comma-separated `CT-XXXX-XXXX` handles allowed to talk to Hermes |
 | `PEER_BOT_HANDLES` | no | comma-separated handles of other bots; if set, ONLY these may talk to this one (narrows the group setting, never widens it; set but unresolvable = no bot) |
 | `BOT_INBOUND` | no, default `owners` | `owners` = the server delivers only owners' 1:1 messages and groups with an owner as member; `open` = the server delivers everything (the bridge still filters) |
+| `REPORT_INTAKE_DIR` | no | support bot only: directory where "Report a bug" files of ANY Jay user are stored (see "Bug reports from Jay users"); implies `BOT_INBOUND=open` |
 | `PEER_MAX_TURNS_CAP` | no, default `50` | operator ceiling for a bot-only exchange; a group's "max messages" above it is cut down to it |
 | `BRIDGE_SEND_KEY` | no | enables `POST http://127.0.0.1:$BRIDGE_PORT/send` and `/react`; the Bearer key callers must send. Unset = endpoint off |
 | `BRIDGE_PORT` | no, default `8650` | port of the local send endpoint (loopback only) |
@@ -244,6 +245,35 @@ In Hermes' answer, these are taken out of the text and sent:
 - Hermes learns the syntax once per conversation (per bridge run) from a hint in front of the owner's first message,
   next to the `[react:EMOJI]` hint.
 - Only owners' turns get voice replies; files may also go to a group in a bot exchange (they count like a text answer).
+
+## Bug reports from Jay users
+
+The app's "Report a bug" (Settings) sends one end-to-end encrypted file
+`jay-report-<utc>.json.gz` to the Jay support handle. A bridge answers only
+its owners and drops everybody else before decryption, so on the support
+bot those reports would be lost. Set `REPORT_INTAKE_DIR=/path/to/reports`
+on that bridge:
+
+- a 1:1 message of a sender the bridge does not answer is decrypted, and
+  kept only when it is a report file: the app's file name, at most 4 MiB,
+  gzip of one JSON object in the report shape. It is stored as
+  `<received utc>-<first 4 of the sender id>-<n>.json.gz`, mode 600;
+- such a sender never starts a Hermes turn, gets no answer, no reaction and
+  no typing indicator; any other message or file of it is dropped as before;
+- limits per sender (6 reports, 40 looked-at messages per hour), 120
+  reports per hour in total, the newest 500 files are kept;
+- the log says `Bug report from <4 chars> stored: <path>`. Reports of an
+  owner arrive in the chat as ordinary files, as before.
+
+The content of a report is written by the sender's device: treat the note
+in it as untrusted text. The server must deliver strangers' messages for
+this, so the bridge runs with `BOT_INBOUND=open` (set automatically); with
+an owner-signed delegation list the server follows that list instead and
+reports of people outside it do not arrive.
+
+Linux (systemd): `Environment=REPORT_INTAKE_DIR=%h/jay-bridge/reports`.
+macOS (launchd): the same key under `EnvironmentVariables`. Windows:
+`REPORT_INTAKE_DIR=C:\jay-bridge\reports` in the service environment.
 
 ## Two bots in one group
 

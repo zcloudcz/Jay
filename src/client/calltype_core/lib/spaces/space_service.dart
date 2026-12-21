@@ -1184,14 +1184,47 @@ class SpaceService {
           ),
         );
     _step('channel:a');
-    await _runChannelCreate(opId);
+    // ONE request stands between the tap and the channel (S2, 1.9.0): the
+    // create itself. What followed it in line before (a full refetch of
+    // the space, the member list, one encrypted key message per member
+    // device, the own devices) now runs behind it, from the same durable
+    // outbox entry.
+    await _runChannelCreate(opId, defer: true);
     return groupId;
   }
 
-  Future<void> _runChannelCreate(String opId) =>
-      _resumedAfterRateLimit(() => _runChannelCreateSteps(opId));
+  /// Work that goes on after the call that started it returned.
+  final _tails = <Future<void>>{};
 
-  Future<void> _runChannelCreateSteps(String opId) async {
+  void _later(Future<void> Function() work) {
+    late final Future<void> tail;
+    tail = Future<void>(() async {
+      if (_disposed) return;
+      try {
+        await work();
+      } catch (e) {
+        // The outbox entry is still there: the next reconnect, start or
+        // rate-limit window finishes it ([resumeOutbox]).
+        if (_rateLimited(e)) _scheduleOutboxResume();
+      }
+    }).whenComplete(() => _tails.remove(tail));
+    _tails.add(tail);
+  }
+
+  /// Completes when everything deferred so far is done or has failed
+  /// (tests; a caller that must know the keys went out).
+  Future<void> settled() async {
+    while (_tails.isNotEmpty) {
+      await Future.wait(_tails.toList());
+    }
+  }
+
+  Future<void> _runChannelCreate(String opId, {bool defer = false}) =>
+      _resumedAfterRateLimit(() => _runChannelCreateSteps(opId, defer: defer));
+
+  /// [defer]: return once the channel exists and is listed locally; the
+  /// rest runs behind ([_later]). A resume runs everything in line.
+  Future<void> _runChannelCreateSteps(String opId, {bool defer = false}) async {
     final entry = await _outbox(opId);
     if (entry == null) return;
     final spaceId = entry.spaceId;
@@ -1199,7 +1232,8 @@ class SpaceService {
     final groupId = p['groupId'] as String;
     final private = p['visibility'] == 'private';
     final commitment = private ? base64Decode(p['commitment'] as String) : null;
-    for (var round = 0; ; round++) {
+    // Created by an earlier run that did not get to finish the rest.
+    for (var round = 0; p['created'] != true; round++) {
       try {
         await _api.createChannel(
           spaceId,
@@ -1230,7 +1264,12 @@ class SpaceService {
         break;
       }
     }
-    await _channelCreated(opId, spaceId, groupId, p, private);
+    await _channelVisible(opId, spaceId, groupId, p, private);
+    if (defer) {
+      _later(() => _channelDistribute(opId, spaceId, groupId, p, private));
+    } else {
+      await _channelDistribute(opId, spaceId, groupId, p, private);
+    }
   }
 
   /// Reseals the `state` of a pending open-channel create with the current
@@ -1282,7 +1321,10 @@ class SpaceService {
     throw e;
   }
 
-  Future<void> _channelCreated(
+  /// The server has the channel: it is listed here at once, with its name
+  /// and (private) its key, so the creator can open it and write. Local
+  /// work only, no request.
+  Future<void> _channelVisible(
     String opId,
     String spaceId,
     String groupId,
@@ -1302,8 +1344,35 @@ class SpaceService {
             channelStateVersion: const Value(1),
           ),
         );
-    if (!private) {
+    if (private) {
+      // The server stored this key's commitment with the create: it is
+      // the channel's key from now on, before anybody else has it.
+      final pending = await keys.pending(groupId, 1);
+      if (pending != null) await keys.promote(pending);
+      if (p['created'] != true) {
+        p['created'] = true;
+        await _savePayload(opId, p);
+      }
+    } else {
+      // Nothing of an open channel is left to deliver.
       await _dropOutbox(opId);
+    }
+    if (!_changes.isClosed) _changes.add(spaceId);
+  }
+
+  /// What the creator does not wait for: the refetch of the space and,
+  /// for a private channel, its key for the picked members and the own
+  /// devices. Members see the channel through `SpaceChanged` and ask for
+  /// a key they miss, so a key that arrives a moment later costs nothing.
+  Future<void> _channelDistribute(
+    String opId,
+    String spaceId,
+    String groupId,
+    Map<String, dynamic> p,
+    bool private,
+  ) async {
+    _step('channel:c');
+    if (!private) {
       await refresh(spaceId);
       return;
     }

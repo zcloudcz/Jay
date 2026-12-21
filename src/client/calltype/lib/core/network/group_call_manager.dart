@@ -6,6 +6,8 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:calltype_core/network/api_client.dart';
 
 import '../diag/diag.dart';
+import 'call_audio.dart';
+import 'webrtc_manager.dart' show WebRTCManager;
 import 'signalr_client.dart';
 
 /// Group calls (spec docs/superpowers/specs/2026-11-08-group-calls.md).
@@ -146,6 +148,8 @@ class GroupCallManager extends ChangeNotifier {
     this.aloneTimeout = const Duration(seconds: 60),
     this.pairTimeout = const Duration(seconds: 10),
     this.groupSeen,
+    this.audio,
+    this.nickname,
   }) : _signalR = signalRClient,
        _api = apiClient,
        _peerFactory = peerFactory ?? ((config) => createPeerConnection(config)),
@@ -168,6 +172,41 @@ class GroupCallManager extends ChangeNotifier {
   /// True while a 1:1 call is ringing or running (G14). Set by the app after
   /// both managers exist, because each one asks the other.
   bool Function()? otherCallActive;
+
+  /// Audio output of the call, shared with the 1:1 manager (E1).
+  final CallAudioRouter? audio;
+  bool _audioBegun = false;
+  bool _audioConnected = false;
+  late final _echo = EchoProbe(
+    // The local audio source is the same towards every participant: the
+    // first connected pair speaks for the call.
+    stats: () async {
+      for (final peer in _peers.values) {
+        final connection = peer.connection;
+        if (peer.connected && connection != null) {
+          return connection.getStats();
+        }
+      }
+      return const <StatsReport>[];
+    },
+    callId: () => _callId,
+    output: () => audio?.output,
+  );
+
+  /// The viewer's own name for an identity (their contact nickname), read
+  /// at every [nameOf]: the one naming rule of the app (MemberNames), so a
+  /// call tile shows the same name as the member list, and a rename shows
+  /// at once. Null: profile names only.
+  final String? Function(String identityId)? nickname;
+
+  /// The contact names changed: the tiles are built again.
+  void namesChanged() => notifyListeners();
+
+  int _finalSignals = 0;
+
+  /// True while the `leave` of a call this device already left is being
+  /// sent; the hub must stay up for it (see `callHoldsHub`).
+  bool get sendingFinalSignal => _finalSignals > 0;
 
   /// The diagnostic "force TURN relay" switch of the 1:1 manager, so the
   /// acceptance test of relayed group calls uses the same switch.
@@ -334,7 +373,10 @@ class GroupCallManager extends ChangeNotifier {
 
   /// The member's profile name or handle; null until the members loaded.
   /// Asked with a DEVICE id; the name belongs to its identity.
-  String? nameOf(String deviceId) => _names[identityOf(deviceId)];
+  String? nameOf(String deviceId) {
+    final identity = identityOf(deviceId);
+    return nickname?.call(identity) ?? _names[identity];
+  }
 
   @override
   void notifyListeners() {
@@ -453,11 +495,22 @@ class GroupCallManager extends ChangeNotifier {
     final groupId = _groupId;
     final callId = _callId;
     Diag.log('gcall', 'leave', {'call': Diag.call(callId)});
+    final send = groupId != null && callId != null;
+    // Counted before the teardown notifies, like the 1:1 hangup: a phone
+    // in the background parks its hub as soon as no call holds it, and
+    // the others would keep this device in the call.
+    if (send) _finalSignals++;
     final teardown = _teardown();
-    if (groupId != null && callId != null) {
+    if (send) {
       try {
-        await _signalR.leaveGroupCall(groupId, callId);
-      } catch (_) {}
+        await _signalR
+            .leaveGroupCall(groupId, callId)
+            .timeout(WebRTCManager.finalSignalTimeout);
+      } catch (_) {
+      } finally {
+        _finalSignals--;
+        notifyListeners();
+      }
     }
     await teardown;
   }
@@ -1293,6 +1346,8 @@ class GroupCallManager extends ChangeNotifier {
     _iceServers = servers;
     _local = media;
     _localRenderer = renderer;
+    _audioBegun = audio != null;
+    unawaited(audio?.begin(video: _video));
     // Again: a toggle pressed while the renderer initialized.
     _applyLocalFlags();
     // The camera switch was turned on while only the microphone was asked.
@@ -1400,6 +1455,11 @@ class GroupCallManager extends ChangeNotifier {
         peer.connected = true;
         peer.failed = false;
         _forgetPair(remoteId);
+        if (!_audioConnected) {
+          _audioConnected = true;
+          unawaited(audio?.reapply());
+          _echo.start();
+        }
       } else if (state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
         // No ICE restart in v1 (spec section 6): the tile says so, a leave
         // and rejoin rebuilds the pair.
@@ -1466,6 +1526,12 @@ class GroupCallManager extends ChangeNotifier {
 
   Future<void> _teardown() async {
     ++_generation;
+    _echo.stop();
+    _audioConnected = false;
+    if (_audioBegun) {
+      _audioBegun = false;
+      audio?.end();
+    }
     _aloneTimer?.cancel();
     _aloneTimer = null;
     final wasIn = _phase != GroupCallPhase.idle;
@@ -1520,7 +1586,9 @@ class GroupCallManager extends ChangeNotifier {
     try {
       final members = await _api.getGroupMemberInfos(groupId);
       for (final m in members) {
-        final name = m.displayName ?? m.userHandle;
+        // An empty profile name is no name (MemberNames rule).
+        final profile = m.displayName?.trim() ?? '';
+        final name = profile.isEmpty ? m.userHandle : profile;
         // The member row is the identity (primary device id).
         if (name != null && name.isNotEmpty) {
           _names[m.deviceId.toLowerCase()] = name;

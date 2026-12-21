@@ -21,7 +21,10 @@ import 'package:calltype_core/spaces/space_api.dart' show SpaceApiClient;
 import 'package:calltype_core/storage/drift_protocol_store.dart';
 import 'core/network/signalr_client.dart';
 import 'core/app_version.dart';
+import 'core/diag/device_model.dart';
 import 'core/diag/diag_store.dart';
+import 'core/network/call_audio.dart';
+import 'shared/models/member_names.dart';
 import 'core/network/hub_lifecycle.dart';
 import 'core/network/push_service.dart' show PushStatus, PushTransport;
 import 'core/network/reconnect_triggers.dart';
@@ -93,9 +96,12 @@ Future<void> main() async {
   openDiag('ui');
   _logUncaughtErrors();
   Diag.log('app', 'start', {
-    'version': appVersion,
+    // `v`: a code starts with a letter, a bare `1.9.0` is not one.
+    'version': 'v$appVersion',
     'platform': kIsWeb ? 'web' : defaultTargetPlatform.name,
   });
+  // Phone model for the log and bug reports (never the device's name).
+  unawaited(DeviceModel.load());
   configureSpaceInviteUrl(spaceInviteIntent.capture);
 
   await _start();
@@ -237,10 +243,16 @@ Future<void> _start() async {
 
   // Built here (not inside a provider `create:`) so its callReports stream
   // can be wired to CallEventSender below, app-wide and before runApp.
+  // Audio output of calls (E1): one router for 1:1 and group calls, read
+  // by the in-call output switch.
+  final callAudio = CallAudioRouter();
+  // The viewer's names for people, live (S3): every member label reads it.
+  final memberNames = LiveMemberNames(db);
   final webrtcManager = WebRTCManager(
     signalRClient: signalRClient,
     apiClient: apiClient,
     myDeviceId: deviceId,
+    audio: callAudio,
   );
   // Group calls (spec 2026-11-08). Subscribed before SignalR connects, like
   // the 1:1 manager. One call at a time across both kinds (G14): each
@@ -253,6 +265,8 @@ Future<void> _start() async {
         webrtcManager.state == CallState.connecting ||
         webrtcManager.state == CallState.connected,
     forceIceRelay: () => webrtcManager.forceIceRelay,
+    audio: callAudio,
+    nickname: memberNames.nickname,
     // On a linked device "me" is the identity (the primary), not this
     // device: a call answered on the phone must stop the ring here.
     selfIdentity: () {
@@ -622,7 +636,9 @@ Future<void> _start() async {
       }
       // A message push while the app is visible means the hub was down:
       // look at the connection now, the hub replay brings the messages.
-      Diag.log('push', 'foreground', {'type': data['type']});
+      Diag.log('push', 'foreground', {
+        'type': Diag.oneOf(data['type'], diagPushTypes),
+      });
       if (data['type'] == 'message' || data['type'] == 'group_message') {
         unawaited(signalRClient.reconnectNow());
       }
@@ -707,7 +723,9 @@ Future<void> _start() async {
     return result;
   };
   _inboxOwner.onSync = (push) async {
-    Diag.log('sync', 'ui_handover', {'type': push['type']});
+    Diag.log('sync', 'ui_handover', {
+      'type': Diag.oneOf(push['type'], diagPushTypes),
+    });
     await pushSync.run(uiPushSyncBudget, push: push);
     Diag.log('sync', 'ui_handover_done');
   };
@@ -765,6 +783,10 @@ Future<void> _start() async {
   // notification is withdrawn as soon as the call stops ringing.
   var ringingFrom = '';
   webrtcManager.addListener(hubLifecycle.onCallsChanged);
+  // Also a group call that ended, and its `leave` that went out.
+  groupCalls.addListener(hubLifecycle.onCallsChanged);
+  // A contact renamed while a group call runs: the tiles follow.
+  memberNames.addListener(groupCalls.namesChanged);
   webrtcManager.addListener(() {
     final remote = webrtcManager.remoteDeviceId;
     // A call ringing in CallKit / the Android call screen needs no second
@@ -794,6 +816,18 @@ Future<void> _start() async {
     }
   });
   unawaited(notifications.start());
+  // Started without ever being on screen (iOS: launched by a VoIP push
+  // for a call, Android: by a push): the pause event that parks the hub
+  // never comes, the process is suspended with its socket open and the
+  // server would take the phone for online. A start that is still not
+  // resumed after a moment counts as the background; `onResume` undoes it.
+  if (isAndroid || isIos) {
+    Timer(const Duration(seconds: 10), () {
+      if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+        hubLifecycle.onBackground();
+      }
+    });
+  }
   // Back from the system settings (or another app): the permission may have
   // changed there.
   AppLifecycleListener(
@@ -922,6 +956,8 @@ Future<void> _start() async {
         ChangeNotifierProvider.value(value: signalRClient),
         ChangeNotifierProvider.value(value: webrtcManager),
         ChangeNotifierProvider.value(value: groupCalls),
+        ChangeNotifierProvider.value(value: callAudio),
+        ChangeNotifierProvider.value(value: memberNames),
         // Requirement B5: the call in progress for the app-wide bar, from
         // the two managers alone (no chat row, no member profiles).
         ChangeNotifierProvider(

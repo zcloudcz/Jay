@@ -114,6 +114,9 @@ void main() {
       name: 'board',
       visibility: 'private',
     );
+    // The create returns when the channel exists (1.9.0, S2); the tests
+    // below count key messages, so the distribution behind it ends first.
+    await phone.spaces.service!.settled();
     return (first, second, board);
   }
 
