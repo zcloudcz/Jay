@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:archive/archive.dart' show GZipDecoder;
 import 'package:calltype/core/app_version.dart';
 import 'package:calltype/core/diag/diag.dart';
 import 'package:calltype/features/bug_report/bug_report.dart';
@@ -17,10 +19,11 @@ void main() {
     ) async {
       final gate = Completer<void>();
       final shared = <BugReport>[];
+      final sent = <List<int>>[];
+      final events = ['{"event":"ring"}'];
       final time = DateTime(2026, 12, 21, 14, 30);
       final service = BugReportService(
-        snapshot: () async =>
-            DiagSnapshot(['{"event":"ring"}'], from: time, to: time),
+        snapshot: () async => DiagSnapshot([...events], from: time, to: time),
         findByHandle: (handle) async =>
             outcome == BugReportResult.supportUnavailable
             ? {}
@@ -30,7 +33,8 @@ void main() {
         osVersion: '14',
         deviceModel: outcome == BugReportResult.queued ? 'Pixel 8' : '',
         openConversation: (_, _) async {},
-        sendFile: (_, _, _) async {
+        sendFile: (_, _, bytes) async {
+          sent.add(bytes);
           if (outcome == BugReportResult.failed) throw StateError('offline');
           if (outcome == BugReportResult.queued) await gate.future;
         },
@@ -82,12 +86,20 @@ void main() {
 
       await tap(l.bugReportShow);
       await tester.pumpAndSettle();
-      expect(
-        tester.widget<SelectableText>(find.byType(SelectableText)).data,
-        contains('"text": "missed call"'),
-      );
+      final preview = tester
+          .widget<SelectableText>(find.byType(SelectableText))
+          .data!;
+      expect(preview, contains('"text": "missed call"'));
+      events.add('{"event":"connected"}');
       await tester.pageBack();
       await tester.pumpAndSettle();
+      expect(shared, isEmpty);
+      if (outcome == BugReportResult.queued) {
+        await tap(l.bugReportShare);
+        await tester.pumpAndSettle();
+        expect(jsonDecode(shared.single.json), jsonDecode(preview));
+        events.add('{"event":"ended"}');
+      }
       await tap(l.bugReportSend);
       if (outcome == BugReportResult.queued) {
         await tester.pump();
@@ -95,7 +107,13 @@ void main() {
         gate.complete();
       }
       await tester.pumpAndSettle();
-      expect(shared, isEmpty);
+      if (outcome == BugReportResult.queued) {
+        expect(sent.single, orderedEquals(shared.single.bytes));
+        final delivered = utf8.decode(GZipDecoder().decodeBytes(sent.single));
+        expect(jsonDecode(delivered), jsonDecode(preview));
+      } else {
+        expect(shared, isEmpty);
+      }
       expect(
         find.text(switch (outcome) {
           BugReportResult.queued => l.bugReportSent,
@@ -112,6 +130,7 @@ void main() {
         await tap(l.bugReportShare);
         await tester.pumpAndSettle();
         expect(shared.single.note, 'updated');
+        expect(shared.single.events, 2);
       }
     });
   }

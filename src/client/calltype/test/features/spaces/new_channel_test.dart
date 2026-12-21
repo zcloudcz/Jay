@@ -175,32 +175,38 @@ void main() {
     expect(find.byIcon(Icons.done), findsOneWidget);
   });
 
-  // S2b (1.9.0) with nothing faked between the button and the database
-  // (review 2: the test above would pass with the stale list it was
-  // written for): the real controller, service and drift database over
-  // the in-memory server. The created channel is in the detail and
-  // opened as soon as the create returned, and in the list when the user
-  // comes back from it. (Another member's open session: space_flow_test,
-  // "a created channel is in the open space at once".)
-  testWidgets('a channel created from the header is in the list without a '
-      'reload', (tester) async {
+  // Real controllers and databases, with only the server in memory.
+  testWidgets('a new channel appears for the creator and a member with the '
+      'list already open', (tester) async {
     driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
     addTearDown(
       () => driftRuntimeOptions.dontWarnAboutMultipleDatabases = false,
     );
     await tester.runAsync(() async {
-      final server = FakeMultiDeviceServer();
+      final server = FakeMultiDeviceServer()..spaceEvents = true;
       final owner = await SpaceNode.create(
         server,
         'a0000000-0000-4000-8000-000000000001',
         handle: 'CT-AAAA-0001',
       );
+      final member = await SpaceNode.create(
+        server,
+        'b0000000-0000-4000-8000-000000000001',
+        handle: 'CT-BBBB-0001',
+      );
       try {
-        await owner.start();
+        await owner.start(listenToEvents: true);
+        await member.start(listenToEvents: true);
         final spaceId = await owner.spaces.createSpace(
           name: 'Studio',
           defaultChannelName: 'general',
         );
+        await member.spaces.joinByLink(
+          await owner.spaces.createInvite(spaceId),
+        );
+        await member.spaces.sync();
+        await settleAll([owner, member]);
+        await member.spaces.loadDetail(spaceId);
         await owner.spaces.loadDetail(spaceId);
         await owner.spaces.service!.settled();
         final router = GoRouter(
@@ -217,15 +223,37 @@ void main() {
           ],
         );
         try {
+          const ownerKey = ValueKey('owner');
+          final create = find.descendant(
+            of: find.byKey(ownerKey),
+            matching: find.byTooltip(l10nEn.channelNew),
+          );
           await tester.pumpWidget(
-            ChangeNotifierProvider<SpaceController>.value(
-              value: owner.spaces,
-              child: localizedApp(router: router),
+            Row(
+              textDirection: TextDirection.ltr,
+              children: [
+                Expanded(
+                  child: ChangeNotifierProvider<SpaceController>.value(
+                    key: ownerKey,
+                    value: owner.spaces,
+                    child: localizedApp(router: router),
+                  ),
+                ),
+                Expanded(
+                  child: ChangeNotifierProvider<SpaceController>.value(
+                    value: member.spaces,
+                    child: localizedApp(
+                      home: SpaceChannelList(spaceId: spaceId),
+                    ),
+                  ),
+                ),
+              ],
             ),
           );
-          await _pumpUntil(tester, find.byTooltip(l10nEn.channelNew));
+          await _pumpUntil(tester, create);
+          expect(find.textContaining('general'), findsNWidgets(2));
           expect(find.textContaining('Project'), findsNothing);
-          await tester.tap(find.byTooltip(l10nEn.channelNew));
+          await tester.tap(create);
           await _pumpUntil(tester, find.byType(TextFormField));
           await tester.enterText(find.byType(TextFormField).first, 'Project');
           await tester.tap(
@@ -238,13 +266,20 @@ void main() {
               .singleWhere((c) => c.name == 'Project');
           expect(find.text('opened ${created.groupId}'), findsOneWidget);
           expect(find.byType(AlertDialog), findsNothing);
-          // Shown from the create itself: the listing was not fetched yet
-          // when the channel was in the detail and opened.
           expect(created.isMember, isTrue);
 
+          // Only the member's list is visible while the creator is in the chat.
+          final project = find.textContaining('Project');
+          final deadline = DateTime.now().add(const Duration(seconds: 5));
+          while (project.evaluate().isEmpty &&
+              DateTime.now().isBefore(deadline)) {
+            await settleAll([owner, member]);
+            await tester.pump();
+          }
+          expect(project, findsOneWidget);
           router.go('/');
-          await _pumpUntil(tester, find.textContaining('Project'));
-          expect(find.textContaining('general'), findsWidgets);
+          await _pumpUntil(tester, create);
+          expect(project, findsNWidgets(2));
           expect(tester.takeException(), isNull);
         } finally {
           await tester.pumpWidget(const SizedBox());
@@ -252,8 +287,11 @@ void main() {
         }
       } finally {
         await owner.spaces.service?.settled();
+        await member.spaces.service?.settled();
+        await member.close();
         await owner.close();
         await server.close();
+        await member.device.close();
         await owner.device.close();
       }
     });

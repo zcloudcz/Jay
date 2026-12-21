@@ -54,6 +54,29 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byIcon(Icons.phone_in_talk), findsOneWidget);
         expect(platform.calls.last, 'earpiece');
+        // The system can keep the headset active after a speaker request.
+        platform.route = CallAudioOutput.bluetooth;
+        await tester.tap(find.byIcon(Icons.phone_in_talk));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.widgetWithText(
+            CheckedPopupMenuItem<CallAudioOutput>,
+            l10nEn.callSpeaker,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(platform.calls.last, 'speaker:true');
+        expect(find.byTooltip(l10nEn.callBluetooth), findsOneWidget);
+        await tester.tap(find.byIcon(Icons.bluetooth_audio));
+        await tester.pumpAndSettle();
+        final checked = tester
+            .widgetList<CheckedPopupMenuItem<CallAudioOutput>>(
+              find.byType(CheckedPopupMenuItem<CallAudioOutput>),
+            )
+            .singleWhere((item) => item.checked);
+        expect(checked.value, CallAudioOutput.bluetooth);
+        await tester.tapAt(const Offset(700, 500));
+        await tester.pumpAndSettle();
         router.end();
         await tester.pumpAndSettle();
         expect(find.byType(IconButton), findsNothing);
