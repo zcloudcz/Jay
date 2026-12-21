@@ -9,6 +9,8 @@ import '../../app/router.dart' show chatControllerFor;
 import '../../core/diag/device_model.dart';
 import '../../core/diag/diag.dart';
 import '../chat/attachment_media.dart';
+import '../chat/chat_controller.dart';
+import '../chat/message_sender.dart';
 import '../chat_list/chat_list_controller.dart';
 import '../contacts/contacts_controller.dart';
 import '../devices/device_service.dart';
@@ -44,15 +46,33 @@ BugReportService bugReportService(BuildContext context) {
       // path, resumable, and the key travels only inside the message.
       final sender = chatControllerFor(context, deviceId);
       try {
-        await sender.sendMedia(
-          PickedMedia.bytes(name, bytes, mimeType: 'application/gzip'),
-          kind: MediaKind.file,
-        );
+        await sendReportFile(sender, name, bytes);
       } finally {
         sender.dispose();
       }
     },
   );
+}
+
+/// Sends the report file through the chat pipeline of [sender].
+///
+/// Returns when the message is sent or waits for the automatic resend
+/// (offline, a full quota: it goes out later, the screen may close).
+/// Throws when it can never be sent as it is (review 2 of 1.9.0: the
+/// chat pipeline keeps such a failure to itself as a red bubble, and the
+/// report screen said "sent" and closed instead of offering Share).
+Future<void> sendReportFile(
+  ChatController sender,
+  String name,
+  Uint8List bytes,
+) async {
+  final outcome = await sender.sendMedia(
+    PickedMedia.bytes(name, bytes, mimeType: 'application/gzip'),
+    kind: MediaKind.file,
+  );
+  if (outcome == null || outcome.status == SendStatus.permanent) {
+    throw PermanentSendError(outcome?.reason ?? 'not_sent');
+  }
 }
 
 /// "Share" for a report: the system share sheet on phones, a download on

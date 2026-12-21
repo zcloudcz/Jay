@@ -25,6 +25,7 @@ import 'package:calltype_core/network/signalr_client.dart' as core;
 import 'package:calltype_core/spaces/canvas_reader.dart';
 import 'package:calltype_core/spaces/canvas_service.dart';
 import 'package:calltype_core/spaces/capabilities.dart';
+import 'package:calltype_core/spaces/lost_channels.dart';
 import 'package:calltype_core/spaces/signer_resolver.dart';
 import 'package:calltype_core/spaces/space_api.dart';
 import 'package:calltype_core/spaces/space_control_sender.dart';
@@ -445,8 +446,13 @@ class SpaceController extends ChangeNotifier {
     final svc = service;
     if (svc == null) return;
     try {
-      await svc.handleSpaceChanged(event);
       final spaceId = (event['spaceId'] as String?)?.toLowerCase();
+      // The event is never trusted, only the refetch it causes (as in
+      // SpaceService.handleSpaceChanged). WHY the answer is kept: the
+      // detail is rebuilt from the cached listing, and a stale one kept
+      // showing a channel this identity had just been removed from and
+      // hid nothing a newer listing dropped (review 2 of 1.9.0).
+      if (spaceId != null) _listed(spaceId, await svc.refresh(spaceId));
       final scopeId = (event['scopeId'] as String?)?.toLowerCase();
       // Section 1.2: a canvas change refreshes the canvas of its scope.
       if (event['reason'] == 'canvas' && spaceId != null) {
@@ -934,16 +940,38 @@ class SpaceController extends ChangeNotifier {
         SpaceSettings.fromJson(_decodeMap(row.settingsJson ?? '{}'));
     final defaultChannel = dto?.defaultChannelId ?? row.defaultChannelId;
     // Server listing order = creation order (A3), else the local rows.
-    // Plus local rows the listing does not have yet: a channel this
-    // device just created is shown before the next listing arrives (S2).
-    // A row the server no longer lists is removed by the same refresh
-    // that brings the listing, so nothing stale is added here.
+    // Plus the channels this device created after that listing was taken:
+    // they are shown before the next listing arrives (S2).
+    //
+    // WHY not every local row the listing lacks (review 2 of 1.9.0): a
+    // channel this identity was removed from, or one deleted on the
+    // server, keeps its conversation as read-only history. The refresh
+    // that brought the listing marked each of those as lost
+    // (`SpaceService._reconcileChannels`), so "not listed and not marked"
+    // is exactly "created since"; without the check a removed private
+    // channel came back into the list as a member channel.
     final listed = {for (final c in dto?.channels ?? const []) c.groupId};
+    final unlisted = [
+      for (final c in convs.values)
+        if (!listed.contains(c.id)) c.id,
+    ];
+    final lost = dto == null || unlisted.isEmpty
+        ? const <String>{}
+        : {
+            for (final r
+                in await (_db.select(_db.backupState)..where(
+                      (r) => r.key.isIn([
+                        for (final id in unlisted) '$lostChannelKeyPrefix$id',
+                      ]),
+                    ))
+                    .get())
+              r.key.substring(lostChannelKeyPrefix.length),
+          };
     final ids = dto != null
         ? [
             for (final c in dto.channels) c.groupId,
-            for (final c in convs.values)
-              if (!listed.contains(c.id)) c.id,
+            for (final id in unlisted)
+              if (!lost.contains(id)) id,
           ]
         : [for (final c in convs.values) c.id];
     final arranged = (state ?? const SpaceState(name: '-')).arrange(ids);

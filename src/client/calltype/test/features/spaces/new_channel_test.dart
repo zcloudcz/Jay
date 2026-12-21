@@ -3,12 +3,15 @@ import 'package:calltype/features/spaces/space_directory.dart';
 import 'package:calltype/features/spaces/space_models.dart';
 import 'package:calltype_core/spaces/space_api.dart';
 import 'package:calltype_core/spaces/space_service.dart';
+import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
+import '../../helpers/fake_multi_device_server.dart';
 import '../../helpers/localized_app.dart';
+import 'space_node.dart';
 import 'space_screens_test.dart' show ScreenSpaces;
 
 class _Channels extends ScreenSpaces {
@@ -171,4 +174,101 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
     expect(find.byIcon(Icons.done), findsOneWidget);
   });
+
+  // S2b (1.9.0) with nothing faked between the button and the database
+  // (review 2: the test above would pass with the stale list it was
+  // written for): the real controller, service and drift database over
+  // the in-memory server. The created channel is in the detail and
+  // opened as soon as the create returned, and in the list when the user
+  // comes back from it. (Another member's open session: space_flow_test,
+  // "a created channel is in the open space at once".)
+  testWidgets('a channel created from the header is in the list without a '
+      'reload', (tester) async {
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+    addTearDown(
+      () => driftRuntimeOptions.dontWarnAboutMultipleDatabases = false,
+    );
+    await tester.runAsync(() async {
+      final server = FakeMultiDeviceServer();
+      final owner = await SpaceNode.create(
+        server,
+        'a0000000-0000-4000-8000-000000000001',
+        handle: 'CT-AAAA-0001',
+      );
+      try {
+        await owner.start();
+        final spaceId = await owner.spaces.createSpace(
+          name: 'Studio',
+          defaultChannelName: 'general',
+        );
+        await owner.spaces.loadDetail(spaceId);
+        await owner.spaces.service!.settled();
+        final router = GoRouter(
+          routes: [
+            GoRoute(
+              path: '/',
+              builder: (_, _) => SpaceChannelList(spaceId: spaceId),
+            ),
+            GoRoute(
+              path: '/spaces/:space/channels/:channel',
+              builder: (_, state) =>
+                  Text('opened ${state.pathParameters['channel']}'),
+            ),
+          ],
+        );
+        try {
+          await tester.pumpWidget(
+            ChangeNotifierProvider<SpaceController>.value(
+              value: owner.spaces,
+              child: localizedApp(router: router),
+            ),
+          );
+          await _pumpUntil(tester, find.byTooltip(l10nEn.channelNew));
+          expect(find.textContaining('Project'), findsNothing);
+          await tester.tap(find.byTooltip(l10nEn.channelNew));
+          await _pumpUntil(tester, find.byType(TextFormField));
+          await tester.enterText(find.byType(TextFormField).first, 'Project');
+          await tester.tap(
+            find.widgetWithText(FilledButton, l10nEn.commonSave),
+          );
+          await _pumpUntil(tester, find.textContaining('opened '));
+          final created = owner.spaces
+              .detail(spaceId)!
+              .channels
+              .singleWhere((c) => c.name == 'Project');
+          expect(find.text('opened ${created.groupId}'), findsOneWidget);
+          expect(find.byType(AlertDialog), findsNothing);
+          // Shown from the create itself: the listing was not fetched yet
+          // when the channel was in the detail and opened.
+          expect(created.isMember, isTrue);
+
+          router.go('/');
+          await _pumpUntil(tester, find.textContaining('Project'));
+          expect(find.textContaining('general'), findsWidgets);
+          expect(tester.takeException(), isNull);
+        } finally {
+          await tester.pumpWidget(const SizedBox());
+          router.dispose();
+        }
+      } finally {
+        await owner.spaces.service?.settled();
+        await owner.close();
+        await server.close();
+        await owner.device.close();
+      }
+    });
+  });
+}
+
+// Yield to drift between frames when exercising the real controller.
+Future<void> _pumpUntil(WidgetTester tester, Finder finder) async {
+  for (var frame = 0; frame < 60; frame++) {
+    await Future<void>(() {});
+    await tester.pump(const Duration(milliseconds: 50));
+    if (finder.evaluate().isNotEmpty) {
+      await tester.pump(const Duration(milliseconds: 650));
+      return;
+    }
+  }
+  expect(finder, findsWidgets);
 }

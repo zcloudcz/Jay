@@ -6,7 +6,9 @@ import 'package:calltype/core/network/signalr_client.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:calltype/features/backup/backup_import.dart';
 import 'package:calltype/features/chat/attachment_media.dart';
+import 'package:calltype/features/bug_report/bug_report_wiring.dart';
 import 'package:calltype/features/chat/chat_controller.dart';
+import 'package:calltype/features/chat/message_sender.dart';
 import 'package:calltype/features/chat/message_inbox_service.dart';
 import 'package:calltype/features/media/media_message.dart';
 import 'package:calltype/features/media/media_service.dart';
@@ -29,13 +31,20 @@ class _Api extends ApiClient {
 class _Transport extends SignalRClient {
   _Transport() : super(baseUrl: 'http://unused', deviceId: 'alice');
   final sent = <(String, Map<String, String>)>[];
+
+  /// The hub's error text for every send, when set.
+  String? refuse;
   @override
   Future<void> sendDirectFanout(
     String recipientIdentityId,
     Map<String, String> encryptedPayloads, {
     required String messageId,
     bool silent = false,
-  }) async => sent.add((messageId, Map.of(encryptedPayloads)));
+  }) async {
+    final error = refuse;
+    if (error != null) throw Exception(error);
+    sent.add((messageId, Map.of(encryptedPayloads)));
+  }
 }
 
 /// Contract sections 3 and 4.1 end to end: ChatController.sendMedia uploads
@@ -242,6 +251,36 @@ void main() {
       expect(hub.sent, hasLength(1));
     },
   );
+
+  // Review 2 of 1.9.0: the report screen said "sent" for a file that can
+  // never be sent. Through the real pipeline: controller, upload, sender.
+  test('a bug report file: sent or waiting for the resend returns, a '
+      'permanent failure throws', () async {
+    final bytes = Uint8List.fromList(List.generate(64, (i) => i));
+    await sendReportFile(chat, 'jay-report-1.json.gz', bytes);
+    expect(hub.sent, hasLength(1));
+
+    // Offline during the upload: the row waits for the automatic resend.
+    remote.failPutAt = 0;
+    await sendReportFile(chat, 'jay-report-2.json.gz', bytes);
+    remote.failPutAt = null;
+    expect(hub.sent, hasLength(1));
+
+    // The hub refuses for good: the caller must know.
+    hub.refuse = 'business_conversation_required';
+    await expectLater(
+      sendReportFile(chat, 'jay-report-3.json.gz', bytes),
+      throwsA(
+        isA<PermanentSendError>().having(
+          (e) => e.reason,
+          'reason',
+          'business_conversation_required',
+        ),
+      ),
+    );
+    final rows = await alice.db.select(alice.db.messages).get();
+    expect(rows.map((r) => r.status), ['sent', 'failed', 'failed']);
+  });
 
   test('cancel: the blob is withdrawn and the row becomes failed', () async {
     final gate = Completer<void>();

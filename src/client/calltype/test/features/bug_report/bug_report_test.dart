@@ -113,6 +113,38 @@ void main() {
     expect(long.note.length, bugReportNoteMax);
   });
 
+  // Review 2 of 1.9.0: Preview, Share and Send each built a new file, so
+  // events logged after the preview were sent unseen.
+  test('what was previewed is what is sent: the report is frozen until the '
+      'note changes or it was sent', () async {
+    final service = build();
+    log.add('call', 'state', {'to': 'ringing'});
+    await log.flush();
+    final previewed = await service.prepare('note');
+    final seen = previewed.events;
+    expect(seen, greaterThan(0));
+    // The app goes on logging while the user reads the preview.
+    now = now.add(const Duration(seconds: 20));
+    log.add('call', 'state', {'to': 'ringing'});
+    await log.flush();
+
+    final shared = await service.prepare('note');
+    final sending = await service.prepare(' note ');
+    expect(identical(shared, previewed), isTrue);
+    expect(sending.bytes, previewed.bytes);
+    expect(await service.send(sending), BugReportResult.queued);
+    expect(sent.single, previewed.bytes);
+
+    // A changed note is a new report the screen shows again.
+    final edited = await build().prepare('note');
+    final other = await service.prepare('another note');
+    expect(other.events, seen + 1);
+    expect(other.name, isNot(previewed.name));
+    expect(edited.events, seen + 1);
+    // After a send the next report is fresh even with the same note.
+    expect((await service.prepare('note')).events, greaterThan(seen));
+  });
+
   test('send resolves the handle, opens the chat and sends the file', () async {
     final service = build();
     final report = await service.prepare('note');

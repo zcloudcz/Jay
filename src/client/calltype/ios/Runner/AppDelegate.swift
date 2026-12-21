@@ -126,14 +126,21 @@ import flutter_callkit_incoming
   /// view controller takes this same engine over: one Dart isolate, one
   /// database connection, a running call goes on.
   ///
-  /// Only while protected data is available (the phone is unlocked): the
-  /// database key and the identity keys are keychain items readable only
-  /// then, and a `main()` that cannot read them must not run. A locked
-  /// phone with Jay terminated keeps the notification fallback.
+  /// Locked phone (review 2 of 1.9.0, D12c): `main()` needs the device
+  /// secret, the database key and the identity keys. Since 1.9.0 Dart
+  /// keeps them in the keychain class "after first unlock" and writes a
+  /// marker item once every item of an updated installation was moved
+  /// (IosKeychainClass in secure_storage.dart). With that marker readable
+  /// the engine starts on a locked phone too, so the call rings through
+  /// CallKit and can be answered from the lock screen. Without it (the
+  /// first launch after the update has not happened on an unlocked phone
+  /// yet, or the phone was not unlocked since it started) a `main()` that
+  /// cannot read its keys must not run: the notification fallback stays.
   ///
   /// UNVERIFIED until a TestFlight build: this host cannot compile Swift.
   private func startEngineForCall() {
-    guard UIApplication.shared.isProtectedDataAvailable else { return }
+    guard UIApplication.shared.isProtectedDataAvailable || IdentityKeychain.readableWhileLocked()
+    else { return }
     // Nil when the launch engine was already handed to a view controller:
     // then there is nothing to start here.
     guard let registrar = self.registrar(forPlugin: AppDelegate.appChannelKey) else { return }
@@ -330,8 +337,9 @@ import flutter_callkit_incoming
     }
 
     guard let plugin = SwiftFlutterCallkitIncomingPlugin.sharedInstance else {
-      // No engine could be started (the phone is locked and Jay was
-      // terminated, see startEngineForCall). Report and end the call at
+      // No engine could be started (the phone is locked, Jay was
+      // terminated and its keychain items are not readable while locked
+      // yet, see startEngineForCall). Report and end the call at
       // once so iOS does not terminate the app; the caller's hangup
       // reaches the app later as a missed call.
       let update = CXCallUpdate()
@@ -551,6 +559,31 @@ enum PushDataCrypto {
 /// The keychain copy of the push key: the app's own access group, readable
 /// after the first unlock, never synced or restored to another device.
 /// Dart keeps the source of truth (SecurePushKeyStore) and mirrors it here.
+/// Whether Dart can read its identity on a LOCKED phone: the marker item
+/// that IosKeychainClass (lib/core/storage/secure_storage.dart) writes
+/// through flutter_secure_storage after it moved every item to the class
+/// "after first unlock". Service = the plugin's default account name,
+/// account = `IosKeychainClass.markerKey`; keep both in step with Dart.
+/// The data is requested on purpose: before the first unlock since the
+/// phone started the read fails, and so must the engine start.
+enum IdentityKeychain {
+  static func readableWhileLocked() -> Bool {
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: "flutter_secure_storage_service",
+      kSecAttrAccount as String: "ct_keychain_class",
+      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+      kSecReturnData as String: true,
+      kSecMatchLimit as String: kSecMatchLimitOne,
+    ]
+    var item: CFTypeRef?
+    guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+      let data = item as? Foundation.Data
+    else { return false }
+    return String(data: data, encoding: .utf8) == "1"
+  }
+}
+
 enum PushKeychain {
   static let service = "cz.zcloud.jay.push"
   static let account = "pushKey"

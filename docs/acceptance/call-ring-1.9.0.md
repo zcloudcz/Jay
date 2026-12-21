@@ -39,7 +39,12 @@ aplikací, stav volaného (popředí / jiná aplikace / zamčený / aplikace zav
 | M6 | A: Jay odstraněn z přehledu aplikací, I volá | zvoní z push, přijetí spustí aplikaci a spojí | NOT_RUN |
 | M7 | A zamčený, Android 14+, oprávnění "celá obrazovka" povoleno / zakázáno | povoleno: zvoní 60 s; zakázáno: zapsat, zda vyzvánění utichne po zhasnutí | NOT_RUN |
 | M8 | I zamčený, Jay běžel a je na pozadí | CallKit zvoní 60 s | NOT_RUN |
-| M9 | I: Jay ukončen (swipe) nebo po restartu telefonu neotevřen, A volá | ZNÁMÉ OMEZENÍ: notifikace "Příchozí hovor. Klepnutím otevřete Jay."; po klepnutí do 60 s zvoní v aplikaci | NOT_RUN |
+| M9 | I odemčený, Jay ukončen (swipe), A volá | CallKit zvoní, přijetí spojí hovor (D12b, nativní část neověřena) | NOT_RUN |
+| M9b | I: po aktualizaci na 1.9.0 Jay jednou otevřít na odemčeném telefonu, pak ukončit (swipe), zamknout, A volá | CallKit zvoní na zamčené obrazovce, přijetí spojí hovor (D12c: klíče čitelné po prvním odemčení; neověřeno) | NOT_RUN |
+| M9c | I: po aktualizaci na 1.9.0 zkontrolovat, že Jay po otevření zná identitu, kontakty i historii (přesun položek klíčenky); totéž po restartu telefonu a odemčení | nic se neztratilo, žádná nová registrace | NOT_RUN |
+| M9d | I: telefon restartován a ještě neodemčen, nebo 1.9.0 ještě nebyla na odemčeném telefonu spuštěna; Jay ukončen, A volá | ZNÁMÉ OMEZENÍ: notifikace "Příchozí hovor. Klepnutím otevřete Jay."; po odemčení a klepnutí do 60 s zvoní v aplikaci | NOT_RUN |
+| M9e | I zamčený déle než 1 hodinu s Jay na pozadí (vypršelý token), A volá | CallKit zvoní, přijetí spojí hovor (token se obnoví i na zamčeném telefonu) | NOT_RUN |
+| M9f | A: Jay odstraněn z přehledu, I volá, na A Odmítnout | ZNÁMÉ OMEZENÍ: volající zvoní do 60 s (odmítnutí se bez běžící aplikace neodešle) | NOT_RUN |
 | M10 | Volající čeká na dialog oprávnění k mikrofonu 30 s, pak povolí | volaný zvoní celých 60 s od odeslání nabídky | NOT_RUN |
 | M11 | Volaný přijme v 55. sekundě | hovor se spojí, neskončí "bez odpovědi" | NOT_RUN |
 | M12 | Volaný nezvedne | po 60 s konec na obou stranách, volající vidí "bez odpovědi", volaný zmeškaný hovor | NOT_RUN |
@@ -58,6 +63,8 @@ aplikací, stav volaného (popředí / jiná aplikace / zamčený / aplikace zav
 | M24 | I: Jay ukončen, telefon ZAMČENÝ, A volá | ZNÁMÉ OMEZENÍ: notifikace, po odemčení a otevření zvoní v aplikaci | NOT_RUN |
 | M25 | I i A: zavěsit ze zamčené obrazovky / z notifikace na pozadí | druhý telefon skončí hovor do 2 s, mikrofon zhasne | NOT_RUN |
 | M26 | Hlasový hovor A i I | začne ve sluchátku; přepínač: reproduktor, sluchátko; s Bluetooth sluchátky začne v nich | NOT_RUN |
+| M26b | I s Bluetooth sluchátky (např. AirPods): přepnout na reproduktor a zpět | sluchátka v přepínači zůstávají i na reproduktoru; přepínač ukazuje skutečný výstup | NOT_RUN |
+| M26c | A (Android 12+) s Bluetooth sluchátky | zapsat, zda přepínač nabízí Bluetooth (ZNÁMÉ OMEZENÍ: chybí oprávnění Zařízení v okolí) | NOT_RUN |
 | M27 | Videohovor A i I | začne na reproduktoru; Bluetooth má přednost | NOT_RUN |
 | M28 | Skupinový hovor: přepínač výstupu | stejné chování jako 1:1 | NOT_RUN |
 | M29 | Po hovoru Nahlásit chybu | hlášení obsahuje `audio_route`, `echo` (na Androidu i `erl`/`erle`, pokud je zařízení hlásí) a model telefonu, žádné jméno zařízení | NOT_RUN |
@@ -65,4 +72,4 @@ aplikací, stav volaného (popředí / jiná aplikace / zamčený / aplikace zav
 | M31 | Prostor: Nový kanál (otevřený i soukromý s členy) | kanál je v seznamu do 1 s; člen soukromého kanálu ho přečte do několika sekund | NOT_RUN |
 | M32 | Web jako propojené zařízení: přezdívka kontaktu nastavená na telefonu | v seznamu členů prostoru se objeví bez znovuotevření; přejmenování na telefonu se projeví | NOT_RUN |
 
-Blokující pro vydání do obchodů: M1, M2, M4, M5, M6, M8, M12, M17, M18. M9 je známé omezení (spec, sekce 6).
+Blokující pro vydání do obchodů: M1, M2, M4, M5, M6, M8, M12, M17, M18. M9c je blokující pro iOS (přesun klíčenky). M9d a M9f jsou známá omezení (spec, sekce 6b a 7).

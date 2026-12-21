@@ -149,10 +149,8 @@ skips the registration for an engine that already has the app's registry key.
 
 Limits, to be said plainly:
 
-- Only while the phone is unlocked (`isProtectedDataAvailable`). The database key and the identity keys are
-  keychain items readable only when unlocked; a `main()` that cannot read them must not run. A LOCKED iPhone
-  with Jay terminated still gets the D12 notification. The fix is moving those items to "after first unlock",
-  a migration of key material that needs its own package and a device test.
+- A LOCKED iPhone with Jay terminated: see D12c (review round 2). Until the first launch of 1.9.0 on an
+  unlocked phone has moved the keychain items, such a call still gets the D12 notification.
 - A locked iPhone with Jay suspended in the background (the usual case) rings through CallKit (D7).
 - Framework behaviour this relies on (read from the Flutter 3.41.9 engine sources, not run): the storyboard
   view controller has a nib name, so it takes the launch engine instead of discarding it.
@@ -194,8 +192,23 @@ private channel, its promoted key), the controller shows local rows the server l
 everything else runs behind the call from the same durable outbox entry (`created: true` in its payload, so a
 resume does not create twice). A failure behind the call no longer fails the create; the entry stays and
 `resumeOutbox` finishes it. `SpaceService.settled()` waits for the work behind (tests, the agent bot).
-Guard: `space_service_test.dart`, "creating a channel waits for one request". Server timings were not
-measured (no access to production timing from this host); the endpoint is one transaction.
+Guard: `space_service_test.dart`, "creating a channel waits for one request".
+
+Server cost of that one request, measured on the real endpoint against the test Postgres
+(`SpaceChannelCreateCostTests`, review round 2; a developer laptop, warm host, so the times are an order of
+magnitude and not production figures):
+
+| Space | Open channel | Private channel, 5 picked members |
+|-------|--------------|-----------------------------------|
+| 6 members | 18 SQL commands, about 150 ms | 19 SQL commands, about 85 ms |
+| 30 members | 18 SQL commands, about 120 ms | 19 SQL commands, about 65 ms |
+
+The command count does not grow with the members of the space (no N+1; the test asserts that), the endpoint
+is one transaction (identity fence, space row lock, role, capacity, inserts, blob, event). Time to a visible
+channel on the creator = this request plus local database work: `new_channel_test.dart` ("a channel created
+from the header is in the list without a reload") drives the real controller and database from the header
+button. Production timings (network, App Service, a loaded database) are not measured from this host; the
+device log has no entry for it yet.
 
 ### S3. Member names
 
@@ -206,13 +219,66 @@ showed: the reported case); group call tiles skipped the nickname altogether; th
 rule. Chat sender labels, mentions and reactions already read the watched contacts (`senderLabel`). Remaining
 widget-level snapshots (invite list, bot talk screen, group create) are UI work.
 
+## 6b. Review round 2 (2026-12-21)
+
+| Finding | Decision |
+|---------|----------|
+| [P1] C5: terminated AND locked iPhone | D12c below. |
+| [P1] Call ids in the log | The class: an id from outside is checked as a WHOLE before it is cut. `Diag.call` shortens only a full UUID, `Diag.id` only a full UUID or a user handle; anything else is written as `invalid` (the server relays any text of up to 64 characters as a call id, and "the first 8 characters" of it could be the start of a name). Every id in the log goes through these two. |
+| [P2] Locked, suspended iPhone cannot renew its token | Same cause as D12c (device id and secret were "when unlocked" keychain items); fixed by it. |
+| [P2] Bluetooth found by the word "bluetooth" in a label | The device TYPE is used, never the name: Android `deviceId` = AudioSwitch kind, iOS `groupId` = AVAudioSession port type. iOS lists only the current route as outputs, so a connected headset is also taken from the available inputs (it stays in the switch after choosing the loudspeaker). The switch shows the route the system reports after a change (iOS; Android through flutter_webrtc cannot tell and shows what was asked). `call_audio_test.dart`. |
+| [P2] Preview, Share and Send built three reports | `BugReportService.prepare` returns the SAME report while the note is unchanged; a changed note or a finished send makes a new one. What was previewed is byte for byte what is sent. |
+| [P2] A permanently failed report send looked "sent" | `ChatController.sendMedia` / `retryMessage` return the send outcome; `sendReportFile` throws on a permanent failure (the screen stays, Share is offered) and returns for "sent" and "waits for the automatic resend". Test through the real controller, upload and sender (`media_messaging_test.dart`). |
+| [P2] The optimistic channel merge showed removed channels | Only a local channel that the listing lacks AND that is not marked lost is added (= created since the listing was taken). `SpaceChanged` now also replaces the controller's cached listing. Red/green: `space_flow_test.dart`, "a created channel is in the open space at once ...". |
+| [P2] S2b widget test with a fake create | Added a test with the real controller, service and database (`new_channel_test.dart`); another member's open session is covered in `space_flow_test.dart`. |
+| [P2] S2 measurement | Measured, see S2. |
+| [P2] Android decline with no UI engine | NOT done, see section 7. |
+
+### D12c. iOS: keychain items readable after the first unlock (UNVERIFIED until TestFlight)
+
+Why a locked, terminated iPhone could not ring: `main()` needs the device secret (token), the database key and
+the identity keys, and they were keychain items of the class "when unlocked" (the plugin's default). Since
+1.9.0 `SecureStorage` reads and writes every item in the class "after first unlock" (`IosKeychainClass`), not
+"this device only": the items stay in encrypted device backups exactly as before. Trade-off, stated plainly:
+the keys are now readable by the app while the phone is locked (after its first unlock since boot), which is
+what a messenger that rings on the lock screen needs and what the private push key already did since 1.6.0.
+
+Move of an updated installation (first start of 1.9.0 on an unlocked phone, any kind of start):
+
+1. flutter_secure_storage adds the class to every keychain query and the keychain refuses the same item name in
+   two classes, so an item is parked under `ct_park_<name>` in the new class, read back, deleted, added in the
+   new class, read back, and the parked copy is deleted.
+2. A marker item `ct_keychain_class = 1` is written when every item was moved.
+3. Until the marker exists every read falls back: new class, parked copy, old class. A locked phone fails on
+   the old class exactly as before 1.9.0 (never "no such item", which the app start would take for "no
+   identity"). A start that finds parked copies finishes the move first.
+4. The move runs only while protected data is available; a failure at any step loses nothing
+   (`ios_keychain_class_test.dart` fails every single write and delete in turn).
+
+Native side: `AppDelegate.startEngineForCall` starts the engine on a locked phone when the marker is readable
+(`IdentityKeychain.readableWhileLocked`: service `flutter_secure_storage_service`, account `ct_keychain_class`,
+class after first unlock). Not readable (before the first unlock since boot, or the move has not run yet): the
+D12 notification as before.
+
+Not verified on a device: the Swift, the plugin's keychain behaviour as read from
+flutter_secure_storage_darwin 0.3.2, and that nothing else in a headless `main()` needs an unlocked phone.
+TestFlight scenarios M9, M9b and M9c in the acceptance document.
+
 ## 7. Open after this package
 
-1. iOS, app terminated AND locked: CallKit does not ring (D12 notification). Needs the keychain items readable
-   after the first unlock (D12b). Terminated and unlocked: D12b, unverified.
+1. iOS, app terminated: D12b (unlocked) and D12c (locked) are unverified until TestFlight. A phone that was not
+   unlocked since it started, or that has not started 1.9.0 once while unlocked, gets the D12 notification.
 2. Android 14+: without the full-screen permission the plugin stops the ringtone when the screen turns off. Needs
    the Play Console full-screen-intent declaration, the in-app prompt (UI) and a phone test.
 3. A 1:1 call rings one device id only (a phone that is a linked device does not ring).
 4. Group call: the starter rings the others before its own media is ready.
 5. The hub method awaits the push provider (a slow provider delays the caller's next signals).
 6. A ring push can wait behind a running Android background sync.
+7. Android, Jay swiped away, the call declined on the system call screen: the plugin has no listener, the decline
+  is not sent, the caller rings until its 60 s (as in 1.8.1). Delivering it needs either the plugin's background
+  engine (a third Flutter engine in the app process that re-registers every plugin; not something to ship
+  without a phone test) or a server route to decline without a hub connection (the plan allows no second hub
+  connection of a device). Own package.
+8. Android 12+: AudioSwitch lists a Bluetooth headset only with the BLUETOOTH_CONNECT runtime permission (as
+   read from the library, not tried on a phone), which Jay does not request (no permission plugin in the app). Without it the switch offers earpiece and
+  loudspeaker; needs the manifest entry, a runtime request (UI) and a phone test.

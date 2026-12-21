@@ -50,6 +50,11 @@ class FakeAudioPlatform implements CallAudioPlatform {
     return canForceEarpiece;
   }
 
+  /// What the system reports as the route; null = it cannot tell.
+  CallAudioOutput? route;
+  @override
+  Future<CallAudioOutput?> current() async => route;
+
   @override
   Stream<void> get changes => _changes.stream;
 }
@@ -148,6 +153,7 @@ void main() {
     final routes = await logged('audio_route');
     expect(routes.single, {
       'out': 'speaker',
+      'asked': 'speaker',
       'why': 'start',
       'bt': false,
       'video': true,
@@ -162,6 +168,93 @@ void main() {
     expect(desktop.output, isNull);
     expect(desktop.outputs, isEmpty);
     desktop.dispose();
+  });
+
+  // Review 2 of 1.9.0: the headset was found by the word "bluetooth" in
+  // its NAME, and on iOS only in the current route.
+  test('a headset is known by its type, never by its name', () {
+    // iOS: port type in the group id, port UID in the device id.
+    expect(
+      callAudioKind(deviceId: '00:1A:7D-tsco', groupId: 'BluetoothHFP'),
+      CallAudioOutput.bluetooth,
+    );
+    expect(
+      callAudioKind(deviceId: 'uid', groupId: 'BluetoothA2DPOutput'),
+      CallAudioOutput.bluetooth,
+    );
+    expect(
+      callAudioKind(deviceId: 'Built-In Receiver', groupId: 'Receiver'),
+      CallAudioOutput.earpiece,
+    );
+    expect(
+      callAudioKind(deviceId: 'Speaker', groupId: 'Speaker'),
+      CallAudioOutput.speaker,
+    );
+    expect(callAudioKind(deviceId: 'uid', groupId: 'Headphones'), isNull);
+    // Android: AudioSwitch's kind in both ids.
+    expect(
+      callAudioKind(deviceId: 'bluetooth', groupId: 'bluetooth'),
+      CallAudioOutput.bluetooth,
+    );
+    expect(callAudioKind(deviceId: 'earpiece'), CallAudioOutput.earpiece);
+    expect(callAudioKind(deviceId: 'wired-headset'), isNull);
+    // A device id that merely contains a word is no type.
+    expect(
+      callAudioKind(deviceId: 'my bluetooth speaker', groupId: 'Headphones'),
+      isNull,
+    );
+  });
+
+  test('iOS on the loudspeaker: the connected headset stays in the switch '
+      '(it is an available input), and the route shown is the real one', () {
+    const bt = CallAudioOutput.bluetooth;
+    const speaker = CallAudioOutput.speaker;
+    const earpiece = CallAudioOutput.earpiece;
+    // Current route = loudspeaker only; the headset is an input.
+    expect(callAudioOutputs(outputs: [speaker], inputs: [null, bt]), {
+      earpiece,
+      speaker,
+      bt,
+    });
+    expect(callAudioOutputs(outputs: [speaker], inputs: [null]), {
+      earpiece,
+      speaker,
+    });
+    expect(callAudioRoute([speaker]), speaker);
+    // The plugin's extra "Speaker" entry next to the real port.
+    expect(callAudioRoute([speaker, earpiece]), earpiece);
+    expect(callAudioRoute([speaker, bt]), bt);
+    // A wired headset: none of the three.
+    expect(callAudioRoute([speaker, null]), isNull);
+    expect(callAudioRoute(const []), isNull);
+  });
+
+  test('the switch shows where the system put the call, not only what was '
+      'asked', () async {
+    platform.plug(true);
+    await router.begin(video: false);
+    expect(router.output, CallAudioOutput.bluetooth);
+    // iOS: the earpiece cannot be forced past a connected headset.
+    platform
+      ..canForceEarpiece = false
+      ..route = CallAudioOutput.bluetooth;
+    await router.select(CallAudioOutput.earpiece);
+    expect(router.output, CallAudioOutput.bluetooth);
+    expect(router.outputs, contains(CallAudioOutput.bluetooth));
+    // The loudspeaker: taken, and the headset can still be chosen.
+    platform.route = CallAudioOutput.speaker;
+    await router.select(CallAudioOutput.speaker);
+    expect(router.output, CallAudioOutput.speaker);
+    expect(router.outputs, contains(CallAudioOutput.bluetooth));
+    // The system moves the route on its own: the switch follows.
+    platform.route = CallAudioOutput.bluetooth;
+    platform.plug(true);
+    await pumpEventQueue();
+    expect(router.output, CallAudioOutput.bluetooth);
+    // A platform that cannot tell: what was asked is shown.
+    platform.route = null;
+    await router.select(CallAudioOutput.speaker);
+    expect(router.output, CallAudioOutput.speaker);
   });
 
   test('echo figures of a stats result: numbers only', () {

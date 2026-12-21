@@ -437,22 +437,29 @@ abstract final class Diag {
   static String oneOf(Object? value, Set<String> known) =>
       value is String && known.contains(value) ? value : 'other';
 
-  /// First 4 characters of a device, group or conversation id (or handle).
+  /// First 4 characters of a device, group or conversation id (a full
+  /// UUID) or of a user handle; `invalid` for anything else.
+  ///
+  /// WHY the whole value is checked before it is cut: ids arrive from
+  /// outside (a peer's signal, a push). "First characters of whatever
+  /// came" would put the start of a name or a file name into the log
+  /// (review 2 of 1.9.0).
   static String? id(String? value) {
     if (value == null || value.isEmpty) return null;
-    final code = diagCode(value);
-    if (code != 'invalid' &&
-        (_uuid.hasMatch(value) || _handle.hasMatch(value))) {
-      return code;
+    if (_uuid.hasMatch(value) || _handle.hasMatch(value)) {
+      return diagCode(value);
     }
-    final short = value.length <= 4 ? value : value.substring(0, 4);
-    return diagCode(short.toLowerCase());
+    return 'invalid';
   }
 
   /// First 8 characters of a call id: enough to match the same call in the
-  /// logs of both phones, too little to be the id.
+  /// logs of both phones, too little to be the id. Only of a full UUID
+  /// (every Jay client creates call ids as UUIDs); the server also relays
+  /// other text of up to 64 characters as a call id, which is `invalid`
+  /// here, see [id].
   static String? call(String? value) {
-    if (value == null || value.length < 8) return null;
-    return diagCode(value.substring(0, 8).toLowerCase());
+    if (value == null || value.isEmpty) return null;
+    if (!_uuid.hasMatch(value)) return 'invalid';
+    return value.substring(0, 8).toLowerCase();
   }
 }

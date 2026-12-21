@@ -1208,7 +1208,10 @@ class ChatController extends ChangeNotifier {
   /// the `media` object goes out through the normal encrypted pipeline.
   /// This is also the hook the photo preview screen can call for large
   /// files. Throws [MediaTooLarge] before anything is stored.
-  Future<void> sendMedia(
+  /// Returns how the first attempt ended (null: the row vanished), for a
+  /// caller that must tell "waits for the automatic resend" from "can
+  /// never be sent" (the bug report, review 2 of 1.9.0).
+  Future<SendOutcome?> sendMedia(
     PickedMedia source, {
     MediaKind? kind,
     String? caption,
@@ -1293,7 +1296,7 @@ class ChatController extends ChangeNotifier {
             ..where((c) => c.id.equals(conversationId)))
           .write(ConversationsCompanion(lastMessageAt: Value(now)));
     });
-    await retryMessage(id);
+    return retryMessage(id);
   }
 
   /// `mediaup:<messageId>`: where the local copy of an unfinished upload
@@ -1794,12 +1797,14 @@ class ChatController extends ChangeNotifier {
   /// [MessageSender] (a media row first finishes its upload). A tap on the
   /// bubble is a manual attempt: it always runs and resets the automatic
   /// backoff (R3).
-  Future<void> retryMessage(String messageId) async {
+  Future<SendOutcome?> retryMessage(String messageId) async {
     onOwnSend?.call(messageId);
     final message = await (_db.select(
       _db.messages,
     )..where((m) => m.id.equals(messageId))).getSingleOrNull();
-    if (message == null || message.conversationId != conversationId) return;
+    if (message == null || message.conversationId != conversationId) {
+      return null;
+    }
     _auditRecipientMissing = false;
     _auditorUnavailable = false;
     _businessConversationRequired = false;
@@ -1823,6 +1828,7 @@ class ChatController extends ChangeNotifier {
     }
     if (outcome.error != null && !_disposed) notifyListeners();
     _resend?.attempted(messageId, outcome);
+    return outcome;
   }
 
   /// Runs [flow] on the transient control row [controlId] while holding it,

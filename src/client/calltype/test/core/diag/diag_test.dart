@@ -107,6 +107,25 @@ void main() {
     expect(Diag.id('CT-96NG-BRG4'), '96ng');
     expect(Diag.call(deviceId), '3f2a91c4');
     expect(Diag.id(null), isNull);
+    // Review 2 of 1.9.0: ids come from peers and pushes, and the server
+    // relays any text of up to 64 characters as a call id. Only a whole
+    // UUID (or handle) is shortened; the start of anything else (a name,
+    // a file name) never reaches the log.
+    for (final foreign in [
+      'Martin Zahalka',
+      'martin',
+      'holiday.jpg',
+      'abcd',
+      '3f2a91c4',
+      '3f2a91c4-0000',
+      '$deviceId ',
+      'x$deviceId',
+    ]) {
+      expect(Diag.call(foreign), 'invalid', reason: foreign);
+      expect(Diag.id(foreign), 'invalid', reason: foreign);
+    }
+    expect(Diag.call(deviceId.toUpperCase()), '3f2a91c4');
+    expect(Diag.call(''), isNull);
   });
 
   test('a snapshot holds the last 15 minutes only, oldest first, and drops '

@@ -128,11 +128,21 @@ class BugReportService {
   static const minInterval = Duration(minutes: 1);
   DateTime? _lastSent;
 
+  BugReport? _frozen;
+
   /// Freezes the log and builds the file. Nothing leaves the device here.
+  ///
+  /// The SAME report comes back while the note stays the same: what the
+  /// user looked at in the preview is byte for byte what Send and Share
+  /// hand over, without the events logged in between (review 2 of 1.9.0:
+  /// each of the three built its own file). A changed note makes a new
+  /// report with a new snapshot, and so does the next one after a send.
   Future<BugReport> prepare(String note) async {
     final text = note.trim().length > bugReportNoteMax
         ? note.trim().substring(0, bugReportNoteMax)
         : note.trim();
+    final frozen = _frozen;
+    if (frozen != null && frozen.note == text) return frozen;
     final log = await _snapshot();
     final now = _now().toUtc();
     final os = osVersion.length > 120 ? osVersion.substring(0, 120) : osVersion;
@@ -154,7 +164,7 @@ class BugReportService {
         .toIso8601String()
         .substring(0, 19)
         .replaceAll(RegExp('[-:]'), '');
-    return BugReport(
+    return _frozen = BugReport(
       name: 'jay-report-${stamp}Z.json.gz',
       bytes: Uint8List.fromList(GZipEncoder().encodeBytes(utf8.encode(json))),
       json: json,
@@ -201,6 +211,7 @@ class BugReportService {
       return BugReportResult.failed;
     }
     _lastSent = _now();
+    _frozen = null;
     Diag.log('app', 'bug_report_queued', {'events': report.events});
     return BugReportResult.queued;
   }

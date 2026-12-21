@@ -26,8 +26,67 @@ abstract class CallAudioPlatform {
   /// platform cannot do that (iOS through flutter_webrtc).
   Future<bool> forceEarpiece();
 
+  /// Where the call plays now, as the system reports it; null when the
+  /// platform cannot tell (Android through flutter_webrtc, a wired
+  /// headset).
+  Future<CallAudioOutput?> current();
+
   /// Fires when a headset connects or disconnects.
   Stream<void> get changes;
+}
+
+/// The output kind of an audio device flutter_webrtc lists (1.5.2).
+///
+/// WHY never the label: it is the name the user or the maker gave the
+/// device ("AirPods Pro" has no "bluetooth" in it, a speaker box may be
+/// called anything), so a headset was missed or mistaken (review 2 of
+/// 1.9.0). The type is in the other fields: Android puts AudioSwitch's
+/// kind (`bluetooth`, `speaker`, `earpiece`, `wired-headset`) into both
+/// ids; iOS puts the AVAudioSession port TYPE (`BluetoothHFP`,
+/// `BluetoothA2DPOutput`, `BluetoothLE`, `Speaker`, `Receiver`) into the
+/// group id and the port's UID into the device id.
+CallAudioOutput? callAudioKind({required String deviceId, String? groupId}) {
+  final type = (groupId == null || groupId.isEmpty ? deviceId : groupId)
+      .toLowerCase();
+  if (type.startsWith('bluetooth')) return CallAudioOutput.bluetooth;
+  if (type == 'speaker') return CallAudioOutput.speaker;
+  if (type == 'earpiece' || type == 'receiver') {
+    return CallAudioOutput.earpiece;
+  }
+  return null;
+}
+
+/// What a call can play on, from flutter_webrtc's device lists.
+///
+/// [inputs] matter on iOS only: its output list is the CURRENT route, so
+/// a connected headset vanished from it as soon as the call was switched
+/// to the loudspeaker and could not be chosen again. The available
+/// inputs keep listing a connected hands-free headset.
+Set<CallAudioOutput> callAudioOutputs({
+  required Iterable<CallAudioOutput?> outputs,
+  Iterable<CallAudioOutput?> inputs = const [],
+}) => {
+  CallAudioOutput.earpiece,
+  CallAudioOutput.speaker,
+  if (outputs.contains(CallAudioOutput.bluetooth) ||
+      inputs.contains(CallAudioOutput.bluetooth))
+    CallAudioOutput.bluetooth,
+};
+
+/// The route an iOS output list shows, or null when it is none of the
+/// three (a wired headset). The plugin adds a "Speaker" entry next to a
+/// single other port, so the loudspeaker is the route only when nothing
+/// else is listed.
+CallAudioOutput? callAudioRoute(Iterable<CallAudioOutput?> outputs) {
+  final kinds = outputs.toList();
+  if (kinds.isEmpty) return null;
+  if (kinds.contains(CallAudioOutput.bluetooth)) {
+    return CallAudioOutput.bluetooth;
+  }
+  if (kinds.contains(CallAudioOutput.earpiece)) return CallAudioOutput.earpiece;
+  return kinds.every((k) => k == CallAudioOutput.speaker)
+      ? CallAudioOutput.speaker
+      : null;
 }
 
 /// flutter_webrtc's audio management: AudioSwitch on Android, the
@@ -36,29 +95,22 @@ class WebRtcCallAudioPlatform implements CallAudioPlatform {
   final _changes = StreamController<void>.broadcast();
   bool _listening = false;
 
-  static CallAudioOutput? _kind(MediaDeviceInfo device) {
-    final text = '${device.deviceId} ${device.label}'.toLowerCase();
-    if (text.contains('bluetooth')) return CallAudioOutput.bluetooth;
-    if (text.contains('speaker')) return CallAudioOutput.speaker;
-    if (text.contains('earpiece') || text.contains('receiver')) {
-      return CallAudioOutput.earpiece;
-    }
-    return null;
-  }
+  static CallAudioOutput? _kind(MediaDeviceInfo device) =>
+      callAudioKind(deviceId: device.deviceId, groupId: device.groupId);
+
+  static bool get _isIos => defaultTargetPlatform == TargetPlatform.iOS;
 
   @override
-  Future<Set<CallAudioOutput>> outputs() async {
-    final found = <CallAudioOutput>{
-      CallAudioOutput.earpiece,
-      CallAudioOutput.speaker,
-    };
-    for (final device in await Helper.audiooutputs) {
-      if (_kind(device) == CallAudioOutput.bluetooth) {
-        found.add(CallAudioOutput.bluetooth);
-      }
-    }
-    return found;
-  }
+  Future<Set<CallAudioOutput>> outputs() async => callAudioOutputs(
+    outputs: (await Helper.audiooutputs).map(_kind),
+    inputs: _isIos
+        ? (await Helper.enumerateDevices('audioinput')).map(_kind)
+        : const [],
+  );
+
+  @override
+  Future<CallAudioOutput?> current() async =>
+      _isIos ? callAudioRoute((await Helper.audiooutputs).map(_kind)) : null;
 
   @override
   Future<void> setSpeakerphoneOn(bool on) => Helper.setSpeakerphoneOn(on);
@@ -116,6 +168,9 @@ class CallAudioRouter extends ChangeNotifier {
   final bool supported;
 
   CallAudioOutput? _output;
+
+  /// What was asked for last; [_output] is what the system reports.
+  CallAudioOutput? _target;
   Set<CallAudioOutput> _outputs = const {};
   bool _picked = false;
   bool _video = false;
@@ -144,7 +199,7 @@ class CallAudioRouter extends ChangeNotifier {
   /// Media connected. WHY again: on iOS the audio session is activated by
   /// CallKit at the answer, after [begin], and comes up on its own route.
   Future<void> reapply() async {
-    final chosen = _output;
+    final chosen = _target;
     if (!supported || chosen == null) return;
     await _route(chosen, _session, 'connected');
   }
@@ -163,6 +218,7 @@ class CallAudioRouter extends ChangeNotifier {
     if (_output == null && _changes == null) return;
     ++_session;
     _output = null;
+    _target = null;
     _outputs = const {};
     _picked = false;
     unawaited(_changes?.cancel());
@@ -175,6 +231,14 @@ class CallAudioRouter extends ChangeNotifier {
       return await _platform.outputs();
     } catch (_) {
       return const {CallAudioOutput.earpiece, CallAudioOutput.speaker};
+    }
+  }
+
+  Future<CallAudioOutput?> _actual() async {
+    try {
+      return await _platform.current();
+    } catch (_) {
+      return null;
     }
   }
 
@@ -198,10 +262,15 @@ class CallAudioRouter extends ChangeNotifier {
     final had = before.contains(CallAudioOutput.bluetooth);
     final has = available.contains(CallAudioOutput.bluetooth);
     _outputs = available;
-    if (has && !had || !has && _output == CallAudioOutput.bluetooth) {
+    if (has && !had || !has && _target == CallAudioOutput.bluetooth) {
       _picked = false;
     }
     if (_picked) {
+      // The choice holds; what is shown follows the system (iOS reports a
+      // route change here too).
+      final actual = await _actual();
+      if (session != _session || _output == null) return;
+      _output = actual ?? _output;
       notifyListeners();
       return;
     }
@@ -228,10 +297,16 @@ class CallAudioRouter extends ChangeNotifier {
       // Routing is best effort: the call goes on where the system put it.
       ok = false;
     }
+    // Shown and logged: where the system really put the call (iOS keeps
+    // a connected headset when the earpiece is asked for), else what was
+    // asked.
+    final actual = await _actual();
     if (session != _session) return;
-    _output = target;
+    _target = target;
+    _output = actual ?? target;
     Diag.log('call', 'audio_route', {
-      'out': target,
+      'out': _output,
+      'asked': target,
       'why': why,
       'bt': _outputs.contains(CallAudioOutput.bluetooth),
       'video': _video,

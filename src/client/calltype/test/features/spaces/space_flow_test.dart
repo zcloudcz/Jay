@@ -826,4 +826,83 @@ void main() {
     final rows = await owner.db.select(owner.db.spaces).get();
     expect({for (final r in rows) r.id: r.sortOrder}, {c: 1, d: 2, a: 3, b: 4});
   });
+
+  // S2b (1.9.0) and review 2: "the new channel is not visible until a
+  // reload", and the fix for it must not bring back a channel this
+  // identity was removed from. Real controllers and databases; no
+  // loadDetail() after the screens were opened once.
+  test('a created channel is in the open space at once on the creator and '
+      'live on another member; a private channel a member was removed from '
+      'stays out of its list', () async {
+    server.spaceEvents = true;
+    final owner = await node(ownerId);
+    final bob = await node(bobId);
+    await owner.start(listenToEvents: true);
+    await bob.start(listenToEvents: true);
+    final spaceId = await owner.spaces.createSpace(
+      name: 'Studio',
+      defaultChannelName: 'general',
+    );
+    await bob.spaces.joinByLink(await owner.spaces.createInvite(spaceId));
+    // Every start publishes the capabilities; key messages go only to
+    // devices that did.
+    await bob.spaces.sync();
+    await settleAll([owner, bob]);
+    // Both have the space open.
+    await owner.spaces.loadDetail(spaceId);
+    await bob.spaces.loadDetail(spaceId);
+
+    Map<String, SpaceChannelRow> shown(SpaceNode n) => {
+      for (final c in n.spaces.detail(spaceId)!.channels) c.groupId: c,
+    };
+    Future<void> eventually(bool Function() done, String what) async {
+      final limit = DateTime.now().add(const Duration(seconds: 5));
+      while (!done() && DateTime.now().isBefore(limit)) {
+        await settleAll([owner, bob]);
+      }
+      expect(done(), isTrue, reason: what);
+    }
+
+    final ops = await owner.spaces.createChannel(spaceId, name: 'ops');
+    // The creator: as soon as the create returned.
+    expect(shown(owner)[ops]?.name, 'ops');
+    expect(shown(owner)[ops]?.isMember, isTrue);
+    // Another member with the space open: live, named.
+    await eventually(() => shown(bob)[ops]?.name == 'ops', 'bob sees ops');
+
+    final board = await owner.spaces.createChannel(
+      spaceId,
+      name: 'board',
+      visibility: 'private',
+      memberIds: [bobId],
+    );
+    expect(shown(owner)[board]?.name, 'board');
+    // The key of a private channel travels as a message behind the
+    // create; bob's next sync opens the name with it.
+    await owner.spaces.service!.settled();
+    await settleAll([owner, bob]);
+    await bob.spaces.sync();
+    await eventually(() => shown(bob)[board]?.name == 'board', 'bob in board');
+    expect(shown(bob)[board]?.isMember, isTrue);
+
+    await owner.spaces.removeChannelMember(spaceId, board, bobId);
+    await eventually(
+      () => !shown(bob).containsKey(board),
+      'the removed channel leaves bob\'s list',
+    );
+    // Its history stays on the device (read only), and it stays out of
+    // the list on every later rebuild, cached or fresh.
+    expect(
+      await (bob.db.select(
+        bob.db.conversations,
+      )..where((c) => c.id.equals(board))).getSingleOrNull(),
+      isNotNull,
+    );
+    await bob.spaces.loadDetail(spaceId, refresh: false);
+    expect(shown(bob).containsKey(board), isFalse);
+    await bob.spaces.loadDetail(spaceId);
+    expect(shown(bob).containsKey(board), isFalse);
+    expect(shown(bob)[ops]?.name, 'ops');
+    expect(shown(owner)[board]?.name, 'board');
+  });
 }
