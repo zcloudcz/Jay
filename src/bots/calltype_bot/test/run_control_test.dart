@@ -825,7 +825,19 @@ void main() {
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('run_queue_test');
     });
-    tearDown(() => dir.delete(recursive: true));
+    tearDown(() async {
+      // The store may still flush a queue file right after a test ends;
+      // retry instead of failing on "Directory not empty".
+      for (var i = 0; i < 20; i++) {
+        try {
+          await dir.delete(recursive: true);
+          return;
+        } on FileSystemException {
+          if (!dir.existsSync()) return;
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      }
+    });
 
     Future<RunQueueFile> open() async => RunQueueFile(
       await EncryptedFileStore.open(

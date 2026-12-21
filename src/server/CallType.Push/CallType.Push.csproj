@@ -26,6 +26,8 @@
     <!-- FcmTokenProvider signs its OAuth assertion with it; same version the
          API resolves through JwtBearer. -->
     <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.19.2" />
+    <!-- Pin: transitive 10.0.2 has GHSA-jhxf-6qff-p2jg (fixed in 10.0.16). -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup>
