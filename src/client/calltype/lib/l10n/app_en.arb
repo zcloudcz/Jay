@@ -4042,5 +4042,89 @@
         "type": "String"
       }
     }
+  },
+  "bugReportTitle": "Report a bug",
+  "@bugReportTitle": {
+    "description": "Menu item and screen title"
+  },
+  "bugReportIntro": "Help us diagnose call and connection problems. This device’s log covers the last 15 minutes and contains no messages, names or keys.",
+  "@bugReportIntro": {
+    "description": "Purpose and scope of device diagnostics"
+  },
+  "bugReportNote": "What happened? (optional)",
+  "@bugReportNote": {
+    "description": "Optional incident description field"
+  },
+  "bugReportHelper": "Your text is sent as written. Leave out passwords and other secrets.",
+  "@bugReportHelper": {
+    "description": "Warning about verbatim user input"
+  },
+  "bugReportSummary": "What will be sent",
+  "@bugReportSummary": {
+    "description": "Preview card heading"
+  },
+  "bugReportEvents": "Events",
+  "@bugReportEvents": {
+    "description": "Label for the event count"
+  },
+  "bugReportEmpty": "The log is empty",
+  "@bugReportEmpty": {
+    "description": "Empty diagnostic log"
+  },
+  "bugReportRecipient": "Jay support (assistant bot)",
+  "@bugReportRecipient": {
+    "description": "Support bot label before its handle"
+  },
+  "bugReportShow": "Show the log",
+  "@bugReportShow": {
+    "description": "Open the JSON preview"
+  },
+  "bugReportSend": "Send to Jay support",
+  "@bugReportSend": {
+    "description": "Send button"
+  },
+  "bugReportSent": "Report sent. It is also in your chat with Jay support.",
+  "@bugReportSent": {
+    "description": "Confirmation after queueing"
+  },
+  "bugReportTooSoon": "You sent a report a moment ago. Try again in a minute.",
+  "@bugReportTooSoon": {
+    "description": "Rate limit notice"
+  },
+  "bugReportUnavailable": "Jay support cannot be reached right now. You can save the report and send it another way.",
+  "@bugReportUnavailable": {
+    "description": "Support lookup failed"
+  },
+  "bugReportFailed": "The report could not be sent.",
+  "@bugReportFailed": {
+    "description": "Send failure"
+  },
+  "bugReportShare": "Share / save file",
+  "@bugReportShare": {
+    "description": "Export button"
+  },
+  "bugReportReadable": "A saved file is readable outside Jay.",
+  "@bugReportReadable": {
+    "description": "File privacy warning"
+  },
+  "bugReportRetention": "Sent reports stay in your support chat as regular messages.",
+  "@bugReportRetention": {
+    "description": "Support chat retention notice"
+  },
+  "callsPermission": "Incoming calls can only ring on the lock screen if you allow full-screen calls.",
+  "@callsPermission": {
+    "description": "Android lock screen permission explanation"
+  },
+  "callsOpenSettings": "Open settings",
+  "@callsOpenSettings": {
+    "description": "Android permission dialog action"
+  },
+  "callsBattery": "If calls do not ring, allow Jay to run in the background in battery settings.",
+  "@callsBattery": {
+    "description": "Android background activity hint"
+  },
+  "bugReportFileError": "Could not prepare or share the report.",
+  "@bugReportFileError": {
+    "description": "Report generation or export error"
   }
 }

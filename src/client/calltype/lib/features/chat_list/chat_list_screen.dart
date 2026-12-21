@@ -17,6 +17,7 @@ import '../devices/device_service.dart';
 import '../devices/devices_screen.dart' show LinkWebButton;
 import '../mute/mute_controller.dart';
 import '../mute/mute_dialog.dart' show muteIcon;
+import '../notifications/full_screen_prompt.dart';
 import '../notifications/notifications_screen.dart';
 import '../organization/business_banner.dart';
 import '../privacy/block_controller.dart';
@@ -133,10 +134,18 @@ class _ChatListScreenState extends State<ChatListScreen> {
               tooltip: l10n.chatListMyIdentity,
               onPressed: () => context.push('/settings/identity'),
             ),
-            IconButton(
-              icon: const Icon(Icons.settings_outlined),
-              tooltip: l10n.settingsTitle,
-              onPressed: () => context.push('/settings'),
+            PopupMenuButton<String>(
+              onSelected: (route) => context.push(route),
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: '/settings',
+                  child: Text(l10n.settingsTitle),
+                ),
+                PopupMenuItem(
+                  value: '/settings/report-bug',
+                  child: Text(l10n.bugReportTitle),
+                ),
+              ],
             ),
           ] else
             IconButton(
@@ -158,6 +167,7 @@ class _ChatListScreenState extends State<ChatListScreen> {
           // Web only, until answered or dismissed: the browser allows the
           // permission prompt only from a click (spec section 2).
           const NotificationPermissionBanner(),
+          const FullScreenPrompt(),
           if (widget.notificationUnavailable)
             ListTile(
               leading: const Icon(Icons.info_outline),

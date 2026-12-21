@@ -53,6 +53,10 @@ class _SpaceDirectoryState extends State<SpaceDirectory> {
             itemBuilder: (_) => [
               PopupMenuItem(value: '/contacts', child: Text(l.contactsTitle)),
               PopupMenuItem(value: '/settings', child: Text(l.settingsTitle)),
+              PopupMenuItem(
+                value: '/settings/report-bug',
+                child: Text(l.bugReportTitle),
+              ),
             ],
           ),
         ],
@@ -336,6 +340,14 @@ class SpaceShell extends StatelessWidget {
                               '/contacts',
                               l.contactsTitle,
                               Icons.people_outline,
+                              false,
+                              overlay: true,
+                            ),
+                            _rail(
+                              context,
+                              '/settings/report-bug',
+                              l.bugReportTitle,
+                              Icons.bug_report_outlined,
                               false,
                               overlay: true,
                             ),

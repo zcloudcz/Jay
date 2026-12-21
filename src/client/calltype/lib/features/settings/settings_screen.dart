@@ -155,6 +155,12 @@ class SettingsScreen extends StatelessWidget {
           const LegalPageTile(page: LegalPage.privacy),
           const LegalPageTile(page: LegalPage.terms),
           const LegalPageTile(page: LegalPage.support),
+          ListTile(
+            leading: const Icon(Icons.bug_report_outlined),
+            title: Text(l10n.bugReportTitle),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => context.push('/settings/report-bug'),
+          ),
           // Version is hardcoded here to match pubspec.yaml. In production,
           // use package_info_plus to read the version dynamically.
           Padding(

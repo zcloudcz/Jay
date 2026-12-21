@@ -19,6 +19,7 @@ import '../features/backup/backup_settings_screen.dart';
 import '../features/backup/restore_screen.dart';
 import 'package:calltype_core/network/channel_dtos.dart' show parseChannelLink;
 
+import '../features/bug_report/bug_report_screen.dart';
 import '../features/calls/call_screen.dart';
 import '../features/canvas/canvas_screen.dart';
 import '../features/calls/group_call_screen.dart';
@@ -527,6 +528,10 @@ GoRouter createAppRouter({
             // AppLock is in the provider tree. The settings screen reads it.
             return const AppLockSettingsScreen();
           },
+        ),
+        GoRoute(
+          path: 'report-bug',
+          builder: (context, state) => const BugReportScreen(),
         ),
         GoRoute(
           path: 'notifications',

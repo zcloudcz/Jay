@@ -1,3 +1,6 @@
+import 'package:calltype/features/notifications/full_screen_prompt.dart';
+import 'package:calltype_core/storage/database.dart';
+import 'package:drift/native.dart';
 import 'package:calltype/core/auth/app_lock.dart';
 import 'package:calltype/core/network/push_service.dart';
 import 'package:calltype/features/calls/call_ring.dart';
@@ -190,6 +193,49 @@ void main() {
     expect(find.byType(MaterialBanner), findsNothing);
   });
 
+  for (final open in [true, false]) {
+    testWidgets('full-screen prompt remembers the choice (open: $open)', (
+      tester,
+    ) async {
+      final access = FakeFullScreenAccess()..allowed = false;
+      final h = NotificationHarness();
+      await h.service.start();
+      await h.service.setEnabled(false);
+      final db = (await tester.runAsync(() async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        await db.select(db.backupState).get();
+        return db;
+      }))!;
+      addTearDown(db.close);
+      Future<void> mount() async {
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              Provider.value(value: db),
+              Provider<FullScreenIntentAccess?>.value(value: access),
+              ChangeNotifierProvider.value(value: h.service),
+            ],
+            child: localizedApp(home: FullScreenPrompt(key: UniqueKey())),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await mount();
+      expect(find.byType(AlertDialog), findsNothing);
+      await h.service.setEnabled(true);
+      await tester.pumpAndSettle();
+      expect(find.text(l10nEn.callsPermission), findsOneWidget);
+      await tester.tap(find.text(
+        open ? l10nEn.callsOpenSettings : l10nEn.notificationsBannerDismiss,
+      ));
+      await tester.pumpAndSettle();
+      expect(access.requests, open ? 1 : 0);
+      await mount();
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+  }
+
   testWidgets('Android 14+: a missing full-screen call permission shows a '
       'row that opens the system setting', (tester) async {
     final access = FakeFullScreenAccess()..allowed = false;
@@ -207,6 +253,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(l10nEn.notificationsFullScreenTitle), findsOneWidget);
 
+    expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
+    expect(find.text(l10nEn.callsBattery), findsOneWidget);
     access.allowed = true;
     await tester.tap(find.text(l10nEn.notificationsFullScreenTitle));
     await tester.pumpAndSettle();

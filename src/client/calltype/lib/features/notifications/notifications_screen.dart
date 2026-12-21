@@ -155,13 +155,19 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           if (!_fullScreenAllowed)
             ListTile(
               leading: Icon(
-                Icons.call_outlined,
+                Icons.warning_amber_rounded,
                 color: theme.colorScheme.error,
               ),
+              textColor: theme.colorScheme.error,
               title: Text(l10n.notificationsFullScreenTitle),
               subtitle: Text(l10n.notificationsFullScreenSubtitle),
               trailing: const Icon(Icons.open_in_new),
               onTap: _requestFullScreen,
+            ),
+          if (_fullScreen != null)
+            ListTile(
+              leading: const Icon(Icons.battery_saver_outlined),
+              title: Text(l10n.callsBattery),
             ),
           ListTile(
             leading: const Icon(Icons.send_outlined),

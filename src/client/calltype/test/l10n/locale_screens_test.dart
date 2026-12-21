@@ -1,3 +1,6 @@
+import 'package:calltype/core/diag/diag.dart';
+import 'package:calltype/features/bug_report/bug_report.dart';
+import 'package:calltype/features/bug_report/bug_report_screen.dart';
 import 'package:calltype_core/devices/identity_key_sync.dart'
     show identityKeyCopyEnabled;
 import 'package:calltype_core/crypto/key_manager.dart';
@@ -98,6 +101,29 @@ void main() {
     final expectedDirection = code == 'ar'
         ? TextDirection.rtl
         : TextDirection.ltr;
+
+    testWidgets('empty bug report fits the phone in $code', (tester) async {
+      usePhoneSurface(tester);
+      final service = BugReportService(
+        snapshot: () async => const DiagSnapshot([]),
+        findByHandle: (_) async => throw StateError('unexpected lookup'),
+        openConversation: (_, _) async => fail('unexpected chat'),
+        sendFile: (_, _, _) async => fail('unexpected send'),
+        selfDeviceId: 'self',
+        platform: 'android',
+        osVersion: '14',
+        handle: 'CT-TEST-TEST',
+      );
+      await tester.pumpWidget(
+        localizedApp(locale: locale, home: BugReportScreen(service: service)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.bugReportEmpty), findsOneWidget);
+      expect(find.textContaining(service.handle), findsOneWidget);
+      expect(find.text(l10n.bugReportSend), findsOneWidget);
+      expect(directionOf(tester, BugReportScreen), expectedDirection);
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets('linked-device warning fits the phone in $code', (
       tester,

@@ -142,6 +142,14 @@ void main() {
     }
   });
 
+  test('bug reporting paths in help match the app menus', () {
+    for (final language in ['cs', 'en']) {
+      final arb = load(language);
+      final help = File('web/help/bots-$language.html').readAsStringSync();
+      expect(help, contains('${arb['settingsTitle']} &gt; ${arb['bugReportTitle']}'));
+    }
+  });
+
   test('linked device guidance is localized in every language', () {
     for (final locale in AppLocalizations.supportedLocales) {
       final arb = load(locale.languageCode);

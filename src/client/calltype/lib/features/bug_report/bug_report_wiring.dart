@@ -56,7 +56,7 @@ BugReportService bugReportService(BuildContext context) {
 /// "Share" for a report: the system share sheet on phones, a download on
 /// web, a save dialog on desktop. The file is readable outside Jay; the
 /// screen says so. True unless the user dismissed it.
-Future<bool> shareBugReport(BugReport report) async {
+Future<bool> shareBugReport(BugReport report, {Rect? origin}) async {
   const mime = 'application/gzip';
   final Uint8List bytes = report.bytes;
   final mobile =
@@ -67,6 +67,7 @@ Future<bool> shareBugReport(BugReport report) async {
     final result = await SharePlus.instance.share(
       ShareParams(
         files: [XFile.fromData(bytes, name: report.name, mimeType: mime)],
+        sharePositionOrigin: origin,
         fileNameOverrides: [report.name],
       ),
     );

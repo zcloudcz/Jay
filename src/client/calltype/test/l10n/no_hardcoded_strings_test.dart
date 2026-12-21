@@ -32,6 +32,18 @@ void main() {
         .replaceAll(RegExp(r'\$\w+'), ''),
   );
 
+  test('the support address is not hard-coded in report translations', () {
+    final handle = RegExp(r'CT-[A-Z0-9]{4}-[A-Z0-9]{4}');
+    for (final file in Directory('lib/l10n').listSync().whereType<File>()) {
+      if (!file.path.endsWith('.arb')) continue;
+      for (final line in file.readAsLinesSync()) {
+        if (line.contains('"bugReportRecipient"')) {
+          expect(line, isNot(matches(handle)), reason: file.path);
+        }
+      }
+    }
+  });
+
   test('lib/features and lib/shared contain no hard-coded UI strings', () {
     final offenders = <String>[];
     const obsolete = ['Do this on your primary device.', 'Tuto akci proveďte na primárním zařízení.'];
