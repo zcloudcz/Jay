@@ -61,7 +61,8 @@ Widget _memberList(
       if (!ids.contains(contact.deviceId.toLowerCase())) contact,
   ];
   if (available.isEmpty) return Text(context.l10n.spaceNoContacts);
-  final names = MemberNames.fromContacts(available);
+  final names = context.watch<LiveMemberNames?>()?.names ??
+      MemberNames.fromContacts(available);
   return ListView.builder(
     shrinkWrap: true,
     itemCount: available.length,

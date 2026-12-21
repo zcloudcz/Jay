@@ -281,7 +281,10 @@ class SpaceDetail {
   bool get isAdmin => role == 'owner' || role == 'admin';
 
   bool get canManage => isAdmin;
-  bool get canCreateChannel => isAdmin || settings.membersCanCreateChannels;
+  bool get canCreateChannel =>
+      keyState == SpaceKeyState.ready &&
+      !bots.any((bot) => bot.isSelf) &&
+      (isAdmin || (role == 'member' && settings.membersCanCreateChannels));
   bool get canInvite => isAdmin || settings.membersCanInvite;
 }
 

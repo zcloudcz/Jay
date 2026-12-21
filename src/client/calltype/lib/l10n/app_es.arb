@@ -1376,5 +1376,10 @@
   "callsPermission": "Las llamadas entrantes solo pueden sonar en la pantalla bloqueada si permites las llamadas a pantalla completa.",
   "callsOpenSettings": "Abrir ajustes",
   "callsBattery": "Si las llamadas no suenan, permite que Jay se ejecute en segundo plano en los ajustes de batería.",
-  "bugReportFileError": "No se pudo preparar o compartir el informe."
+  "bugReportFileError": "No se pudo preparar o compartir el informe.",
+  "callEarpiece": "Auricular",
+  "callSpeaker": "Altavoz",
+  "callBluetooth": "Bluetooth",
+  "callMuteSound": "Silenciar sonido",
+  "chatSelectText": "Seleccionar texto"
 }

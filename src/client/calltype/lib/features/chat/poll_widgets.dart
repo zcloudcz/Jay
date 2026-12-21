@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../l10n/l10n.dart';
+import '../../shared/models/member_names.dart';
 import 'polls.dart';
 
 /// The poll inside a chat bubble (spec 2026-11-08-chat-extras): question,
@@ -211,7 +213,10 @@ Future<void> showPollVotersSheet(
                   for (final voter in results.votersByOption[index])
                     Padding(
                       padding: const EdgeInsets.only(top: 4),
-                      child: Text(nameOf(voter)),
+                      child: Text(
+                        sheetContext.watch<LiveMemberNames?>()?.nickname(voter) ??
+                            nameOf(voter),
+                      ),
                     ),
               ],
             ],

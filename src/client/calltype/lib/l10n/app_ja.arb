@@ -1376,5 +1376,10 @@
   "callsPermission": "ロック画面で着信音を鳴らすには、全画面での着信を許可してください。",
   "callsOpenSettings": "設定を開く",
   "callsBattery": "着信音が鳴らない場合は、バッテリー設定で Jay のバックグラウンド動作を許可してください。",
-  "bugReportFileError": "報告の作成または共有ができませんでした。"
+  "bugReportFileError": "報告の作成または共有ができませんでした。",
+  "callEarpiece": "受話口",
+  "callSpeaker": "スピーカー",
+  "callBluetooth": "Bluetooth",
+  "callMuteSound": "音声をミュート",
+  "chatSelectText": "テキストを選択"
 }

@@ -4126,5 +4126,25 @@
   "bugReportFileError": "Could not prepare or share the report.",
   "@bugReportFileError": {
     "description": "Report generation or export error"
+  },
+  "callEarpiece": "Earpiece",
+  "@callEarpiece": {
+    "description": "Phone earpiece audio output"
+  },
+  "callSpeaker": "Speaker",
+  "@callSpeaker": {
+    "description": "Hands-free speaker audio output"
+  },
+  "callBluetooth": "Bluetooth",
+  "@callBluetooth": {
+    "description": "Bluetooth headset audio output"
+  },
+  "callMuteSound": "Mute sound",
+  "@callMuteSound": {
+    "description": "Mute received call audio"
+  },
+  "chatSelectText": "Select text",
+  "@chatSelectText": {
+    "description": "Open message for partial text selection"
   }
 }

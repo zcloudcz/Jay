@@ -1376,5 +1376,10 @@
   "callsPermission": "Prichádzajúce hovory môžu na zamknutej obrazovke zvoniť len s povolením hovorov na celú obrazovku.",
   "callsOpenSettings": "Otvoriť nastavenia",
   "callsBattery": "Ak hovory nezvonia, povoľte v nastaveniach batérie aplikácii Jay beh na pozadí.",
-  "bugReportFileError": "Hlásenie sa nepodarilo pripraviť alebo zdieľať."
+  "bugReportFileError": "Hlásenie sa nepodarilo pripraviť alebo zdieľať.",
+  "callEarpiece": "Slúchadlo",
+  "callSpeaker": "Reproduktor",
+  "callBluetooth": "Bluetooth",
+  "callMuteSound": "Stlmiť zvuk",
+  "chatSelectText": "Vybrať text"
 }

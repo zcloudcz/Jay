@@ -1376,5 +1376,10 @@
   "callsPermission": "Eingehende Anrufe klingeln auf dem Sperrbildschirm nur mit der Berechtigung für Vollbildanrufe.",
   "callsOpenSettings": "Einstellungen öffnen",
   "callsBattery": "Wenn Anrufe nicht klingeln, erlaube Jay in den Akkueinstellungen die Hintergrundaktivität.",
-  "bugReportFileError": "Bericht konnte nicht erstellt oder geteilt werden."
+  "bugReportFileError": "Bericht konnte nicht erstellt oder geteilt werden.",
+  "callEarpiece": "Hörer",
+  "callSpeaker": "Lautsprecher",
+  "callBluetooth": "Bluetooth",
+  "callMuteSound": "Ton stummschalten",
+  "chatSelectText": "Text auswählen"
 }

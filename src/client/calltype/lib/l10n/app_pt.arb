@@ -1376,5 +1376,10 @@
   "callsPermission": "As chamadas recebidas só podem tocar na tela bloqueada se você permitir chamadas em tela cheia.",
   "callsOpenSettings": "Abrir configurações",
   "callsBattery": "Se as chamadas não tocarem, permita que o Jay funcione em segundo plano nas configurações de bateria.",
-  "bugReportFileError": "Não foi possível preparar ou compartilhar o relatório."
+  "bugReportFileError": "Não foi possível preparar ou compartilhar o relatório.",
+  "callEarpiece": "Auricular",
+  "callSpeaker": "Alto-falante",
+  "callBluetooth": "Bluetooth",
+  "callMuteSound": "Silenciar som",
+  "chatSelectText": "Selecionar texto"
 }

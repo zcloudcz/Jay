@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../l10n/l10n.dart';
+import '../../shared/models/member_names.dart';
 import '../../shared/widgets/bot_badge.dart';
 import '../contacts/member_picker.dart';
 import 'space_controller.dart';
@@ -312,7 +313,13 @@ class _SpaceManagementState extends State<SpaceManagement> {
       leading: Icon(
         row.isBot ? Icons.smart_toy_outlined : Icons.person_outline,
       ),
-      title: NameWithBotBadge(name: memberTitle(l, row), isBot: row.isBot),
+      title: Builder(
+        builder: (context) => NameWithBotBadge(
+          name: context.watch<LiveMemberNames?>()?.nickname(row.identityId) ??
+              memberTitle(l, row),
+          isBot: row.isBot,
+        ),
+      ),
       subtitle: Text(
         [
           ?row.profileName,

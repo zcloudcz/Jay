@@ -1376,5 +1376,10 @@
   "callsPermission": "A bejövő hívások csak a teljes képernyős hívások engedélyezésével csöröghetnek a lezárt képernyőn.",
   "callsOpenSettings": "Beállítások megnyitása",
   "callsBattery": "Ha a hívások nem csörögnek, az akkumulátor beállításaiban engedélyezd a Jay háttérben futását.",
-  "bugReportFileError": "Nem sikerült előkészíteni vagy megosztani a jelentést."
+  "bugReportFileError": "Nem sikerült előkészíteni vagy megosztani a jelentést.",
+  "callEarpiece": "Telefonhangszóró",
+  "callSpeaker": "Kihangosító",
+  "callBluetooth": "Bluetooth",
+  "callMuteSound": "Hang némítása",
+  "chatSelectText": "Szöveg kijelölése"
 }

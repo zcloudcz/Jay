@@ -218,7 +218,10 @@ class _BugReportScreenState extends State<BugReportScreen> {
             ),
             Text(_range(report, l)),
             Text(l.settingsVersion(report.appVersion)),
-            Text('${report.platform} ${report.osVersion}'.trim()),
+            Text([
+              '${report.platform} ${report.osVersion}'.trim(),
+              if (report.deviceModel.isNotEmpty) report.deviceModel,
+            ].join(', ')),
             Text('${l.bugReportRecipient} · ${_service.handle}'),
             TextButton.icon(
               onPressed: ready ? () => _run(_Action.preview) : null,

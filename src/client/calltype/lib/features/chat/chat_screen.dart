@@ -1321,6 +1321,7 @@ class ChatScreen extends StatelessWidget {
                   ),
           ),
         MessageBubble(
+          isText: message.type == 'text',
           mentions: controller.mentionViewsOf(message, contacts: allContacts),
           onMention: (id) => context.push('/chats/${Uri.encodeComponent(id)}'),
           outlineColor: senderColor,

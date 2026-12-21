@@ -1,6 +1,5 @@
 import 'package:calltype_core/network/api_client.dart' show GroupMemberInfo;
 import 'package:calltype_core/network/group_dtos.dart';
-import 'package:calltype_core/storage/database.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -29,24 +28,12 @@ class _BotTalkScreenState extends State<BotTalkScreen> {
   final _turns = TextEditingController();
   final _pause = TextEditingController();
   int _seenDraft = -1;
-  MemberNames _names = MemberNames.empty;
-
-  Future<void> _loadNames(AppDatabase db) async {
-    try {
-      final names = await MemberNames.load(db);
-      if (mounted) setState(() => _names = names);
-    } catch (_) {
-      // The server profile is still usable without local contacts.
-    }
-  }
 
   @override
   void initState() {
     super.initState();
     final controller = context.read<BotTalkController>();
     if (controller.loading) controller.load();
-    final db = context.read<AppDatabase?>();
-    if (db != null) _loadNames(db);
   }
 
   @override
@@ -61,13 +48,14 @@ class _BotTalkScreenState extends State<BotTalkScreen> {
     GroupMemberInfo bot,
     bool editable,
   ) {
-    final name = _names.title(
+    final names = context.watch<LiveMemberNames?>()?.names ?? MemberNames.empty;
+    final name = names.title(
       identityId: bot.deviceId,
       profileName: bot.displayName,
       handle: bot.userHandle,
     );
     final subtitle = [
-      ?_names.profileIfDifferent(bot.deviceId, bot.displayName),
+      ?names.profileIfDifferent(bot.deviceId, bot.displayName),
       if (bot.userHandle != null && bot.userHandle != name) bot.userHandle!,
     ].join(' · ');
     return CheckboxListTile(

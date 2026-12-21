@@ -1,7 +1,9 @@
 import 'package:emoji_picker_flutter/emoji_picker_flutter.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../l10n/l10n.dart';
+import '../../shared/models/member_names.dart';
 import 'reactions.dart';
 
 /// Opens the full emoji picker and returns the picked emoji (null when the
@@ -188,7 +190,12 @@ Future<void> showReactorsSheet(
                       row.emoji,
                       style: const TextStyle(fontSize: 24),
                     ),
-                    title: Text(nameOf(row.id)),
+                    title: Text(
+                      row.id.toLowerCase() == me
+                          ? nameOf(row.id)
+                          : sheetContext.watch<LiveMemberNames?>()?.nickname(row.id) ??
+                              nameOf(row.id),
+                    ),
                     subtitle: row.id.toLowerCase() == me && onRemoveMine != null
                         ? Text(l10n.chatReactionTapToRemove)
                         : null,

@@ -40,6 +40,7 @@ class MessageBubble extends StatelessWidget {
     required this.time,
     required this.isMine,
     this.actions = const [],
+    this.isText = true,
     this.content,
     this.caption,
     this.quoteAuthor,
@@ -138,8 +139,41 @@ class MessageBubble extends StatelessWidget {
   /// Whether this message was sent by the local user.
   final bool isMine;
 
-  /// Menu entries. Empty hides the message menu and the long-press entirely.
+  /// Message actions, in addition to the touch-only text selection entry.
   final List<MessageAction> actions;
+  final bool isText;
+
+  bool get _desktop =>
+      kIsWeb ||
+      const {
+        TargetPlatform.windows,
+        TargetPlatform.macOS,
+        TargetPlatform.linux,
+      }.contains(defaultTargetPlatform);
+
+  bool get _canSelect => isText && !deleted && content == null && text.isNotEmpty;
+
+  void _selectText(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheet) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: LinkifiedText(
+            text,
+            selectable: true,
+            mentions: mentions,
+            onMention: onMention,
+            launcher: launchLink,
+            linkColor: Theme.of(sheet).colorScheme.primary,
+          ),
+        ),
+      ),
+    );
+  }
 
   /// Touch fallback: the same actions as the three-dots menu, as a bottom
   /// sheet (a popup has no visible anchor after a long-press).
@@ -174,6 +208,15 @@ class MessageBubble extends StatelessWidget {
                 ),
                 if (actions.isNotEmpty) const Divider(height: 1),
               ],
+              if (!_desktop && _canSelect)
+                ListTile(
+                  leading: const Icon(Icons.text_fields),
+                  title: Text(context.l10n.chatSelectText),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _selectText(context);
+                  },
+                ),
               for (final action in actions)
                 ListTile(
                   leading: Icon(
@@ -223,15 +266,9 @@ class MessageBubble extends StatelessWidget {
     // discovers "hold the left button". So wherever a mouse is likely (web,
     // desktop) every message gets a three-dots menu; long-press stays as the
     // familiar shortcut on touch screens.
-    final hasMenu = actions.isNotEmpty || onReact != null;
-    final showMenuButton =
-        hasMenu &&
-        (kIsWeb ||
-            const {
-              TargetPlatform.windows,
-              TargetPlatform.macOS,
-              TargetPlatform.linux,
-            }.contains(defaultTargetPlatform));
+    final hasMenu =
+        actions.isNotEmpty || onReact != null || (!_desktop && _canSelect);
+    final showMenuButton = hasMenu && _desktop;
     final menu = !showMenuButton
         ? null
         : PopupMenuButton<void>(
@@ -293,6 +330,7 @@ class MessageBubble extends StatelessWidget {
                 maxWidth: MediaQuery.sizeOf(context).width * 0.75,
               ),
               child: GestureDetector(
+                onSecondaryTap: showMenuButton ? () => _showSheet(context) : null,
                 onLongPress: hasMenu ? () => _showSheet(context) : null,
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -378,6 +416,7 @@ class MessageBubble extends StatelessWidget {
                                   padding: const EdgeInsets.only(top: 6),
                                   child: LinkifiedText(
                                     caption!,
+                                    mouseSelection: _desktop,
                                     style: theme.textTheme.bodyMedium?.copyWith(
                                       color: textColor,
                                     ),
@@ -394,6 +433,7 @@ class MessageBubble extends StatelessWidget {
                             content ??
                                 LinkifiedText(
                                   text,
+                                  mouseSelection: _desktop && _canSelect,
                                   mentions: mentions,
                                   onMention: onMention,
                                   style: theme.textTheme.bodyMedium?.copyWith(

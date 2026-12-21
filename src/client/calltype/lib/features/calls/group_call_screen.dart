@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:go_router/go_router.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/network/group_call_manager.dart';
 import '../../l10n/l10n.dart';
+import '../../shared/models/member_names.dart';
 import '../../shared/widgets/avatar.dart';
+import 'audio_output_button.dart';
 import 'call_screen.dart' show CallToggle;
 
 /// Localized text for a [GroupCallError] (call screen and chat snackbars).
@@ -54,7 +57,8 @@ class GroupCallScreen extends StatelessWidget {
   String _name(BuildContext context, String deviceId) =>
       manager.isMine(deviceId)
       ? context.l10n.groupCallYou
-      : manager.nameOf(deviceId) ??
+      : context.watch<LiveMemberNames?>()?.nickname(manager.identityOf(deviceId)) ??
+            manager.nameOf(deviceId) ??
             (deviceId.length > 8 ? deviceId.substring(0, 8) : deviceId);
 
   @override
@@ -244,11 +248,12 @@ class GroupCallScreen extends StatelessWidget {
             CallToggle(
               active: manager.isSpeakerMuted,
               onPressed: manager.toggleSpeaker,
-              icon: Icons.volume_up,
-              activeIcon: Icons.volume_off,
-              label: l10n.callSound,
+              icon: Icons.hearing,
+              activeIcon: Icons.hearing_disabled,
+              label: l10n.callMuteSound,
               activeLabel: l10n.callSoundOff,
             ),
+            ?audioOutputButton(context),
             if (manager.isVideo)
               CallToggle(
                 active: manager.isCameraOff,

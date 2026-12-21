@@ -1376,5 +1376,10 @@
   "callsPermission": "Le chiamate in arrivo possono squillare sulla schermata di blocco solo se autorizzi le chiamate a schermo intero.",
   "callsOpenSettings": "Apri impostazioni",
   "callsBattery": "Se le chiamate non squillano, consenti a Jay di funzionare in background nelle impostazioni della batteria.",
-  "bugReportFileError": "Impossibile preparare o condividere la segnalazione."
+  "bugReportFileError": "Impossibile preparare o condividere la segnalazione.",
+  "callEarpiece": "Auricolare",
+  "callSpeaker": "Altoparlante",
+  "callBluetooth": "Bluetooth",
+  "callMuteSound": "Disattiva audio",
+  "chatSelectText": "Seleziona testo"
 }

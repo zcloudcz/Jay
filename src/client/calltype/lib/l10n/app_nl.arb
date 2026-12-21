@@ -1376,5 +1376,10 @@
   "callsPermission": "Inkomende oproepen gaan op het vergrendelscherm alleen over als je oproepen op volledig scherm toestaat.",
   "callsOpenSettings": "Instellingen openen",
   "callsBattery": "Gaan oproepen niet over? Sta Jay dan in de batterijinstellingen toe op de achtergrond te werken.",
-  "bugReportFileError": "Het rapport kon niet worden gemaakt of gedeeld."
+  "bugReportFileError": "Het rapport kon niet worden gemaakt of gedeeld.",
+  "callEarpiece": "Oorstuk",
+  "callSpeaker": "Luidspreker",
+  "callBluetooth": "Bluetooth",
+  "callMuteSound": "Geluid dempen",
+  "chatSelectText": "Tekst selecteren"
 }

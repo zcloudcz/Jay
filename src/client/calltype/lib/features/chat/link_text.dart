@@ -46,6 +46,7 @@ class LinkifiedText extends StatefulWidget {
     this.onLongPressOutsideLink,
     this.launcher,
     this.selectable = false,
+    this.mouseSelection = false,
   });
 
   final List<MentionView> mentions;
@@ -66,12 +67,26 @@ class LinkifiedText extends StatefulWidget {
   /// long press keeps selecting text, there is no link sheet.
   final bool selectable;
 
+  /// Use a selection region around the rendered spans so links and mentions
+  /// keep participating in hit testing on desktop.
+  final bool mouseSelection;
+
   @override
   State<LinkifiedText> createState() => _LinkifiedTextState();
 }
 
 class _LinkifiedTextState extends State<LinkifiedText> {
   final _textKey = GlobalKey();
+  final _selection = SelectionListenerNotifier();
+  bool _ownsBrowserMenu = false;
+
+  void _restoreBrowserMenu() {
+    if (_ownsBrowserMenu) {
+      _ownsBrowserMenu = false;
+      BrowserContextMenu.enableContextMenu();
+    }
+  }
+
   List<TextLink> _detected = const [];
   List<TextLink> _links = const [];
   List<TapGestureRecognizer> _recognizers = const [];
@@ -89,6 +104,7 @@ class _LinkifiedTextState extends State<LinkifiedText> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.text != widget.text ||
         !listEquals(oldWidget.mentions, widget.mentions) ||
+        oldWidget.mouseSelection != widget.mouseSelection ||
         oldWidget.selectable != widget.selectable) {
       _disposeRecognizers();
       _detect(textChanged: oldWidget.text != widget.text);
@@ -98,6 +114,8 @@ class _LinkifiedTextState extends State<LinkifiedText> {
   @override
   void dispose() {
     _disposeRecognizers();
+    _restoreBrowserMenu();
+    _selection.dispose();
     super.dispose();
   }
 
@@ -135,7 +153,7 @@ class _LinkifiedTextState extends State<LinkifiedText> {
 
   TapGestureRecognizer _recognizerFor(TextLink link) {
     final recognizer = TapGestureRecognizer()..onTap = () => _open(link);
-    if (!widget.selectable) {
+    if (!widget.selectable && !widget.mouseSelection) {
       recognizer.onSecondaryTapUp = (_) => _showLinkSheet(link);
     }
     return recognizer;
@@ -297,8 +315,75 @@ class _LinkifiedTextState extends State<LinkifiedText> {
     return TextSpan(children: children);
   }
 
+  // Check glyph boxes, not the bounding rectangle of a multiline selection.
+  // Secondary clicks elsewhere retain the link and message actions.
+  void _secondaryTap(TapUpDetails details) {
+    final range = _selection.selection.range;
+    final paragraph = _findParagraph(
+      _textKey.currentContext?.findRenderObject(),
+    );
+    final global = details.globalPosition;
+    if (range != null && paragraph != null) {
+      final selection = TextSelection(
+        baseOffset: range.startOffset,
+        extentOffset: range.endOffset,
+      );
+      final local = paragraph.globalToLocal(global);
+      if (paragraph.getBoxesForSelection(selection).any(
+        (box) => box.toRect().contains(local),
+      )) {
+        final plain = paragraph.text.toPlainText(includeSemanticsLabels: false);
+        final selected = selection.textInside(plain);
+        final overlay =
+            Overlay.of(context).context.findRenderObject()! as RenderBox;
+        showMenu<void>(
+          context: context,
+          position: RelativeRect.fromSize(
+            overlay.globalToLocal(global) & Size.zero,
+            overlay.size,
+          ),
+          items: [
+            PopupMenuItem(
+              onTap: () => Clipboard.setData(ClipboardData(text: selected)),
+              child: Text(MaterialLocalizations.of(context).copyButtonLabel),
+            ),
+          ],
+        );
+        return;
+      }
+    }
+    final link = _linkAt(global);
+    if (link != null) {
+      _showLinkSheet(link);
+    } else {
+      widget.onLongPressOutsideLink?.call();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (widget.mouseSelection) {
+      final area = SelectionArea(
+        child: SelectionListener(
+          selectionNotifier: _selection,
+          child: GestureDetector(
+            onSecondaryTapUp: _secondaryTap,
+            child: _links.isEmpty && widget.mentions.isEmpty
+                ? Text(widget.text, key: _textKey, style: widget.style)
+                : Text.rich(_span(), key: _textKey, style: widget.style),
+          ),
+        ),
+      );
+      if (!kIsWeb) return area;
+      return MouseRegion(
+        onEnter: (_) {
+          _ownsBrowserMenu = true;
+          BrowserContextMenu.disableContextMenu();
+        },
+        onExit: (_) => _restoreBrowserMenu(),
+        child: area,
+      );
+    }
     if (_links.isEmpty && widget.mentions.isEmpty) {
       return widget.selectable
           ? SelectableText(widget.text, style: widget.style)

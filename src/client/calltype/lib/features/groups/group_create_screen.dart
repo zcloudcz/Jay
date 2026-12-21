@@ -63,7 +63,6 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
 
   /// Contact list loaded from local database.
   List<Contact> _contacts = [];
-  MemberNames _names = MemberNames.empty;
   final _profiles = <String, String?>{};
   bool _loading = true;
 
@@ -166,7 +165,6 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
     if (mounted) {
       setState(() {
         _contacts = contacts;
-        _names = MemberNames.fromContacts(contacts);
         _enrolledDeviceIds = enrolledDeviceIds;
         _otherMembers = others;
         _selectedMembers.addAll(preselected);
@@ -175,20 +173,20 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
     }
   }
 
-  Widget _memberTile({
+  Widget _memberTile(MemberNames names, {
     required String deviceId,
     required String? profile,
     required String? handle,
     required bool isBot,
   }) {
     final theme = Theme.of(context);
-    final name = _names.title(
+    final name = names.title(
       identityId: deviceId,
       profileName: profile,
       handle: handle,
     );
     final subtitle = [
-      ?_names.profileIfDifferent(deviceId, profile),
+      ?names.profileIfDifferent(deviceId, profile),
       if (handle != null && handle.isNotEmpty && handle != name) handle,
     ].join(' · ');
     return CheckboxListTile(
@@ -231,6 +229,8 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
     final colorScheme = theme.colorScheme;
     final l10n = context.l10n;
     final profiles = context.watch<ContactsController?>();
+    final names = context.watch<LiveMemberNames?>()?.names ??
+        MemberNames.fromContacts(_contacts);
     final pickable = _pickableContacts;
 
     return Scaffold(
@@ -330,10 +330,11 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
                               final contact = pickable[index];
                               final id = contact.deviceId;
                               return _memberTile(
+                                names,
                                 deviceId: id,
                                 profile: pickerProfile(
                                   profiles,
-                                  _names,
+                                  names,
                                   id,
                                   groupProfile: _profiles[id],
                                 ),
@@ -344,6 +345,7 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
                             final member =
                                 _otherMembers[index - pickable.length];
                             return _memberTile(
+                              names,
                               deviceId: member.deviceId,
                               profile: member.displayName,
                               handle: member.userHandle,

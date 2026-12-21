@@ -467,6 +467,10 @@ class _SpaceChannelListState extends State<SpaceChannelList> {
         final id = widget.spaceId;
         final detail = controller.detail(id);
         final removed = spaceIsRemoved(controller, id);
+        final showCreate = !removed && detail != null && detail.canCreateChannel;
+        final enableCreate = showCreate &&
+            !detail.rekeyPending &&
+            detail.capacity.channelsLeft > 0;
         return Scaffold(
           appBar: AppBar(
             automaticallyImplyLeading: !widget.embedded,
@@ -477,6 +481,14 @@ class _SpaceChannelListState extends State<SpaceChannelList> {
                   tooltip: l.canvasTitle,
                   icon: const Icon(Icons.description_outlined),
                   onPressed: () => openCanvas(context, spaceId: id),
+                ),
+              if (showCreate)
+                IconButton(
+                  tooltip: l.channelNew,
+                  icon: const Icon(Icons.add_comment_outlined),
+                  onPressed: enableCreate
+                      ? () => editSpaceChannel(context, detail)
+                      : null,
                 ),
               if (detail != null && !removed)
                 PopupMenuButton<String>(
@@ -503,10 +515,8 @@ class _SpaceChannelListState extends State<SpaceChannelList> {
                     if (detail.canCreateChannel)
                       PopupMenuItem(
                         value: 'new',
-                        enabled:
-                            !detail.rekeyPending &&
-                            detail.capacity.channelsLeft > 0,
-                        child: Text(l.spaceCreateChannel),
+                        enabled: enableCreate,
+                        child: Text(l.channelNew),
                       ),
                   ],
                 ),

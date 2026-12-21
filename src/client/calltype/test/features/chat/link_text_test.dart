@@ -1,4 +1,5 @@
 import 'package:calltype/features/chat/link_text.dart';
+import 'package:calltype/features/chat/mentions.dart';
 import 'package:calltype/features/chat/message_bubble.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -74,7 +75,7 @@ List<TextSpan> _spans(WidgetTester tester) {
 /// Global center of the first glyph box of [linkText] in the message body.
 Offset _center(WidgetTester tester, String linkText) {
   final paragraph = tester.renderObject<RenderParagraph>(_body);
-  final plain = paragraph.text.toPlainText();
+  final plain = paragraph.text.toPlainText(includeSemanticsLabels: false);
   final start = plain.indexOf(linkText);
   expect(start, greaterThanOrEqualTo(0), reason: linkText);
   final box = paragraph
@@ -103,6 +104,113 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(SystemChannels.platform, null);
     debugLinkLauncherOverride = null;
+  });
+
+  for (final platform in [TargetPlatform.linux, TargetPlatform.macOS]) {
+    testWidgets('mouse drag copies a substring and preserves links and actions on $platform', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = platform;
+      final modifier = platform == TargetPlatform.macOS
+          ? LogicalKeyboardKey.metaLeft
+          : LogicalKeyboardKey.controlLeft;
+      try {
+        final launcher = FakeLauncher();
+        await tester.pumpWidget(_bubble('one two three https://a.cz', launcher, log: []));
+        final paragraph = tester.renderObject<RenderParagraph>(_body);
+        final box = paragraph.getBoxesForSelection(
+          const TextSelection(baseOffset: 4, extentOffset: 7),
+        ).first.toRect();
+        final mouse = await tester.startGesture(
+          paragraph.localToGlobal(box.centerLeft),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pump();
+        await mouse.moveTo(paragraph.localToGlobal(box.center));
+        await tester.pump();
+        await mouse.moveTo(paragraph.localToGlobal(box.centerRight));
+        await tester.pump();
+        await mouse.up();
+        await tester.pumpAndSettle();
+        await tester.sendKeyDownEvent(modifier);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+        await tester.sendKeyUpEvent(modifier);
+        await tester.pumpAndSettle();
+        expect(clipboard, ['two']);
+        Future<void> rightClick(String word) async {
+          await tester.tapAt(_center(tester, word), kind: PointerDeviceKind.mouse,
+            buttons: kSecondaryMouseButton);
+          await tester.pumpAndSettle();
+        }
+        await rightClick('two');
+        await tester.tap(find.text('Copy'));
+        await tester.pumpAndSettle();
+        expect(clipboard, ['two', 'two']);
+        await tester.tapAt(_center(tester, 'https://a.cz'), kind: PointerDeviceKind.mouse);
+        await tester.pumpAndSettle();
+        expect(launcher.launched, [Uri.parse('https://a.cz')]);
+        await rightClick('one');
+        expect(find.text('Reply'), findsOneWidget);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
+
+  testWidgets('desktop mention and link taps use displayed nickname offsets', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      final launcher = FakeLauncher();
+      final opened = <String>[];
+      await tester.pumpWidget(
+        localizedApp(
+          home: Scaffold(
+            body: MessageBubble(
+              text: '@Bob see https://a.cz',
+              time: '10:00',
+              isMine: false,
+              mentions: const [
+                MentionView(start: 0, end: 4, id: 'bob', label: 'Robert'),
+              ],
+              onMention: opened.add,
+              launchLink: launcher.call,
+            ),
+          ),
+        ),
+      );
+      for (final word in ['@Robert', 'https://a.cz']) {
+        await tester.tapAt(_center(tester, word), kind: PointerDeviceKind.mouse);
+        await tester.pump();
+      }
+      expect(opened, ['bob']);
+      expect(launcher.launched, [Uri.parse('https://a.cz')]);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('touch menu opens a selectable copy of the message', (tester) async {
+    await tester.pumpWidget(_bubble('one two three', FakeLauncher(), log: []));
+    await tester.longPress(find.text('one two three'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10nEn.chatSelectText));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SelectableText>(find.byType(SelectableText)).data, 'one two three');
+    Navigator.pop(tester.element(find.byType(SelectableText)));
+    await tester.pumpAndSettle();
+    for (final deleted in [true, false]) {
+      await tester.pumpWidget(localizedApp(home: Scaffold(body: MessageBubble(
+        text: 'payload', time: '10:00', isMine: false, deleted: deleted,
+        isText: deleted, actions: [MessageAction(icon: Icons.reply, label: 'Reply', onSelected: () {})],
+      ))));
+      await tester.longPress(find.text('10:00'));
+      await tester.pumpAndSettle();
+      expect(find.text(l10nEn.chatSelectText), findsNothing);
+      Navigator.pop(tester.element(find.text('Reply')));
+      await tester.pumpAndSettle();
+    }
   });
 
   testWidgets('tap on a link launches its Uri, tap on text does not', (

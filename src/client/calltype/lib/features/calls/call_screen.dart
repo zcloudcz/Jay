@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:go_router/go_router.dart';
+
 import '../../core/network/webrtc_manager.dart';
 import '../../l10n/l10n.dart';
+import 'audio_output_button.dart';
 
 class CallScreen extends StatelessWidget {
   const CallScreen({super.key, required this.webrtcManager});
@@ -108,8 +110,9 @@ class CallScreen extends StatelessWidget {
               label: l10n.callMic, activeLabel: l10n.callMicOff),
             if (!ended && !manager.isIncoming) CallToggle(
               active: manager.isSpeakerMuted, onPressed: manager.toggleSpeaker,
-              icon: Icons.volume_up, activeIcon: Icons.volume_off,
-              label: l10n.callSound, activeLabel: l10n.callSoundOff),
+              icon: Icons.hearing, activeIcon: Icons.hearing_disabled,
+              label: l10n.callMuteSound, activeLabel: l10n.callSoundOff),
+            if (!ended && !manager.isIncoming) ?audioOutputButton(context),
             FilledButton.icon(onPressed: ended ? back : close, icon: const Icon(Icons.call_end),
               label: Text(ended ? l10n.callClose : manager.isIncoming ? l10n.callDecline : l10n.callEnd)),
             if (manager.isVideo && !manager.isIncoming && !ended) CallToggle(

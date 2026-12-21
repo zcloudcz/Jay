@@ -1376,5 +1376,10 @@
   "callsPermission": "لن ترن المكالمات الواردة على شاشة القفل إلا إذا سمحت بالمكالمات بملء الشاشة.",
   "callsOpenSettings": "فتح الإعدادات",
   "callsBattery": "إذا لم ترن المكالمات، فاسمح لتطبيق Jay بالعمل في الخلفية من إعدادات البطارية.",
-  "bugReportFileError": "تعذر إعداد التقرير أو مشاركته."
+  "bugReportFileError": "تعذر إعداد التقرير أو مشاركته.",
+  "callEarpiece": "سماعة الأذن",
+  "callSpeaker": "مكبر الصوت",
+  "callBluetooth": "بلوتوث",
+  "callMuteSound": "كتم الصوت",
+  "chatSelectText": "تحديد النص"
 }

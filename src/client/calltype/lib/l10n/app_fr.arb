@@ -1376,5 +1376,10 @@
   "callsPermission": "Les appels entrants ne sonnent sur l’écran verrouillé que si vous autorisez les appels en plein écran.",
   "callsOpenSettings": "Ouvrir les paramètres",
   "callsBattery": "Si les appels ne sonnent pas, autorisez Jay à fonctionner en arrière-plan dans les paramètres de batterie.",
-  "bugReportFileError": "Impossible de préparer ou de partager le rapport."
+  "bugReportFileError": "Impossible de préparer ou de partager le rapport.",
+  "callEarpiece": "Écouteur",
+  "callSpeaker": "Haut-parleur",
+  "callBluetooth": "Bluetooth",
+  "callMuteSound": "Couper le son",
+  "chatSelectText": "Sélectionner le texte"
 }

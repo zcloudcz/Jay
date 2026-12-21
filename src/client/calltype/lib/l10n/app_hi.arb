@@ -1376,5 +1376,10 @@
   "callsPermission": "लॉक स्क्रीन पर कॉल की घंटी बजने के लिए फ़ुल स्क्रीन कॉल की अनुमति देना ज़रूरी है।",
   "callsOpenSettings": "सेटिंग खोलें",
   "callsBattery": "अगर कॉल की घंटी नहीं बजती है, तो बैटरी सेटिंग में Jay को बैकग्राउंड में चलने दें।",
-  "bugReportFileError": "रिपोर्ट तैयार या साझा नहीं की जा सकी।"
+  "bugReportFileError": "रिपोर्ट तैयार या साझा नहीं की जा सकी।",
+  "callEarpiece": "ईयरपीस",
+  "callSpeaker": "स्पीकर",
+  "callBluetooth": "ब्लूटूथ",
+  "callMuteSound": "आवाज़ बंद करें",
+  "chatSelectText": "टेक्स्ट चुनें"
 }

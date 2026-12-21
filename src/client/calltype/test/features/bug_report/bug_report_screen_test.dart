@@ -28,6 +28,7 @@ void main() {
         selfDeviceId: 'me',
         platform: 'android',
         osVersion: '14',
+        deviceModel: outcome == BugReportResult.queued ? 'Pixel 8' : '',
         openConversation: (_, _) async {},
         sendFile: (_, _, _) async {
           if (outcome == BugReportResult.failed) throw StateError('offline');
@@ -65,7 +66,10 @@ void main() {
       expect(find.textContaining('1 · 0.02 KB'), findsOneWidget);
       expect(find.textContaining('2:30:00'), findsOneWidget);
       expect(find.text(l.settingsVersion(appVersion)), findsOneWidget);
-      expect(find.text('android 14'), findsOneWidget);
+      final system = outcome == BugReportResult.queued
+          ? 'android 14, Pixel 8'
+          : 'android 14';
+      expect(find.text(system), findsOneWidget);
       expect(find.textContaining(supportHandle), findsOneWidget);
       await tester.enterText(find.byType(TextField), 'missed call');
       Future<void> tap(String label) async {

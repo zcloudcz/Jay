@@ -1,5 +1,4 @@
 import 'package:calltype_core/messaging/space_invite.dart';
-import 'package:calltype_core/storage/database.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -69,18 +68,18 @@ class _SpaceJoinScreenState extends State<SpaceJoinScreen> {
   final _action = SpaceAction();
   SpaceJoinPreviewData? _preview;
   String? _link;
-  MemberNames _names = MemberNames.empty;
 
   String? _inviterName(SpaceJoinPreviewData preview) {
     final id = preview.inviterId;
     final contacts = context.watch<ContactsController?>();
-    final nick = _names.nickname(id);
+    final names = context.watch<LiveMemberNames?>()?.names ?? MemberNames.empty;
+    final nick = names.nickname(id);
     if (nick != null) return nick;
     final profile = contacts?.peerProfile(id);
     // Older contacts can have a blank display name instead of null.
     // Never render an empty attribution or expose the raw identity id.
     final local = preview.inviterName?.trim();
-    return _names.name(id, profile?.displayName) ??
+    return names.name(id, profile?.displayName) ??
         (local != null && local.isNotEmpty ? local : null) ??
         profile?.handle ??
         contacts?.contactOf(id)?.userHandle;
@@ -105,14 +104,6 @@ class _SpaceJoinScreenState extends State<SpaceJoinScreen> {
         _link!,
       );
       if (!mounted) return;
-      final db = context.read<AppDatabase?>();
-      if (db != null) {
-        try {
-          _names = await MemberNames.load(db);
-        } catch (_) {
-          // A missing contact cache must not prevent joining.
-        }
-      }
       _preview = result;
     }, () => setState(() {}));
   }

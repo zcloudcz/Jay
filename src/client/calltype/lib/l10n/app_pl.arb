@@ -1376,5 +1376,10 @@
   "callsPermission": "Połączenia przychodzące mogą dzwonić na zablokowanym ekranie tylko po zezwoleniu na połączenia pełnoekranowe.",
   "callsOpenSettings": "Otwórz ustawienia",
   "callsBattery": "Jeśli połączenia nie dzwonią, w ustawieniach baterii zezwól Jay na działanie w tle.",
-  "bugReportFileError": "Nie udało się przygotować lub udostępnić zgłoszenia."
+  "bugReportFileError": "Nie udało się przygotować lub udostępnić zgłoszenia.",
+  "callEarpiece": "Słuchawka",
+  "callSpeaker": "Głośnik",
+  "callBluetooth": "Bluetooth",
+  "callMuteSound": "Wycisz dźwięk",
+  "chatSelectText": "Zaznacz tekst"
 }

@@ -1376,5 +1376,10 @@
   "callsPermission": "Gelen aramaların kilit ekranında çalması için tam ekran aramalara izin vermeniz gerekir.",
   "callsOpenSettings": "Ayarları aç",
   "callsBattery": "Aramalar çalmıyorsa pil ayarlarında Jay’in arka planda çalışmasına izin verin.",
-  "bugReportFileError": "Rapor hazırlanamadı veya paylaşılamadı."
+  "bugReportFileError": "Rapor hazırlanamadı veya paylaşılamadı.",
+  "callEarpiece": "Ahize",
+  "callSpeaker": "Hoparlör",
+  "callBluetooth": "Bluetooth",
+  "callMuteSound": "Sesi kapat",
+  "chatSelectText": "Metin seç"
 }

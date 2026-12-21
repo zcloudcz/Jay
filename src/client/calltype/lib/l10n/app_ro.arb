@@ -1376,5 +1376,10 @@
   "callsPermission": "Apelurile primite pot suna pe ecranul blocat numai dacă permiți apelurile pe tot ecranul.",
   "callsOpenSettings": "Deschide setările",
   "callsBattery": "Dacă apelurile nu sună, permite aplicației Jay să ruleze în fundal în setările bateriei.",
-  "bugReportFileError": "Raportul nu a putut fi pregătit sau distribuit."
+  "bugReportFileError": "Raportul nu a putut fi pregătit sau distribuit.",
+  "callEarpiece": "Cască",
+  "callSpeaker": "Difuzor",
+  "callBluetooth": "Bluetooth",
+  "callMuteSound": "Dezactivează sunetul",
+  "chatSelectText": "Selectează textul"
 }

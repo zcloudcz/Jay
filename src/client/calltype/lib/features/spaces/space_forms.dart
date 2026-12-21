@@ -1,8 +1,10 @@
 import 'package:calltype_core/messaging/space_state.dart';
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../l10n/l10n.dart';
+import '../../shared/models/member_names.dart';
 import '../../shared/widgets/bot_badge.dart';
 import 'space_controller.dart';
 import 'space_error.dart';
@@ -62,7 +64,7 @@ Future<void> editSpaceChannel(
 ]) async {
   final controller = context.read<SpaceController>();
   final l = context.l10n;
-  await showDialog<String>(
+  final created = await showDialog<String>(
     context: context,
     builder: (_) => SpaceEditor(
       title: row == null ? l.spaceCreateChannel : l.channelEdit,
@@ -100,6 +102,9 @@ Future<void> editSpaceChannel(
       },
     ),
   );
+  if (created != null && context.mounted) {
+    context.go(spaceChannelPath(detail.spaceId, created));
+  }
 }
 
 Future<void> _syncCreation(SpaceController controller) async {
@@ -300,7 +305,8 @@ class _SpaceEditorState extends State<SpaceEditor> {
   Widget _pick(SpaceMemberRow row, Set<String> selected) => CheckboxListTile(
     contentPadding: EdgeInsets.zero,
     title: NameWithBotBadge(
-      name: memberTitle(context.l10n, row),
+      name: context.watch<LiveMemberNames?>()?.nickname(row.identityId) ??
+          memberTitle(context.l10n, row),
       isBot: row.isBot,
     ),
     value: selected.contains(row.identityId),

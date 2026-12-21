@@ -1376,5 +1376,10 @@
   "callsPermission": "只有允许全屏来电，来电才能在锁屏时响铃。",
   "callsOpenSettings": "打开设置",
   "callsBattery": "如果来电不响铃，请在电池设置中允许 Jay 在后台运行。",
-  "bugReportFileError": "无法生成或分享报告。"
+  "bugReportFileError": "无法生成或分享报告。",
+  "callEarpiece": "听筒",
+  "callSpeaker": "扬声器",
+  "callBluetooth": "蓝牙",
+  "callMuteSound": "静音",
+  "chatSelectText": "选择文本"
 }
