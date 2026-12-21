@@ -227,4 +227,25 @@ void main() {
     expect(files, hasLength(2));
     expect(files.map((f) => f.path), isNot(contains(first)));
   });
+
+  // Review 3 of 1.9.0: the sender table was pruned only per returning
+  // sender, so a full table refused every new one for good.
+  test('a full sender table refuses new senders only within the hour', () {
+    var now = DateTime.utc(2026, 12, 21, 19);
+    final intake = BugReportIntake(
+      directory: '${dir.path}/reports',
+      maxSenders: 3,
+      now: () => now,
+    );
+    for (final sender in ['a', 'b', 'c']) {
+      expect(intake.admit(sender), isTrue);
+    }
+    expect(intake.admit('d'), isFalse, reason: 'three senders this hour');
+    expect(intake.admit('A'), isTrue, reason: 'a known sender still counts');
+    now = now.add(const Duration(minutes: 61));
+    expect(intake.admit('d'), isTrue, reason: 'the old entries expired');
+    expect(intake.admit('e'), isTrue);
+    expect(intake.admit('f'), isTrue);
+    expect(intake.admit('g'), isFalse);
+  });
 }

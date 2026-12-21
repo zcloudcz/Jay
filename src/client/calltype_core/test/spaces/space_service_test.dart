@@ -2036,6 +2036,61 @@ void main() {
       expect(await bot.svc.keys.current(groupId), isNotNull);
     });
 
+    // Review 3 of 1.9.0: the retry of the distribution listed the channel
+    // again with what the create had said.
+    test('a private channel renamed while its first key distribution waits '
+        'keeps the new name when the retry fails again', () async {
+      final (owner, bob, _, spaceId) = await threeMembers();
+      net.queue.clear();
+      net.reject = (m) => m.type == spaceKeyType;
+      late String groupId;
+      server.afterCall = (device, method) {
+        if (method == 'createChannel') {
+          groupId = server.spaces[spaceId]!.channels.keys.last;
+        }
+      };
+      await owner.svc.createChannel(
+        spaceId,
+        name: 'board',
+        visibility: 'private',
+        memberIds: [bob.id],
+      );
+      await owner.svc.settled();
+      server.afterCall = null;
+      expect(
+        await owner.device.db.select(owner.device.db.spaceOutbox).get(),
+        hasLength(1),
+      );
+      await owner.svc.setChannelState(
+        spaceId,
+        groupId,
+        (c) => ChannelState(name: 'board-2', description: c.description),
+      );
+      Future<Conversation> row() => (owner.device.db.select(
+        owner.device.db.conversations,
+      )..where((c) => c.id.equals(groupId))).getSingle();
+      final renamed = await row();
+      expect(renamed.title, 'board-2');
+
+      // The retry cannot reach the server at all.
+      server.beforeCall = (device, method) {
+        if (device == owner.id) throw const SpaceApiException(0, 'offline');
+      };
+      try {
+        await owner.svc.resumeOutbox();
+      } on SpaceApiException {
+        // Stays in the outbox.
+      }
+      server.beforeCall = null;
+      final after = await row();
+      expect(after.title, 'board-2');
+      expect(after.channelStateVersion, renamed.channelStateVersion);
+      expect(
+        await owner.device.db.select(owner.device.db.spaceOutbox).get(),
+        hasLength(1),
+      );
+    });
+
     // Review 7: only a definitive refusal means "left the channel".
     test('a private channel whose roster cannot be read after the create '
         '(503, connection lost) keeps its outbox entry: the retry sends '

@@ -1233,6 +1233,7 @@ class SpaceService {
     final private = p['visibility'] == 'private';
     final commitment = private ? base64Decode(p['commitment'] as String) : null;
     // Created by an earlier run that did not get to finish the rest.
+    final resumed = p['created'] == true;
     for (var round = 0; p['created'] != true; round++) {
       try {
         await _api.createChannel(
@@ -1264,7 +1265,7 @@ class SpaceService {
         break;
       }
     }
-    await _channelVisible(opId, spaceId, groupId, p, private);
+    await _channelVisible(opId, spaceId, groupId, p, private, resumed: resumed);
     if (defer) {
       _later(() => _channelDistribute(opId, spaceId, groupId, p, private));
     } else {
@@ -1329,21 +1330,31 @@ class SpaceService {
     String spaceId,
     String groupId,
     Map<String, dynamic> p,
-    bool private,
-  ) async {
+    bool private, {
+    bool resumed = false,
+  }) async {
     _step('channel:b');
-    await _db
-        .into(_db.conversations)
-        .insertOnConflictUpdate(
-          ConversationsCompanion.insert(
-            id: groupId,
-            type: 'group',
-            title: Value(p['name'] as String),
-            spaceId: Value(spaceId),
-            channelVisibility: Value(p['visibility'] as String),
-            channelStateVersion: const Value(1),
-          ),
-        );
+    final row = ConversationsCompanion.insert(
+      id: groupId,
+      type: 'group',
+      title: Value(p['name'] as String),
+      spaceId: Value(spaceId),
+      channelVisibility: Value(p['visibility'] as String),
+      channelStateVersion: const Value(1),
+    );
+    if (resumed) {
+      // A retry of the key distribution: the channel was listed by the
+      // run that created it and may have been renamed, switched or
+      // synced since. The payload is what the CREATE said; writing it
+      // again put the first name and state version 1 back, and they
+      // stayed when this retry failed before its refetch (review 3 of
+      // 1.9.0). Only a row that is missing is restored.
+      await _db
+          .into(_db.conversations)
+          .insert(row, mode: InsertMode.insertOrIgnore);
+    } else {
+      await _db.into(_db.conversations).insertOnConflictUpdate(row);
+    }
     if (private) {
       // The server stored this key's commitment with the create: it is
       // the channel's key from now on, before anybody else has it.

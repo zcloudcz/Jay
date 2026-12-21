@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../diag/diag.dart';
@@ -23,7 +24,7 @@ abstract class CallAudioPlatform {
   Future<void> bluetoothElseSpeaker();
 
   /// The earpiece although a headset is connected. False when the
-  /// platform cannot do that (iOS through flutter_webrtc).
+  /// platform cannot do that (no built-in microphone or earpiece listed).
   Future<bool> forceEarpiece();
 
   /// Where the call plays now, as the system reports it; null when the
@@ -33,6 +34,57 @@ abstract class CallAudioPlatform {
 
   /// Fires when a headset connects or disconnects.
   Stream<void> get changes;
+
+  /// Before the call opens its media: makes sure the app may use a
+  /// connected Bluetooth headset, asking the user when it has to
+  /// (Android 12+, "Nearby devices"). See [BluetoothAccess].
+  Future<BluetoothAccess> ensureBluetoothAccess();
+}
+
+/// Whether a call may use a Bluetooth headset (Android 12+).
+enum BluetoothAccess {
+  /// Allowed, or the platform has no such permission.
+  granted,
+
+  /// No headset is connected: nothing was asked.
+  notNeeded,
+
+  /// A headset is connected and the user (or the lock screen) said no:
+  /// the call runs on the earpiece or the loudspeaker.
+  denied,
+}
+
+/// The built-in microphone among iOS audio inputs (`groupId` = the
+/// AVAudioSession port type), or null.
+///
+/// WHY an INPUT for the earpiece (review 3 of 1.9.0): iOS has no "use the
+/// receiver" call. While a Bluetooth headset is connected every route
+/// without the speaker override goes to the headset; the route follows
+/// the preferred input, and the built-in microphone pairs with the
+/// receiver.
+String? iosBuiltInMicrophone(
+  Iterable<({String deviceId, String? groupId})> inputs,
+) {
+  for (final input in inputs) {
+    if (input.groupId?.toLowerCase() == 'microphonebuiltin') {
+      return input.deviceId;
+    }
+  }
+  return null;
+}
+
+/// The hands-free input of a connected Bluetooth headset among iOS audio
+/// inputs, or null: preferring it again undoes [iosBuiltInMicrophone].
+String? iosBluetoothInput(
+  Iterable<({String deviceId, String? groupId})> inputs,
+) {
+  for (final input in inputs) {
+    if (callAudioKind(deviceId: input.deviceId, groupId: input.groupId) ==
+        CallAudioOutput.bluetooth) {
+      return input.deviceId;
+    }
+  }
+  return null;
 }
 
 /// The output kind of an audio device flutter_webrtc lists (1.5.2).
@@ -115,12 +167,52 @@ class WebRtcCallAudioPlatform implements CallAudioPlatform {
   @override
   Future<void> setSpeakerphoneOn(bool on) => Helper.setSpeakerphoneOn(on);
 
+  static const _channel = MethodChannel('jay/call_audio');
+
+  static Future<List<({String deviceId, String? groupId})>> _inputs() async => [
+    for (final d in await Helper.enumerateDevices('audioinput'))
+      (deviceId: d.deviceId, groupId: d.groupId),
+  ];
+
+  /// Android 12+ only: AudioSwitch (inside flutter_webrtc) reads the
+  /// BLUETOOTH_CONNECT permission when the call's audio starts and, when
+  /// it is missing, never lists a headset. Jay neither declared nor asked
+  /// for it, so a connected headset stayed silent (review 3 of 1.9.0).
+  /// The native side (MainActivity) asks only while a Bluetooth audio
+  /// device is connected, at most once per app start, never on the lock
+  /// screen.
   @override
-  Future<void> bluetoothElseSpeaker() =>
-      Helper.setSpeakerphoneOnButPreferBluetooth();
+  Future<BluetoothAccess> ensureBluetoothAccess() async {
+    if (defaultTargetPlatform != TargetPlatform.android) {
+      return BluetoothAccess.granted;
+    }
+    return switch (await _channel.invokeMethod<String>('ensureBluetooth')) {
+      'granted' => BluetoothAccess.granted,
+      'not_needed' => BluetoothAccess.notNeeded,
+      _ => BluetoothAccess.denied,
+    };
+  }
+
+  @override
+  Future<void> bluetoothElseSpeaker() async {
+    await Helper.setSpeakerphoneOnButPreferBluetooth();
+    if (!_isIos) return;
+    // After an explicit earpiece the built-in microphone is still the
+    // preferred input and would keep the call off the headset.
+    final headset = iosBluetoothInput(await _inputs());
+    if (headset != null) await Helper.selectAudioInput(headset);
+  }
 
   @override
   Future<bool> forceEarpiece() async {
+    if (_isIos) {
+      final microphone = iosBuiltInMicrophone(await _inputs());
+      if (microphone == null) return false;
+      // The category first: setting it can reset the preferred input.
+      await Helper.setSpeakerphoneOn(false);
+      await Helper.selectAudioInput(microphone);
+      return true;
+    }
     if (defaultTargetPlatform != TargetPlatform.android) return false;
     for (final device in await Helper.audiooutputs) {
       if (_kind(device) == CallAudioOutput.earpiece) {
@@ -185,6 +277,30 @@ class CallAudioRouter extends ChangeNotifier {
     for (final o in CallAudioOutput.values)
       if (_outputs.contains(o)) o,
   ];
+
+  /// How long [prepare] waits for the user's answer to the permission
+  /// prompt; the call then goes on without a headset.
+  static const prepareTimeout = Duration(seconds: 30);
+
+  /// Before a call opens its microphone: Bluetooth access (Android 12+).
+  /// Never throws and never holds a call back for longer than
+  /// [prepareTimeout]; a denial only means no headset in the switch.
+  Future<void> prepare() async {
+    if (!supported) return;
+    Object? access;
+    try {
+      access = await _platform.ensureBluetoothAccess().timeout(prepareTimeout);
+    } on TimeoutException {
+      access = 'timeout';
+    } catch (_) {
+      // A build without the native side (tests, an old engine).
+      access = 'error';
+    }
+    // `granted` is the everyday case and says nothing new.
+    if (access != BluetoothAccess.granted) {
+      Diag.log('call', 'bluetooth_access', {'access': access});
+    }
+  }
 
   /// A call got its media: route it by the default rule.
   Future<void> begin({required bool video}) async {

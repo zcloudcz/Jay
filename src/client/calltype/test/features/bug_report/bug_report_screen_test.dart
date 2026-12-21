@@ -130,7 +130,9 @@ void main() {
         await tap(l.bugReportShare);
         await tester.pumpAndSettle();
         expect(shared.single.note, 'updated');
-        expect(shared.single.events, 2);
+        // The log is the one the screen shows ("1 ·" above), not a new
+        // one taken because the note changed (review 3 of 1.9.0).
+        expect(shared.single.events, 1);
       }
     });
   }

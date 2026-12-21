@@ -840,20 +840,30 @@ public partial class MessengerHub(MessageQueueService queueService, PushNotifica
     /// and tells an online caller at once with a hangup "declined", the same
     /// signal an in-app decline produces.
     /// </summary>
-    public async Task DeclinePendingCall(string callId)
+    public Task DeclinePendingCall(string callId)
+        => DeclinePendingCallAsync(pendingCalls, Clients,
+            GetCallerDeviceId() ?? throw new HubException("Invalid device identity"), callId, Context.ConnectionAborted);
+
+    /// <summary>
+    /// The decline itself, shared with <c>POST /calls/pending/{callId}/decline</c>
+    /// (CallEndpoints): an Android app that is not running declines from the
+    /// system call UI over plain HTTP, because a hub connection made only
+    /// for that would register the device as online.
+    /// </summary>
+    internal static async Task DeclinePendingCallAsync(PendingCallStore pendingCalls, IHubClients<IClientProxy> clients,
+        Guid callee, string callId, CancellationToken ct)
     {
-        var callee = GetCallerDeviceId() ?? throw new HubException("Invalid device identity");
         if (string.IsNullOrEmpty(callId) || callId.Length > MaxCallIdLength) return;
         var call = pendingCalls.Decline(callee, callId);
         if (call is null) return;
         if (OnlineDevices.TryGetValue(call.CallerDeviceId, out var connectionId))
-            await Clients.Client(connectionId).SendAsync("CallSignal", new
+            await clients.Client(connectionId).SendAsync("CallSignal", new
             {
                 senderId = callee,
                 signalType = "hangup",
                 payload = CallEnvelope(callId, "declined"),
                 businessGroupId = call.BusinessGroupId
-            }, Context.ConnectionAborted);
+            }, ct);
     }
 
     /// <summary>Longest callId accepted from a client envelope (spec 1.2).</summary>

@@ -60,6 +60,11 @@ On callee hub connect (`OnConnectedAsync`, after `SendPendingAsync`) and in a ne
 Hub `DeclinePendingCall(string callId)`: caller device = authenticated device; removes the pending call addressed to
 it with that callId (no-op if none) and, if the caller is online, sends them `CallSignal { senderId: callee,
 signalType: "hangup", payload: {"v":1,"callId":"...","payload":"declined"}, businessGroupId }`.
+
+`POST /calls/pending/{callId}/decline` (since 1.9.0, device from the JWT, rate policy `api`) -> 204: the same
+decline without a hub connection, for an Android app that is not running when "Decline" is pressed on the system
+call screen (a hub connection only for that would make the device online). 204 also when nothing is pending;
+401 without a device token. An app before 1.9.0 does not call it.
 Business calls (`BusinessCallSignal`) go through the same relay and keep all existing policy checks; the pending call
 carries `BusinessGroupId` and delivery repeats it.
 

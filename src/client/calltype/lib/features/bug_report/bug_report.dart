@@ -130,21 +130,29 @@ class BugReportService {
 
   BugReport? _frozen;
 
+  /// The log of the report in the making and when it was taken.
+  DiagSnapshot? _log;
+  DateTime? _taken;
+
   /// Freezes the log and builds the file. Nothing leaves the device here.
   ///
-  /// The SAME report comes back while the note stays the same: what the
-  /// user looked at in the preview is byte for byte what Send and Share
-  /// hand over, without the events logged in between (review 2 of 1.9.0:
-  /// each of the three built its own file). A changed note makes a new
-  /// report with a new snapshot, and so does the next one after a send.
+  /// The log is frozen by the FIRST call and stays until the report was
+  /// sent; this service lives as long as one visit of the screen. The
+  /// same note gives the SAME report, byte for byte (review 2 of 1.9.0:
+  /// preview, Share and Send each built its own file). A changed note
+  /// gives a new file around the same log, name and time: a note edited
+  /// after the preview took a new snapshot, and events logged meanwhile
+  /// left the device without the user having seen the changed size and
+  /// range (review 3). What the screen showed about the log stays true
+  /// whatever is typed afterwards.
   Future<BugReport> prepare(String note) async {
     final text = note.trim().length > bugReportNoteMax
         ? note.trim().substring(0, bugReportNoteMax)
         : note.trim();
     final frozen = _frozen;
     if (frozen != null && frozen.note == text) return frozen;
-    final log = await _snapshot();
-    final now = _now().toUtc();
+    final log = _log ??= await _snapshot();
+    final now = _taken ??= _now().toUtc();
     final os = osVersion.length > 120 ? osVersion.substring(0, 120) : osVersion;
     final json = jsonEncode({
       'v': 1,
@@ -212,6 +220,8 @@ class BugReportService {
     }
     _lastSent = _now();
     _frozen = null;
+    _log = null;
+    _taken = null;
     Diag.log('app', 'bug_report_queued', {'events': report.events});
     return BugReportResult.queued;
   }

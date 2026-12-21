@@ -355,6 +355,21 @@ void main() {
       },
     );
   });
+
+  // Review 3 of 1.9.0: application support is part of the device's
+  // automatic backups; the log must stay on the device.
+  test(
+    'the log lives in the cache directory, which no backup copies',
+    () async {
+      final directory = await diagDirectory(
+        cache: () async => Directory('${Directory.systemTemp.path}/jay-cache'),
+      );
+      expect(
+        directory.path,
+        '${Directory.systemTemp.path}/jay-cache${Platform.pathSeparator}diag',
+      );
+    },
+  );
 }
 
 class _Failing implements DiagStore {

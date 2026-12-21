@@ -17,6 +17,14 @@
      phoneCall foreground service, WAKE_LOCK, MANAGE_OWN_CALLS and
      FOREGROUND_SERVICE_PHONE_CALL. -->
 <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+<!-- Calls on a Bluetooth headset (spec 2026-12-21-call-ring-fix-and-bug-report,
+     E1): AudioSwitch inside flutter_webrtc lists a headset only with these.
+     Up to Android 11 the install-time BLUETOOTH is enough; Android 12+ asks
+     the user for "Nearby devices" (BLUETOOTH_CONNECT), which MainActivity
+     does before a call, and only while a headset is connected. Jay never
+     scans and never reads device names. -->
+<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 <!-- gal (save a received photo to the gallery) needs storage access only up
      to Android 10; newer versions write through MediaStore without it. The
      photo picker (image_picker) needs no permission at all. -->

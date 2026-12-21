@@ -240,11 +240,59 @@ Future<void> handleRingPush(
         'call': Diag.call(action.ring.callId),
         'full_screen': fullScreen,
       });
+      // Before the call shows: "Decline" can be pressed at once.
+      watchRingInBackground();
       await FlutterCallkitIncoming.showCallkitIncoming(params);
     case RingPushCancel():
       Diag.log('ring', 'push_cancel', {'call': Diag.call(action.ring.callId)});
       await FlutterCallkitIncoming.endCall(params.id);
       await FlutterCallkitIncoming.showMissCallNotification(params);
+  }
+}
+
+StreamSubscription<CallEvent?>? _backgroundRingEvents;
+
+/// Listens to the system call screen in the push isolate (Android), once
+/// per isolate.
+///
+/// WHY (review 3 of 1.9.0, C5): with the app swiped away, the ring push
+/// shows the call from this isolate and no [CallRingCoordinator] exists.
+/// The plugin sends "Decline" to whichever engine listens and then
+/// forgets the call, so nobody told the caller, who rang on for a minute.
+/// The plugin's own background handler would start one more engine; this
+/// isolate is already there and stays for the life of the process.
+void watchRingInBackground({Stream<CallEvent?>? events}) {
+  _backgroundRingEvents ??= (events ?? FlutterCallkitIncoming.onEvent).listen(
+    (event) => unawaited(onBackgroundRingEvent(event)),
+    onError: (Object _) {},
+  );
+}
+
+/// One event of the system call screen in the push isolate. Only a
+/// decline is acted on: accept opens the app, whose coordinator takes the
+/// call over, and a timeout ends on the caller's side by itself.
+///
+/// Also runs when the app lives in the background with its hub parked:
+/// its coordinator declines over the hub too, and the second of the two
+/// is a no-op on the server.
+Future<void> onBackgroundRingEvent(
+  CallEvent? event, {
+  Future<void> Function(String callId)? decline,
+}) async {
+  if (event is! CallEventActionCallDecline) return;
+  final extra = event.callKitParams.extra?['callId'];
+  final callId = extra is String && extra.isNotEmpty
+      ? extra
+      : event.callKitParams.id;
+  Diag.log('ring', 'bg_decline', {'call': Diag.call(callId)});
+  try {
+    await (decline ?? declineRingHeadless)(callId);
+    Diag.log('ring', 'bg_decline_sent', {'call': Diag.call(callId)});
+  } catch (e, stack) {
+    // The caller rings on to its timeout, as before 1.9.0.
+    Diag.error('bg_decline_failed', e, stack);
+  } finally {
+    await Diag.flush();
   }
 }
 

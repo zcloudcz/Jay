@@ -463,6 +463,10 @@ class WebRTCManager extends ChangeNotifier {
           unawaited(_fail(CallError.connectionFailed, 'ice_failed'));
         }
       };
+      // Before the microphone opens: flutter_webrtc starts its Android
+      // audio management with it and looks for a headset only then.
+      await audio?.prepare();
+      _check(generation);
       media = await _mediaFactory({
         // Explicit constraints, not `true` — some platforms (notably web)
         // don't turn on echo cancellation by default, which is the acoustic
@@ -616,18 +620,18 @@ class WebRTCManager extends ChangeNotifier {
     }
     final payload = decoded['payload'] as String;
     if (sender == null || type == null) return;
-    if (type != 'ice-candidate') {
-      // Type and reason are the PEER's words: only known ones are
-      // written, anything else as `other` (a hangup payload could carry a
-      // name or any text into the log and a bug report).
-      Diag.log('call', 'signal_in', {
-        'type': Diag.oneOf(type, diagSignalTypes),
-        'call': Diag.call(callId),
-        'from': Diag.id(sender),
-        if (type == 'hangup' && payload.isNotEmpty)
-          'reason': Diag.oneOf(payload, diagHangupReasons),
-      });
-    }
+    // Type and reason are the PEER's words: only known ones are written,
+    // anything else as `other` (a hangup payload could carry a name or any
+    // text into the log and a bug report). ICE candidates too (type only):
+    // "the other side sent none" is what a call that never connects looks
+    // like, and outgoing ones were already logged (review 3 of 1.9.0).
+    Diag.log('call', 'signal_in', {
+      'type': Diag.oneOf(type, diagSignalTypes),
+      'call': Diag.call(callId),
+      'from': Diag.id(sender),
+      if (type == 'hangup' && payload.isNotEmpty)
+        'reason': Diag.oneOf(payload, diagHangupReasons),
+    });
     if (type == 'offer') {
       if (_finishedCalls.contains(callId) || callId == _callId) return;
       if (_state != CallState.idle && _state != CallState.ended ||

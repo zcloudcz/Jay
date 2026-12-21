@@ -74,7 +74,7 @@ No EF migration, no drift schema change.
 - Errors: type, a message only when it is itself a short code (hub error codes), and up to 20 code locations
   (`member@package:path.dart:line`). Exception messages are never stored.
 - Line: `{"t":"<utc>","i":"ui","n":17,"c":"call","e":"state","d":{...},"st":[...]}`.
-- Disk: segment files `<writer>-<start ms>.jsonl` in the app support directory `diag/`, 128 KiB each; budget 1.5 MiB
+- Disk: segment files `<writer>-<start ms>.jsonl` in the app CACHE directory `diag/` (in no device backup, see 6c), 128 KiB each; budget 1.5 MiB
   for `ui`, 384 KiB for `bg`; a segment not written for 15 min is deleted. Web: localStorage, 512 KiB. Reading
   drops lines older than 15 min, lines from the future and every line that fails the format check.
 - Recorded: call state changes, signals in/out (type, 8 characters of the call id, 4 of the peer), timers, ICE
@@ -162,7 +162,7 @@ Limits, to be said plainly:
 | Rule | Behaviour |
 |------|-----------|
 | Start | voice: earpiece; video: loudspeaker; a connected Bluetooth headset first in both |
-| Platform calls | `Helper.setSpeakerphoneOn(false)` (system route: headset, else earpiece), `setSpeakerphoneOn(true)`, `setSpeakerphoneOnButPreferBluetooth()`; Android earpiece with a headset connected: `Helper.selectAudioOutput(<earpiece>)`; iOS cannot force the earpiece past a headset through flutter_webrtc and falls back to the system route |
+| Platform calls | `Helper.setSpeakerphoneOn(false)` (system route: headset, else earpiece), `setSpeakerphoneOn(true)`, `setSpeakerphoneOnButPreferBluetooth()`; Android earpiece with a headset connected: `Helper.selectAudioOutput(<earpiece>)`; iOS earpiece with a headset connected: the built-in microphone as preferred input (6c) |
 | When | at local media, again at the first connected state (CallKit activates the audio session at the answer), at every device change |
 | Switch | `select(output)`; holds until the call ends, a headset connects (it takes the call) or the chosen headset disconnects (back to the default) |
 | Failure | best effort; the call goes on where the system put it |
@@ -264,6 +264,21 @@ Not verified on a device: the Swift, the plugin's keychain behaviour as read fro
 flutter_secure_storage_darwin 0.3.2, and that nothing else in a headless `main()` needs an unlocked phone.
 TestFlight scenarios M9, M9b and M9c in the acceptance document.
 
+## 6c. Review round 3 (2026-12-21)
+
+| Finding | Decision |
+|---------|----------|
+| [P1] E1: no Bluetooth on Android 12+ | Manifest: `BLUETOOTH` (up to Android 11) and `BLUETOOTH_CONNECT`. Before a call opens its microphone `CallAudioRouter.prepare()` (1:1 and group) asks the native side (`MainActivity`, channel `jay/call_audio`, method `ensureBluetooth` -> `granted` / `not_needed` / `denied`). The system prompt is shown only while a Bluetooth audio device is connected, at most once per app start and never on the lock screen (a call answered there must not wait for a dialog nobody sees). WHY before the media: AudioSwitch reads the permission when flutter_webrtc starts its audio management with the microphone. Denied, no answer within 30 s or no native side: the call goes on with earpiece and loudspeaker, `call/bluetooth_access` says why. Kotlin is UNCOMPILED on this host (no builds in this package): verified by the Android CI leg and M26c. |
+| [P1] C5: decline on Android with Jay not running | New `POST /calls/pending/{callId}/decline` (device from the JWT, 204 always, rate policy `api`): the same decline as the hub's `DeclinePendingCall` (shared code), without a hub connection, so the device does not become online. The push isolate that shows the call (`handleRingPush`) listens to the system call screen (`watchRingInBackground`) and sends it (`declineRingHeadless`: identity read fail closed, stored token, 5 s limits). No extra engine: the plugin sends events to every engine that listens, and the firebase_messaging isolate is one. A living app also declines over its hub; the second of the two is a no-op. An older server answers 404 and the caller rings to its timeout as before. Server test `CallRingingTests.Decline_over_http_...`, app test `background_ring_decline_test.dart`. The native delivery of the event to the push isolate is UNVERIFIED until a phone test (M9f). |
+| [P2] iOS earpiece with a headset connected | `forceEarpiece` on iOS: speaker override off, then the built-in microphone as preferred input (`Helper.selectAudioInput`; the route follows the input, the built-in microphone pairs with the receiver). Choosing Bluetooth again prefers the headset's hands-free input. The switch still shows the route the system reports. UNVERIFIED until a phone test (M26b). |
+| [P2] Diagnostic files in device backups | The log moved from application support to the cache directory (`getApplicationCacheDirectory`: Android `cacheDir`, iOS `Library/Caches`), which neither Android auto backup / device transfer nor iCloud / computer backups copy. No native exclusion rules to keep in step. The system may clear a cache when storage runs out; a 15 minute log can afford that. No move of old files: no released version wrote them. |
+| [P2] Group call diagnostics | `gcall/enter`, `joined` (others, rejoin, media), `media_ready`, `signal_out` / `signal_in` (type from the known list, 4 characters of the peer), `ice_state` per peer, `pair_repair`, `pair_dropped`, `ended` (reason from a known list), `end` (phase, error); errors `gcall_enter_failed` (hub code only), `gcall_media_failed`, `gcall_signal_failed`. 1:1: incoming `ice-candidate` signals are logged like outgoing ones (type only). No SDP, candidate or full id: `call_audio_test.dart`. |
+| [P2] A note edited after the preview took a new log | `BugReportService.prepare` freezes the LOG at its first call until the report was sent (one service per visit of the screen); a changed note only rebuilds the file around the same log, name and time. The size and range the screen shows stay true. No widget change. |
+| [P2] Retry of a private channel create restored the first name | `_channelVisible` on a retry (`created` already true) only inserts a missing row (`insertOrIgnore`) and no longer overwrites title, visibility and state version. Red/green: `space_service_test.dart`, "renamed while its first key distribution waits". |
+| [P2] Mobile "Select text" for attachment captions | Widget work: ui-todo U10. |
+| [P2] Report intake table full for good | Before the cap refuses a new sender every expired entry is removed (`maxSenders`, default 10000 within one hour). `report_intake_test.dart`. |
+| [P3] Root-cause table without file:line per candidate | Not done in this round (document only). |
+
 ## 7. Open after this package
 
 1. iOS, app terminated: D12b (unlocked) and D12c (locked) are unverified until TestFlight. A phone that was not
@@ -274,11 +289,8 @@ TestFlight scenarios M9, M9b and M9c in the acceptance document.
 4. Group call: the starter rings the others before its own media is ready.
 5. The hub method awaits the push provider (a slow provider delays the caller's next signals).
 6. A ring push can wait behind a running Android background sync.
-7. Android, Jay swiped away, the call declined on the system call screen: the plugin has no listener, the decline
-  is not sent, the caller rings until its 60 s (as in 1.8.1). Delivering it needs either the plugin's background
-  engine (a third Flutter engine in the app process that re-registers every plugin; not something to ship
-  without a phone test) or a server route to decline without a hub connection (the plan allows no second hub
-  connection of a device). Own package.
-8. Android 12+: AudioSwitch lists a Bluetooth headset only with the BLUETOOTH_CONNECT runtime permission (as
-   read from the library, not tried on a phone), which Jay does not request (no permission plugin in the app). Without it the switch offers earpiece and
-  loudspeaker; needs the manifest entry, a runtime request (UI) and a phone test.
+7. Android, Jay swiped away, decline on the system call screen: implemented in 6c; whether the plugin delivers
+   the event to the push isolate on every Android version, and whether the process lives long enough for the
+   request, needs the phone test M9f. If not, the caller rings until its 60 s as in 1.8.1.
+8. Android 12+ Bluetooth: implemented in 6c, Kotlin uncompiled and untested on a phone (M26c). A user who
+   denied "Nearby devices" gets no hint in the app yet (optional UI, ui-todo U11).

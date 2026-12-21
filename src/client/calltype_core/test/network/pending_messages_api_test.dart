@@ -121,4 +121,14 @@ void main() {
       ],
     });
   });
+
+  test('declinePendingCall posts to the call id, escaped', () async {
+    final (api, adapter) = _client(status: 204);
+    await api.declinePendingCall('5b6c7d8e-1f2a-4b3c-9d4e-0a1b2c3d4e5f');
+    await api.declinePendingCall('a/b c');
+    expect(adapter.requests.map((r) => '${r.method} ${r.uri.path}'), [
+      'POST /calls/pending/5b6c7d8e-1f2a-4b3c-9d4e-0a1b2c3d4e5f/decline',
+      'POST /calls/pending/a%2Fb%20c/decline',
+    ]);
+  });
 }

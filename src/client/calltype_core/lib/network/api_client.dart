@@ -264,6 +264,18 @@ class ApiClient {
     },
   );
 
+  /// POST /calls/pending/{callId}/decline -> 204: declines a call that
+  /// rings on this device from its ring push, without the hub (call
+  /// ringing spec R7, 1.9.0). WHY not the hub: the Android app is not
+  /// running when "Decline" is pressed on the system call screen, and a
+  /// hub connection made only for that registers the device as online
+  /// (see MessageEndpoints on the server). The caller gets the same
+  /// `hangup` / `declined` as from the hub's `DeclinePendingCall`. 204
+  /// also when nothing is pending; a server before 1.9.0 answers 404
+  /// (DioException) and the caller rings on to its timeout as before.
+  Future<void> declinePendingCall(String callId) =>
+      _dio.post<void>('/calls/pending/${Uri.encodeComponent(callId)}/decline');
+
   // -- Bot commands (2026-11-05 agent messaging contract) ---------------------
 
   /// GET /devices/{id}/bot-commands: the "/" commands a bot published. Empty

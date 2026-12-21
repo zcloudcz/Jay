@@ -28,6 +28,7 @@ class BugReportIntake {
     this.messagesPerSenderPerHour = 40,
     this.reportsPerHour = 120,
     this.maxFiles = 500,
+    this.maxSenders = 10000,
     this.onReceived,
     DateTime Function()? now,
     void Function(String)? log,
@@ -50,6 +51,9 @@ class BugReportIntake {
   final int messagesPerSenderPerHour;
   final int reportsPerHour;
   final int maxFiles;
+
+  /// Refused senders remembered within one hour (the rate limit table).
+  final int maxSenders;
 
   /// Called after a report was stored, with the sender identity cut to 4
   /// characters (the same cut the report itself uses).
@@ -79,8 +83,16 @@ class BugReportIntake {
     identity = identity.toLowerCase();
     if (_recent(_looked, identity) >= messagesPerSenderPerHour) return false;
     // Bound the table itself: identities are free to make.
-    if (_looked.length >= 10000 && !_looked.containsKey(identity)) {
-      return false;
+    if (_looked.length >= maxSenders && !_looked.containsKey(identity)) {
+      // Entries are otherwise removed only when their own sender comes
+      // back, so identities that wrote once stayed for good and a
+      // long-running bot ended up refusing every NEW sender (review 3 of
+      // 1.9.0). Everything older than the hour goes first; the cap then
+      // only holds against that many senders within one hour.
+      for (final key in _looked.keys.toList()) {
+        _recent(_looked, key);
+      }
+      if (_looked.length >= maxSenders) return false;
     }
     (_looked[identity] ??= []).add(_now());
     return true;

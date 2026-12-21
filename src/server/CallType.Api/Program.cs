@@ -490,6 +490,7 @@ app.MapGroupEndpoints();
 app.MapSpaceEndpoints(); // spaces and channels: /spaces/*, capabilities
 app.MapMuteEndpoints();
 app.MapMessageEndpoints();
+app.MapCallEndpoints();
 app.MapBackupEndpoints();
 app.MapMediaEndpoints(); // encrypted media: /media/*
 app.MapChannelEndpoints();

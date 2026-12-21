@@ -407,6 +407,50 @@ public class CallRingingTests : IntegrationTestBase
         log.All.Should().BeEmpty();
     }
 
+    /// <summary>
+    /// 1.9.0 (C5): an Android app that is not running declines from the
+    /// system call UI over HTTP. The caller hears it at once, the device
+    /// never became online, and a wrong id or a repeat changes nothing.
+    /// </summary>
+    [Fact]
+    public async Task Decline_over_http_tells_the_caller_without_a_hub_connection()
+    {
+        var caller = await DeviceAsync();
+        var callee = await AndroidAsync(ringCalls: true, "ring-token");
+        await using var factory = RingFactory();
+        await using var hub = Hub(factory, caller.Token);
+        var callerLog = new SignalLog(hub);
+        await hub.StartAsync();
+        await hub.InvokeAsync("CallSignal", callee.Id, "offer", Envelope("v=0"));
+
+        using var http = factory.CreateClient();
+        (await http.PostAsync($"/calls/pending/{CallId}/decline", null))
+            .StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", callee.Token);
+        (await http.PostAsync("/calls/pending/not-this-call/decline", null))
+            .StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await http.PostAsync($"/calls/pending/{CallId}/decline", null))
+            .StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await http.PostAsync($"/calls/pending/{CallId}/decline", null))
+            .StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+        var got = await callerLog.WaitForAsync(2);
+        await Task.Delay(300);
+        callerLog.All.Should().HaveCount(2, "only the matching id declines, and only once");
+        Type(got[0]).Should().Be("ringing");
+        Type(got[1]).Should().Be("hangup");
+        Sender(got[1]).Should().Be(callee.Id);
+        Payload(got[1]).Should().Be(Envelope("declined"));
+
+        // Nothing is left for the app when it starts later.
+        await using var calleeHub = Hub(factory, callee.Token);
+        var log = new SignalLog(calleeHub);
+        await calleeHub.StartAsync();
+        await calleeHub.InvokeAsync("RequestPendingCalls");
+        await Task.Delay(300);
+        log.All.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task Declining_another_call_id_changes_nothing()
     {

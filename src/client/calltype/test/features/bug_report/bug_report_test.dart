@@ -115,8 +115,8 @@ void main() {
 
   // Review 2 of 1.9.0: Preview, Share and Send each built a new file, so
   // events logged after the preview were sent unseen.
-  test('what was previewed is what is sent: the report is frozen until the '
-      'note changes or it was sent', () async {
+  test('what was previewed is what is sent: the log is frozen until the '
+      'report was sent, whatever happens to the note', () async {
     final service = build();
     log.add('call', 'state', {'to': 'ringing'});
     await log.flush();
@@ -129,20 +129,32 @@ void main() {
     await log.flush();
 
     final shared = await service.prepare('note');
-    final sending = await service.prepare(' note ');
+    final same = await service.prepare(' note ');
     expect(identical(shared, previewed), isTrue);
-    expect(sending.bytes, previewed.bytes);
-    expect(await service.send(sending), BugReportResult.queued);
-    expect(sent.single, previewed.bytes);
+    expect(same.bytes, previewed.bytes);
 
-    // A changed note is a new report the screen shows again.
-    final edited = await build().prepare('note');
-    final other = await service.prepare('another note');
-    expect(other.events, seen + 1);
-    expect(other.name, isNot(previewed.name));
-    expect(edited.events, seen + 1);
-    // After a send the next report is fresh even with the same note.
-    expect((await service.prepare('note')).events, greaterThan(seen));
+    // Review 3: the note is edited after the preview. The file is new,
+    // the log in it is the one the screen showed.
+    final edited = await service.prepare('another note');
+    expect(edited.note, 'another note');
+    expect(edited.events, seen);
+    expect(edited.logBytes, previewed.logBytes);
+    expect(edited.to, previewed.to);
+    expect(edited.name, previewed.name);
+    final content = jsonDecode(edited.json) as Map<String, dynamic>;
+    expect(content['text'], 'another note');
+    expect(content['log'], (jsonDecode(previewed.json) as Map)['log']);
+    expect(content['created'], (jsonDecode(previewed.json) as Map)['created']);
+    expect(await service.send(edited), BugReportResult.queued);
+    expect(sent.single, edited.bytes);
+
+    // Another visit of the screen (its own service) and the next report
+    // after a send are fresh.
+    expect((await build().prepare('note')).events, seen + 1);
+    now = now.add(BugReportService.minInterval);
+    final next = await service.prepare('another note');
+    expect(next.events, greaterThan(seen));
+    expect(next.name, isNot(previewed.name));
   });
 
   test('send resolves the handle, opens the chat and sends the file', () async {

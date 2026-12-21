@@ -50,6 +50,17 @@ class FakeAudioPlatform implements CallAudioPlatform {
     return canForceEarpiece;
   }
 
+  /// What the user answers to the Bluetooth prompt; null = no answer.
+  BluetoothAccess? access = BluetoothAccess.granted;
+  @override
+  Future<BluetoothAccess> ensureBluetoothAccess() {
+    calls.add('access');
+    final answer = access;
+    return answer == null
+        ? Completer<BluetoothAccess>().future
+        : Future.value(answer);
+  }
+
   /// What the system reports as the route; null = it cannot tell.
   CallAudioOutput? route;
   @override
@@ -57,6 +68,12 @@ class FakeAudioPlatform implements CallAudioPlatform {
 
   @override
   Stream<void> get changes => _changes.stream;
+}
+
+class _NoNativeSide extends FakeAudioPlatform {
+  @override
+  Future<BluetoothAccess> ensureBluetoothAccess() =>
+      throw StateError('MissingPluginException');
 }
 
 const call = '11223344-5566-4788-9900-aabbccddeeff';
@@ -77,6 +94,77 @@ void main() {
     Diag.current?.close();
     Diag.open(null);
     router.dispose();
+  });
+
+  // -- Review 3 of 1.9.0 -----------------------------------------------------
+
+  test('prepare asks for Bluetooth access; a denial or a prompt nobody '
+      'answers is logged and never holds the call', () {
+    fakeAsync((async) {
+      var done = 0;
+      unawaited(router.prepare().then((_) => done++));
+      async.flushMicrotasks();
+      expect(done, 1);
+
+      platform.access = BluetoothAccess.denied;
+      unawaited(router.prepare().then((_) => done++));
+      async.flushMicrotasks();
+      expect(done, 2);
+
+      platform.access = null;
+      unawaited(router.prepare().then((_) => done++));
+      async.elapse(CallAudioRouter.prepareTimeout - const Duration(seconds: 1));
+      expect(done, 2);
+      async.elapse(const Duration(seconds: 1));
+      expect(done, 3);
+      Diag.flush();
+      async.flushMicrotasks();
+    });
+    expect(platform.calls.where((c) => c == 'access'), hasLength(3));
+  });
+
+  test('prepare logs why a headset is not offered, not the everyday '
+      'grant', () async {
+    await router.prepare();
+    platform.access = BluetoothAccess.denied;
+    await router.prepare();
+    platform.access = BluetoothAccess.notNeeded;
+    await router.prepare();
+    await Diag.flush();
+    final lines = [
+      for (final line in await store.read())
+        if (line.contains('bluetooth_access')) jsonDecode(line) as Map,
+    ];
+    expect(lines, hasLength(2));
+    expect(lines.join(), allOf(contains('denied'), contains('notNeeded')));
+  });
+
+  test('a platform without the native side does not stop a call', () async {
+    final unsupported = CallAudioRouter(
+      platform: _NoNativeSide(),
+      supported: true,
+    );
+    await unsupported.prepare();
+    unsupported.dispose();
+    final web = CallAudioRouter(platform: platform, supported: false);
+    await web.prepare();
+    web.dispose();
+    expect(platform.calls, isEmpty);
+  });
+
+  test('iOS: the earpiece is the built-in microphone, the headset its '
+      'hands-free input, by port type and never by name', () {
+    const inputs = [
+      (deviceId: 'uid-airpods', groupId: 'BluetoothHFP'),
+      (deviceId: 'Built-In Microphone', groupId: 'MicrophoneBuiltIn'),
+      (deviceId: 'uid-wired', groupId: 'MicrophoneWired'),
+    ];
+    expect(iosBuiltInMicrophone(inputs), 'Built-In Microphone');
+    expect(iosBluetoothInput(inputs), 'uid-airpods');
+    const named = [(deviceId: 'Bluetooth speaker', groupId: 'MicrophoneWired')];
+    expect(iosBuiltInMicrophone(named), isNull);
+    expect(iosBluetoothInput(named), isNull);
+    expect(iosBuiltInMicrophone(const []), isNull);
   });
 
   Future<List<Map<String, dynamic>>> logged(String event) async {
@@ -336,12 +424,19 @@ void main() {
     final manager = testCallManager(signal);
     signal.deliver('caller', 'offer', call);
     await pumpEventQueue();
+    // Review 3: an incoming candidate is in the log too, by type only.
+    signal.deliver('caller', 'ice-candidate', call, 'candidate:1 1 udp 1|0|0');
     signal.deliver('caller', 'Alice', call, 'x');
     signal.deliver('caller', 'hangup', call, 'invoice.pdf');
     await pumpEventQueue();
     expect(manager.state, CallState.ended);
     final signals = await logged('signal_in');
-    expect(signals.map((s) => s['type']), ['offer', 'other', 'hangup']);
+    expect(signals.map((s) => s['type']), [
+      'offer',
+      'ice-candidate',
+      'other',
+      'hangup',
+    ]);
     expect(signals.last['reason'], 'other');
     final all = store.lines.join('\n');
     expect(all, isNot(contains('Alice')));
@@ -396,6 +491,90 @@ void main() {
     await hub.events.close();
     await hub.signals.close();
   });
+
+  // Review 3 of 1.9.0: a group connection that fails must be readable
+  // from the report: entry, admission, every signal by type and peer, the
+  // pair's ICE states, the end.
+  test('a group call writes its signalling, peer states and end to the '
+      'log, with short ids and no SDP', () async {
+    const group = 'aaaaaaaa-1111-4222-8333-444444444444';
+    const alice = 'bbbbbbbb-1111-4222-8333-444444444444';
+    final hub = FakeGroupCallHub();
+    final peers = _ListedPeers();
+    final manager = GroupCallManager(
+      signalRClient: hub,
+      apiClient: FakeGroupCallApi(),
+      peerFactory: peers.create,
+      mediaFactory: (config) async => FakeStream(video: false, audio: true),
+      rendererFactory: FakeRenderer.new,
+    );
+    await manager.start(group, video: false);
+    hub.events.add({
+      'groupId': group,
+      'callId': call,
+      'type': 'joined',
+      'video': false,
+      'participants': [alice],
+      'maxParticipants': 6,
+    });
+    await pumpEventQueue();
+    for (final signal in const [
+      ('answer', 'v=0 secret-sdp'),
+      ('ice-candidate', 'candidate:1 1 udp 1 10.1.2.3 9 typ host|0|0'),
+      ('Alice', 'x'),
+    ]) {
+      hub.signals.add({
+        'groupId': group,
+        'callId': call,
+        'senderId': alice,
+        'signalType': signal.$1,
+        'payload': signal.$2,
+      });
+    }
+    await pumpEventQueue();
+    expect(peers.all, isNotEmpty);
+    peers.all.first.onIceConnectionState!(
+      RTCIceConnectionState.RTCIceConnectionStateFailed,
+    );
+    hub.events.add({'groupId': group, 'callId': call, 'type': 'ended'});
+    await pumpEventQueue();
+
+    expect((await logged('enter')).single['group'], 'aaaa');
+    expect((await logged('joined')).single, containsPair('others', 1));
+    expect(
+      (await logged('signal_out')).map((s) => s['type']),
+      containsAll(['offer', 'ice-candidate']),
+    );
+    final incoming = await logged('signal_in');
+    expect(incoming.map((s) => s['type']), [
+      'answer',
+      'ice-candidate',
+      'other',
+    ]);
+    expect(incoming.first['from'], 'bbbb');
+    final ice = (await logged('ice_state')).single;
+    expect(ice['ice'], 'Failed');
+    expect(ice['peer'], 'bbbb');
+    expect((await logged('ended')).single['reason'], 'other');
+    expect((await logged('end')).single['call'], call.substring(0, 8));
+    final all = store.lines.join('\n');
+    for (final secret in [group, alice, call, 'secret-sdp', '10.1.2.3']) {
+      expect(all, isNot(contains(secret)));
+    }
+    expect(all, isNot(contains('Alice')));
+    manager.dispose();
+    await hub.events.close();
+    await hub.signals.close();
+  });
+}
+
+class _ListedPeers {
+  final all = <FakePeer>[];
+  Future<RTCPeerConnection> create(Map<String, dynamic> _) async {
+    final peer = FakePeer();
+    all.add(peer);
+    return peer;
+  }
 }
 
 class _StatsPeer extends CallTestPeer {

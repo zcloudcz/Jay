@@ -115,6 +115,30 @@ Future<String?> readHeadlessIdentity(
   }
 }
 
+/// "Decline" on the system call screen while the app is not running
+/// (Android, 1.9.0 C5): tells the server over HTTP, which tells the caller.
+///
+/// WHY HTTP and not the hub: this isolate has no hub, and one opened only
+/// to decline would make the device online for the server (no ring push
+/// for the next call, queued messages taken from the push path) and race
+/// the app's own connection when the user opens Jay at that moment. The
+/// request is idempotent: a living app declines over its hub as well, and
+/// whichever comes second finds nothing to decline.
+///
+/// Throws when the request fails; does nothing without a readable
+/// identity (the same fail-closed rule as the message sync).
+Future<void> declineRingHeadless(String callId) async {
+  final storage = SecureStorage();
+  final keys = KeyManager(secureStorage: storage);
+  if (await readHeadlessIdentity(storage, keys) == null) return;
+  await ApiClient(
+    baseUrl: _apiBaseUrl,
+    authService: headlessAuthService(storage),
+    connectTimeout: _headlessRequestTimeout,
+    requestTimeout: _headlessRequestTimeout,
+  ).declinePendingCall(callId);
+}
+
 final _wakes = CoalescedWakes<Map<String, String>, void>(
   _runOnce,
   // The follow-up run settles the chat of EVERY push that came meanwhile.

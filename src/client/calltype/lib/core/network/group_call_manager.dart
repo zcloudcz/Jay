@@ -469,10 +469,14 @@ class GroupCallManager extends ChangeNotifier {
     notifyListeners();
     groupSeen?.call(groupId);
     unawaited(_loadNames(groupId));
+    Diag.log('gcall', 'enter', {'group': Diag.id(groupId), 'video': video});
     try {
       await invoke();
       return true;
-    } catch (e) {
+    } catch (e, stack) {
+      // The hub's refusal code (group_call_full, ...) is kept by the
+      // log's own error filter; nothing else of the text is.
+      Diag.error('gcall_enter_failed', e, stack);
       final message = e.toString();
       _error = message.contains('group_call_full')
           ? GroupCallError.full
@@ -647,6 +651,9 @@ class GroupCallManager extends ChangeNotifier {
     }
   }
 
+  /// What an `ended` event may say (the server's words, see [Diag.oneOf]).
+  static const _endReasons = {'moved', 'switched', 'removed', 'ended'};
+
   // -- Server events ---------------------------------------------------------
 
   Future<void> _onEvent(Map<String, dynamic> e) async {
@@ -700,6 +707,10 @@ class GroupCallManager extends ChangeNotifier {
     _pairTimers.remove(id)?.cancel();
     _pairRepairs[id] = _maxPairRepairs;
     _dropped.add(id);
+    Diag.log('gcall', 'pair_dropped', {
+      'call': Diag.call(callId),
+      'peer': Diag.id(id),
+    });
     await _closePeer(id);
     if (_roster.contains(id)) _peers[id] = GroupCallPeer(id)..failed = true;
     notifyListeners();
@@ -950,6 +961,13 @@ class GroupCallManager extends ChangeNotifier {
     final me = _signalR.deviceId.toLowerCase();
     if (!rejoin) _roster = [...others, me];
     _phase = GroupCallPhase.active;
+    Diag.log('gcall', 'joined', {
+      'call': Diag.call(callId),
+      'others': others.length,
+      'rejoin': rejoin,
+      'video': _video,
+      'media': _local != null,
+    });
     notifyListeners();
     // Armed on admission, BEFORE the media: the call exists on the server
     // from now on and shows a banner to everybody. With the timer behind
@@ -979,8 +997,10 @@ class GroupCallManager extends ChangeNotifier {
   Future<void> _finishEntry(int generation) async {
     try {
       await _prepareMedia(generation);
-    } catch (_) {
+      Diag.log('gcall', 'media_ready', {'call': Diag.call(_callId)});
+    } catch (e, stack) {
       if (generation != _generation) return;
+      Diag.error('gcall_media_failed', e, stack);
       _parked = null;
       _error = GroupCallError.cannotStart;
       await leave();
@@ -1051,6 +1071,12 @@ class GroupCallManager extends ChangeNotifier {
     final peer = _peers[id];
     if (peer != null && peer.connected && !peer.failed) return;
     final repairs = _pairRepairs[id] ?? 0;
+    Diag.log('gcall', 'pair_repair', {
+      'call': Diag.call(_callId),
+      'peer': Diag.id(id),
+      'round': repairs,
+      'gave_up': repairs >= _maxPairRepairs,
+    });
     if (repairs >= _maxPairRepairs) {
       // A tile of its own when no offer ever came: [peers] hands out a
       // fresh object per read otherwise, and the state would be lost.
@@ -1086,6 +1112,13 @@ class GroupCallManager extends ChangeNotifier {
     String groupId,
     String callId,
   ) async {
+    if (_callId == callId || _incoming?.callId == callId) {
+      Diag.log('gcall', 'ended', {
+        'call': Diag.call(callId),
+        'reason': Diag.oneOf(e['reason'], _endReasons),
+        'phase': _phase,
+      });
+    }
     if (e['reason'] == 'moved') {
       // Sent to this connection only: the call goes on and this device is
       // still in it, but in another tab, which took the seat (a call
@@ -1151,6 +1184,12 @@ class GroupCallManager extends ChangeNotifier {
     }
     if (sender == null || payload is! String || type is! String) return;
     if (sender == _signalR.deviceId.toLowerCase()) return;
+    // The type is the PEER's word: only known ones are written.
+    Diag.log('gcall', 'signal_in', {
+      'type': Diag.oneOf(type, diagSignalTypes),
+      'call': Diag.call(_callId),
+      'from': Diag.id(sender),
+    });
     final generation = _generation;
     switch (type) {
       case 'offer':
@@ -1262,6 +1301,11 @@ class GroupCallManager extends ChangeNotifier {
     final groupId = _groupId;
     final callId = _callId;
     if (groupId == null || callId == null) return;
+    Diag.log('gcall', 'signal_out', {
+      'type': Diag.oneOf(type, diagSignalTypes),
+      'call': Diag.call(callId),
+      'to': Diag.id(remoteId),
+    });
     try {
       await _signalR.sendGroupCallSignal(
         groupId,
@@ -1270,9 +1314,11 @@ class GroupCallManager extends ChangeNotifier {
         type,
         payload,
       );
-    } catch (_) {
+    } catch (e, stack) {
       // The peer left between roster and send (not_in_group_call): the next
-      // state removes it anyway.
+      // state removes it anyway. Logged: a hub that is down looks the same
+      // from here and is what a failed connection is made of.
+      Diag.error('gcall_signal_failed', e, stack);
     }
   }
 
@@ -1310,6 +1356,9 @@ class GroupCallManager extends ChangeNotifier {
     }
     final stun = credentials['stunUrls'];
     if (stun is List && stun.isNotEmpty) servers.add({'urls': stun});
+    if (generation != _generation) throw StateError('cancelled');
+    // Before the microphone opens, as in a 1:1 call (Bluetooth access).
+    await audio?.prepare();
     if (generation != _generation) throw StateError('cancelled');
     final media = await _acquire({
       // Same echo handling as 1:1 calls (beta feedback on speaker echo).
@@ -1450,6 +1499,11 @@ class GroupCallManager extends ChangeNotifier {
     };
     connection.onIceConnectionState = (state) {
       if (_peers[remoteId] != peer) return;
+      Diag.log('gcall', 'ice_state', {
+        'ice': state.name.replaceFirst('RTCIceConnectionState', ''),
+        'call': Diag.call(_callId),
+        'peer': Diag.id(remoteId),
+      });
       if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
           state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
         peer.connected = true;
@@ -1535,6 +1589,14 @@ class GroupCallManager extends ChangeNotifier {
     _aloneTimer?.cancel();
     _aloneTimer = null;
     final wasIn = _phase != GroupCallPhase.idle;
+    if (wasIn) {
+      Diag.log('gcall', 'end', {
+        'call': Diag.call(_callId),
+        'from': _phase,
+        'error': _error,
+        'peers': _peers.length,
+      });
+    }
     _phase = wasIn ? GroupCallPhase.ended : GroupCallPhase.idle;
     final peers = _peers.values.toList();
     _peers.clear();

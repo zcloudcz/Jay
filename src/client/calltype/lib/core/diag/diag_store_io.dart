@@ -184,10 +184,22 @@ class FileDiagStore implements DiagStore {
   }
 }
 
-/// App-private storage (not the documents folder a user or a file manager
-/// sees). path_provider also works in the firebase_messaging background
-/// isolate, which registers the plugins.
-DiagStore createDiagStore() => FileDiagStore(() async {
-  final base = await getApplicationSupportDirectory();
+/// App-private CACHE storage (not the documents folder a user or a file
+/// manager sees). path_provider also works in the firebase_messaging
+/// background isolate, which registers the plugins.
+///
+/// WHY the cache directory and not application support (review 3 of
+/// 1.9.0): the log is local only and leaves the device only through
+/// "Report a bug". Application support is part of Android's automatic
+/// cloud backup and device transfer and of iCloud and computer backups
+/// of an iPhone, which would copy the log off the device; the cache
+/// directory is in none of them (Android `cacheDir`, iOS and macOS
+/// `Library/Caches`). The price: the system may clear a cache when
+/// storage runs out, which a log of the last 15 minutes can afford.
+DiagStore createDiagStore() => FileDiagStore(diagDirectory);
+
+/// See [createDiagStore]. [cache] is injected by tests.
+Future<Directory> diagDirectory({Future<Directory> Function()? cache}) async {
+  final base = await (cache ?? getApplicationCacheDirectory)();
   return Directory('${base.path}${Platform.pathSeparator}diag');
-});
+}
