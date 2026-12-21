@@ -240,6 +240,7 @@ Future<HermesListener> findHermesListener(
   Future<bool> Function(String host, int port)? connect,
   Future<List<InternetAddress>> Function(String host)? resolve,
   Future<List<InternetAddress>> Function()? localAddresses,
+  int? ownUid,
 }) async {
   final hp = hermesHostPort(url);
   final placed = await hermesPlacement(
@@ -261,7 +262,12 @@ Future<HermesListener> findHermesListener(
   final deadline = DateTime.now().add(wait);
   while (true) {
     final found = switch (host) {
-      'linux' => _linuxListener(procRoot, hp.port, placed.addresses),
+      'linux' => _linuxListener(
+        procRoot,
+        hp.port,
+        placed.addresses,
+        ownUid: ownUid,
+      ),
       'macos' => await _macosListener(
         hp.host,
         hp.port,
@@ -297,8 +303,9 @@ Future<HermesListener> findHermesListener(
 ({int? uid, bool foreign, String how})? _linuxListener(
   String procRoot,
   int port,
-  List<String> addresses,
-) {
+  List<String> addresses, {
+  int? ownUid,
+}) {
   final all = <ProcListener>[];
   for (final (name, v6) in [('tcp', false), ('tcp6', true)]) {
     try {
@@ -319,7 +326,8 @@ Future<HermesListener> findHermesListener(
   // Several sockets on the port (v4 and v6, or a second process): the
   // most dangerous owner wins (ours or root), so a shared one is never
   // hidden behind a separate one.
-  final me = currentUid();
+  // WHY ownUid: tests inject the uid; the runner's real uid must not leak in.
+  final me = ownUid ?? currentUid();
   final uid = uids.contains(me) ? me : (uids.contains(0) ? 0 : uids.first);
   return (uid: uid, foreign: false, how: '/proc/net/tcp');
 }
@@ -477,6 +485,7 @@ Future<HermesIsolation> prepareHermesIsolation(
     connect: connect,
     resolve: resolve,
     localAddresses: localAddresses,
+    ownUid: ownUid,
   );
   final local = listener.placement == HermesPlacement.local;
   final probe = local
