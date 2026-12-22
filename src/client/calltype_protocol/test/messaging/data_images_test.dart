@@ -27,6 +27,41 @@ void main() {
     },
   );
 
+  test('bare images preserve punctuation and sentence boundaries', () {
+    for (final suffix in ['.', ',', ';', ':', '!', '?', '...', '?!', '}']) {
+      final text = 'See ${url([1, 2, 3])}$suffix Next sentence.';
+      final result = extractDataImages(text);
+      expect(result.images.single.bytes, [1, 2, 3]);
+      expect(result.text, 'See $suffix Next sentence.');
+      expect(collapseDataImages(text), 'See [image]$suffix Next sentence.');
+      final range = dataImageRanges(text).single;
+      expect(text.substring(range.start, range.end), url([1, 2, 3]));
+    }
+    final result = extractDataImages(
+      '(${url([1])}), "${url([2, 3])}" and ${url([4, 5, 6])}.',
+    );
+    expect(result.images.map((image) => image.bytes), [
+      [1],
+      [2, 3],
+      [4, 5, 6],
+    ]);
+    expect(result.text, '(), "" and .');
+    for (final prose in ['.Next sentence.', ',then more', ';next', '!Next']) {
+      final result = extractDataImages('See ${url([1, 2, 3])}$prose');
+      expect(result.images.single.bytes, [1, 2, 3]);
+      expect(result.text, 'See $prose');
+      expect(
+        collapseDataImages('See ${url([1, 2, 3])}$prose'),
+        'See [image]$prose',
+      );
+    }
+    final invalid = extractDataImages(
+      'Bad data:image/png;base64,%%%bad. Next.',
+    );
+    expect(invalid.images, isEmpty);
+    expect(invalid.text, 'Bad [image]. Next.');
+  });
+
   test('invalid, empty and unsupported image encodings collapse', () {
     for (final data in [
       'data:image/png;base64,%%%bad',

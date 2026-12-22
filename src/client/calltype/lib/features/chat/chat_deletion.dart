@@ -11,6 +11,7 @@ import '../devices/own_device_sender.dart';
 import '../media/media_cleanup.dart';
 import '../media/media_service.dart';
 import '../threads/thread_store.dart';
+import '../profile/profile_groups.dart';
 import 'mention_store.dart' show mentionKey;
 import 'message_inbox_service.dart' show MessageProcessingQueue;
 import 'message_sender.dart'
@@ -138,6 +139,11 @@ Future<ChatDeletion> deleteConversationRows(
         ))
         .go();
     if (conversation != null) {
+      // Deleting history does not leave a group. Keep its discovery hint even
+      // if no profile pass has run yet; the roster is revalidated on every pass.
+      if (conversation.type == 'group' && conversation.spaceId == null) {
+        await rememberProfileGroup(db, conversationId);
+      }
       await (db.delete(
         db.conversations,
       )..where((c) => c.id.equals(conversationId))).go();

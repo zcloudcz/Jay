@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:calltype/features/profile/profile_audience.dart';
+import 'package:calltype/features/chat/chat_deletion.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:dio/dio.dart';
@@ -31,6 +32,7 @@ void main() {
               ContactsCompanion.insert(
                 deviceId: id,
                 userHandle: id,
+                isBot: Value(id == botId),
                 identityKey: Uint8List(32),
                 addedAt: DateTime.utc(2026),
               ),
@@ -108,6 +110,12 @@ void main() {
         ApiClient(baseUrl: 'http://unused', dio: dio),
         () => device.directory,
       );
+      // Even deletion BEFORE the first audience pass must preserve discovery.
+      await deleteConversationRows(device.db, 'group', deletedAt: 1);
+      expect(
+        await device.db.select(device.db.conversations).get(),
+        hasLength(1),
+      );
       expect(await audience.load(), {contactId, groupPeer, spacePeer});
       expect(lookups.where((p) => p.contains('key-bundle')), isEmpty);
       many = [
@@ -122,11 +130,21 @@ void main() {
         reason: 'One roster request, not 100 profiles',
       );
       expect(lookups.where((p) => p.startsWith('/devices/')), isEmpty);
+      // A transient roster failure must not discard the discovery hint.
+      fail = true;
+      await expectLater(audience.load(), throwsA(isA<DioException>()));
+      fail = false;
+      expect(await audience.load(), {contactId, groupPeer, spacePeer, ...many});
       many = [];
       selfInGroup = false;
       expect(await audience.load(), {contactId, spacePeer});
-      fail = true;
-      await expectLater(audience.load(), throwsA(isA<DioException>()));
+      lookups.clear();
+      expect(await audience.load(), {contactId, spacePeer});
+      expect(
+        lookups.where((p) => p == '/groups/group/members'),
+        isEmpty,
+        reason: 'confirmed departure removes the independent hint',
+      );
     },
   );
 }

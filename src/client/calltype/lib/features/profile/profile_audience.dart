@@ -4,6 +4,8 @@ import 'package:calltype_core/network/user_safety_api.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:calltype_core/spaces/space_api.dart';
 import 'package:dio/dio.dart';
+import 'package:drift/drift.dart';
+import 'profile_groups.dart';
 import 'profile_types.dart';
 
 /// The union is identity-based, so removing a contact does not exclude someone
@@ -46,20 +48,35 @@ class CurrentProfileAudience {
       if (c.isBot) bots.add(id);
     }
     for (final c in await db.select(db.conversations).get()) {
-      if (c.type != 'group' || c.spaceId != null) continue;
+      if (c.type == 'group' && c.spaceId == null) {
+        await rememberProfileGroup(db, c.id);
+      }
+    }
+    final known = await (db.select(
+      db.backupState,
+    )..where((s) => s.key.like('$profileGroupPrefix%'))).get();
+    for (final row in known) {
+      final groupId = row.key.substring(profileGroupPrefix.length);
+      Future<void> forget() =>
+          (db.delete(db.backupState)..where((s) => s.key.equals(row.key))).go();
       try {
-        final members = await api.getGroupMemberInfos(c.id);
+        final members = await api.getGroupMemberInfos(groupId);
         final ids = <String>{};
         for (final m in members) {
           final id = await dir.identityOf(m.deviceId);
           ids.add(id);
           if (m.isBot || m.role == 'auditor') bots.add(id);
         }
-        if (ids.contains(dir.selfIdentityId)) groups.addAll(ids);
+        if (ids.contains(dir.selfIdentityId)) {
+          groups.addAll(ids);
+        } else {
+          await forget();
+        }
       } on DioException catch (e) {
         if (e.response?.statusCode != 403 && e.response?.statusCode != 404) {
           rethrow;
         }
+        await forget();
       }
     }
     for (final summary in await api.spaces.listSpaces()) {

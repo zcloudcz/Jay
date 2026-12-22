@@ -25,6 +25,7 @@ class Sender implements ProfileControlSender {
   final calls =
       <({String identity, String device, String type, String body})>[];
   bool fail = false;
+  final failingDevices = <String>{};
   @override
   Future<void> send({
     required String identity,
@@ -32,7 +33,7 @@ class Sender implements ProfileControlSender {
     required String type,
     required String body,
   }) async {
-    if (fail) throw StateError('offline');
+    if (fail || failingDevices.contains(device)) throw StateError('offline');
     calls.add((identity: identity, device: device, type: type, body: body));
   }
 }
@@ -269,6 +270,153 @@ void main() {
       expect(sender.calls.where((c) => c.type == profileType), hasLength(100));
     },
   );
+
+  for (final discoveryFailure in [true, false]) {
+    test(
+      'failed peers do not starve the queue, discovery=$discoveryFailure',
+      () async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final profiles = ProfileService(
+          store: ProfileStore(db, Secrets()),
+          api: Api(),
+          self: () => phoneId,
+        );
+        addTearDown(profiles.dispose);
+        await profiles.setPhoto(image());
+        final people = [
+          for (var i = 1; i <= 12; i++)
+            'b0000000-0000-4000-8000-${i.toString().padLeft(12, '0')}',
+        ];
+        final failed = people.take(8).toSet();
+        final sender = Sender();
+        if (!discoveryFailure) sender.failingDevices.addAll(failed);
+        ProfileDistribution restart() => ProfileDistribution(
+          profiles: profiles,
+          sender: sender,
+          audience: () async => people.toSet(),
+          selfDevice: () => phoneId,
+          verifiedDevices: (id) async {
+            if (discoveryFailure && failed.contains(id)) {
+              throw StateError('unverifiable');
+            }
+            return [id];
+          },
+          capableDevices: (ids) async => ids.toList(),
+        );
+        await expectLater(restart().sync(), throwsStateError);
+        await expectLater(restart().sync(), throwsStateError);
+        expect(
+          sender.calls.map((c) => c.device).toSet(),
+          people.skip(8).toSet(),
+        );
+        failed.clear();
+        sender.failingDevices.clear();
+        final last = restart();
+        await last.sync();
+        expect(last.needsAudienceRetry, isFalse);
+        expect(sender.calls.map((c) => c.device).toSet(), people.toSet());
+        expect(
+          sender.calls,
+          hasLength(12),
+          reason: 'successful receipts survive retry',
+        );
+      },
+    );
+  }
+
+  test(
+    'missing peer capabilities retry after restart without starving others',
+    () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final profiles = ProfileService(
+        store: ProfileStore(db, Secrets()),
+        api: Api(),
+        self: () => phoneId,
+      );
+      addTearDown(profiles.dispose);
+      await profiles.setPhoto(image());
+      final sender = Sender();
+      var upgraded = false;
+      ProfileDistribution restart() => ProfileDistribution(
+        profiles: profiles,
+        sender: sender,
+        audience: () async => {bobId, botId},
+        selfDevice: () => phoneId,
+        // One identity already has a capable device and a late-upgrading one.
+        verifiedDevices: (id) async => id == bobId ? [bobId, webId] : [id],
+        capableDevices: (ids) async =>
+            ids.where((id) => upgraded || id != webId).toList(),
+      );
+      final first = restart();
+      await first.sync();
+      expect(first.needsAudienceRetry, isTrue);
+      expect(sender.calls.map((c) => c.device), [bobId, botId]);
+      final retry = restart();
+      await retry.sync();
+      expect(retry.needsAudienceRetry, isTrue);
+      expect(sender.calls, hasLength(2));
+      upgraded = true;
+      final ready = restart();
+      await ready.sync();
+      expect(ready.needsAudienceRetry, isFalse);
+      expect(sender.calls.map((c) => c.device), [bobId, botId, webId]);
+    },
+  );
+
+  for (final discoveryFailure in [true, false]) {
+    test(
+      'own failures do not starve peers, discovery=$discoveryFailure',
+      () async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final profiles = ProfileService(
+          store: ProfileStore(db, Secrets()),
+          api: Api(),
+          self: () => phoneId,
+        );
+        addTearDown(profiles.dispose);
+        await profiles.setPhoto(image());
+        final sender = Sender();
+        if (!discoveryFailure) sender.failingDevices.add(webId);
+        var failing = discoveryFailure;
+        final dist = ProfileDistribution(
+          profiles: profiles,
+          sender: sender,
+          audience: () async => {botId},
+          selfDevice: () => phoneId,
+          verifiedDevices: (id) async {
+            if (id == phoneId) {
+              if (failing) throw StateError('unverifiable own list');
+              return [phoneId, webId, bobId];
+            }
+            return [id];
+          },
+          capableDevices: (ids) async => ids.toList(),
+        );
+        await expectLater(dist.sync(), throwsStateError);
+        expect(
+          sender.calls.where((c) => c.type == profileType).single.device,
+          botId,
+        );
+        if (!discoveryFailure) {
+          expect(
+            sender.calls.where((c) => c.type == profileSyncType).single.device,
+            bobId,
+          );
+        }
+        failing = false;
+        sender.failingDevices.clear();
+        await dist.sync();
+        expect(
+          sender.calls,
+          hasLength(3),
+          reason: 'successful own and peer receipts are retained',
+        );
+      },
+    );
+  }
 
   test('own companions sync even when live audience loading fails', () async {
     final db = AppDatabase.forTesting(NativeDatabase.memory());

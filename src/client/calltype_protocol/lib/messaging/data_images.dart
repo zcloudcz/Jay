@@ -37,7 +37,11 @@ class DataImages {
 // HTTP URL is matched, and a malformed image is still hidden from text.
 final _images = RegExp(
   r'!\[[^\]\r\n]*\]\(\s*<?data:image/[^\s)>]*>?\s*\)'
-  r'|data:image/[^\s<>\)\]"\x27`]*',
+  // Recognize a base64 boundary even when prose follows punctuation without
+  // whitespace. The fallback still hides malformed/non-base64 image payloads.
+  r'|data:image/[a-z0-9.+-]+;base64,[a-z0-9+/_=-]+'
+  r'(?=$|[\s<>\)\]"\x27`.,;:!?}])'
+  r'|data:image/(?:[^\s<>\)\]"\x27`]*[^\s<>\)\]"\x27`.,;:!?}])?',
   caseSensitive: false,
 );
 final _header = RegExp(

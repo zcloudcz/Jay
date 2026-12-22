@@ -15,6 +15,7 @@ import 'package:calltype_core/messaging/run_options.dart'
 import 'package:calltype_core/search/ask_builder.dart'
     show AskItem, AskOutgoing;
 import 'package:drift/drift.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 import '../../l10n/app_localizations.dart';
@@ -1159,19 +1160,20 @@ class ChatController extends ChangeNotifier {
   /// row says so and, for a group, the server confirms it. Fails CLOSED
   /// (unknown conversation or network error = business). Shared by edit,
   /// delete, reactions and media.
-  Future<bool> _outsideBusiness() async {
+  Future<bool> _outsideBusiness({bool propagateRateLimit = false}) async {
     final conversation = await (_db.select(
       _db.conversations,
     )..where((c) => c.id.equals(conversationId))).getSingleOrNull();
     if (conversation == null || conversation.organizationId != null) {
       return false;
     }
-    return conversation.type != 'group' || await _confirmNotBusiness();
+    return conversation.type != 'group' ||
+        await _confirmNotBusiness(propagateRateLimit: propagateRateLimit);
   }
 
   /// Asks the server whether this group is a business group, failing CLOSED
   /// (a network error counts as "business").
-  Future<bool> _confirmNotBusiness() async {
+  Future<bool> _confirmNotBusiness({bool propagateRateLimit = false}) async {
     // The cached organizationId may simply not be filled in yet. Asked
     // directly instead of through getGroupBusinessInfo: that helper turns a
     // network error into "not business", which here would mean failing OPEN.
@@ -1180,6 +1182,11 @@ class ChatController extends ChangeNotifier {
         '/groups/$conversationId',
       );
       return !GroupBusinessInfo.fromJson(response.data!).isBusiness;
+    } on DioException catch (error) {
+      // Reviewed share batches can wait for the next API window. Keep all
+      // ordinary callers fail-closed, and never cache business permission.
+      if (propagateRateLimit && error.response?.statusCode == 429) rethrow;
+      return false;
     } catch (_) {
       return false;
     }
@@ -1297,7 +1304,9 @@ class ChatController extends ChangeNotifier {
     // Fail closed like edit, delete and reactions: a business archive
     // (K01) would record only the fallback text of a media message, and
     // the file itself is gone from the server after the retention.
-    if (!await _outsideBusiness()) throw const MediaNotAllowed();
+    if (!await _outsideBusiness(propagateRateLimit: localHandoff != null)) {
+      throw const MediaNotAllowed();
+    }
     localHandoff?.checkSession();
     final id = localHandoff?.messageId ?? _uuid.v4();
     final folder = MediaService.uploadFolder(id);

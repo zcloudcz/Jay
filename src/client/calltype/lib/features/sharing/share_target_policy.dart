@@ -3,6 +3,7 @@ import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/network/user_safety_api.dart';
 import 'package:calltype_core/spaces/space_service.dart' show SpaceKeyState;
 import 'package:calltype_core/storage/database.dart';
+import 'package:dio/dio.dart';
 
 import '../chat/chat_controller.dart';
 import '../spaces/space_controller.dart';
@@ -126,6 +127,11 @@ class ShareTargetPolicy {
             writableChannel(detail, conversationId);
       }
       return current();
+    } on DioException catch (error) {
+      // A retryable capacity response is not a permanent permission denial.
+      // The durable share importer honors Retry-After before revalidating.
+      if (error.response?.statusCode == 429) rethrow;
+      return false;
     } on Object {
       // Offline/unknown permission cannot turn a retained history row into a
       // new share destination. The staged draft remains available for retry.

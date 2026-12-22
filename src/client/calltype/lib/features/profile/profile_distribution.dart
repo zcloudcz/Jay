@@ -56,12 +56,22 @@ class ProfileDistribution {
       record = await profiles.own();
     }
     // A large or unavailable peer audience must never starve own companions.
-    await _syncOwn(
-      owner,
-      record,
-      head.version == record?.grant.version &&
-          head.id == record?.grant.avatarId,
-    );
+    Object? ownFailure;
+    StackTrace? ownFailureStack;
+    try {
+      await _syncOwn(
+        owner,
+        record,
+        head.version == record?.grant.version &&
+            head.id == record?.grant.avatarId,
+      );
+    } catch (error, stack) {
+      if (profiles.self() != owner) rethrow;
+      // An unavailable companion must not prevent ordinary peers being served.
+      // Own-device receipts keep the successful part of this pass idempotent.
+      ownFailure = error;
+      ownFailureStack = stack;
+    }
     final eligible = await audience();
     if (profiles.self() != owner) throw StateError('Profile identity changed');
     final previous = await profiles.store.read('audience:$owner');
@@ -112,32 +122,76 @@ class ProfileDistribution {
       // Retain the cursor across rate limits and process restarts, while still
       // loading the live audience before every send (never resume stale access).
       final batch = <String, List<String>>{};
-      for (final identity in remaining.take(identitiesPerPass)) {
-        batch[identity] = await verifiedDevices(identity);
+      Object? failure;
+      StackTrace? failureStack;
+      void failed(Object error, StackTrace stack) {
+        if (profiles.self() != owner) {
+          throw StateError('Profile identity changed');
+        }
+        failure ??= error;
+        failureStack ??= stack;
+      }
+
+      void defer(String identity) {
+        remaining.remove(identity);
+        remaining.add(identity);
+      }
+
+      for (final identity in remaining.take(identitiesPerPass).toList()) {
+        try {
+          batch[identity] = await verifiedDevices(identity);
+        } catch (error, stack) {
+          // A bad device list must not starve unrelated identities, including
+          // those beyond this bounded batch. Retry failures at the queue tail.
+          failed(error, stack);
+          defer(identity);
+          await checkpoint();
+        }
       }
       final capable = (await capableDevices(
         batch.values.expand((ids) => ids),
       )).toSet();
       for (final entry in batch.entries) {
-        for (final device in entry.value.where(capable.contains)) {
-          await _send(
-            owner: owner,
-            identity: entry.key,
-            device: device,
-            type: profileType,
-            recordOwner: owner,
-            record: record,
-          );
+        var complete = entry.value.isNotEmpty;
+        for (final device in entry.value) {
+          if (!capable.contains(device)) {
+            // Old clients may upgrade without a membership or profile event.
+            // Keep them in the bounded retry queue, with successful devices
+            // protected by their durable receipts on subsequent passes.
+            complete = false;
+            continue;
+          }
+          try {
+            await _send(
+              owner: owner,
+              identity: entry.key,
+              device: device,
+              type: profileType,
+              recordOwner: owner,
+              record: record,
+            );
+          } catch (error, stack) {
+            failed(error, stack);
+            complete = false;
+          }
         }
-        remaining.remove(entry.key);
+        if (complete) {
+          remaining.remove(entry.key);
+        } else {
+          defer(entry.key);
+        }
         await checkpoint();
       }
       needsAudienceRetry = remaining.isNotEmpty;
       if (!needsAudienceRetry) await profiles.store.delete(workKey);
+      if (failure != null) Error.throwWithStackTrace(failure!, failureStack!);
     }
     // Rotation may have published a replacement after the early own sync.
     if (record?.grant.version != head.version) {
       await _syncOwn(owner, record, current);
+    }
+    if (ownFailure != null) {
+      Error.throwWithStackTrace(ownFailure, ownFailureStack!);
     }
   }
 
@@ -157,6 +211,8 @@ class ProfileDistribution {
     needsOwnCapabilityRetry =
         hasContent &&
         ownTargets.any((id) => id != selfDevice() && !ownDevices.contains(id));
+    Object? failure;
+    StackTrace? failureStack;
     for (final raw in section['records'] as List) {
       final row = raw as Map;
       final recordOwner = row['owner'] as String;
@@ -164,16 +220,23 @@ class ProfileDistribution {
       if (recordOwner == owner && !current) continue;
       for (final device in ownDevices) {
         if (device == selfDevice()) continue;
-        await _send(
-          owner: owner,
-          identity: owner,
-          device: device,
-          type: profileSyncType,
-          recordOwner: recordOwner,
-          record: entry,
-        );
+        try {
+          await _send(
+            owner: owner,
+            identity: owner,
+            device: device,
+            type: profileSyncType,
+            recordOwner: recordOwner,
+            record: entry,
+          );
+        } catch (error, stack) {
+          if (profiles.self() != owner) rethrow;
+          failure ??= error;
+          failureStack ??= stack;
+        }
       }
     }
+    if (failure != null) Error.throwWithStackTrace(failure, failureStack!);
   }
 
   Future<void> _send({

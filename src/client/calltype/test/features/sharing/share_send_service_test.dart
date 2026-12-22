@@ -17,6 +17,9 @@ import 'package:calltype/features/media/media_store_memory.dart';
 import 'package:calltype/features/sharing/share_intake.dart';
 import 'package:calltype/features/sharing/share_runtime.dart';
 import 'package:calltype/features/sharing/share_send_service.dart';
+import 'package:calltype/features/sharing/share_target_policy.dart';
+import 'package:dio/dio.dart';
+import '../profile/profile_api_test.dart' show Adapter;
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/crypto/session_manager.dart';
 import 'package:calltype_core/devices/device_directory.dart';
@@ -74,7 +77,7 @@ class Intake implements ShareIntake {
 }
 
 class Api extends ApiClient {
-  Api(this.peer) : super(baseUrl: 'http://unused');
+  Api(this.peer, {super.dio}) : super(baseUrl: 'http://unused');
   final TestDevice peer;
   @override
   Future<Map<String, dynamic>> getKeyBundle(String id) => peer.keyBundle();
@@ -84,6 +87,18 @@ class Hub extends SignalRClient {
   Hub() : super(baseUrl: 'http://unused', deviceId: 'alice');
   bool fail = false;
   final sent = <(String, String)>[];
+  @override
+  Future<void> sendGroupFanout(
+    String groupId,
+    Map<String, String> encryptedPayloads, {
+    required String messageId,
+    bool silent = false,
+  }) => sendDirectFanout(
+    groupId,
+    encryptedPayloads,
+    messageId: messageId,
+    silent: silent,
+  );
   @override
   Future<void> sendDirectFanout(
     String recipientIdentityId,
@@ -115,17 +130,21 @@ void main() {
     Uint8List.fromList([1, 2, 3]),
     mimeType: item.mime,
   );
-  ShareSendService sender({Future<PickedMedia> Function(SharedItem)? source}) =>
-      ShareSendService(
-        database: alice.db,
-        media: media,
-        secrets: alice.secureStorage,
-        intake: intake,
-        gate: gate,
-        identity: 'alice',
-        canSend: (_) async => writable,
-        openFile: source ?? open,
-      );
+  ShareSendService sender({
+    Future<PickedMedia> Function(SharedItem)? source,
+    Future<bool> Function(ChatController)? permission,
+    Future<void> Function(Duration)? wait,
+  }) => ShareSendService(
+    database: alice.db,
+    media: media,
+    secrets: alice.secureStorage,
+    intake: intake,
+    gate: gate,
+    identity: 'alice',
+    canSend: permission ?? (_) async => writable,
+    openFile: source ?? open,
+    waitForRateLimit: wait,
+  );
   ChatController makeChat() => ChatController(
     database: alice.db,
     signalRClient: hub,
@@ -319,6 +338,251 @@ void main() {
         final info = MediaInfo.tryDecode(row.body)!;
         expect(store.bytesOf(info.id, info.name), [1, 2, 3]);
       }
+    },
+  );
+
+  test(
+    '20 group files consolidate checks and continue across HTTP 429',
+    () async {
+      final paths = <String>[];
+      final waits = <Duration>[];
+      var windowRequests = 0;
+      final dio = Dio(BaseOptions(baseUrl: 'http://unused'))
+        ..httpClientAdapter = Adapter((request, _) async {
+          paths.add(request.path);
+          if (++windowRequests > 45) {
+            return ResponseBody.fromString(
+              '',
+              429,
+              headers: {
+                'retry-after': ['7'],
+              },
+            );
+          }
+          final Object body;
+          if (request.path == '/groups/bob') {
+            body = <String, Object>{};
+          } else if (request.path == '/groups/bob/members') {
+            body = [
+              for (final id in ['alice', 'bob'])
+                {'deviceId': id, 'role': 'member'},
+            ];
+          } else {
+            throw StateError('Unexpected endpoint: ${request.path}');
+          }
+          return ResponseBody.fromString(
+            jsonEncode(body),
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['application/json'],
+            },
+          );
+        });
+      final api = Api(bob, dio: dio);
+      chat.dispose();
+      await (alice.db.update(alice.db.conversations)
+            ..where((c) => c.id.equals('bob')))
+          .write(const ConversationsCompanion(type: Value('group')));
+      chat = ChatController(
+        database: alice.db,
+        signalRClient: hub,
+        sessionManager: alice.sessions,
+        inbox: inbox,
+        apiClient: api,
+        conversationId: 'bob',
+        directory: alice.directory,
+        media: media,
+        autoMarkRead: false,
+      );
+      final policy = ShareTargetPolicy(
+        database: alice.db,
+        api: api,
+        directory: () => alice.directory,
+        isBlocked: (_) => false,
+        loadSpace: (_) async => null,
+      );
+      final p = payload(text: '', files: 20);
+      intake.rows = [p];
+      final service = sender(
+        permission: policy.canSend,
+        wait: (delay) async {
+          waits.add(delay);
+          windowRequests = 0;
+        },
+      );
+      final ids = await service.send(
+        payload: p,
+        review: review(text: '', items: List.generate(20, (i) => i)),
+        chat: chat,
+      );
+      expect(waits, [const Duration(seconds: 7)]);
+      expect(
+        paths.length,
+        lessThan(90),
+        reason: 'No redundant pre-stream roster fetch per file',
+      );
+      expect(ids.toSet(), hasLength(20));
+      expect(await alice.db.select(alice.db.messages).get(), hasLength(20));
+      expect(hub.sent.map((s) => s.$1).toSet(), ids.toSet());
+      expect(remote.created, hasLength(20));
+      expect(intake.cleared, [batchId]);
+    },
+  );
+
+  for (final business in [false, true]) {
+    test(
+      'business check 429 retries without bypassing policy, business=$business',
+      () async {
+        var reads = 0;
+        final waits = <Duration>[];
+        final dio = Dio(BaseOptions(baseUrl: 'http://unused'))
+          ..httpClientAdapter = Adapter((request, _) async {
+            final Object body;
+            if (request.path == '/groups/bob') {
+              // The controller also does a best-effort metadata read on open.
+              // Exhaust that read AND the import check to exercise our waiter.
+              if (++reads <= 2) {
+                return ResponseBody.fromString(
+                  '',
+                  429,
+                  headers: {
+                    'retry-after': ['1'],
+                  },
+                );
+              }
+              body = {if (business) 'organizationId': 'org'};
+            } else if (request.path == '/groups/bob/members') {
+              body = [
+                for (final id in ['alice', 'bob']) {'deviceId': id},
+              ];
+            } else {
+              throw StateError('Unexpected endpoint: ${request.path}');
+            }
+            return ResponseBody.fromString(
+              jsonEncode(body),
+              200,
+              headers: {
+                Headers.contentTypeHeader: ['application/json'],
+              },
+            );
+          });
+        chat.dispose();
+        await (alice.db.update(alice.db.conversations)
+              ..where((c) => c.id.equals('bob')))
+            .write(const ConversationsCompanion(type: Value('group')));
+        chat = ChatController(
+          database: alice.db,
+          signalRClient: hub,
+          sessionManager: alice.sessions,
+          inbox: inbox,
+          apiClient: Api(bob, dio: dio),
+          conversationId: 'bob',
+          directory: alice.directory,
+          media: media,
+          autoMarkRead: false,
+        );
+        final service = sender(
+          wait: (delay) async {
+            waits.add(delay);
+          },
+        );
+        final p = payload(text: '', files: 1);
+        intake.rows = [p];
+        final flow = service.send(
+          payload: p,
+          review: review(text: '', items: [0]),
+          chat: chat,
+        );
+        if (business) {
+          await expectLater(flow, throwsA(isA<MediaNotAllowed>()));
+          expect(await alice.db.select(alice.db.messages).get(), isEmpty);
+          expect(remote.created, isEmpty);
+          expect(intake.cleared, isEmpty);
+        } else {
+          expect(await flow, hasLength(1));
+          expect(remote.created, hasLength(1));
+          expect(hub.sent, hasLength(1));
+          expect(intake.cleared, [batchId]);
+        }
+        expect(reads, 3);
+        expect(waits, [const Duration(seconds: 1)]);
+      },
+    );
+  }
+
+  DioException limited([String? retryAfter = '2']) {
+    final request = RequestOptions(path: '/groups/bob');
+    return DioException(
+      requestOptions: request,
+      response: Response(
+        requestOptions: request,
+        statusCode: 429,
+        headers: Headers.fromMap({
+          if (retryAfter != null) 'retry-after': [retryAfter],
+        }),
+      ),
+    );
+  }
+
+  test(
+    'rate-limited partial receipt survives retry exhaustion and restart',
+    () async {
+      final p = payload(text: '', files: 2);
+      intake.rows = [p];
+      var checks = 0;
+      final waits = <Duration>[];
+      final first = sender(
+        permission: (_) async {
+          if (++checks > 2) throw limited(null);
+          return true;
+        },
+        wait: (delay) async {
+          waits.add(delay);
+        },
+      );
+      await expectLater(
+        first.send(
+          payload: p,
+          review: review(text: '', items: [0, 1]),
+          chat: chat,
+        ),
+        throwsA(isA<DioException>()),
+      );
+      expect(waits, List.filled(3, const Duration(seconds: 60)));
+      expect(await alice.db.select(alice.db.messages).get(), hasLength(1));
+      expect(intake.cleared, isEmpty);
+      final restarted = sender();
+      final ids = await restarted.send(
+        payload: p,
+        review: (await restarted.loadReview(batchId))!,
+        chat: chat,
+      );
+      expect(ids, hasLength(2));
+      expect(hub.sent.map((s) => s.$1).toSet(), ids.toSet());
+      expect(hub.sent, hasLength(2));
+      expect(remote.created, hasLength(2));
+      expect(intake.cleared, [batchId]);
+    },
+  );
+
+  test(
+    'lock then unlock during Retry-After invalidates the batch lease',
+    () async {
+      final waits = <Duration>[];
+      await expectLater(
+        sender(
+          permission: (_) async => throw limited(),
+          wait: (delay) async {
+            waits.add(delay);
+            gate.close();
+            gate.unlocked = true;
+          },
+        ).send(payload: payload(), review: review(), chat: chat),
+        throwsStateError,
+      );
+      expect(waits, [const Duration(seconds: 2)]);
+      expect(await alice.db.select(alice.db.messages).get(), isEmpty);
+      expect(hub.sent, isEmpty);
     },
   );
 

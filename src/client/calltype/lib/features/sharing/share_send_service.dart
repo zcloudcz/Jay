@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:calltype_core/storage/database.dart';
 import 'package:calltype_core/storage/secret_store.dart';
 import 'package:drift/drift.dart';
+import 'package:dio/dio.dart';
 import 'package:image_picker/image_picker.dart' show XFile;
 import 'package:uuid/uuid.dart';
 
@@ -59,7 +60,9 @@ class ShareSendService {
     required this.canSend,
     required this.media,
     Future<PickedMedia> Function(SharedItem)? openFile,
-  }) : _openFile = openFile ?? openNativeFile;
+    Future<void> Function(Duration)? waitForRateLimit,
+  }) : _openFile = openFile ?? openNativeFile,
+       _waitForRateLimit = waitForRateLimit ?? Future<void>.delayed;
 
   final AppDatabase database;
   final SecretStore secrets;
@@ -72,6 +75,35 @@ class ShareSendService {
   /// because a chooser result is not proof of permission at send time.
   final Future<bool> Function(ChatController) canSend;
   final Future<PickedMedia> Function(SharedItem) _openFile;
+  final Future<void> Function(Duration) _waitForRateLimit;
+
+  /// Only local import and read-only permission checks are replayed here, never
+  /// a delivery. Receipts stay durable; network delivery belongs to the outbox.
+  Future<T> _rateLimited<T>(
+    Future<T> Function() action,
+    void Function() check,
+  ) async {
+    for (var attempt = 0; ; attempt++) {
+      check();
+      try {
+        return await action();
+      } on DioException catch (error) {
+        if (error.response?.statusCode != 429 || attempt >= 3) rethrow;
+        final seconds = int.tryParse(
+          error.response?.headers.value('retry-after') ?? '',
+        );
+        // Production supplies delta-seconds. Missing/invalid headers wait a
+        // whole API window instead of hammering the same exhausted limiter.
+        final delay = Duration(
+          seconds: seconds == null || seconds < 1 ? 60 : seconds,
+        );
+        if (delay > const Duration(minutes: 5)) rethrow;
+        await _waitForRateLimit(delay);
+        check();
+      }
+    }
+  }
+
   static final _busy = Expando<bool>();
   Completer<void>? _importing;
   static const _uuid = Uuid();
@@ -147,6 +179,10 @@ class ShareSendService {
       _validate(payload, review);
       void check() {
         session.check();
+        if (DateTime.now().difference(payload.createdAt) >=
+            const Duration(hours: 24)) {
+          throw StateError('Share expired');
+        }
         if (chat.myIdentityId != identity ||
             chat.conversationId != review.conversationId ||
             !identical(chat.media, media) ||
@@ -156,7 +192,9 @@ class ShareSendService {
       }
 
       check();
-      if (!await canSend(chat)) throw StateError('Share target not writable');
+      if (!await _rateLimited(() => canSend(chat), check)) {
+        throw StateError('Share target not writable');
+      }
       check();
       final snapshot = jsonEncode(review.toJson());
       final saved = await secrets.read(_reviewKey(payload.id));
@@ -192,8 +230,8 @@ class ShareSendService {
       for (var n = 0; n < ids.length; n++) {
         check();
         if (done[n]) continue;
-        if (!await canSend(chat)) throw StateError('Share target not writable');
-        check();
+        // The batch entrance and beforeCommit check bracket file streaming.
+        // A second identical pre-stream roster fetch per item adds no safety.
         final isText = hasText && n == 0;
         final fileIndex = n - (hasText ? 1 : 0);
         var file = isText
@@ -204,32 +242,35 @@ class ShareSendService {
           file = await resizedPhoto(file);
           check();
         }
-        await chat.importSharedMessage(
-          handoff: ChatLocalHandoff(
-            database: database,
-            messageId: ids[n],
-            checkSession: check,
-            beforeCommit: () async {
-              check();
-              if (!await canSend(chat)) {
-                throw StateError('Share target not writable');
-              }
-              check();
-            },
-            commitReceipt: () async {
-              // ChatController runs this inside its message/media transaction.
-              // A crash cannot leave a message without its receipt or vice versa.
-              final updated = [...done]..[n] = true;
-              await _writeReceipt(payload.id, {
-                ...receipt!,
-                'done': updated,
-                'complete': updated.every((d) => d),
-              });
-            },
+        await _rateLimited(
+          () => chat.importSharedMessage(
+            handoff: ChatLocalHandoff(
+              database: database,
+              messageId: ids[n],
+              checkSession: check,
+              beforeCommit: () async {
+                check();
+                if (!await canSend(chat)) {
+                  throw StateError('Share target not writable');
+                }
+                check();
+              },
+              commitReceipt: () async {
+                // ChatController runs this inside its message/media transaction.
+                // A crash cannot leave a message without its receipt or vice versa.
+                final updated = [...done]..[n] = true;
+                await _writeReceipt(payload.id, {
+                  ...receipt!,
+                  'done': updated,
+                  'complete': updated.every((d) => d),
+                });
+              },
+            ),
+            text: isText ? review.text : null,
+            file: file == null ? null : _guardFile(file, check),
+            caption: !isText && fileIndex == 0 ? review.caption : null,
           ),
-          text: isText ? review.text : null,
-          file: file == null ? null : _guardFile(file, check),
-          caption: !isText && fileIndex == 0 ? review.caption : null,
+          check,
         );
         done[n] = true;
         receipt['done'] = done;
