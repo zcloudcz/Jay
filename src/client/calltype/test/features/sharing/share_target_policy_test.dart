@@ -56,6 +56,7 @@ void main() {
   late List<String> blocked;
   late bool localBlocked;
   late bool fail;
+  int blockReads = 0;
   SpaceDetail? loaded;
   late List<String> requestedSpaces;
 
@@ -73,6 +74,7 @@ void main() {
         if (fail) return ResponseBody.fromString('', 503);
         Object body;
         if (request.path == '/blocks') {
+          blockReads++;
           body = {
             'blocks': [
               for (final id in blocked) {'deviceId': id},
@@ -113,6 +115,25 @@ void main() {
         .insert(ConversationsCompanion.insert(id: 'group', type: 'group'));
   });
   tearDown(() => device.close());
+
+  test(
+    'a chooser scan shares block evidence, send rechecks, and lock invalidates a scan',
+    () async {
+      blockReads = 0;
+      var active = true;
+      final check = policy.chooserCheck(() {
+        if (!active) throw StateError('closed');
+      });
+      expect(await check(peer), isTrue);
+      expect(await check(peer), isTrue);
+      expect(blockReads, 1);
+      blocked = [peer];
+      expect(await policy.allows(peer), isFalse);
+      expect(blockReads, 2);
+      active = false;
+      await expectLater(check(peer), throwsStateError);
+    },
+  );
 
   test(
     'direct target requires existing conversation and live unblocked identity',

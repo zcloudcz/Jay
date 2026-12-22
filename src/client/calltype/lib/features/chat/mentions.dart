@@ -438,6 +438,7 @@ class MentionView {
 /// member's profile name or handle, which is what those senders write.
 List<MentionView> mentionViews(
   String text, {
+  MemberNames? names,
   required List<String> ids,
   List<MentionToken> tokens = const [],
   required List<GroupMemberInfo> members,
@@ -483,7 +484,9 @@ List<MentionView> mentionViews(
           end: s.end,
           id: s.id,
           label:
-              _nonEmpty(contactOf(s.id)?.displayName) ??
+              (names == null
+                  ? _nonEmpty(contactOf(s.id)?.displayName)
+                  : names.nickname(s.id)) ??
               _nonEmpty(memberOf(s.id)?.displayName) ??
               memberOf(s.id)?.userHandle ??
               contactOf(s.id)?.userHandle ??

@@ -32,6 +32,7 @@ class CallTypeApp extends StatelessWidget {
       routerConfig: router,
       builder: (context, child) => KeyboardDismiss(
         child: SessionOverlay(
+          enableShares: true,
           child: EmergencyDrillOverlay(
             child: ActiveCallBar(router: router, child: child!),
           ),

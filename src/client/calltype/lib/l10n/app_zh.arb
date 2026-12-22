@@ -1382,5 +1382,16 @@
   "callBluetooth": "蓝牙",
   "callMuteSound": "静音",
   "chatSelectText": "选择文本",
-  "callsBluetoothPermission": "如需使用蓝牙耳机通话，请在 Jay 应用设置中授予“附近的设备”权限。"
+  "callsBluetoothPermission": "如需使用蓝牙耳机通话，请在 Jay 应用设置中授予“附近的设备”权限。",
+  "profilePhoto": "个人头像",
+  "profileConflict": "另一台设备已更改头像。请重新选择以覆盖此更改。",
+  "profileFailed": "无法更新头像。请检查网络连接。",
+  "profilePending": "头像更改待处理",
+  "shareDiscard": "放弃",
+  "profileAudience": "除已屏蔽的用户外，联系人以及所在群组和空间的成员都能看到头像。删除联系人后，对方仍可通过共同的群组或空间查看。离线或超出配额可能延迟密钥轮换。已保存的副本仍会保留。",
+  "shareSendTo": "发送给",
+  "shareSearch": "搜索聊天",
+  "shareFailed": "无法分享。请检查文件和网络连接。",
+  "shareRemaining": "重试剩余项目",
+  "shareResize": "缩小照片"
 }

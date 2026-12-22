@@ -334,7 +334,7 @@ class _ChannelAdminsScreenState extends State<ChannelAdminsScreen> {
                 for (final contact in candidates)
                   ListTile(
                     key: ValueKey(contact.deviceId),
-                    leading: LetterAvatar(
+                    leading: UserAvatar(identityId: contact.deviceId,
                       name: contact.displayName ?? contact.userHandle,
                     ),
                     title: NameWithBotBadge(
@@ -381,7 +381,7 @@ class _ChannelAdminsScreenState extends State<ChannelAdminsScreen> {
     final role = channelRoleLabel(l10n, admin.role);
     return ListTile(
       key: ValueKey('admin-${admin.deviceId}'),
-      leading: LetterAvatar(name: name),
+      leading: UserAvatar(identityId: admin.deviceId, name: name),
       title: NameWithBotBadge(
         name: name,
         isBot: admin.isBot || (contact?.isBot ?? false),

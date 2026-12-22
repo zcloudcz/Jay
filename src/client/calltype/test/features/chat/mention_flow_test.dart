@@ -1,3 +1,14 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:calltype/core/network/signalr_client.dart';
+import 'package:calltype/features/chat/chat_screen.dart';
+import 'package:calltype/features/chat/message_bubble.dart';
+import 'package:calltype/features/chat_list/chat_list_controller.dart';
+import 'package:calltype/features/contacts/contacts_controller.dart';
+import 'package:calltype/shared/models/member_names.dart';
+import 'package:calltype/shared/widgets/avatar.dart';
+import 'package:flutter/material.dart' hide Table, Column;
+import 'package:provider/provider.dart';
+import '../../helpers/localized_app.dart';
 import 'dart:async';
 
 import 'package:calltype/features/backup/backup_controller.dart';
@@ -158,6 +169,7 @@ void main() {
   }
 
   setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
     driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
     server = FakeMultiDeviceServer();
     final devices = [
@@ -227,6 +239,111 @@ void main() {
         .firstWhere((m) => m.body == body)
         .id;
   }
+
+  testWidgets(
+    'channel composer picks live nickname, persists the wire id and relabels the chip',
+    (tester) async {
+      late ChatController chat;
+      final db = aPhone.db;
+      final contacts = ContactsController(database: db);
+      final chats = ChatListController(database: db);
+      late LiveMemberNames live;
+      await tester.runAsync(() async {
+        await (db.update(db.conversations)..where((c) => c.id.equals('g')))
+            .write(const ConversationsCompanion(spaceId: Value('space')));
+        live = LiveMemberNames(db);
+        chat = await open(aPhone);
+        await chats.loadConversations();
+        await contacts.loadContacts();
+      });
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox());
+        live.dispose();
+        contacts.dispose();
+        chats.dispose();
+      });
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider.value(value: db),
+            ChangeNotifierProvider<SignalRClient>.value(value: aPhone.hub),
+            ChangeNotifierProvider.value(value: chat),
+            ChangeNotifierProvider.value(value: contacts),
+            ChangeNotifierProvider.value(value: chats),
+            ChangeNotifierProvider.value(value: live),
+          ],
+          child: localizedApp(
+            home: const ChatScreen(
+              contactId: 'g',
+              spaceChannelTitle: 'Private',
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.enterText(find.byType(TextField), '@bob');
+      await tester.pump();
+      expect(find.text('Bobik'), findsOneWidget);
+      expect(
+        tester.widget<UserAvatar>(find.byType(UserAvatar)).identityId,
+        bobId,
+      );
+      await tester.tap(find.text('Bobik'));
+      await tester.pump();
+      expect(find.text('@Bobik '), findsOneWidget);
+      await tester.runAsync(() async {
+        final received = bob.db
+            .select(bob.db.messages)
+            .watch()
+            .firstWhere((rows) => rows.any((m) => m.body == '@Bobik'));
+        tester
+            .widget<IconButton>(
+              find.widgetWithIcon(IconButton, Icons.send_rounded),
+            )
+            .onPressed!();
+        final message = (await received.timeout(
+          const Duration(seconds: 10),
+        )).firstWhere((m) => m.body == '@Bobik');
+        for (final node in [aPhone, bob]) {
+          final saved = await readMentions(node.db, 'g', message.id);
+          expect(saved!.ids, [bobId]);
+          expect(saved.tokens, [const MentionToken(id: bobId, token: 'Bobik')]);
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<MessageBubble>(find.byType(MessageBubble))
+            .mentions
+            .single
+            .label,
+        'Bobik',
+      );
+      await tester.runAsync(() async {
+        final changed = Completer<void>();
+        void listener() {
+          if (live.nickname(bobId) == 'Bobby' && !changed.isCompleted) {
+            changed.complete();
+          }
+        }
+
+        live.addListener(listener);
+        await (db.update(db.contacts)..where((c) => c.deviceId.equals(bobId)))
+            .write(const ContactsCompanion(displayName: Value('Bobby')));
+        await changed.future.timeout(const Duration(seconds: 5));
+        live.removeListener(listener);
+      });
+      await tester.pump();
+      expect(
+        tester
+            .widget<MessageBubble>(find.byType(MessageBubble))
+            .mentions
+            .single
+            .label,
+        'Bobby',
+      );
+    },
+  );
 
   test('a picked nickname goes out as typed with the id and the token; every '
       'viewer sees a chip with its own name', () async {

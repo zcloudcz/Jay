@@ -45,6 +45,9 @@ final _header = RegExp(
   caseSensitive: false,
 );
 
+/// Original ranges let rich text preserve mention offsets around rejected URLs.
+Iterable<RegExpMatch> dataImageRanges(String text) => _images.allMatches(text);
+
 /// A display-only fallback for old messages, backups and bot edits. It does
 /// not decode anything (including oversized or malformed base64).
 String collapseDataImages(String text) => text.replaceAll(_images, '[image]');

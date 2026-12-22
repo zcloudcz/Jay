@@ -93,6 +93,9 @@ class ShareRuntime {
       onError(error, stack);
     } finally {
       _draining = null;
+      // A stale lease may throw after a fast unlock already requested
+      // another scan. Never lose that resume just because the old scan failed.
+      if (_requested && !_disposed) refresh();
     }
   }
 

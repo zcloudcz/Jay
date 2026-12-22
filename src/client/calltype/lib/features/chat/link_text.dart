@@ -133,7 +133,7 @@ class _LinkifiedTextState extends State<LinkifiedText> {
 
   /// Runs the detector once per text, not per frame (D6).
   void _detect({required bool textChanged}) {
-    if (textChanged) _detected = detectLinks(widget.text);
+    if (textChanged) _detected = _imageParts() == null ? detectLinks(widget.text) : const [];
     _links = widget.mentions.isEmpty
         ? _detected
         : _detected

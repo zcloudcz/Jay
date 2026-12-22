@@ -6,6 +6,9 @@ import '../core/network/group_call_manager.dart';
 import '../core/network/webrtc_manager.dart';
 import '../features/calls/active_call_bar.dart';
 import '../l10n/l10n.dart';
+import '../features/devices/device_service.dart';
+import '../features/sharing/binary_paste.dart';
+import '../features/sharing/foreground_shares.dart';
 import 'notification_routes.dart';
 import 'router.dart';
 
@@ -19,9 +22,13 @@ class SessionOverlay extends StatefulWidget {
     super.key,
     required this.child,
     this.openCall,
+    this.enableShares = false,
+    this.shares,
     this.openGroupCall,
   });
   final Widget child;
+  final bool enableShares;
+  final ShareLifecycle? shares;
 
   /// Opens the call screen for a remote device id. Defaults to pushing
   /// `/call/<id>` on the app router; a test seam, because the global router
@@ -37,6 +44,52 @@ class SessionOverlay extends StatefulWidget {
 
 class _SessionOverlayState extends State<SessionOverlay>
     with WidgetsBindingObserver {
+  ShareLifecycle? _shares;
+  DeviceService? _devices;
+  int _check = 0;
+  bool _callBusy = false;
+  bool _scheduled = false;
+  bool get _resumed =>
+      WidgetsBinding.instance.lifecycleState == null ||
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+  bool get _calling =>
+      (_calls.state != CallState.idle && _calls.state != CallState.ended) ||
+      _groupCalls?.incoming != null ||
+      _groupCalls?.inCall == true;
+
+  void _scheduleShares() {
+    if (_shares == null ||
+        _scheduled ||
+        _checking ||
+        _locked ||
+        !_resumed ||
+        _calling ||
+        pendingNotificationRoute.value != null) {
+      return;
+    }
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      if (!mounted ||
+          !_resumed ||
+          _locked ||
+          _checking ||
+          _calling ||
+          pendingNotificationRoute.value != null) {
+        return;
+      }
+      _shares?.activate();
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
+  void _shareCallChanged() {
+    if (_shares == null || _callBusy == _calling) return;
+    _callBusy = _calling;
+    _shares?.callChanged(_callBusy);
+    if (!_callBusy && _resumed && !_locked && !_checking) _checkLock();
+  }
+
   final _pin = TextEditingController();
   bool _checking = true;
   bool _locked = false;
@@ -73,12 +126,24 @@ class _SessionOverlayState extends State<SessionOverlay>
     pendingNotificationRoute.addListener(_scheduleNotificationTap);
     _groupCalls = context.read<GroupCallManager?>()
       ?..addListener(_groupCallChanged);
+    _shares = widget.shares;
+    if (widget.enableShares) {
+      final devices = _devices = context.read<DeviceService>();
+      _shares = ForegroundShares(context, devices);
+      devices.addListener(_scheduleShares);
+      router.routerDelegate.addListener(_scheduleShares);
+    }
+    _shareCallChanged();
     _checkLock();
   }
 
   Future<void> _checkLock() async {
+    _shares?.close();
+    final check = ++_check;
+    _checking = true;
     try {
       final enabled = await context.read<AppLock>().isEnabled();
+      if (!mounted || check != _check) return;
       if (mounted) {
         setState(() {
           _checking = false;
@@ -90,8 +155,9 @@ class _SessionOverlayState extends State<SessionOverlay>
         _groupCallChanged();
       }
       if (enabled) _maybeAutoBiometric();
+      if (!enabled) _scheduleShares();
     } catch (_) {
-      if (mounted) {
+      if (mounted && check == _check) {
         setState(() {
           _checking = false;
           _locked = true;
@@ -103,6 +169,7 @@ class _SessionOverlayState extends State<SessionOverlay>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _shares?.close(paused: true);
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       if (_authInProgress) return;
@@ -110,6 +177,7 @@ class _SessionOverlayState extends State<SessionOverlay>
       _checkLock();
     } else if (state == AppLifecycleState.resumed) {
       _maybeAutoBiometric();
+      _scheduleShares();
     }
   }
 
@@ -138,6 +206,7 @@ class _SessionOverlayState extends State<SessionOverlay>
   }
 
   void _callChanged() {
+    _shareCallChanged();
     // The flag is cleared by the CALL ending, not by the pushed route
     // completing: the call screen closes with `context.go('/chats')`, and
     // go_router (17.x) never completes a push() future whose page was removed
@@ -178,6 +247,7 @@ class _SessionOverlayState extends State<SessionOverlay>
   /// A group call ring opens its screen (incoming view with Join/Decline),
   /// under the same rules as a 1:1 ring: never over the lock screen.
   void _groupCallChanged() {
+    _shareCallChanged();
     final ring = _groupCalls?.incoming;
     if (ring == null) {
       _groupRingShown = null;
@@ -215,6 +285,8 @@ class _SessionOverlayState extends State<SessionOverlay>
   /// error worth a red message, the PIN field and the button are right there.
   Future<void> _unlock({bool biometric = false, bool automatic = false}) async {
     if (biometric && _authInProgress) return;
+    _shares?.close();
+    final check = _check;
     try {
       final lock = context.read<AppLock>();
       // Read before the first await: the OS prompt shows this reason.
@@ -229,7 +301,7 @@ class _SessionOverlayState extends State<SessionOverlay>
       } finally {
         if (biometric) _authInProgress = false;
       }
-      if (!mounted) return;
+      if (!mounted || check != _check) return;
       if (accepted) {
         setState(() {
           _locked = false;
@@ -239,6 +311,7 @@ class _SessionOverlayState extends State<SessionOverlay>
         });
         _callChanged();
         _groupCallChanged();
+        _scheduleShares();
       } else if (!automatic) {
         setState(() => _error = _LockError.rejected);
       }
@@ -251,6 +324,7 @@ class _SessionOverlayState extends State<SessionOverlay>
 
   void _scheduleNotificationTap() {
     if (_checking || _locked || pendingNotificationRoute.value == null) return;
+    _shares?.close();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _checking || _locked) return;
       final route = pendingNotificationRoute.value;
@@ -295,7 +369,15 @@ class _SessionOverlayState extends State<SessionOverlay>
               excluding: covered,
               child: IgnorePointer(
                 ignoring: covered,
-                child: Offstage(offstage: covered, child: widget.child),
+                child: Offstage(
+                  offstage: covered,
+                  child: _shares is ComposerShares
+                      ? Provider<ComposerShares>.value(
+                          value: _shares as ComposerShares,
+                          child: widget.child,
+                        )
+                      : widget.child,
+                ),
               ),
             ),
           ),
@@ -367,6 +449,11 @@ class _SessionOverlayState extends State<SessionOverlay>
 
   @override
   void dispose() {
+    _devices?.removeListener(_scheduleShares);
+    if (widget.enableShares) {
+      router.routerDelegate.removeListener(_scheduleShares);
+    }
+    unawaited(_shares?.dispose());
     pendingNotificationRoute.removeListener(_scheduleNotificationTap);
     WidgetsBinding.instance.removeObserver(this);
     _calls.removeListener(_callChanged);

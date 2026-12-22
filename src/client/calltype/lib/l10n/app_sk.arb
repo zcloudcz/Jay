@@ -1382,5 +1382,16 @@
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Stlmiť zvuk",
   "chatSelectText": "Vybrať text",
-  "callsBluetoothPermission": "Ak chcete telefonovať cez slúchadlá Bluetooth, povoľte v nastaveniach aplikácie Jay prístup k zariadeniam v okolí."
+  "callsBluetoothPermission": "Ak chcete telefonovať cez slúchadlá Bluetooth, povoľte v nastaveniach aplikácie Jay prístup k zariadeniam v okolí.",
+  "profilePhoto": "Profilová fotka",
+  "profileConflict": "Iné zariadenie zmenilo fotku. Ak ju chcete nahradiť, vyberte ju znova.",
+  "profileFailed": "Fotku sa nepodarilo zmeniť. Skontrolujte pripojenie.",
+  "profilePending": "Čaká sa na zmenu fotky",
+  "shareDiscard": "Zahodiť",
+  "profileAudience": "Fotku vidia ľudia z kontaktov, skupín a priestorov okrem blokovaných. Odstránený kontakt má prístup cez spoločné skupiny alebo priestory. Bez siete alebo po vyčerpaní kvóty môže výmena kľúča meškať. Uložené kópie zostanú.",
+  "shareSendTo": "Poslať komu",
+  "shareSearch": "Hľadať v četoch",
+  "shareFailed": "Zdieľanie zlyhalo. Skontrolujte súbory a pripojenie.",
+  "shareRemaining": "Zopakovať zostávajúce",
+  "shareResize": "Zmenšiť fotku"
 }

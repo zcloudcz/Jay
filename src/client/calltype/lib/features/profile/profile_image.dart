@@ -6,7 +6,7 @@ import 'profile_types.dart';
 /// not only compressed bytes, to keep small decompression bombs off the heap.
 Uint8List prepareProfileImageSync(Uint8List input) {
   try {
-    return _prepare(input);
+    return cropProfileImage((input, .5, .5, 1));
   } on FormatException {
     rethrow;
   } on Object {
@@ -15,7 +15,7 @@ Uint8List prepareProfileImageSync(Uint8List input) {
   }
 }
 
-Uint8List _prepare(Uint8List input) {
+img.Image _decode(Uint8List input) {
   if (input.length < 12 || input.length > 16 * 1024 * 1024) {
     throw const FormatException('Profile input size');
   }
@@ -32,14 +32,38 @@ Uint8List _prepare(Uint8List input) {
   }
   final decoded = decoder!.decodeFrame(0);
   if (decoded == null) throw const FormatException('Profile decode');
-  final oriented = img.bakeOrientation(decoded);
-  final side = oriented.width < oriented.height
+  return img.bakeOrientation(decoded);
+}
+
+/// A bounded, upright proxy for interactive framing. Save crops the original.
+Uint8List profilePreview(Uint8List input) {
+  try {
+    final source = _decode(input);
+    final image = source.width > 1536 || source.height > 1536
+        ? img.copyResize(
+            source,
+            width: source.width >= source.height ? 1536 : null,
+            height: source.height > source.width ? 1536 : null,
+          )
+        : source;
+    return img.encodeJpg(image..exif.clear(), quality: 90);
+  } catch (_) {
+    throw const FormatException('Profile preview');
+  }
+}
+
+typedef ProfileCrop = (Uint8List, double, double, double);
+Uint8List cropProfileImage(ProfileCrop crop) {
+  final (input, x, y, zoom) = crop;
+  final oriented = _decode(input);
+  final shortest = oriented.width < oriented.height
       ? oriented.width
       : oriented.height;
+  final side = (shortest / zoom.clamp(1, 5)).round().clamp(1, shortest);
   final cropped = img.copyCrop(
     oriented,
-    x: (oriented.width - side) ~/ 2,
-    y: (oriented.height - side) ~/ 2,
+    x: ((oriented.width - side) * x.clamp(0, 1)).floor(),
+    y: ((oriented.height - side) * y.clamp(0, 1)).floor(),
     width: side,
     height: side,
   );

@@ -92,7 +92,17 @@ class GroupCallScreen extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.groups_rounded, size: 80),
+            Stack(
+              alignment: AlignmentDirectional.bottomEnd,
+              children: [
+                UserAvatar(
+                  identityId: manager.identityOf(ring.callerId),
+                  name: _name(context, ring.callerId),
+                  radius: 40,
+                ),
+                const CircleAvatar(radius: 14, child: Icon(Icons.groups_rounded, size: 20)),
+              ],
+            ),
             const SizedBox(height: 16),
             Text(
               groupTitle ?? l10n.groupCallTitle,
@@ -160,6 +170,7 @@ class GroupCallScreen extends StatelessWidget {
         : l10n.groupCallParticipants(peers.length + 1);
     final tiles = <Widget>[
       _Tile(
+        identityId: manager.localIdentity,
         name: l10n.groupCallYou,
         renderer:
             manager.isVideo &&
@@ -173,6 +184,7 @@ class GroupCallScreen extends StatelessWidget {
       for (final peer in peers)
         _Tile(
           key: ValueKey(peer.deviceId),
+          identityId: manager.identityOf(peer.deviceId),
           name: _name(context, peer.deviceId),
           renderer: manager.isVideo && peer.hasVideo ? peer.renderer : null,
           status: peer.failed
@@ -318,6 +330,7 @@ class _Tile extends StatelessWidget {
   const _Tile({
     super.key,
     required this.name,
+    required this.identityId,
     this.renderer,
     this.mirror = false,
     this.status,
@@ -325,6 +338,7 @@ class _Tile extends StatelessWidget {
   });
 
   final String name;
+  final String identityId;
   final RTCVideoRenderer? renderer;
   final bool mirror;
   final String? status;
@@ -347,7 +361,7 @@ class _Tile extends StatelessWidget {
                 objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
               )
             else
-              Center(child: LetterAvatar(name: name, radius: 32)),
+              Center(child: UserAvatar(identityId: identityId, name: name, radius: 32)),
             Positioned(
               left: 8,
               right: 8,

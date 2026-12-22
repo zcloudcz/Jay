@@ -255,7 +255,9 @@ class _ChatListScreenState extends State<ChatListScreen> {
                       );
                       final hasActions = mutes != null || canDelete;
                       final tile = ListTile(
-                        leading: LetterAvatar(name: title),
+                        leading: row.type == 'direct'
+                            ? UserAvatar(identityId: row.id, name: title)
+                            : LetterAvatar(name: title),
                         title: NameWithBotBadge(
                           name: title,
                           isBot: contact?.isBot ?? peer?.isBot ?? false,

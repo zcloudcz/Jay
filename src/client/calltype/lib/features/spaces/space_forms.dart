@@ -1,3 +1,4 @@
+import '../../shared/widgets/avatar.dart';
 import 'package:calltype_core/messaging/space_state.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -303,6 +304,7 @@ class _SpaceEditorState extends State<SpaceEditor> {
   );
 
   Widget _pick(SpaceMemberRow row, Set<String> selected) => CheckboxListTile(
+    secondary: UserAvatar(identityId: row.identityId, name: context.watch<LiveMemberNames?>()?.nickname(row.identityId) ?? memberTitle(context.l10n, row)),
     contentPadding: EdgeInsets.zero,
     title: NameWithBotBadge(
       name: context.watch<LiveMemberNames?>()?.nickname(row.identityId) ??

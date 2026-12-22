@@ -1,5 +1,6 @@
-import 'media_store.dart';
-import 'media_store_memory.dart';
+import 'package:idb_shim/idb_browser.dart';
 
-/// Web: no file system, the session keeps media in memory (contract M13).
-MediaStore createMediaStore() => MemoryMediaStore();
+import 'indexed_upload_store.dart';
+import 'media_store.dart';
+
+MediaStore createMediaStore() => IndexedUploadStore(idbFactoryNative);

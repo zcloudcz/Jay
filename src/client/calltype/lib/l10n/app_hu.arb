@@ -1382,5 +1382,16 @@
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Hang némítása",
   "chatSelectText": "Szöveg kijelölése",
-  "callsBluetoothPermission": "Bluetooth-headsetes hívásokhoz engedélyezd a közeli eszközök elérését a Jay alkalmazás beállításaiban."
+  "callsBluetoothPermission": "Bluetooth-headsetes hívásokhoz engedélyezd a közeli eszközök elérését a Jay alkalmazás beállításaiban.",
+  "profilePhoto": "Profilkép",
+  "profileConflict": "Egy másik eszköz módosította a képet. A felülíráshoz válaszd ki újra.",
+  "profileFailed": "Nem sikerült frissíteni a képet. Ellenőrizd a kapcsolatot.",
+  "profilePending": "Függőben lévő képcsere",
+  "shareDiscard": "Elvetés",
+  "profileAudience": "A képet a névjegyeid, a csoportjaid és tereid tagjai látják, kivéve a letiltottakat. A törölt névjegyek közös csoporton vagy téren át továbbra is hozzáférnek. Hálózat nélkül vagy a keret kimerülésekor a kulcscsere késhet. A mentett másolatok megmaradnak.",
+  "shareSendTo": "Küldés ide",
+  "shareSearch": "Csevegések keresése",
+  "shareFailed": "Sikertelen megosztás. Ellenőrizd a fájlokat és a kapcsolatot.",
+  "shareRemaining": "Maradék újrapróbálása",
+  "shareResize": "Kép kicsinyítése"
 }

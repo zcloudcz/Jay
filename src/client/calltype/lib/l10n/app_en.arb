@@ -4150,5 +4150,49 @@
   "callsBluetoothPermission": "To use a Bluetooth headset for calls, allow Nearby devices in Jay’s app settings.",
   "@callsBluetoothPermission": {
     "description": "Opens Android app settings when Bluetooth access is missing for calls"
+  },
+  "profilePhoto": "Profile photo",
+  "@profilePhoto": {
+    "description": "Own identity photo editor heading"
+  },
+  "profileConflict": "Another device changed your photo. Choose it again to replace that change.",
+  "@profileConflict": {
+    "description": "Another device won a concurrent photo edit"
+  },
+  "profileFailed": "Could not update your photo. Check your connection.",
+  "@profileFailed": {
+    "description": "Photo publication failure"
+  },
+  "profilePending": "Photo change pending",
+  "@profilePending": {
+    "description": "Uncommitted photo or restore waiting for retry"
+  },
+  "shareDiscard": "Discard",
+  "@shareDiscard": {
+    "description": "Discard a pending edit"
+  },
+  "profileAudience": "People in your contacts, groups and spaces can see your photo, except blocked users. Removing a contact still leaves access through shared groups or spaces. Offline or quota limits can delay key rotation. Saved copies remain.",
+  "@profileAudience": {
+    "description": "Photo audience, revocation and cached copy limitations"
+  },
+  "shareSendTo": "Send to",
+  "@shareSendTo": {
+    "description": "Incoming share destination chooser"
+  },
+  "shareSearch": "Search chats",
+  "@shareSearch": {
+    "description": "Search recent conversations by name or handle"
+  },
+  "shareFailed": "Unable to share. Check the files and your connection.",
+  "@shareFailed": {
+    "description": "Incoming batch failed to stage or import"
+  },
+  "shareRemaining": "Retry remaining",
+  "@shareRemaining": {
+    "description": "Retry only the uncommitted part of a shared batch"
+  },
+  "shareResize": "Reduce photo size",
+  "@shareResize": {
+    "description": "Option to prepare a smaller JPEG before import"
   }
 }

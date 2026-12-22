@@ -315,7 +315,7 @@ class _ContactTile extends StatelessWidget {
     final colors = maybeParticipantColors(context, listen: false);
 
     return ListTile(
-      leading: LetterAvatar(name: name),
+      leading: UserAvatar(identityId: contact.deviceId, name: name),
       title: NameWithBotBadge(name: name, isBot: contact.isBot as bool),
       subtitle: Text(
         contact.userHandle,

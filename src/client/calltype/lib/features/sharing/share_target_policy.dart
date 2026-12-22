@@ -47,11 +47,36 @@ class ShareTargetPolicy {
     return allows(chat.conversationId);
   }
 
-  Future<bool> allows(String conversationId) async {
+  /// One block list and one refresh per space for a single chooser scan.
+  /// Explicit send still uses uncached allows() for every policy check.
+  Future<bool> Function(String) chooserCheck(void Function() check) {
+    Future<List<BlockedUser>>? blocks;
+    final spaces = <String, Future<SpaceDetail?>>{};
+    return (id) => _allows(
+      id,
+      check,
+      () => blocks ??= api.getBlockedUsers(),
+      (space) => spaces.putIfAbsent(space, () => loadSpace(space)),
+    );
+  }
+
+  Future<bool> allows(String conversationId) =>
+      _allows(conversationId, () {}, api.getBlockedUsers, loadSpace);
+
+  Future<bool> _allows(
+    String conversationId,
+    void Function() check,
+    Future<List<BlockedUser>> Function() loadBlocks,
+    Future<SpaceDetail?> Function(String) spaceDetail,
+  ) async {
+    check();
     final dir = directory();
     final identity = dir.selfIdentityId;
-    bool current() =>
-        identical(directory(), dir) && dir.selfIdentityId == identity;
+    bool current() {
+      check();
+      return identical(directory(), dir) && dir.selfIdentityId == identity;
+    }
+
     try {
       final conversation = await (database.select(
         database.conversations,
@@ -64,17 +89,19 @@ class ShareTargetPolicy {
         final cachedBlock = await (database.select(
           database.backupState,
         )..where((s) => s.key.equals('block:$peer'))).getSingleOrNull();
-        if (cachedBlock != null) return false;
-        final blocked = await api.getBlockedUsers();
+        if (!current() || cachedBlock != null) return false;
+        final blocked = await loadBlocks();
         return current() &&
             !isBlocked(peer) &&
             !blocked.any((user) => user.deviceId.toLowerCase() == peer);
       }
       if (conversation.type != 'group') return false;
       final details = await api.getGroup(conversationId);
+      if (!current()) return false;
       final members = await api.getGroupMemberInfos(conversationId);
       var member = false;
       for (final entry in members) {
+        check();
         if (await dir.identityOf(entry.deviceId) == identity &&
             entry.role != 'auditor') {
           member = true;
@@ -93,7 +120,7 @@ class ShareTargetPolicy {
           : conversation.spaceId;
       if (rawSpace is Map && rawSpace['archived'] == true) return false;
       if (spaceId != null) {
-        final detail = await loadSpace(spaceId);
+        final detail = await spaceDetail(spaceId);
         return current() &&
             detail != null &&
             writableChannel(detail, conversationId);

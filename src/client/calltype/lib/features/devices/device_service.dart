@@ -147,6 +147,7 @@ class DeviceService extends ChangeNotifier {
   final SignalRClient _signalR;
   static const _uuid = Uuid();
 
+  Future<void> Function()? beforeIdentityChange;
   DeviceDirectory? _directory;
   StreamSubscription<DeviceListChange>? _changes;
   StreamSubscription<Map<String, dynamic>>? _hints;
@@ -183,6 +184,15 @@ class DeviceService extends ChangeNotifier {
       selfIdentityKey: _keys.getPublicIdentityKey,
     );
     await directory.load();
+    directory.beforeIdentityChange = () async {
+      // A native staging failure must never prevent verified revocation.
+      // Foreground shares stay closed and retry cleanup before rebinding.
+      try {
+        await beforeIdentityChange?.call();
+      } on Object {
+        // The stored foreground owner still prevents draft reassignment.
+      }
+    };
     _directory = directory;
     // Before anything else can read the key, and before the interrupted
     // wipe below (seed first, see [_wipe]).
@@ -732,6 +742,7 @@ class DeviceService extends ChangeNotifier {
     final directory = this.directory;
     final refusal = await linkResetRefusal();
     if (refusal != null) throw LinkResetRefused(refusal);
+    await beforeIdentityChange?.call();
     await MessageProcessingQueue.forDatabase(_db).run(() async {
       // Seed first, like [_wipe]. A copy here is a stray from an earlier
       // link (a device that may reset is no companion), so deleting it

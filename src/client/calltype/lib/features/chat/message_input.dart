@@ -1,3 +1,5 @@
+import '../sharing/binary_paste.dart';
+import '../../shared/widgets/avatar.dart';
 import 'dart:async';
 
 import 'package:calltype_core/messaging/run_options.dart';
@@ -29,6 +31,7 @@ class MessageInput extends StatefulWidget {
     super.key,
     required this.onSend,
     this.onAttachment,
+    this.shareConversation,
     this.mentionCandidates = const [],
     this.replyAuthor,
     this.replyText,
@@ -50,6 +53,9 @@ class MessageInput extends StatefulWidget {
     this.botBusyOf,
     this.onSendRun,
   });
+
+  /// Desktop gestures are enabled only in writable conversations.
+  final String? shareConversation;
 
   /// Lines the field grows to before it scrolls inside.
   static const maxComposerLines = 6;
@@ -144,7 +150,7 @@ class _MessageInputState extends State<MessageInput>
           ?.group(1);
 
   List<String> _mentionsFor(String text) {
-    if (!widget.group) return const [];
+    if (!widget.group) return mentionedIds(text, _picked);
     final slashTarget = _slashTarget(text);
     // Resolve typed and restored bot mentions as well as inserted suggestions.
     // The group roster supplies the bot's wire-facing name and handle. A
@@ -153,6 +159,7 @@ class _MessageInputState extends State<MessageInput>
       ...composerMentionIds(
         text,
         picked: _picked,
+        members: widget.mentionCandidates,
         bots: [
           for (final bot in widget.runBots)
             (id: bot.deviceId, name: bot.name, handle: bot.handle),
@@ -720,7 +727,7 @@ class _MessageInputState extends State<MessageInput>
           _syncRunBot();
         }
       } else if (withMentions != null) {
-        await withMentions(text, mentionedIds(text, _picked));
+        await withMentions(text, _mentionsFor(text));
       } else {
         await widget.onSend(text);
       }
@@ -825,8 +832,11 @@ class _MessageInputState extends State<MessageInput>
   // One tap region with the text field: tapping send, attach or a
   // suggestion is not a "tap outside" that would drop the keyboard first.
   @override
-  Widget build(BuildContext context) =>
-      TextFieldTapRegion(child: _buildBar(context));
+  Widget build(BuildContext context) {
+    final bar = TextFieldTapRegion(child: _buildBar(context));
+    final id = widget.shareConversation;
+    return id == null ? bar : BinaryPaste(focus: _focus, conversation: id, child: bar);
+  }
 
   Widget _buildBar(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -881,6 +891,7 @@ class _MessageInputState extends State<MessageInput>
                     final c = _suggestions[i];
                     return ListTile(
                       dense: true,
+                      leading: c.id == null ? null : UserAvatar(identityId: c.id!, name: c.label, radius: 16),
                       title: NameWithBotBadge(name: c.label, isBot: c.isBot),
                       subtitle: c.profileName == null && c.detail == null
                           ? null

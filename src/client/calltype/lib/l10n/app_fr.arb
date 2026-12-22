@@ -1382,5 +1382,16 @@
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Couper le son",
   "chatSelectText": "Sélectionner le texte",
-  "callsBluetoothPermission": "Pour utiliser un casque Bluetooth pendant les appels, autorisez l’accès aux appareils à proximité dans les paramètres de Jay."
+  "callsBluetoothPermission": "Pour utiliser un casque Bluetooth pendant les appels, autorisez l’accès aux appareils à proximité dans les paramètres de Jay.",
+  "profilePhoto": "Photo de profil",
+  "profileConflict": "Un autre appareil a modifié la photo. Sélectionnez-la à nouveau pour la remplacer.",
+  "profileFailed": "Impossible de modifier la photo. Vérifiez la connexion.",
+  "profilePending": "Modification de photo en attente",
+  "shareDiscard": "Ignorer",
+  "profileAudience": "Vos contacts et les personnes de vos groupes et espaces voient votre photo, sauf les personnes bloquées. Un contact supprimé garde accès via les groupes ou espaces communs. Hors ligne ou si le quota est atteint, le changement de clé peut tarder. Les copies enregistrées restent.",
+  "shareSendTo": "Envoyer à",
+  "shareSearch": "Rechercher des discussions",
+  "shareFailed": "Partage impossible. Vérifiez les fichiers et la connexion.",
+  "shareRemaining": "Réessayer le reste",
+  "shareResize": "Réduire la photo"
 }

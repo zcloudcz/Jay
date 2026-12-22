@@ -254,7 +254,7 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
     ].join(' · ');
     return ListTile(
       key: ValueKey('group-member-${member.deviceId}'),
-      leading: LetterAvatar(name: name),
+      leading: UserAvatar(identityId: member.deviceId, name: name),
       title: NameWithBotBadge(name: name, isBot: member.isBot),
       subtitle: subtitle.isEmpty ? null : Text(subtitle),
       trailing: makeAdmin || removeAdmin || removeMember || safety

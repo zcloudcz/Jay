@@ -1382,5 +1382,16 @@
   "callBluetooth": "Bluetooth",
   "callMuteSound": "音声をミュート",
   "chatSelectText": "テキストを選択",
-  "callsBluetoothPermission": "通話で Bluetooth ヘッドセットを使うには、Jay のアプリ設定で「付近のデバイス」を許可してください。"
+  "callsBluetoothPermission": "通話で Bluetooth ヘッドセットを使うには、Jay のアプリ設定で「付近のデバイス」を許可してください。",
+  "profilePhoto": "プロフィール写真",
+  "profileConflict": "別の端末で写真が変更されました。上書きするには選び直してください。",
+  "profileFailed": "写真を更新できません。接続を確認してください。",
+  "profilePending": "写真の変更を保留中",
+  "shareDiscard": "破棄",
+  "profileAudience": "ブロックした人を除き、連絡先とグループやスペースのメンバーが写真を見られます。連絡先から削除しても共通のグループやスペースから閲覧できます。オフライン時や上限到達時は鍵の更新が遅れることがあります。保存済みのコピーは残ります。",
+  "shareSendTo": "送信先",
+  "shareSearch": "チャットを検索",
+  "shareFailed": "共有できません。ファイルと接続を確認してください。",
+  "shareRemaining": "残りを再試行",
+  "shareResize": "写真を縮小"
 }

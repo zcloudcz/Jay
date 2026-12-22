@@ -1,3 +1,5 @@
+import '../../shared/models/member_names.dart';
+import 'package:calltype_core/messaging/data_images.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -656,7 +658,7 @@ class ChatScreen extends StatelessWidget {
     // say so instead of leaving the user guessing whether it worked.
     var copied = true;
     try {
-      await Clipboard.setData(ClipboardData(text: body));
+      await Clipboard.setData(ClipboardData(text: collapseDataImages(body)));
     } catch (_) {
       copied = false;
     }
@@ -723,7 +725,7 @@ class ChatScreen extends StatelessWidget {
     // A plain variable, not a TextEditingController: same reason as the
     // add-contact dialog (the controller would be disposed while the exit
     // animation still rebuilds the field).
-    var typed = message.body ?? '';
+    var typed = collapseDataImages(message.body ?? '');
     final text = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -901,7 +903,9 @@ class ChatScreen extends StatelessWidget {
                   contact?.userHandle ??
                   row.id;
               return ListTile(
-                leading: LetterAvatar(name: title),
+                leading: row.type == 'direct'
+                    ? UserAvatar(identityId: row.id, name: title)
+                    : LetterAvatar(name: title),
                 title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
                 onTap: () => Navigator.of(dialogContext).pop(row),
               );
@@ -1212,7 +1216,7 @@ class ChatScreen extends StatelessWidget {
         ThreadEvent.rename => l10n.threadRenamedLine(event!.title ?? ''),
         ThreadEvent.archive => l10n.threadArchivedLine,
         ThreadEvent.unarchive => l10n.threadReopenedLine,
-        null => message.body ?? '',
+        null => collapseDataImages(message.body ?? ''),
       };
       return Padding(
         padding: const EdgeInsets.all(8),
@@ -1232,10 +1236,10 @@ class ChatScreen extends StatelessWidget {
       );
     }
     if (message.type == 'call-event') {
-      return _CallEventLine(body: message.body ?? '');
+      return _CallEventLine(body: collapseDataImages(message.body ?? ''));
     }
     if (message.type == 'device-change') {
-      return _DeviceChangeLine(body: message.body ?? '');
+      return _DeviceChangeLine(body: collapseDataImages(message.body ?? ''));
     }
     final file = message.type == 'file' && !message.deleted
         ? _attachmentOf(message)
@@ -1322,7 +1326,11 @@ class ChatScreen extends StatelessWidget {
           ),
         MessageBubble(
           isText: message.type == 'text',
-          mentions: controller.mentionViewsOf(message, contacts: allContacts),
+          mentions: controller.mentionViewsOf(
+            message,
+            contacts: allContacts,
+            names: context.watch<LiveMemberNames?>()?.names,
+          ),
           onMention: (id) => context.push('/chats/${Uri.encodeComponent(id)}'),
           outlineColor: senderColor,
           quoteAccent: quoteAccent,
@@ -1355,7 +1363,7 @@ class ChatScreen extends StatelessWidget {
                   message.replySenderId!,
                   allContacts,
                 ),
-          quoteText: message.replyPreview,
+          quoteText: message.replyPreview == null ? null : collapseDataImages(message.replyPreview!),
           onQuoteTap: message.replyToId == null
               ? null
               : () => _openQuote(context, controller, message.replyToId!),
@@ -1610,6 +1618,7 @@ class ChatScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final controller = context.watch<ChatController>();
     final contactsController = context.watch<ContactsController>();
+    final live = context.watch<LiveMemberNames?>();
     final allContacts = contactsController.contacts;
     final contacts = allContacts.where((c) => c.deviceId == contactId);
     final conversations = context
@@ -1787,7 +1796,11 @@ class ChatScreen extends StatelessWidget {
                 detailsRoute: spaceDetailsRoute,
                 interactive: spaceChannelTitle == null || spaceDetailsRoute != null,
               )
-            : NameWithBotBadge(name: name, isBot: isBot),
+            : Row(children: [
+                UserAvatar(identityId: contactId, name: name, radius: 17),
+                const SizedBox(width: 8),
+                Expanded(child: NameWithBotBadge(name: name, isBot: isBot)),
+              ]),
         actions: [
           if (showCanvas case final open?)
             IconButton(
@@ -2085,6 +2098,7 @@ class ChatScreen extends StatelessWidget {
               // A new conversation is a new composer with its own draft.
               key: ValueKey('composer:$contactId:${currentThread?.rootId}'),
               autofocus: focusComposer,
+              shareConversation: conversation?.organizationId == null ? contactId : null,
               loadDraft: controller.loadDraft,
               saveDraft: controller.saveDraft,
               loadDraftMentions: controller.loadDraftMentions,
@@ -2127,6 +2141,7 @@ class ChatScreen extends StatelessWidget {
               onCancelReply: controller.cancelReply,
               mentionCandidates: group
                   ? buildMentionCandidates(
+                      names: live?.loaded == true ? live!.names : null,
                       members: controller.groupMembers,
                       contacts: allContacts,
                       myIdentityId: controller.myIdentityId,

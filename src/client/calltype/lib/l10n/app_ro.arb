@@ -1382,5 +1382,16 @@
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Dezactivează sunetul",
   "chatSelectText": "Selectează textul",
-  "callsBluetoothPermission": "Pentru a folosi căști Bluetooth în apeluri, permite accesul la dispozitivele din apropiere în setările aplicației Jay."
+  "callsBluetoothPermission": "Pentru a folosi căști Bluetooth în apeluri, permite accesul la dispozitivele din apropiere în setările aplicației Jay.",
+  "profilePhoto": "Fotografie de profil",
+  "profileConflict": "Alt dispozitiv a schimbat fotografia. Alege-o din nou pentru a o înlocui.",
+  "profileFailed": "Fotografia nu a putut fi actualizată. Verifică conexiunea.",
+  "profilePending": "Schimbare în așteptare",
+  "shareDiscard": "Renunță",
+  "profileAudience": "Contactele și persoanele din grupuri și spații văd fotografia, cu excepția celor blocate. Contactele șterse au acces prin grupuri sau spații comune. Fără conexiune sau la atingerea limitei, schimbarea cheii poate întârzia. Copiile salvate rămân.",
+  "shareSendTo": "Trimite către",
+  "shareSearch": "Caută conversații",
+  "shareFailed": "Partajarea a eșuat. Verifică fișierele și conexiunea.",
+  "shareRemaining": "Reîncearcă restul",
+  "shareResize": "Micșorează fotografia"
 }

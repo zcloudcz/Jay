@@ -919,6 +919,7 @@ Future<void> _start() async {
       db,
     ).run(keyManager.clearSyncedIdentitySigningSeed),
     wipeLocal: () async {
+      await devices.beforeIdentityChange?.call();
       await signalRClient.disconnect();
       await profileRuntime.quiesceForWipe();
       authService.clearToken();

@@ -203,7 +203,7 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
                 }
               });
             },
-      secondary: LetterAvatar(name: name),
+      secondary: UserAvatar(identityId: deviceId, name: name),
       title: NameWithBotBadge(name: name, isBot: isBot),
       subtitle: subtitle.isEmpty
           ? null

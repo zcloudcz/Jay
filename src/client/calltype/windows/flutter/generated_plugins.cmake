@@ -4,6 +4,7 @@
 
 list(APPEND FLUTTER_PLUGIN_LIST
   audioplayers_windows
+  desktop_drop
   emoji_picker_flutter
   fc_native_video_thumbnail
   file_selector_windows
@@ -12,6 +13,7 @@ list(APPEND FLUTTER_PLUGIN_LIST
   flutter_webrtc
   gal
   local_auth_windows
+  pasteboard
   record_windows
   share_plus
   url_launcher_windows

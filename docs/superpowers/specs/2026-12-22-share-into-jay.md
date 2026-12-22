@@ -1,10 +1,8 @@
 # Share into Jay, 1.10.0
 
-Status: native staging plus targeted-tested non-widget share runtime, durable
-per-item E2E handoff and live target policy are implemented. The chooser, review,
-foreground SessionOverlay lifecycle glue and desktop/web binary ingress adapters
-remain in the reserved Codex UI package. Native ingress never sends or selects
-a destination. Native/device acceptance is unverified; not release-ready.
+Status: Native staging, foreground intake, explicit review and durable local
+handoff are implemented. Physical devices, production browser storage, signing
+and TestFlight still require acceptance.
 
 ## Shared ingress contract
 
@@ -76,7 +74,7 @@ Reserved ids and completion markers prevent duplicate import after partial
 failure, process restart, native cleanup failure or deletion of a committed row.
 Review text/caption/target/order stays in SecureStorage, not plaintext SQLite.
 No receipt/review enters app backup/history. Expiry/cancel removes staged/review
-state, not committed messages. Web memory-only media is not reload-durable.
+state, not committed messages. Outgoing web storage is described below.
 
 ShareRuntime owns coalesced hints and lifecycle leases: closing invalidates
 in-flight send even if unlock happens again before an await finishes. End-session
@@ -89,12 +87,38 @@ archived/public/blocked/unready targets and stale offline permission, and detect
 a standalone group moved into a space. Existing business/companion restrictions
 remain. The send service rechecks policy after file import before commit.
 
-## Remaining UI/runtime integration
+## Foreground UI and desktop storage
 
-Follow ui-todo.md in the external implementation handoff. Do not release these native
-share registrations without the unlocked chooser/review and explicit Send flow.
-Images use existing photo preparation; files/video use normal E2E sendMedia or
-small-inline-file paths. Never forward a share automatically on route entry.
+SessionOverlay opens the identity-bound runtime after unlock and onboarding.
+Losing foreground, locking, a call or a notification tap invalidates the lease
+and dismisses the review. The stored foreground owner protects native drafts
+across interrupted identity switches. Explicit reset drains staged work before
+changing identity. A failed cleanup cannot prevent a verified device revocation.
+The previous owner remains recorded and the new session cannot present those
+drafts until cleanup succeeds.
+
+The chooser uses the current target policy, with block and space evidence
+shared within one scan only. Each explicit send still revalidates permissions.
+Short text accompanying files starts as a caption. Longer text starts as a
+separate message. Resizing stores original item indexes in the secure review
+and regenerates the JPEG from the staged original on retry.
+
+On Windows, macOS and Linux the composer accepts desktop_drop files and
+pasteboard file paths or image bytes. On web the composer accepts dropped
+blobs and clipboard files via a user paste event. Plain text follows the
+normal editor path. A desktop or browser session stages one batch at a time,
+with random private folders and a secure identity-scoped manifest. A pending
+batch must be resolved before another can replace it. The composer and its
+reply and thread state remain independent of this review.
+
+Web staged files and outgoing media persist in origin-local IndexedDB
+(jay-media-v1) as 1 MiB chunks, subject to browser quota, eviction, clearing
+site data and private browsing. Local plaintext has the browser origin's
+protection. Received downloads remain in memory. An incomplete staging journal
+is cleaned on the next scan. Cancel, expiry and reset clean uncommitted copies.
+Account deletion clears the media database. An unsubmitted review reopens from
+the original staged payload. After Send the secure review and per-item receipts
+govern retry. Browser reload recovery needs testing in real browsers.
 
 Tests: share_intake_test.dart, share_send_service_test.dart and
 share_target_policy_test.dart cover manifest/gate/native channel, actual E2E
@@ -102,4 +126,6 @@ sender plus recipient decryption, SQLite/disk close-reopen/partial recovery,
 receipt atomicity, lock/call/session reset, cleanup, streaming length checks and
 current target policy. ios/ci/test_check_share_profiles.py validates provisioning
 contracts. Physical sharing, Android single-engine behavior, Swift compilation,
-signing, chooser widgets and desktop/web actual clipboard/drop remain NOT_RUN.
+signing and actual desktop/web clipboard/drop remain NOT_RUN. Widget and
+storage tests cover explicit review, cancel, locks, calls, clipboard gestures,
+chunked storage reopen and recipient decryption with test infrastructure.

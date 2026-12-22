@@ -1382,5 +1382,16 @@
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Wycisz dźwięk",
   "chatSelectText": "Zaznacz tekst",
-  "callsBluetoothPermission": "Aby używać zestawu Bluetooth podczas połączeń, zezwól na dostęp do urządzeń w pobliżu w ustawieniach aplikacji Jay."
+  "callsBluetoothPermission": "Aby używać zestawu Bluetooth podczas połączeń, zezwól na dostęp do urządzeń w pobliżu w ustawieniach aplikacji Jay.",
+  "profilePhoto": "Zdjęcie profilowe",
+  "profileConflict": "Inne urządzenie zmieniło zdjęcie. Wybierz je ponownie, aby zastąpić zmianę.",
+  "profileFailed": "Nie udało się zmienić zdjęcia. Sprawdź połączenie.",
+  "profilePending": "Oczekująca zmiana zdjęcia",
+  "shareDiscard": "Odrzuć",
+  "profileAudience": "Zdjęcie widzą kontakty i osoby z Twoich grup i przestrzeni z wyjątkiem zablokowanych. Usunięty kontakt zachowuje dostęp przez wspólne grupy lub przestrzenie. Brak sieci lub limit może opóźnić zmianę klucza. Zapisane kopie pozostają.",
+  "shareSendTo": "Wyślij do",
+  "shareSearch": "Szukaj czatów",
+  "shareFailed": "Nie udało się udostępnić. Sprawdź pliki i połączenie.",
+  "shareRemaining": "Ponów pozostałe",
+  "shareResize": "Zmniejsz zdjęcie"
 }

@@ -5,8 +5,7 @@ import 'package:crypto/crypto.dart' as crypto;
 
 import 'media_store.dart';
 
-/// Keeps media in memory: the web store (contract M13, session only) and a
-/// test double. The web cap (512 MiB) bounds what one file can cost.
+/// Session-only downloads on web and an in-memory test double. The web cap (512 MiB) bounds what one file can cost.
 class MemoryMediaStore implements MediaStore {
   final _files = <String, Uint8List>{};
   final _parts = <String, BytesBuilder>{};

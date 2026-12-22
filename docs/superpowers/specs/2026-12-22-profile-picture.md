@@ -3,8 +3,8 @@
 Status: server relay, protocol primitives and non-widget client runtime are
 implemented. The common foreground/headless inbox now handles profile controls,
 and the app advertises profile1. Targeted client tests pass, including real
-pairwise-session late-companion delivery. PARTIAL / BLOCKED for release: Codex
-avatar/editor UI and full device/transport acceptance remain. Same-identity
+pairwise-session late-companion delivery. The identity editor and live avatar widgets are implemented.
+Full device and transport acceptance remains. Same-identity
 backup/history and provenance-based adoption onto a fresh primary identity are
 implemented and targeted-tested. Adoption never replaces an existing server
 photo or removal tombstone.
@@ -81,7 +81,7 @@ body. A sync snapshot is accepted only from an authenticated own identity.
 - Input preparation runs off-isolate: at most 16 MiB encoded, 8192 per side,
   24 million pixels, one frame. It bakes orientation, center-crops, resizes to
   512x512, removes metadata via a fresh RGB image and emits JPEG <=96 KiB.
-  Codex may provide pre-cropped input instead of the default center crop.
+  The editor offers an upright, draggable square preview with zoom before Save.
 - Downloads are cancelled at Dio ingress if the declared or received body is
   too large, then checked against the grant's ciphertext digest and AAD before
   a bounded JPEG decode. Only a 64-entry / 4 MiB memory LRU holds plaintext.
@@ -126,7 +126,7 @@ uses a fresh key, random object id and new identity binding. A peer/own snapshot
 or history import cannot schedule adoption. Archives without provenance remain
 readable but do not guess an own record. Pending adoption is never exported.
 
-Codex UI, full app composition/device acceptance, and real backup-account/history-
+Full app composition/device acceptance and real backup-account/history-
 transfer transport acceptance remain. System ringing/push remains generic.
 
 Implemented tests: ProfileAvatarTests (real PostgreSQL), protocol

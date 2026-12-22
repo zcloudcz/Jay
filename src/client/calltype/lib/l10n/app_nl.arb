@@ -1382,5 +1382,16 @@
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Geluid dempen",
   "chatSelectText": "Tekst selecteren",
-  "callsBluetoothPermission": "Geef Jay in de app-instellingen toegang tot apparaten in de buurt om te bellen met een Bluetooth-headset."
+  "callsBluetoothPermission": "Geef Jay in de app-instellingen toegang tot apparaten in de buurt om te bellen met een Bluetooth-headset.",
+  "profilePhoto": "Profielfoto",
+  "profileConflict": "Een ander apparaat heeft de foto gewijzigd. Kies deze opnieuw om de wijziging te vervangen.",
+  "profileFailed": "Foto bijwerken mislukt. Controleer je verbinding.",
+  "profilePending": "Fotowijziging in behandeling",
+  "shareDiscard": "Verwerpen",
+  "profileAudience": "Contacten en mensen in je groepen en ruimtes zien je foto, behalve geblokkeerde personen. Verwijderde contacten houden toegang via gedeelde groepen of ruimtes. Offline of bij een bereikt quotum kan de sleutelwisseling langer duren. Opgeslagen kopieën blijven bestaan.",
+  "shareSendTo": "Verzenden naar",
+  "shareSearch": "Chats zoeken",
+  "shareFailed": "Delen mislukt. Controleer de bestanden en verbinding.",
+  "shareRemaining": "Rest opnieuw proberen",
+  "shareResize": "Foto verkleinen"
 }

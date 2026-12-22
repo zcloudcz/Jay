@@ -1,3 +1,5 @@
+import 'package:calltype/features/chat/chat_controller.dart';
+import 'package:calltype_core/storage/database.dart' show Message;
 import 'dart:convert';
 
 import 'package:calltype/features/chat/data_images.dart';
@@ -10,6 +12,45 @@ const _png =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
 void main() {
+  test(
+    'restored reply previews collapse before truncation and preserve adjacent links',
+    () {
+      final message = Message(
+        id: 'saved',
+        conversationId: 'chat',
+        senderId: 'peer',
+        type: 'text',
+        body:
+            'look ![old](data:image/unknown;base64,${'A' * 1000000}) https://example.org',
+        status: 'sent',
+        createdAt: DateTime.utc(2026),
+        forwarded: false,
+        deleted: false,
+      );
+      expect(
+        ChatController.replyPreviewOf(message),
+        'look [image] https://example.org',
+      );
+    },
+  );
+
+  test('legacy malformed URLs preserve offsets and links beyond the image', () {
+    final body =
+        'a DATA:image/unknown;base64,${'!' * 1000000} @Buddy https://example.org';
+    final parts = splitDataImages(body)!;
+    expect(
+      parts.map((p) => p.text).join(),
+      'a [image] @Buddy https://example.org',
+    );
+    expect(parts.last.offset, body.indexOf(' @Buddy'));
+    expect(
+      splitDataImages(
+        'data:image/png;base64,${'A' * 1000}!${'B' * 1000}',
+      )!.single.text,
+      '[image]',
+    );
+  });
+
   test('plain text has no image parts', () {
     expect(splitDataImages('hello https://x.cz'), isNull);
   });
@@ -40,8 +81,7 @@ void main() {
 
   test('broken base64 becomes [image], never the raw payload', () {
     final parts = splitDataImages('![x](data:image/png;base64,@@@@)');
-    // Not matched by the base64 alphabet: stays text without a decode.
-    expect(parts, isNull);
+    expect(parts!.single.text, '[image]');
     final bad = splitDataImages('![x](data:image/png;base64,AAAA=AAA)')!;
     expect(bad.single.text, '[image]');
   });

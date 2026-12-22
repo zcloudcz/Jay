@@ -1382,5 +1382,16 @@
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Silenciar som",
   "chatSelectText": "Selecionar texto",
-  "callsBluetoothPermission": "Para usar fones Bluetooth em chamadas, permita o acesso a dispositivos próximos nas configurações do aplicativo Jay."
+  "callsBluetoothPermission": "Para usar fones Bluetooth em chamadas, permita o acesso a dispositivos próximos nas configurações do aplicativo Jay.",
+  "profilePhoto": "Foto de perfil",
+  "profileConflict": "Outro dispositivo alterou a foto. Selecione novamente para substituir.",
+  "profileFailed": "Não foi possível atualizar a foto. Verifique a conexão.",
+  "profilePending": "Alteração de foto pendente",
+  "shareDiscard": "Descartar",
+  "profileAudience": "Seus contatos e as pessoas dos seus grupos e espaços veem a foto, exceto quem você bloqueou. Contatos removidos mantêm acesso por grupos ou espaços em comum. Sem conexão ou sem cota, a troca de chave pode demorar. Cópias salvas permanecem.",
+  "shareSendTo": "Enviar para",
+  "shareSearch": "Pesquisar conversas",
+  "shareFailed": "Falha ao compartilhar. Verifique os arquivos e a conexão.",
+  "shareRemaining": "Tentar restantes",
+  "shareResize": "Reduzir foto"
 }

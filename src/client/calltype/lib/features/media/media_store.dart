@@ -44,11 +44,11 @@ abstract class MediaPartWriter {
 /// where the folder is the server media id (an own upload uses a
 /// temporary `up-<messageId>` folder until the server has assigned the id).
 /// Decrypted, protected by the app sandbox only (spec Limits). On web the
-/// files live in memory for the session (M13).
+/// outgoing uploads persist in IndexedDB. Downloads remain session-only.
 abstract class MediaStore {
   static MediaStore create() => platform.createMediaStore();
 
-  /// False on web: nothing survives a reload.
+  /// Whether received downloads also survive a reload.
   bool get persistent;
 
   /// Absolute path of a stored file, null when it does not exist (always

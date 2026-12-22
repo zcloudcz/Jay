@@ -218,6 +218,7 @@ class GroupCallManager extends ChangeNotifier {
   String? Function()? selfIdentity;
 
   String get _me => _signalR.deviceId.toLowerCase();
+  String get localIdentity => _myIdentity;
   String get _myIdentity =>
       (selfIdentity?.call() ?? _signalR.deviceId).toLowerCase();
 

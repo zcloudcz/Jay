@@ -1382,5 +1382,16 @@
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Disattiva audio",
   "chatSelectText": "Seleziona testo",
-  "callsBluetoothPermission": "Per usare le cuffie Bluetooth durante le chiamate, consenti l’accesso ai dispositivi nelle vicinanze nelle impostazioni di Jay."
+  "callsBluetoothPermission": "Per usare le cuffie Bluetooth durante le chiamate, consenti l’accesso ai dispositivi nelle vicinanze nelle impostazioni di Jay.",
+  "profilePhoto": "Foto del profilo",
+  "profileConflict": "Un altro dispositivo ha cambiato la foto. Selezionala di nuovo per sostituirla.",
+  "profileFailed": "Impossibile aggiornare la foto. Verifica la connessione.",
+  "profilePending": "Modifica foto in sospeso",
+  "shareDiscard": "Scarta",
+  "profileAudience": "I contatti e le persone nei tuoi gruppi e spazi vedono la foto, tranne chi hai bloccato. Un contatto rimosso mantiene l’accesso tramite gruppi o spazi comuni. Senza rete o a quota esaurita, la rotazione della chiave può tardare. Le copie salvate restano.",
+  "shareSendTo": "Invia a",
+  "shareSearch": "Cerca chat",
+  "shareFailed": "Condivisione non riuscita. Controlla i file e la connessione.",
+  "shareRemaining": "Riprova i rimanenti",
+  "shareResize": "Riduci foto"
 }

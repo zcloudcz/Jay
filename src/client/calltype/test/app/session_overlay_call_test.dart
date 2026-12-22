@@ -1,3 +1,5 @@
+import 'package:calltype/features/sharing/foreground_shares.dart';
+import 'package:calltype/app/notification_routes.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -15,6 +17,18 @@ import 'package:provider/provider.dart';
 
 import '../helpers/fake_group_calls.dart';
 import '../helpers/localized_app.dart';
+
+class _Shares implements ShareLifecycle {
+  bool active = false;
+  @override
+  void activate() => active = true;
+  @override
+  void callChanged(bool value) { if (value) close(); }
+  @override
+  void close({bool paused = false}) => active = false;
+  @override
+  Future<void> dispose() async => close();
+}
 
 class _Signal extends SignalRClient {
   _Signal() : super(baseUrl: 'http://unused', deviceId: 'me');
@@ -54,6 +68,7 @@ void main() {
     );
     addTearDown(calls.dispose);
     final opened = <String>[];
+    final shares = _Shares();
 
     await tester.pumpWidget(
       MultiProvider(
@@ -63,18 +78,24 @@ void main() {
         ],
         // openCall stands in for router.push: like the real one after go(), it
         // never reports back that the screen was closed.
-        child: localizedApp(home: SessionOverlay(openCall: opened.add, child: const SizedBox())),
+        child: localizedApp(home: SessionOverlay(shares: shares, openCall: opened.add, child: const SizedBox())),
       ),
     );
     await tester.pumpAndSettle();
 
+    expect(shares.active,isTrue);
     signal.offer('00000000-0000-4000-8000-000000000001');
     await tester.pumpAndSettle();
     expect(opened, ['caller']);
+    expect(shares.active,isFalse);
 
     signal.hangup('00000000-0000-4000-8000-000000000001');
     await tester.pumpAndSettle();
     expect(calls.state, CallState.ended);
+    expect(shares.active,isTrue);
+    pendingNotificationRoute.value='/chats/other';
+    expect(shares.active,isFalse);
+    pendingNotificationRoute.value=null;
 
     signal.offer('00000000-0000-4000-8000-000000000002');
     await tester.pumpAndSettle();

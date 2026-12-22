@@ -1382,5 +1382,16 @@
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Sesi kapat",
   "chatSelectText": "Metin seç",
-  "callsBluetoothPermission": "Aramalarda Bluetooth kulaklık kullanmak için Jay uygulama ayarlarında Yakındaki cihazlar iznini verin."
+  "callsBluetoothPermission": "Aramalarda Bluetooth kulaklık kullanmak için Jay uygulama ayarlarında Yakındaki cihazlar iznini verin.",
+  "profilePhoto": "Profil fotoğrafı",
+  "profileConflict": "Fotoğraf başka bir cihazda değiştirildi. Değişikliği geçersiz kılmak için tekrar seçin.",
+  "profileFailed": "Fotoğraf güncellenemedi. Bağlantınızı kontrol edin.",
+  "profilePending": "Fotoğraf değişikliği bekliyor",
+  "shareDiscard": "Vazgeç",
+  "profileAudience": "Engellenenler dışında kişileriniz, grup ve alan üyeleri fotoğrafı görür. Silinen kişiler ortak grup veya alanlardan erişmeye devam eder. Çevrimdışıyken veya kota dolduğunda anahtar değişimi gecikebilir. Kaydedilen kopyalar kalır.",
+  "shareSendTo": "Gönderilecek kişi",
+  "shareSearch": "Sohbet ara",
+  "shareFailed": "Paylaşılamadı. Dosyaları ve bağlantınızı kontrol edin.",
+  "shareRemaining": "Kalanları yeniden dene",
+  "shareResize": "Fotoğrafı küçült"
 }

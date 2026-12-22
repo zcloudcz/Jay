@@ -1,3 +1,4 @@
+import '../../shared/widgets/avatar.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -69,15 +70,17 @@ Widget _memberList(
     itemBuilder: (context, index) {
       final contact = available[index];
       final id = contact.deviceId;
+      final title = names.title(
+        identityId: id,
+        profileName: pickerProfile(contacts, names, id),
+        handle: contact.userHandle,
+      );
       return ListTile(
         key: ValueKey(id),
+        leading: UserAvatar(identityId: id, name: title),
         onTap: () => Navigator.pop(context, contact),
         title: NameWithBotBadge(
-          name: names.title(
-            identityId: id,
-            profileName: pickerProfile(contacts, names, id),
-            handle: contact.userHandle,
-          ),
+          name: title,
           isBot: contact.isBot,
         ),
       );

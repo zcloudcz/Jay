@@ -13,8 +13,8 @@ Malformed, empty, unsupported-encoding or oversize images collapse to [image],
 never raw base64. Final text stays a separate normal text message when nonempty.
 
 Incoming ordinary text and text edits collapse old-bot data image URLs before
-persistence. Existing saved messages still require the UI display fallback,
-which is listed in ui-todo.md. No body format/encryption primitive changed.
+persistence. Saved messages retain bounded inline rendering. Unsupported data images,
+quoted previews, editing and clipboard copies use the short fallback. No body format/encryption primitive changed.
 Tests: data_images_test.dart, data_image_send_test.dart (real pairwise E2E),
 data_image_inbox_test.dart. Future release needs BOT_BUNDLES=1 BOT_IMAGES=1;
 no bundles/images were published and no bot services restarted here.
@@ -25,5 +25,6 @@ composerMentionIds accepts all channel/group candidates, resolving typed human
 nicknames, profile names and handles as well as bots, with picked spans taking
 precedence. Suggestions keep non-contact members. channel_mentions_test.dart
 exercises prefix -> suggestion -> wire identity/token -> nickname chip model.
-MessageInput/ChatScreen must pass these candidates and LiveMemberNames; this is
-Flutter widget work in ui-todo.md. A real channel widget send test is NOT_RUN.
+ChatScreen watches LiveMemberNames and passes the channel roster to MessageInput.
+mention_flow_test.dart exercises picker selection through encrypted delivery,
+recipient mention storage and a live nickname change on the rendered bubble.

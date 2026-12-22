@@ -1,3 +1,4 @@
+import '../profile/profile_editor.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -102,6 +103,8 @@ class _IdentityScreenState extends State<IdentityScreen> {
             if (_identity == null)
               const CircularProgressIndicator()
             else ...[
+              if (_deviceId case final id?)
+                ProfileEditor(key: ValueKey(id), identityId: id, name: _handle ?? id),
               Container(
                 color: Colors.white,
                 padding: const EdgeInsets.all(16),

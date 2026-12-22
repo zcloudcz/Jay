@@ -1,3 +1,4 @@
+import 'package:calltype/shared/widgets/avatar.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -41,6 +42,7 @@ void main() {
     await manager.startCall('callee');
     await tester.pump();
     expect(find.text(l10nEn.callStateCalling), findsOneWidget);
+    expect(tester.widget<UserAvatar>(find.byType(UserAvatar)).identityId, 'callee');
 
     signal.deliver('callee', 'ringing', manager.callId!);
     await tester.pump();

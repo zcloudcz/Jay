@@ -157,8 +157,13 @@ class DeviceDirectory {
 
   bool get isCompanion => _selfIdentityId != selfDeviceId;
 
+  /// Foreground owners invalidate identity-bound work before a switch.
+  Future<void> Function()? beforeIdentityChange;
+
   Future<void> load() async {
-    _selfIdentityId = await identityOf(selfDeviceId);
+    final next = await identityOf(selfDeviceId);
+    if (next != _selfIdentityId) await beforeIdentityChange?.call();
+    _selfIdentityId = next;
   }
 
   Future<String> identityOf(String deviceId) async {

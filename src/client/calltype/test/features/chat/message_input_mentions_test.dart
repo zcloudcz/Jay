@@ -26,6 +26,58 @@ Widget _input(List<MentionCandidate> candidates) => localizedApp(
 );
 
 void main() {
+  testWidgets(
+    'channel aliases, noncontacts, live roster rename and picked collision',
+    (tester) async {
+      List<String>? sent;
+      Widget channel(String nick) => localizedApp(
+        home: Scaffold(
+          body: MessageInput(
+            group: true,
+            mentionCandidates: [
+              MentionCandidate(
+                id: 'friend',
+                label: nick,
+                token: nick,
+                profileName: 'Public',
+                detail: 'CT-ALFA-0001',
+              ),
+              const MentionCandidate(
+                id: 'other',
+                label: 'Visitor',
+                token: 'Visitor',
+                profileName: 'Buddy',
+                detail: 'CT-BETA-0001',
+              ),
+            ],
+            onSend: (_) async {},
+            onSendRun: (_, ids, _) async => sent = ids,
+          ),
+        ),
+      );
+      await tester.pumpWidget(channel('Old'));
+      await tester.enterText(find.byType(TextField), '@bud');
+      await tester.pumpWidget(channel('Buddy'));
+      await tester.tap(find.text('Buddy'));
+      await tester.pump();
+      await tester.tap(find.byTooltip(l10nEn.chatInputSend));
+      await tester.pump();
+      expect(sent, ['friend']);
+      for (final entry in {
+        'Buddy': ['friend', 'other'],
+        'Public': ['friend'],
+        'CT-ALFA-0001': ['friend'],
+        'Visitor': ['other'],
+      }.entries) {
+        await tester.enterText(find.byType(TextField), '@${entry.key}');
+        await tester.pump();
+        await tester.tap(find.byTooltip(l10nEn.chatInputSend));
+        await tester.pump();
+        expect(sent, entry.value);
+      }
+    },
+  );
+
   const robot = MentionCandidate(
     label: 'Robot',
     token: 'Robot',
@@ -90,29 +142,35 @@ void main() {
     tester,
   ) async {
     List<String>? sent;
-    await tester.pumpWidget(
-      localizedApp(
-        home: Scaffold(
-          body: MessageInput(
-            onSend: (_) async {},
-            group: true,
-            mentionCandidates: const [robot],
-            onSendRun: (_, ids, _) async => sent = ids,
-          ),
+    Widget composer(List<MentionCandidate> roster) => localizedApp(
+      home: Scaffold(
+        body: MessageInput(
+          onSend: (_) async {},
+          group: true,
+          mentionCandidates: roster,
+          onSendRun: (_, ids, _) async => sent = ids,
         ),
       ),
     );
+    await tester.pumpWidget(composer(const [robot]));
     final field = find.byType(TextField);
     await tester.enterText(field, 'hello @rob');
     await tester.pump();
     await tester.tap(find.text('Robot'));
     await tester.pump();
     await tester.enterText(field, 'hello ');
+    // Typed aliases now resolve too. The old pick must not override a
+    // different owner of that label after a roster change.
+    await tester.pumpWidget(
+      composer(const [
+        MentionCandidate(id: 'new-owner', label: 'Robot', token: 'Robot'),
+      ]),
+    );
     await tester.enterText(field, 'hello @Robot');
     await tester.pump();
     await tester.tap(find.byTooltip(l10nEn.chatInputSend));
     await tester.pump();
-    expect(sent, isEmpty);
+    expect(sent, ['new-owner']);
   });
 
   testWidgets('extending a pick cannot move it to a typed copy', (

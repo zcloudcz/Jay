@@ -1,3 +1,7 @@
+import 'package:calltype/features/sharing/share_page.dart';
+import 'package:calltype/l10n/l10n.dart';
+import 'package:flutter/material.dart' hide Table, Column;
+import '../../helpers/localized_app.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -188,6 +192,82 @@ void main() {
             ),
           )
           as Map<String, dynamic>;
+
+  testWidgets(
+    'review explicitly imports text and media, and Cancel clears a second batch',
+    (tester) async {
+      final service = sender();
+      final p = payload(files: 1, text: 'caption');
+      intake.rows = [p];
+      final nav = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: nav,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: const Scaffold(),
+        ),
+      );
+      late Future<void> operation;
+      Future<void> show(SharedPayload draft) async {
+        nav.currentState!.push(
+          MaterialPageRoute<bool>(
+            builder: (_) => SharePage(
+              session: gate.capture(),
+              payload: draft,
+              open: open,
+              initialTarget: const ShareTarget('bob', 'Bob', direct: true),
+              targets: () => const Stream.empty(),
+              send: (r) => operation = service
+                  .send(payload: draft, review: r, chat: chat)
+                  .then<void>((_) {}),
+              cancel: () => operation = service.cancel(draft.id),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await show(p);
+      expect(hub.sent, isEmpty);
+      await tester.enterText(find.byType(TextField).last, 'separate');
+      await tester.pump();
+      await tester.runAsync(() async {
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, l10nEn.chatInputSend),
+            )
+            .onPressed!();
+        await operation.timeout(const Duration(seconds: 10));
+        expect(hub.sent, hasLength(2));
+        expect((await decrypt(hub.sent.first.$2))['body'], 'separate');
+        expect(
+          (await decrypt(hub.sent.last.$2))['media']['caption'],
+          'caption',
+        );
+      });
+      await tester.pumpAndSettle();
+      expect(find.byType(SharePage), findsNothing);
+      final next = SharedPayload(
+        id: '00000000-0000-4000-8000-000000000002',
+        createdAt: DateTime.now(),
+        text: 'cancel this',
+        items: const [],
+      );
+      intake.rows = [next];
+      await show(next);
+      await tester.runAsync(() async {
+        tester
+            .widget<TextButton>(
+              find.widgetWithText(TextButton, l10nEn.commonCancel),
+            )
+            .onPressed!();
+        await operation.timeout(const Duration(seconds: 10));
+      });
+      await tester.pumpAndSettle();
+      expect(intake.rows, isEmpty);
+      expect(hub.sent, hasLength(2));
+    },
+  );
 
   test(
     'explicit text handoff reaches the real E2E sender and clears once',

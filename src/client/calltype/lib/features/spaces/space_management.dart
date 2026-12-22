@@ -1,3 +1,4 @@
+import '../../shared/widgets/avatar.dart';
 import 'package:calltype_core/messaging/space_state.dart';
 import 'package:calltype_core/spaces/space_service.dart' show RotationResult;
 import 'package:flutter/material.dart';
@@ -310,9 +311,8 @@ class _SpaceManagementState extends State<SpaceManagement> {
     return ListTile(
       key: key,
       onTap: onTap,
-      leading: Icon(
-        row.isBot ? Icons.smart_toy_outlined : Icons.person_outline,
-      ),
+      leading: UserAvatar(identityId: row.identityId,
+        name: context.watch<LiveMemberNames?>()?.nickname(row.identityId) ?? memberTitle(l, row)),
       title: Builder(
         builder: (context) => NameWithBotBadge(
           name: context.watch<LiveMemberNames?>()?.nickname(row.identityId) ??

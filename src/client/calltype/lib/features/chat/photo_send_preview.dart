@@ -30,7 +30,12 @@ Future<PhotoSendResult?> showPhotoSendPreview(
 /// the send button. Nothing is sent from here; the result goes back to the
 /// chat screen.
 class PhotoSendPreview extends StatefulWidget {
-  const PhotoSendPreview({super.key, required this.photos});
+  const PhotoSendPreview({
+    super.key,
+    required this.photos,
+    this.resizeOnly = false,
+  });
+  final bool resizeOnly;
   final List<PreparedPhoto> photos;
 
   @override
@@ -84,7 +89,11 @@ class _PhotoSendPreviewState extends State<PhotoSendPreview> {
           tooltip: l10n.commonCancel,
           onPressed: () => Navigator.of(context).pop(),
         ),
-        title: Text(l10n.chatPhotoPreviewTitle(_photos.length)),
+        title: Text(
+          widget.resizeOnly
+              ? l10n.shareResize
+              : l10n.chatPhotoPreviewTitle(_photos.length),
+        ),
       ),
       body: Column(
         children: [
@@ -125,34 +134,41 @@ class _PhotoSendPreviewState extends State<PhotoSendPreview> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _caption,
-                      minLines: 1,
-                      maxLines: 4,
-                      maxLength: Attachment.maxCaptionLength,
-                      keyboardType: TextInputType.multiline,
-                      textCapitalization: TextCapitalization.sentences,
-                      decoration: InputDecoration(
-                        hintText: l10n.chatPhotoCaptionHint,
-                        counterText: '',
-                        filled: true,
-                        fillColor: colorScheme.surfaceContainerHighest,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(24),
-                          borderSide: BorderSide.none,
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 10,
+                  if (widget.resizeOnly)
+                    const Spacer()
+                  else
+                    Expanded(
+                      child: TextField(
+                        controller: _caption,
+                        minLines: 1,
+                        maxLines: 4,
+                        maxLength: Attachment.maxCaptionLength,
+                        keyboardType: TextInputType.multiline,
+                        textCapitalization: TextCapitalization.sentences,
+                        decoration: InputDecoration(
+                          hintText: l10n.chatPhotoCaptionHint,
+                          counterText: '',
+                          filled: true,
+                          fillColor: colorScheme.surfaceContainerHighest,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: BorderSide.none,
+                          ),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 10,
+                          ),
                         ),
                       ),
                     ),
-                  ),
                   const SizedBox(width: 4),
                   IconButton.filled(
-                    icon: const Icon(Icons.send_rounded),
-                    tooltip: l10n.chatInputSend,
+                    icon: Icon(
+                      widget.resizeOnly ? Icons.check : Icons.send_rounded,
+                    ),
+                    tooltip: widget.resizeOnly
+                        ? l10n.commonSave
+                        : l10n.chatInputSend,
                     onPressed: _send,
                   ),
                 ],

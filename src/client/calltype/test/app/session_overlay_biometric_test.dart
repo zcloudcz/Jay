@@ -1,3 +1,4 @@
+import 'package:calltype/features/sharing/foreground_shares.dart';
 import 'dart:async';
 
 import 'package:calltype/app/session_overlay.dart';
@@ -43,10 +44,32 @@ class _BioLock extends AppLock {
 /// Owner feedback (2026-11-09): with biometrics on, the lock screen should
 /// ask for the fingerprint / face by itself instead of waiting for a tap on
 /// "Use biometrics", like other apps.
+class _Lifecycle implements ShareLifecycle {
+  bool active = false;
+  int activations = 0;
+  @override
+  void activate() {
+    active = true;
+    activations++;
+  }
+
+  @override
+  void close({bool paused = false}) => active = false;
+  @override
+  void callChanged(bool value) {
+    if (value) close();
+  }
+
+  @override
+  Future<void> dispose() async => close();
+}
+
 void main() {
+  late _Lifecycle shares;
   late WebRTCManager calls;
 
   Future<void> pump(WidgetTester tester, _BioLock lock) async {
+    shares = _Lifecycle();
     FlutterSecureStorage.setMockInitialValues({});
     calls = WebRTCManager(
       signalRClient: SignalRClient(baseUrl: 'http://unused', deviceId: 'me'),
@@ -61,7 +84,11 @@ void main() {
           ChangeNotifierProvider.value(value: calls),
         ],
         child: localizedApp(
-          home: SessionOverlay(openCall: (_) {}, child: const Text('app')),
+          home: SessionOverlay(
+            shares: shares,
+            openCall: (_) {},
+            child: const Text('app'),
+          ),
         ),
       ),
     );
@@ -84,6 +111,27 @@ void main() {
     AppLifecycleState.inactive,
     AppLifecycleState.resumed,
   ];
+
+  testWidgets(
+    'share activation requires unlock after cold start and each pause',
+    (tester) async {
+      final lock = _BioLock()..answers.addAll([false, true, false, true]);
+      await pump(tester, lock);
+      expect(shares.activations, 0);
+      await tester.tap(find.text(l10nEn.lockUseBiometrics));
+      await tester.pumpAndSettle();
+      expect(shares.active, isTrue);
+      lifecycle(tester, toBackground);
+      expect(shares.active, isFalse);
+      await tester.pumpAndSettle();
+      lifecycle(tester, toForeground);
+      await tester.pumpAndSettle();
+      expect(shares.active, isFalse);
+      await tester.tap(find.text(l10nEn.lockUseBiometrics));
+      await tester.pumpAndSettle();
+      expect(shares.activations, 2);
+    },
+  );
 
   testWidgets('a cold start asks for biometrics by itself and unlocks', (
     tester,

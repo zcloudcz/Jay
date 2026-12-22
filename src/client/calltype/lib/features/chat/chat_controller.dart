@@ -1,3 +1,5 @@
+import '../../shared/models/member_names.dart';
+import 'package:calltype_core/messaging/data_images.dart';
 import 'package:calltype_core/devices/device_directory.dart';
 import 'package:calltype_core/messaging/agent_payload.dart';
 import 'dart:async';
@@ -305,6 +307,7 @@ class ChatController extends ChangeNotifier {
   /// [contacts] comes from the caller (the screen already watches them).
   List<MentionView> mentionViewsOf(
     Message message, {
+    MemberNames? names,
     required List<Contact> contacts,
   }) {
     final stored = _mentions[message.id];
@@ -317,6 +320,7 @@ class ChatController extends ChangeNotifier {
     }
     return mentionViews(
       body,
+      names: names,
       ids: stored.ids,
       tokens: stored.tokens,
       members: _groupMembers,
@@ -968,6 +972,7 @@ class ChatController extends ChangeNotifier {
     } else if (message.type == formSummaryMessageType) {
       text = FormSummary.tryDecode(text)?.title ?? '';
     }
+    text = collapseDataImages(text);
     return text.length > maxReplyPreview
         ? text.substring(0, maxReplyPreview)
         : text;

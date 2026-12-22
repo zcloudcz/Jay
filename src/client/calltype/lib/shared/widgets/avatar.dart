@@ -1,3 +1,7 @@
+import 'dart:typed_data';
+import 'package:provider/provider.dart';
+import '../../features/devices/device_service.dart';
+import '../../features/profile/profile_service.dart';
 import 'package:flutter/material.dart';
 
 /// Colored circle avatar showing the first letter of a name.
@@ -42,7 +46,7 @@ class LetterAvatar extends StatelessWidget {
     // Use absolute value to avoid negative index from hashCode on certain
     // platforms. The modulo distributes contacts across the palette evenly.
     final colorIndex = name.hashCode.abs() % _palette.length;
-    final letter = name.isNotEmpty ? name[0].toUpperCase() : '?';
+    final letter = name.isNotEmpty ? name.characters.first.toUpperCase() : '?';
 
     return CircleAvatar(
       radius: radius,
@@ -56,5 +60,54 @@ class LetterAvatar extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// Resolve once per identity or profile notification. FutureBuilder ignores
+/// stale completions, including a recycled list row's previous identity.
+class UserAvatar extends StatefulWidget {
+  const UserAvatar({super.key, required this.identityId, required this.name, this.radius = 24});
+  final String identityId;
+  final String name;
+  final double radius;
+  @override
+  State<UserAvatar> createState() => _UserAvatarState();
+}
+
+class _UserAvatarState extends State<UserAvatar> {
+  Future<Uint8List?>? _lookup;
+  String? _id;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final service = context.watch<ProfileService?>();
+    _load(service);
+  }
+  @override
+  void didUpdateWidget(UserAvatar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_id != widget.identityId) _load(context.read<ProfileService?>());
+  }
+  void _load(ProfileService? service) {
+    final id = _id = widget.identityId;
+    final devices = context.read<DeviceService?>();
+    _lookup = service == null ? null : () async {
+      final owner = devices != null && devices.isOpen
+          ? await devices.directory.identityOf(id.toLowerCase()) : id.toLowerCase();
+      if (!mounted || id != _id) return null;
+      return service.photo(owner);
+    }();
+  }
+  @override
+  Widget build(BuildContext context) {
+    final fallback = LetterAvatar(name: widget.name, radius: widget.radius);
+    return Semantics(label: widget.name, image: true, excludeSemantics: true,
+      child: SizedBox.square(dimension: widget.radius * 2, child: ClipOval(
+        child: FutureBuilder<Uint8List?>(key: ValueKey(widget.identityId), future: _lookup,
+          builder: (_, snapshot) {
+            final bytes = snapshot.data;
+            if (bytes == null) return fallback;
+            return Image.memory(bytes, fit: BoxFit.cover, errorBuilder: (_, _, _) => fallback);
+          }))));
   }
 }

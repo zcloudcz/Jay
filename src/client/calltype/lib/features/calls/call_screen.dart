@@ -1,3 +1,6 @@
+import '../../shared/widgets/avatar.dart';
+import '../../shared/models/member_names.dart';
+import 'package:provider/provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:go_router/go_router.dart';
@@ -13,6 +16,9 @@ class CallScreen extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: webrtcManager, builder: (context, _) {
       final manager = webrtcManager;
+      final peer = manager.remoteDeviceId;
+      final name = peer == null ? context.l10n.callEnded :
+          context.watch<LiveMemberNames?>()?.nickname(peer) ?? peer;
       final l10n = context.l10n;
       // Error first, then the incoming prompt, then the plain call state.
       final status = switch (manager.error) {
@@ -90,9 +96,9 @@ class CallScreen extends StatelessWidget {
                   width: 120, height: 160, child: RTCVideoView(manager.localRenderer!, mirror: true)),
               ])
             : Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
-                const Icon(Icons.person_outline, size: 80),
+                if (peer != null) UserAvatar(identityId: peer, name: name, radius: 40),
                 const SizedBox(height: 16),
-                Text(manager.remoteDeviceId ?? l10n.callEnded),
+                Text(name),
               ]))),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),

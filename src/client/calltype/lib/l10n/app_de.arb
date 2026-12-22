@@ -1382,5 +1382,16 @@
   "callBluetooth": "Bluetooth",
   "callMuteSound": "Ton stummschalten",
   "chatSelectText": "Text auswählen",
-  "callsBluetoothPermission": "Um mit einem Bluetooth-Headset zu telefonieren, erlaube in den App-Einstellungen von Jay den Zugriff auf Geräte in der Nähe."
+  "callsBluetoothPermission": "Um mit einem Bluetooth-Headset zu telefonieren, erlaube in den App-Einstellungen von Jay den Zugriff auf Geräte in der Nähe.",
+  "profilePhoto": "Profilfoto",
+  "profileConflict": "Ein anderes Gerät hat das Foto geändert. Wähle es erneut, um die Änderung zu überschreiben.",
+  "profileFailed": "Foto konnte nicht geändert werden. Prüfe deine Verbindung.",
+  "profilePending": "Fotoänderung ausstehend",
+  "shareDiscard": "Verwerfen",
+  "profileAudience": "Kontakte und Personen in deinen Gruppen und Bereichen sehen dein Foto, außer blockierten Personen. Entfernte Kontakte behalten über gemeinsame Gruppen oder Bereiche Zugriff. Ohne Verbindung oder bei erreichtem Limit kann sich der Schlüsselwechsel verzögern. Gespeicherte Kopien bleiben.",
+  "shareSendTo": "Senden an",
+  "shareSearch": "Chats suchen",
+  "shareFailed": "Teilen fehlgeschlagen. Prüfe Dateien und Verbindung.",
+  "shareRemaining": "Rest erneut versuchen",
+  "shareResize": "Foto verkleinern"
 }

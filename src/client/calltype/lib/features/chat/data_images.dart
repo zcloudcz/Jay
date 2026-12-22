@@ -1,3 +1,4 @@
+import 'package:calltype_core/messaging/data_images.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -18,7 +19,7 @@ const maxDataImageBase64 = 20 * 1024 * 1024;
 
 final _dataImage = RegExp(
   r'!\[([^\]\n]*)\]\(\s*data:image/(?:png|jpe?g|gif|webp|bmp);base64,([A-Za-z0-9+/=\s]+?)\s*\)'
-  r'|data:image/(?:png|jpe?g|gif|webp|bmp);base64,([A-Za-z0-9+/=]{64,})',
+  r'|data:image/(?:png|jpe?g|gif|webp|bmp);base64,([A-Za-z0-9+/=]{64,})(?=$|[\s<>\)\]"\x27`])',
 );
 
 /// One piece of a message text: either text (with its offset in the whole
@@ -39,21 +40,36 @@ class DataTextPart {
 /// caller keeps its normal path. A payload that does not decode or is too
 /// large becomes the short text "[image]" instead of the raw base64.
 List<DataTextPart>? splitDataImages(String text) {
-  if (!text.contains('data:image/')) return null;
+  if (!text.toLowerCase().contains('data:image/')) return null;
   final matches = _dataImage.allMatches(text).toList();
-  if (matches.isEmpty) return null;
+
   final parts = <DataTextPart>[];
   var pos = 0;
-  for (final m in matches) {
-    if (m.start > pos) {
-      parts.add(DataTextPart.text(text.substring(pos, m.start), pos));
+  // Reuse the protocol recognizer for malformed and unsupported formats in
+  // gaps between inline images. Each surviving span keeps its original offset.
+  void gap(int end) {
+    final start = pos;
+    for (final m in dataImageRanges(text.substring(start, end))) {
+      if (pos < start + m.start) {
+        parts.add(DataTextPart.text(text.substring(pos, start + m.start), pos));
+      }
+      parts.add(DataTextPart.text('[image]', start + m.start));
+      pos = start + m.end;
     }
+    if (pos < end) parts.add(DataTextPart.text(text.substring(pos, end), pos));
+  }
+
+  var remaining = maxDataImageBase64;
+  var count = 0;
+  for (final m in matches) {
+    if (m.start > pos) gap(m.start);
     final payload = (m.group(2) ?? m.group(3) ?? '').replaceAll(
       RegExp(r'\s'),
       '',
     );
     Uint8List? bytes;
-    if (payload.length <= maxDataImageBase64) {
+    if (payload.length <= remaining && count++ < maxDataImages) {
+      remaining -= payload.length;
       try {
         bytes = base64.decode(base64.normalize(payload));
       } on FormatException {
@@ -68,7 +84,8 @@ List<DataTextPart>? splitDataImages(String text) {
     }
     pos = m.end;
   }
-  if (pos < text.length) parts.add(DataTextPart.text(text.substring(pos), pos));
+  if (pos < text.length) gap(text.length);
+  if (parts.length == 1 && parts.single.text == text) return null;
   return parts;
 }
 

@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 
 import '../chat/attachment_media.dart';
 import '../chat/chat_controller.dart';
+import '../chat/image_compression.dart';
 import '../media/media_service.dart';
 import 'share_intake.dart';
 
@@ -20,17 +21,21 @@ class ShareReview {
     required this.text,
     required List<int> items,
     this.caption = '',
-  }) : items = List.unmodifiable(items);
+    List<int> resized = const [],
+  }) : items = List.unmodifiable(items),
+       resized = List.unmodifiable(resized);
   final String conversationId;
   final String text;
   final String caption;
   final List<int> items;
+  final List<int> resized;
 
   Map<String, Object> toJson() => {
     'conversation': conversationId,
     'text': text,
     'caption': caption,
     'items': items,
+    if (resized.isNotEmpty) 'resized': resized,
   };
 
   static ShareReview fromJson(Map<String, dynamic> json) => ShareReview(
@@ -38,6 +43,7 @@ class ShareReview {
     text: json['text'] as String,
     caption: json['caption'] as String,
     items: (json['items'] as List).cast<int>(),
+    resized: (json['resized'] as List?)?.cast<int>() ?? const [],
   );
 }
 
@@ -108,11 +114,14 @@ class ShareSendService {
   }
 
   void _validate(SharedPayload payload, ShareReview review) {
-    if (payload.error != null ||
+    if (DateTime.now().difference(payload.createdAt) >=
+            const Duration(hours: 24) ||
+        payload.error != null ||
         review.conversationId.isEmpty ||
         utf8.encode(review.text).length > maxShareTextBytes ||
         review.caption.length > 4096 ||
         (review.items.isEmpty && review.caption.isNotEmpty) ||
+        review.resized.any((i) => !review.items.contains(i)) ||
         review.items.toSet().length != review.items.length ||
         review.items.any((i) => i < 0 || i >= payload.items.length) ||
         (review.items.isEmpty && review.text.trim().isEmpty)) {
@@ -187,10 +196,14 @@ class ShareSendService {
         check();
         final isText = hasText && n == 0;
         final fileIndex = n - (hasText ? 1 : 0);
-        final file = isText
+        var file = isText
             ? null
             : await _openFile(payload.items[review.items[fileIndex]]);
         check();
+        if (file != null && review.resized.contains(review.items[fileIndex])) {
+          file = await resizedPhoto(file);
+          check();
+        }
         await chat.importSharedMessage(
           handoff: ChatLocalHandoff(
             database: database,
@@ -397,4 +410,20 @@ class ShareSendService {
       openRead: measured,
     );
   }
+}
+
+/// Regenerate from the original staged item on retry. Only the original
+/// index and the resize choice enter the durable review.
+Future<PickedMedia> resizedPhoto(PickedMedia source) async {
+  if (await source.length() > 16 * 1024 * 1024) throw const FormatException();
+  final fit = await prepareImageAttachment(
+    await source.readAsBytes(),
+    maxBytes: 1024 * 1024,
+  );
+  if (fit.bytes == null) throw const FormatException();
+  return PickedMedia.bytes(
+    '${source.name.split(".").first}.jpg',
+    fit.bytes!,
+    mimeType: 'image/jpeg',
+  );
 }
