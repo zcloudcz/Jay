@@ -58,6 +58,7 @@ import 'features/media/media_service.dart';
 import 'features/media/media_store.dart';
 import 'features/mute/mute_controller.dart';
 import 'features/privacy/block_controller.dart';
+import 'features/profile/profile_runtime.dart';
 import 'features/settings/account_deletion.dart';
 import 'features/bots/bot_delegation_service.dart';
 import 'features/spaces/space_control_queue.dart';
@@ -240,6 +241,10 @@ Future<void> _start() async {
     signalRClient: signalRClient,
   );
   if (deviceId.isNotEmpty) await devices.open(deviceId);
+  final profileRuntime = ProfileRuntime(
+    db: db, api: apiClient, devices: devices,
+    sessions: sessionManager, hub: signalRClient,
+  )..start();
 
   // Built here (not inside a provider `create:`) so its callReports stream
   // can be wired to CallEventSender below, app-wide and before runApp.
@@ -889,6 +894,7 @@ Future<void> _start() async {
       // Flow 7: capabilities, spaces, pending space operations, queued key
       // messages. A hub event missed while offline is caught up here.
       unawaited(spaces.sync().catchError((Object _) {}));
+      profileRuntime.trigger();
       // Banners of running group calls, and a rejoin when this device was
       // in one while the connection was down (group calls G11/G12).
       unawaited(groupCalls.onConnected());
@@ -914,6 +920,7 @@ Future<void> _start() async {
     ).run(keyManager.clearSyncedIdentitySigningSeed),
     wipeLocal: () async {
       await signalRClient.disconnect();
+      await profileRuntime.quiesceForWipe();
       authService.clearToken();
       await wipeDatabase(db);
       await devices.close();
@@ -942,6 +949,8 @@ Future<void> _start() async {
         Provider.value(value: authService),
         Provider.value(value: secureStorage),
         Provider.value(value: keyManager),
+        ChangeNotifierProvider.value(value: profileRuntime.profiles),
+        Provider.value(value: profileRuntime.distribution),
         Provider.value(value: botDelegation),
         Provider.value(value: botRunQueries),
         Provider.value(value: sessionManager),

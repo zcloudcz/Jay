@@ -10,6 +10,7 @@
 // ---------------------------------------------------------------------------
 
 import 'dart:async';
+import 'package:calltype_core/messaging/profile.dart' show capabilityProfile;
 import 'dart:convert';
 
 import 'package:calltype_core/crypto/key_manager.dart';
@@ -64,6 +65,8 @@ const appCapabilities = [
   if (identityKeyCopyEnabled) capabilityIdentityKey,
   capabilityIdentityMove,
   capabilityGroupCalls,
+  // The shared inbox (foreground and headless) stores profile controls sealed.
+  capabilityProfile,
 ];
 
 /// [appCapabilities] plus what only one platform has. WHY iOS only for

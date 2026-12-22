@@ -39,15 +39,32 @@ class ProfileService extends ChangeNotifier {
   Future<bool> hasPending() async =>
       await store.read('pending:${_owner()}') != null;
 
+  void _assertCurrent(String owner, int generation) {
+    if (self() != owner || store.generation != generation) {
+      throw StateError('Profile identity changed or was wiped');
+    }
+  }
+
+  Future<void> _persistPending(
+    String owner,
+    int generation,
+    ProfileRecord record,
+  ) => store.db.transaction(() async {
+    _assertCurrent(owner, generation);
+    await store.write('pending:$owner', record.toJson());
+  });
+
   Future<void> setPhoto(Uint8List input) async {
+    final owner = _owner();
+    final generation = store.generation;
     final jpeg = await prepareProfileImage(input);
     await _run(() async {
-      final owner = _owner();
+      _assertCurrent(owner, generation);
       if (await store.read('pending:$owner') != null) {
         throw StateError('Retry or discard the pending profile first');
       }
       final head = await api.head();
-      if (self() != owner) throw StateError('Profile identity changed');
+      _assertCurrent(owner, generation);
       final version = await _nextVersion(owner, head.version);
       final id = const Uuid().v4();
       final key = await ProfileCipher.newKey();
@@ -67,24 +84,28 @@ class ProfileService extends ChangeNotifier {
         ),
         ciphertext: bytes,
       );
-      await store.write('pending:$owner', record.toJson());
+      await _persistPending(owner, generation, record);
       await _retry(owner);
     });
   }
 
-  Future<void> removePhoto() => _run(() async {
+  Future<void> removePhoto() {
     final owner = _owner();
-    if (await store.read('pending:$owner') != null) {
-      throw StateError('Retry or discard the pending profile first');
-    }
-    final head = await api.head();
-    if (self() != owner) throw StateError('Profile identity changed');
-    final record = ProfileRecord(
-      ProfileGrant(version: await _nextVersion(owner, head.version)),
-    );
-    await store.write('pending:$owner', record.toJson());
-    await _retry(owner);
-  });
+    final generation = store.generation;
+    return _run(() async {
+      _assertCurrent(owner, generation);
+      if (await store.read('pending:$owner') != null) {
+        throw StateError('Retry or discard the pending profile first');
+      }
+      final head = await api.head();
+      _assertCurrent(owner, generation);
+      final record = ProfileRecord(
+        ProfileGrant(version: await _nextVersion(owner, head.version)),
+      );
+      await _persistPending(owner, generation, record);
+      await _retry(owner);
+    });
+  }
 
   Future<int> _nextVersion(String owner, int serverVersion) async {
     final local = (await store.record(owner))?.grant.version ?? 0;
@@ -95,12 +116,26 @@ class ProfileService extends ChangeNotifier {
     return version;
   }
 
-  Future<void> retryPending() => _run(() => _retry(_owner()));
+  Future<void> retryPending() {
+    final owner = _owner();
+    final generation = store.generation;
+    return _run(() {
+      _assertCurrent(owner, generation);
+      return _retry(owner);
+    });
+  }
 
-  Future<void> discardPending() =>
-      _run(() => store.delete('pending:${_owner()}'));
+  Future<void> discardPending() {
+    final owner = _owner();
+    final generation = store.generation;
+    return _run(() {
+      _assertCurrent(owner, generation);
+      return store.delete('pending:$owner');
+    });
+  }
 
   Future<void> _retry(String owner) async {
+    final generation = store.generation;
     final raw = await store.read('pending:$owner');
     if (raw == null) return;
     final record = ProfileRecord.parse(raw);
@@ -110,7 +145,7 @@ class ProfileService extends ChangeNotifier {
       throw const FormatException('Pending profile record');
     }
     final head = await api.head();
-    if (self() != owner) throw StateError('Profile identity changed');
+    _assertCurrent(owner, generation);
     final grant = record.grant;
     final accepted = head.version == grant.version && head.id == grant.avatarId;
     if (!accepted && head.version >= grant.version) {
@@ -132,8 +167,9 @@ class ProfileService extends ChangeNotifier {
         rethrow;
       }
     }
-    if (self() != owner) throw StateError('Profile identity changed');
+    _assertCurrent(owner, generation);
     await store.db.transaction(() async {
+      _assertCurrent(owner, generation);
       await store.accept(owner, record);
       await store.delete('pending:$owner');
     });
@@ -180,6 +216,9 @@ class ProfileService extends ChangeNotifier {
       if (jpeg == null || !validProfileJpeg(jpeg)) return null;
       final latest = await store.record(owner);
       if (latest?.grant.encode() != record.grant.encode()) return null;
+      if (owner == self() && record.ciphertext == null) {
+        await store.accept(owner, downloaded);
+      }
       while (_cache.length >= maxCachedPhotos ||
           _cachedBytes + jpeg.length > maxCachedBytes) {
         _cachedBytes -= _cache.remove(_cache.keys.first)!.length;
@@ -205,6 +244,12 @@ class ProfileService extends ChangeNotifier {
     } on FormatException {
       // Malformed optional control data is dropped, not retried as a chat.
     }
+  }
+
+  /// Database watchers call this after the inbox/restore transaction commits.
+  void refreshLocal() {
+    clearCache();
+    notifyListeners();
   }
 
   void clearCache() {

@@ -24,6 +24,19 @@ class ProfileStore {
   static const wrappingKey = 'ct_profile_store_key';
   static final _aes = AesGcm.with256bits();
   Future<SecretKey>? _key;
+  int generation = 0;
+
+  Future<SecretKey> _getKey() async {
+    final pending = _key ??= _loadKey();
+    try {
+      return await pending;
+    } on Object {
+      // Keychain access can fail while locked; retry after unlock instead of
+      // memoizing the failure for the rest of the app's lifetime.
+      if (identical(_key, pending)) _key = null;
+      rethrow;
+    }
+  }
 
   Future<SecretKey> _loadKey() async {
     final saved = await secrets.read(wrappingKey);
@@ -60,7 +73,7 @@ class ProfileStore {
         nonce: bytes.sublist(1, 13),
         mac: Mac(bytes.sublist(bytes.length - 16)),
       ),
-      secretKey: await (_key ??= _loadKey()),
+      secretKey: await _getKey(),
       aad: utf8.encode('jay-profile-store-v1|$name'),
     );
     return jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
@@ -71,7 +84,7 @@ class ProfileStore {
     if (plain.length > 280000) throw ArgumentError('Profile record too large');
     final box = await _aes.encrypt(
       plain,
-      secretKey: await (_key ??= _loadKey()),
+      secretKey: await _getKey(),
       aad: utf8.encode('jay-profile-store-v1|$name'),
     );
     await db
@@ -102,12 +115,29 @@ class ProfileStore {
   /// Equal versions never overwrite keys, so a replay cannot replace a photo.
   Future<bool> accept(String owner, ProfileRecord record) async {
     if (!ProfileCipher.validId(owner) || !await record.valid()) return false;
-    final existing = await this.record(owner);
-    if (existing != null && existing.grant.version >= record.grant.version) {
-      return false;
-    }
-    await write('record:$owner', record.toJson());
-    return true;
+    return db.transaction(() async {
+      final existing = await this.record(owner);
+      if (existing != null && existing.grant.version >= record.grant.version) {
+        // A descriptor may arrive before the same revision's own ciphertext.
+        // Enrich it without letting an equal-version replay replace its key.
+        if (existing.grant.encode() != record.grant.encode() ||
+            existing.ciphertext != null ||
+            record.ciphertext == null) {
+          return false;
+        }
+      }
+      if (record.ciphertext != null) {
+        try {
+          if (await record.decrypt(owner) == null) return false;
+        } on SecretBoxAuthenticationError {
+          return false;
+        } on FormatException {
+          return false;
+        }
+      }
+      await write('record:$owner', record.toJson());
+      return true;
+    });
   }
 
   Future<Map<String, Object?>> export() async {
@@ -150,6 +180,7 @@ class ProfileStore {
   }
 
   Future<void> wipe() async {
+    generation++;
     await (db.delete(
       db.backupState,
     )..where((s) => s.key.like('$profileStorePrefix%'))).go();
