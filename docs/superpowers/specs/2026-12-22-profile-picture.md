@@ -1,9 +1,12 @@
 # Profile pictures, 1.10.0
 
-Status: server relay and standalone protocol primitives implemented and tested.
-NOT ENABLED in the app: encrypted local store, publication/reconciliation,
-audience distribution, inbox handling, backup/history and avatar UI remain.
-Do not advertise profile1 until those handlers and lifecycle tests exist.
+Status: server relay, protocol primitives and non-widget client runtime are
+implemented. The common foreground/headless inbox now handles profile controls,
+and the app advertises profile1. Targeted client tests pass, including real
+pairwise-session late-companion delivery. PARTIAL / BLOCKED for release: Codex
+avatar/editor UI and cloud-restore adoption into a different primary identity
+remain. Same-identity backup/history import is implemented; cross-identity
+publication must not be inferred from that acceptance.
 
 ## Decisions and exact implemented contract
 
@@ -41,7 +44,7 @@ Do not advertise profile1 until those handlers and lifecycle tests exist.
   The server cannot prove encryption or validate JPEG: clients must encrypt,
   bound dimensions, strip metadata and authenticate before displaying.
 
-## Protocol primitives, not yet published
+## Protocol primitives and client controls
 
 ProfileCipher uses an independent random 32-byte profile key and standard
 AES-256-GCM: 0x01 || 12-byte random nonce || ciphertext || 16-byte tag.
@@ -55,16 +58,75 @@ ProfileGrant body (string JSON) is {v:1,version,key,avatar:{id,size,sha256}}.
 key and sha256 are padded base64 of exactly 32 bytes. sha256 identifies the
 ENCRYPTED object (Codex decision). Removal is {v:1,version,avatar:null}, no key.
 Decoder rejects invalid/oversized input with null; encoder rejects invalid
-objects. Type names profile and profile-sync, capability profile1 are reserved,
-not published. Authenticated route identity must be authoritative when wired.
+objects. Type profile carries this grant directly; profile-sync carries
+{v:1,records:[{owner,grant,ciphertext?}]} between verified own devices only.
+Distribution sends one record per sync control to bound its envelope size.
+Profile and profile-sync are capability-gated by profile1. A direct profile is
+attributed to the authenticated route identity, never an owner supplied by its
+body. A sync snapshot is accepted only from an authenticated own identity.
+
+## Implemented non-widget client runtime
+
+- ProfileStore seals every profile: backup_state value using an independent
+  32-byte platform-keychain key ct_profile_store_key and standard AES-GCM.
+  Local framing is 1 || nonce[12] || ciphertext || tag[16], with AAD
+  jay-profile-store-v1|recordName. Raw keys/photos never enter plaintext SQLite.
+  No table, schema version or dependency was added.
+- ProfileService exposes setPhoto, removePhoto, own, photo, hasPending,
+  retryPending and discardPending. It persists an immutable encrypted candidate
+  before PUT/DELETE, recovers a lost reply using GET own metadata, keeps removal
+  revisions, and refuses to rebase stale companion edits. Fully offline edits
+  stage from the last local revision, then use CAS after reconnect.
+- Input preparation runs off-isolate: at most 16 MiB encoded, 8192 per side,
+  24 million pixels, one frame. It bakes orientation, center-crops, resizes to
+  512x512, removes metadata via a fresh RGB image and emits JPEG <=96 KiB.
+  Codex may provide pre-cropped input instead of the default center crop.
+- Downloads are cancelled at Dio ingress if the declared or received body is
+  too large, then checked against the grant's ciphertext digest and AAD before
+  a bounded JPEG decode. Only a 64-entry / 4 MiB memory LRU holds plaintext.
+  Own fetched ciphertext can enrich the durable same-revision record; peer
+  records remain descriptors and fetch their images independently.
+- Audience is the union of human contacts and freshly fetched group/space
+  memberships, excluding current server blocks, cached local blocks, bots and
+  business auditors. Non-consuming device profile endpoints confirm human
+  recipients. Network failures do not fall back to stale membership caches.
+- Every target must advertise profile1. HubProfileControlSender serializes
+  ratchet work with the inbox and only uses the identity-bound silent relay,
+  or the named own-identity silent relay with namedOnly=true. Neither primary
+  nor companion has a plain-relay fallback on an older server.
+- Effective audience loss rotates key and immutable object id when the source
+  image is available. Overlapping group/space membership retains eligibility.
+  Quota/offline failures leave durable work pending, not a pretend revocation.
+  Already cached copies cannot be recalled; a pending rotation does not revoke
+  the old server object until the replacement succeeds.
+- Profile controls commit their encrypted state with ratchet and control marker,
+  without chat/contact/message rows, unread changes or push. Blocks, malformed
+  grants, group delivery and peer-originated own-sync snapshots are dropped.
+- Missing delivery receipts are served proactively to current verified own
+  devices, including known peer descriptors and durable own ciphertext.
+  Startup/reconnect, link/list/roster changes and committed local changes trigger
+  passes. Missing own capabilities and failures retry every 30 seconds while
+  connected. No peer or companion request is required for the initial handoff.
+- Additive profiles backup/history section contains committed own and peer
+  records, never pending candidates, audience baselines, or served receipts.
+  Imports validate rows, preserve newer revisions and tolerate absent sections.
+  Reset-for-linking and verified-revocation wipes clear all profile rows;
+  account deletion quiesces runtime work before wiping and clearing keychain.
 
 ## Required remaining acceptance
 
-Checked own/identity silent relays only, capability gating, no bubbles/unread,
-wrapped local storage (the DB is NOT SQLCipher), proactive late-companion sync,
-current human contact/group/space audience, block/removal rotation, durable
-publication and restore reconciliation, image validation and Codex UI.
-System ringing/push remains generic. Cached copies cannot be recalled.
+Cross-identity cloud restore needs explicit own-record provenance and adoption:
+records currently retain their original owner UUID, while the current own() API
+reads the current primary identity. Do not copy an old owner's ciphertext into
+another identity's record or silently resurrect a server tombstone. This flow
+is not implemented or claimed complete. Codex UI, full app composition/device
+acceptance, and real backup-account/history-transfer transport acceptance also
+remain. System ringing/push remains generic.
 
 Implemented tests: ProfileAvatarTests (real PostgreSQL), protocol
-profile_test.dart. They do NOT establish any of the remaining client flows.
+profile_test.dart, and the seven added app profile_*_test.dart files. The app
+checks cover publication/offline/restart/CAS, wrapped storage, bounded input and
+cache, streamed HTTP cancellation, actual E2E inbox/relay handling, live audience
+HTTP rosters, proactive late-companion ciphertext/peer descriptors, additive
+backup/history helpers, retry scheduling and linking wipe. No full suites,
+native builds, deployment or device acceptance were run in this package.
