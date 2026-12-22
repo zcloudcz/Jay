@@ -70,6 +70,22 @@ class FakeAudioPlatform implements CallAudioPlatform {
   Stream<void> get changes => _changes.stream;
 }
 
+/// The pinned flutter_webrtc on iOS: `onDeviceChange` after every
+/// speakerphone call, also the app's own.
+class _EchoingPlatform extends FakeAudioPlatform {
+  @override
+  Future<void> setSpeakerphoneOn(bool on) async {
+    await super.setSpeakerphoneOn(on);
+    _changes.add(null);
+  }
+
+  @override
+  Future<void> bluetoothElseSpeaker() async {
+    await super.bluetoothElseSpeaker();
+    _changes.add(null);
+  }
+}
+
 class _NoNativeSide extends FakeAudioPlatform {
   @override
   Future<BluetoothAccess> ensureBluetoothAccess() =>
@@ -231,6 +247,28 @@ void main() {
     await pumpEventQueue();
     expect(router.output, CallAudioOutput.earpiece, reason: 'voice default');
     expect(router.outputs, isNot(contains(CallAudioOutput.bluetooth)));
+  });
+
+  test('iOS reports a device change for every route it is given: with the '
+      'same outputs nothing is routed again', () async {
+    final echoing = _EchoingPlatform();
+    final own = CallAudioRouter(platform: echoing, supported: true);
+    addTearDown(own.dispose);
+    await own.begin(video: false);
+    await pumpEventQueue();
+    expect(echoing.calls, ['speaker:false']);
+    var notified = 0;
+    own.addListener(() => notified++);
+    echoing.plug(false);
+    await pumpEventQueue();
+    expect(echoing.calls, ['speaker:false']);
+    expect(notified, 0);
+
+    // A real change still routes, once.
+    echoing.plug(true);
+    await pumpEventQueue();
+    expect(echoing.calls, ['speaker:false', 'bluetooth']);
+    expect(own.output, CallAudioOutput.bluetooth);
   });
 
   test('routing is best effort and is written to the log; no route outside '

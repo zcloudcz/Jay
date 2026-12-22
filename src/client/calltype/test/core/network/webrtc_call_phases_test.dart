@@ -43,6 +43,77 @@ void main() {
     });
   });
 
+  test('mute and camera off pressed while the media is still being '
+      'acquired: the tracks that arrive are disabled before they are sent', () {
+    fakeAsync((async) {
+      final media = Completer<MediaStream>();
+      final signal = CallTestSignal(online: true);
+      final peers = <_RecordingPeer>[];
+      final caller = WebRTCManager(
+        signalRClient: signal,
+        apiClient: CallTestApi(),
+        myDeviceId: 'me',
+        peerFactory: (_) async {
+          final peer = _RecordingPeer();
+          peers.add(peer);
+          return peer;
+        },
+        rendererFactory: CallTestRenderer.new,
+        mediaFactory: (_) => media.future,
+      );
+      unawaited(caller.startCall('callee', video: true));
+      // The Bluetooth prompt or the microphone permission is still open.
+      async.elapse(const Duration(seconds: 10));
+      expect(caller.state, CallState.connecting);
+      caller.toggleMute();
+      caller.toggleCamera();
+      expect(caller.isMuted, isTrue);
+      expect(caller.isCameraOff, isTrue);
+
+      final stream = _VideoMedia();
+      media.complete(stream);
+      async.flushMicrotasks();
+      expect(signal.sent.first, startsWith('offer'));
+      // 1.8.1 sent a live microphone while the screen said muted.
+      expect(peers.single.enabledWhenAdded, [false, false]);
+      expect(stream.audio.single.enabled, isFalse);
+      expect(stream.video.single.enabled, isFalse);
+
+      // The switches still work on the published tracks.
+      caller.toggleMute();
+      expect(stream.audio.single.enabled, isTrue);
+      expect(stream.video.single.enabled, isFalse);
+      caller.dispose();
+    });
+  });
+
+  test('a toggle pressed while the tracks are being added reaches the '
+      'published stream', () {
+    fakeAsync((async) {
+      final signal = CallTestSignal(online: true);
+      final stream = _VideoMedia();
+      final gate = Completer<void>();
+      final caller = WebRTCManager(
+        signalRClient: signal,
+        apiClient: CallTestApi(),
+        myDeviceId: 'me',
+        peerFactory: (_) async => _RecordingPeer(gate: gate.future),
+        rendererFactory: CallTestRenderer.new,
+        mediaFactory: (_) async => stream,
+      );
+      unawaited(caller.startCall('callee', video: true));
+      async.flushMicrotasks();
+      expect(signal.sent, isEmpty, reason: 'addTrack still pending');
+      caller.toggleMute();
+      gate.complete();
+      async.flushMicrotasks();
+      expect(signal.sent.first, startsWith('offer'));
+      expect(stream.audio.single.enabled, isFalse);
+      expect(stream.video.single.enabled, isTrue);
+      caller.dispose();
+    });
+  });
+
   test('a caller stuck in setup gives up after 60 s without an offer', () {
     fakeAsync((async) {
       final signal = CallTestSignal(online: true);
@@ -290,6 +361,33 @@ void main() {
       callee.dispose();
     },
   );
+}
+
+class _VideoMedia extends CallTestMedia {
+  final video = [CallTestTrack()];
+  @override
+  List<MediaStreamTrack> getTracks() => [...audio, ...video];
+  @override
+  List<MediaStreamTrack> getVideoTracks() => video;
+}
+
+/// Records whether each track was enabled at the moment it was handed to
+/// the peer connection (what would be sent).
+class _RecordingPeer extends CallTestPeer {
+  _RecordingPeer({this.gate});
+
+  final Future<void>? gate;
+  final enabledWhenAdded = <bool>[];
+
+  @override
+  Future<RTCRtpSender> addTrack(
+    MediaStreamTrack track, [
+    MediaStream? stream,
+  ]) async {
+    enabledWhenAdded.add(track.enabled);
+    await gate;
+    return CallTestSender();
+  }
 }
 
 class _BadAnswerPeer extends CallTestPeer {

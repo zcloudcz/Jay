@@ -271,6 +271,16 @@ void main() {
     });
   });
 
+  test('account deletion removes the private push key, which lives in its '
+      'own keychain class', () async {
+    final storage = start();
+    await storage.getOrCreateDbKey();
+    keychain.put('ct_push_key', 'key', 'first_unlock_this_device');
+    await storage.deleteAllExceptDbKey();
+    expect(keychain.items.keys, isNot(contains('ct_push_key')));
+    expect(keychain.items.keys, contains('ct_db_key'));
+  });
+
   test('other platforms: no marker, no extra keychain calls', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     final storage = SecureStorage(keychain: IosKeychainClass());

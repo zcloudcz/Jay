@@ -18,6 +18,21 @@ export 'push/push_key_store.dart'
     show PushKeyMirror, PushKeyStore, SecurePushKeyStore;
 export 'push/push_sealing.dart' show PushSealing, PushTransport;
 
+/// Whether the server can ring this phone through a push while its hub is
+/// parked. WHY the transport and not only [PushStatus.registered]:
+/// `register` reports `registered` as soon as the provider gave a token,
+/// also when the PUT to the server failed or was skipped (gateway key
+/// unknown). Parking the hub then cut the only way an incoming call had.
+/// iOS rings through the VoIP token, Android through the alert token.
+bool pushCanRing({
+  required PushStatus status,
+  required PushTransport alert,
+  required PushTransport voip,
+  required bool ios,
+}) =>
+    status == PushStatus.registered &&
+    (ios ? voip : alert) != PushTransport.none;
+
 /// Observable state of the push subsystem, distinguished per K04 so the UI
 /// can tell "the user said no" apart from "this build has no push config"
 /// apart from "it's working".

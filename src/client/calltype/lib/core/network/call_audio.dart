@@ -381,13 +381,19 @@ class CallAudioRouter extends ChangeNotifier {
     if (has && !had || !has && _target == CallAudioOutput.bluetooth) {
       _picked = false;
     }
-    if (_picked) {
-      // The choice holds; what is shown follows the system (iOS reports a
-      // route change here too).
+    // WHY nothing is routed for the same set of outputs: on iOS the plugin
+    // reports a device change for every speakerphone call, also our own.
+    // Applying the default again answered each event with a new one, and a
+    // call without a headset reconfigured its audio without end.
+    if (_picked || setEquals(before, available)) {
+      // The choice (or the default) holds; what is shown follows the
+      // system (iOS reports a route change here too).
       final actual = await _actual();
       if (session != _session || _output == null) return;
-      _output = actual ?? _output;
-      notifyListeners();
+      if (actual != null && actual != _output) {
+        _output = actual;
+        notifyListeners();
+      }
       return;
     }
     await _applyDefault(session, 'device_change');

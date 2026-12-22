@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../diag/diag.dart';
+import '../network/push/push_key_store.dart';
 
 /// Moves Jay's iOS keychain items from "readable while the phone is
 /// unlocked" to "readable after the first unlock" (spec
@@ -269,6 +270,13 @@ class SecureStorage extends SecretStore {
       }
       await _storage.delete(key: key, iOptions: _ios);
     }
+    // The private push key lives in its own keychain class (this device
+    // only), so the listing above never sees it on iOS. Left behind, the
+    // next identity on this phone would reuse the old identity's key.
+    await _storage.delete(
+      key: SecurePushKeyStore.key,
+      iOptions: SecurePushKeyStore.ios,
+    );
   });
 
   Future<void> setAccountId(String id) => _write('ct_account_id', id);

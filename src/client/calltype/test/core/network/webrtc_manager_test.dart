@@ -69,6 +69,11 @@ class TestMedia implements MediaStream {
   bool disposed = false;
   @override
   List<MediaStreamTrack> getTracks() => tracks;
+  // Tracks without a kind: the mute / camera switches have nothing here.
+  @override
+  List<MediaStreamTrack> getAudioTracks() => const [];
+  @override
+  List<MediaStreamTrack> getVideoTracks() => const [];
   @override
   Future<void> dispose() async {
     disposed = true;

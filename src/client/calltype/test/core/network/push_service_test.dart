@@ -54,6 +54,43 @@ void main() {
   );
 
   group('FCM (Android)', () {
+    test('a token the server never got cannot ring: the hub is not parked '
+        'on it, and the next registration makes it usable', () async {
+      when(
+        api.updatePushToken(
+          deviceId: anyNamed('deviceId'),
+          token: anyNamed('token'),
+          platform: anyNamed('platform'),
+          locale: anyNamed('locale'),
+        ),
+      ).thenThrow(StateError('offline'));
+      final service = fcmService(FakePushMessagingClient()..token = 'tok-1');
+      bool canRing() => pushCanRing(
+        status: service.status,
+        alert: service.alertTransport,
+        voip: service.voipTransport,
+        ios: false,
+      );
+
+      expect(await service.register(), PushStatus.registered);
+      expect(canRing(), isFalse);
+
+      // Every reconnect registers again.
+      stubPut();
+      await service.register();
+      expect(canRing(), isTrue);
+      // An iPhone rings through its VoIP token only.
+      expect(
+        pushCanRing(
+          status: service.status,
+          alert: service.alertTransport,
+          voip: service.voipTransport,
+          ios: true,
+        ),
+        isFalse,
+      );
+    });
+
     test('registers platform fcm with the app locale', () async {
       final service = fcmService(FakePushMessagingClient()..token = 'tok-1');
 

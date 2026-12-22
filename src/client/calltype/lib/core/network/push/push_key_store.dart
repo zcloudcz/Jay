@@ -69,14 +69,14 @@ class SecurePushKeyStore implements PushKeyStore {
   /// iOS: readable after the first unlock (a push can arrive with the
   /// screen locked) and never synced or restored to another device: a key
   /// on a second device would decrypt the first device's pushes.
-  static const _ios = IOSOptions(
+  static const ios = IOSOptions(
     accessibility: KeychainAccessibility.first_unlock_this_device,
   );
 
   @override
   Future<Uint8List?> read() async {
     try {
-      final value = await _storage.read(key: key, iOptions: _ios);
+      final value = await _storage.read(key: key, iOptions: ios);
       if (value == null) return null;
       final bytes = decodeBase64UrlLenient(value);
       return bytes.length == pushKeyLength ? bytes : null;
@@ -87,5 +87,5 @@ class SecurePushKeyStore implements PushKeyStore {
 
   @override
   Future<void> write(Uint8List value) =>
-      _storage.write(key: key, value: base64UrlNoPad(value), iOptions: _ios);
+      _storage.write(key: key, value: base64UrlNoPad(value), iOptions: ios);
 }

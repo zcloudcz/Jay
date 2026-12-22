@@ -494,6 +494,9 @@ class WebRTCManager extends ChangeNotifier {
       });
       _check(generation);
       Diag.log('call', 'media_ready', {'call': Diag.call(_callId)});
+      // Before a peer connection or a renderer gets them: see
+      // [_applyLocalFlags].
+      _applyLocalFlags(media);
       for (final track in media.getTracks()) {
         await peer.addTrack(track, media);
         _check(generation);
@@ -504,6 +507,9 @@ class WebRTCManager extends ChangeNotifier {
       localRenderer = localVideo;
       remoteRenderer = remoteVideo;
       published = true;
+      // Again: a toggle pressed while the tracks were being added found no
+      // published stream to change.
+      _applyLocalFlags();
       _audioBegun = audio != null;
       unawaited(audio?.begin(video: video));
       notifyListeners();
@@ -815,18 +821,33 @@ class WebRTCManager extends ChangeNotifier {
 
   void toggleMute() {
     _isMuted = !_isMuted;
-    for (final track in _local?.getAudioTracks() ?? <MediaStreamTrack>[]) {
-      track.enabled = !_isMuted;
-    }
+    _applyLocalFlags();
     notifyListeners();
   }
 
   void toggleCamera() {
     _isCameraOff = !_isCameraOff;
-    for (final track in _local?.getVideoTracks() ?? <MediaStreamTrack>[]) {
+    _applyLocalFlags();
+    notifyListeners();
+  }
+
+  /// The mic and camera switches as they are NOW, on [media] or on the
+  /// published local stream. WHY: both switches are on the connecting
+  /// screen while TURN credentials, the Bluetooth prompt (up to 30 s) and
+  /// the media permission are still pending; pressed then they had no
+  /// track to disable, and the tracks that arrived later were sent live
+  /// while the screen said muted / camera off. Every local track passes
+  /// through here before it reaches a peer connection or a renderer (same
+  /// rule as GroupCallManager).
+  void _applyLocalFlags([MediaStream? media]) {
+    final stream = media ?? _local;
+    if (stream == null) return;
+    for (final track in stream.getAudioTracks()) {
+      track.enabled = !_isMuted;
+    }
+    for (final track in stream.getVideoTracks()) {
       track.enabled = !_isCameraOff;
     }
-    notifyListeners();
   }
 
   /// Silences what we HEAR (the microphone toggle controls what we SEND).

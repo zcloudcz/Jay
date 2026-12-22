@@ -172,8 +172,12 @@ class CallRingCoordinator {
 
   _Ring _track(String callId) {
     final id = callId.toLowerCase();
+    // The ring first: markSystemCall notifies, and the hub lifecycle asks
+    // [hasRing] from that very notification. With the old order a
+    // backgrounded iPhone (no grace) parked the hub under the offer.
+    final ring = _rings.putIfAbsent(id, () => _Ring(id));
     _calls.markSystemCall(id);
-    return _rings.putIfAbsent(id, () => _Ring(id));
+    return ring;
   }
 
   bool _offerReady(String callId) =>

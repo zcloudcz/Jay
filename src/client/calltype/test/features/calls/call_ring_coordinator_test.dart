@@ -69,6 +69,20 @@ void main() {
     expect(signal.sent, contains(startsWith('answer')));
   });
 
+  test('a ring is known before the call manager tells its listeners: the '
+      'hub lifecycle asks hasRing from that very notification', () async {
+    build();
+    await coordinator.start();
+    final seen = <bool>[];
+    calls.addListener(() {
+      if (calls.ringsInSystemUi || seen.isEmpty) seen.add(coordinator.hasRing);
+    });
+    // A VoIP push reported the call; the offer is still on its way.
+    platform.controller.add(const RingIncoming(callId));
+    expect(seen, isNotEmpty);
+    expect(seen.first, isTrue);
+  });
+
   test('D7: in the foreground a hub offer keeps the in-app ringing', () async {
     build();
     await coordinator.start();

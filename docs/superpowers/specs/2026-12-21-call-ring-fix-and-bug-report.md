@@ -279,6 +279,20 @@ TestFlight scenarios M9, M9b and M9c in the acceptance document.
 | [P2] Report intake table full for good | Before the cap refuses a new sender every expired entry is removed (`maxSenders`, default 10000 within one hour). `report_intake_test.dart`. |
 | [P3] Root-cause table without file:line per candidate | Not done in this round (document only). |
 
+## 6d. Review round 5 (2026-12-22)
+
+| Finding | Decision |
+|---|---|
+| [P1] A 1:1 call could send audio while the screen said muted | `WebRTCManager._applyLocalFlags`: the mute and camera switches are applied to newly acquired tracks BEFORE they are added to the peer connection and again when the stream is published, as `GroupCallManager` does. The switches are on the connecting screen while TURN, the Bluetooth prompt (up to 30 s) and the media permission are pending. Other acquisition paths checked: a 1:1 call acquires media once (`_prepare`; no camera switch, no reconnect, the audio output switch touches no track); the group call already passes `_prepareMedia` and `_openCamera` through its own `_applyLocalFlags`, and `_createPeer` only adds those tracks. |
+| [P2] Default audio route looped on iOS | `CallAudioRouter._deviceChanged` routes only when the SET of outputs changed. The pinned plugin reports a device change for every speakerphone call, also our own; with the same outputs only the shown output follows the system. |
+| [P2] Android parked the hub on a token the server never got | `pushCanRing`: `registered` AND a registered transport (Android: alert token, iOS: VoIP token). A failed or skipped PUT keeps the hub up; every reconnect registers again (unchanged). |
+| [P2] `hasRing` false inside the notification of a new ring | `CallRingCoordinator._track` inserts the ring before `markSystemCall` notifies. |
+| [P2] Account deletion left the iOS private push key | `deleteAllExceptDbKey` deletes `ct_push_key` under its own keychain class (`first_unlock_this_device`). |
+
+Not in this round (known-findings list): accept near the ring deadline (needs a new `accepting` signal, wire
+change), the support bot acknowledging a report before it is stored, a cleared nickname in an open reactions
+or voters sheet (UI), and the [P3] file:line evidence in the root-cause table.
+
 ## 7. Open after this package
 
 1. iOS, app terminated: D12b (unlocked) and D12c (locked) are unverified until TestFlight. A phone that was not

@@ -26,7 +26,7 @@ import 'core/diag/diag_store.dart';
 import 'core/network/call_audio.dart';
 import 'shared/models/member_names.dart';
 import 'core/network/hub_lifecycle.dart';
-import 'core/network/push_service.dart' show PushStatus, PushTransport;
+import 'core/network/push_service.dart' show pushCanRing;
 import 'core/network/reconnect_triggers.dart';
 import 'core/network/group_call_manager.dart';
 import 'core/network/webrtc_manager.dart';
@@ -670,8 +670,12 @@ Future<void> _start() async {
         MediaService.instance.uploading,
     canRingOffline: () =>
         ringPlatform != null &&
-        notifications.pushStatus == PushStatus.registered &&
-        (!isIos || notifications.voipTransport != PushTransport.none),
+        pushCanRing(
+          status: notifications.pushStatus,
+          alert: notifications.pushTransport,
+          voip: notifications.voipTransport,
+          ios: isIos,
+        ),
     disconnect: signalRClient.disconnect,
     connect: () {
       if (devices.isOpen) {
