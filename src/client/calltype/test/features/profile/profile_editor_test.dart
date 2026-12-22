@@ -70,7 +70,7 @@ class _Profiles extends ChangeNotifier implements ProfileService {
   @override
   Future<bool> hasPending() async => pending;
   @override
-  Future<void> setPhoto(Uint8List input) async {
+  Future<void> setPhoto(Uint8List input, {ProfileGrant? expected}) async {
     sets++;
     if (conflict) throw ProfileConflict();
     if (offline) {
