@@ -1,0 +1,220 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import 'package:uuid/uuid.dart';
+
+import 'profile_api.dart';
+import 'profile_image.dart';
+import 'profile_store.dart';
+import 'profile_types.dart';
+
+/// Publication and viewing API, independent of Flutter widgets. A failed network
+/// attempt leaves the exact immutable candidate on disk for a later retry.
+class ProfileService extends ChangeNotifier {
+  ProfileService({required this.store, required this.api, required this.self});
+  final ProfileStore store;
+  final ProfileApi api;
+  final String Function() self;
+  Future<void> _tail = Future.value();
+  final _cache = <String, Uint8List>{};
+  int _cachedBytes = 0;
+  static const maxCachedBytes = 4 * 1024 * 1024;
+  static const maxCachedPhotos = 64;
+
+  Future<T> _run<T>(Future<T> Function() action) {
+    final result = _tail.then((_) => action());
+    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return result;
+  }
+
+  String _owner() {
+    final owner = self();
+    if (!ProfileCipher.validId(owner)) throw StateError('No profile identity');
+    return owner;
+  }
+
+  Future<ProfileRecord?> own() => store.record(_owner());
+  Future<bool> hasPending() async =>
+      await store.read('pending:${_owner()}') != null;
+
+  Future<void> setPhoto(Uint8List input) async {
+    final jpeg = await prepareProfileImage(input);
+    await _run(() async {
+      final owner = _owner();
+      if (await store.read('pending:$owner') != null) {
+        throw StateError('Retry or discard the pending profile first');
+      }
+      final head = await api.head();
+      if (self() != owner) throw StateError('Profile identity changed');
+      final version = await _nextVersion(owner, head.version);
+      final id = const Uuid().v4();
+      final key = await ProfileCipher.newKey();
+      final bytes = await ProfileCipher.encrypt(
+        owner: owner,
+        avatarId: id,
+        key: key,
+        jpeg: jpeg,
+      );
+      final record = ProfileRecord(
+        ProfileGrant(
+          version: version,
+          key: key,
+          avatarId: id,
+          size: bytes.length,
+          digest: Uint8List.fromList(sha256.convert(bytes).bytes),
+        ),
+        ciphertext: bytes,
+      );
+      await store.write('pending:$owner', record.toJson());
+      await _retry(owner);
+    });
+  }
+
+  Future<void> removePhoto() => _run(() async {
+    final owner = _owner();
+    if (await store.read('pending:$owner') != null) {
+      throw StateError('Retry or discard the pending profile first');
+    }
+    final head = await api.head();
+    if (self() != owner) throw StateError('Profile identity changed');
+    final record = ProfileRecord(
+      ProfileGrant(version: await _nextVersion(owner, head.version)),
+    );
+    await store.write('pending:$owner', record.toJson());
+    await _retry(owner);
+  });
+
+  Future<int> _nextVersion(String owner, int serverVersion) async {
+    final local = (await store.record(owner))?.grant.version ?? 0;
+    final version = (local > serverVersion ? local : serverVersion) + 1;
+    if (version > 9007199254740991) {
+      throw StateError('Profile revision exhausted');
+    }
+    return version;
+  }
+
+  Future<void> retryPending() => _run(() => _retry(_owner()));
+
+  Future<void> discardPending() =>
+      _run(() => store.delete('pending:${_owner()}'));
+
+  Future<void> _retry(String owner) async {
+    final raw = await store.read('pending:$owner');
+    if (raw == null) return;
+    final record = ProfileRecord.parse(raw);
+    if (record == null ||
+        !await record.valid() ||
+        (!record.grant.removed && record.ciphertext == null)) {
+      throw const FormatException('Pending profile record');
+    }
+    final head = await api.head();
+    if (self() != owner) throw StateError('Profile identity changed');
+    final grant = record.grant;
+    final accepted = head.version == grant.version && head.id == grant.avatarId;
+    if (!accepted && head.version >= grant.version) {
+      // Do not silently overwrite an edit on another companion. The UI can
+      // explain the conflict and ask the user to select the photo again.
+      await store.delete('pending:$owner');
+      throw ProfileConflict();
+    }
+    if (!accepted) {
+      try {
+        if (grant.removed) {
+          await api.remove(grant.version);
+        } else {
+          await api.put(record);
+        }
+      } on ProfileConflict {
+        // A CAS failure is not a network retry. Never rebase stale bytes.
+        await store.delete('pending:$owner');
+        rethrow;
+      }
+    }
+    if (self() != owner) throw StateError('Profile identity changed');
+    await store.db.transaction(() async {
+      await store.accept(owner, record);
+      await store.delete('pending:$owner');
+    });
+    _evict(owner);
+    notifyListeners();
+  }
+
+  /// Called with an authenticated sender identity, never an owner supplied by
+  /// the profile body. Controls contain descriptors, not plaintext image data.
+  Future<bool> receive(String owner, String body) async {
+    final grant = ProfileGrant.decode(body);
+    if (grant == null || !ProfileCipher.validId(owner)) return false;
+    final changed = await store.accept(owner, ProfileRecord(grant));
+    if (changed) {
+      _evict(owner);
+      notifyListeners();
+    }
+    return changed;
+  }
+
+  void _evict(String owner) {
+    for (final name
+        in _cache.keys.where((k) => k.startsWith('$owner:')).toList()) {
+      _cachedBytes -= _cache.remove(name)!.length;
+    }
+  }
+
+  /// Only the bounded in-memory cache contains decoded plaintext. A missing or
+  /// corrupt remote image is a placeholder, never a failed message delivery.
+  Future<Uint8List?> photo(String owner) async {
+    final record = await store.record(owner);
+    if (record == null || record.grant.removed) return null;
+    final name = '$owner:${record.grant.version}:${record.grant.avatarId}';
+    final cached = _cache.remove(name);
+    if (cached != null) {
+      _cache[name] = cached;
+      return Uint8List.fromList(cached);
+    }
+    try {
+      final bytes =
+          record.ciphertext ?? await api.fetch(record.grant.avatarId!);
+      final downloaded = ProfileRecord(record.grant, ciphertext: bytes);
+      final jpeg = await downloaded.decrypt(owner);
+      if (jpeg == null || !validProfileJpeg(jpeg)) return null;
+      final latest = await store.record(owner);
+      if (latest?.grant.encode() != record.grant.encode()) return null;
+      while (_cache.length >= maxCachedPhotos ||
+          _cachedBytes + jpeg.length > maxCachedBytes) {
+        _cachedBytes -= _cache.remove(_cache.keys.first)!.length;
+      }
+      _cache[name] = jpeg;
+      _cachedBytes += jpeg.length;
+      return Uint8List.fromList(jpeg);
+    } on Object {
+      return null;
+    }
+  }
+
+  /// Sync contains only committed own state and peer grants. The receiving
+  /// own-device gate lives in the inbox, not in this unauthenticated JSON.
+  Future<String> companionSnapshot() async => jsonEncode(await store.export());
+
+  Future<void> receiveCompanionSnapshot(String body) async {
+    if (body.length > 4 * 1024 * 1024) return;
+    try {
+      await store.import(jsonDecode(body));
+      clearCache();
+      notifyListeners();
+    } on FormatException {
+      // Malformed optional control data is dropped, not retried as a chat.
+    }
+  }
+
+  void clearCache() {
+    _cache.clear();
+    _cachedBytes = 0;
+  }
+
+  Future<void> wipe() => _run(() async {
+    clearCache();
+    await store.wipe();
+    notifyListeners();
+  });
+}
