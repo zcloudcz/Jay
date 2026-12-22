@@ -9,6 +9,7 @@ import 'package:calltype_core/storage/database.dart';
 import '../chat/message_inbox_service.dart';
 import '../devices/device_service.dart';
 import 'profile_api.dart';
+import 'profile_groups.dart';
 import 'profile_retry.dart';
 import 'profile_audience.dart';
 import 'profile_distribution.dart';
@@ -74,6 +75,7 @@ class ProfileRuntime {
   final _subscriptions = <StreamSubscription<dynamic>>[];
   bool _paused = false;
   bool _wasOpen = false;
+  Future<void> _groupHints = Future.value();
 
   Future<List<String>> _verifiedDevices(String identity) =>
       MessageProcessingQueue.forDatabase(db).run(() async {
@@ -105,7 +107,32 @@ class ProfileRuntime {
         trigger();
       }),
     );
-    _subscriptions.add(hub.onGroupChanged.listen((_) => trigger()));
+    _subscriptions.add(
+      hub.onGroupChanged.listen((event) {
+        final id = event['groupId'];
+        if (_paused ||
+            !devices.isOpen ||
+            id is! String ||
+            !ProfileCipher.validId(id)) {
+          return;
+        }
+        final owner = devices.directory.selfIdentityId;
+        // Serialize hints so wiping can drain them before clearing this identity.
+        _groupHints = _groupHints
+            .then((_) async {
+              if (_paused ||
+                  !devices.isOpen ||
+                  devices.directory.selfIdentityId != owner) {
+                return;
+              }
+              await rememberProfileGroup(db, id);
+              trigger();
+            })
+            .catchError((Object _) {
+              trigger();
+            });
+      }),
+    );
     _subscriptions.add(hub.onSpaceChanged.listen((_) => trigger()));
     // Distinct content, not table invalidations: served markers also live in
     // backup_state and must not recursively trigger another distribution pass.
@@ -187,6 +214,7 @@ class ProfileRuntime {
   Future<void> quiesceForWipe() async {
     _paused = true;
     await retry.pause();
+    await _groupHints;
     await profiles.wipe();
   }
 
@@ -198,6 +226,7 @@ class ProfileRuntime {
       await sub.cancel();
     }
     await retry.pause();
+    await _groupHints;
     profiles.dispose();
   }
 }

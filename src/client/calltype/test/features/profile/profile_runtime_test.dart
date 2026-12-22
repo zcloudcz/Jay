@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:async';
 import 'package:calltype/features/profile/profile_api.dart';
+import 'package:calltype/features/profile/profile_groups.dart';
 import 'package:calltype/features/profile/profile_image.dart';
 import 'package:calltype/features/profile/profile_service.dart';
 import 'package:calltype/features/profile/profile_store.dart';
@@ -114,7 +115,13 @@ void main() {
       final operation = service.setPhoto(image());
       final failed = expectLater(operation, throwsStateError);
       await entered.future;
+      await rememberProfileGroup(db, peer);
       await store.wipe();
+      expect(
+        await db.select(db.backupState).get(),
+        isEmpty,
+        reason: 'identity reset also clears group discovery hints',
+      );
       release.complete();
       await failed;
       expect(await store.record(owner), isNull);
@@ -154,6 +161,24 @@ void main() {
       api.beforeHead = null;
       await service.retryPending();
       expect((await service.own())!.toJson(), pending);
+    },
+  );
+
+  test(
+    'concurrent cache replacements account each entry exactly once',
+    () async {
+      await service.setPhoto(image());
+      final own = (await service.own())!;
+      await store.accept(owner, ProfileRecord(own.grant));
+      final photos = await Future.wait(
+        List.generate(80, (_) => service.photo(owner)),
+      );
+      expect(photos.every((photo) => photo != null), isTrue);
+      expect(service.cachedPhotoCount, 1);
+      expect(service.cachedPhotoBytes, photos.first!.length);
+      service.clearCache();
+      expect(service.cachedPhotoBytes, 0);
+      expect(await service.photo(owner), isNotNull);
     },
   );
 

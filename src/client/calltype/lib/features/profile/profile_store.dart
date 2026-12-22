@@ -7,6 +7,7 @@ import 'package:drift/drift.dart';
 
 import '../../core/storage/secure_storage.dart';
 import 'profile_types.dart';
+import 'profile_groups.dart';
 
 const profileStorePrefix = 'profile:';
 const profileBackupKey = 'profiles';
@@ -181,9 +182,12 @@ class ProfileStore {
 
   Future<void> wipe() async {
     generation++;
-    await (db.delete(
-      db.backupState,
-    )..where((s) => s.key.like('$profileStorePrefix%'))).go();
+    await (db.delete(db.backupState)..where(
+          (s) =>
+              s.key.like('$profileStorePrefix%') |
+              s.key.like('$profileGroupPrefix%'),
+        ))
+        .go();
     // Forget the memoized key too: account deletion can clear the keychain.
     _key = null;
   }

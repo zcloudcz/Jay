@@ -52,6 +52,11 @@ class CurrentProfileAudience {
         await rememberProfileGroup(db, c.id);
       }
     }
+    // A cold start/reconnect may have missed every membership notification.
+    // These IDs are discovery only; the live roster below still grants access.
+    for (final id in await api.getGroupIds()) {
+      await rememberProfileGroup(db, id);
+    }
     final known = await (db.select(
       db.backupState,
     )..where((s) => s.key.like('$profileGroupPrefix%'))).get();

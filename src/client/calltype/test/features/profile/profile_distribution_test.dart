@@ -140,6 +140,63 @@ void main() {
   );
 
   test(
+    'expired and legacy receipts recover silently lost grants after restart',
+    () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final store = ProfileStore(db, Secrets());
+      final profiles = ProfileService(
+        store: store,
+        api: Api(),
+        self: () => phoneId,
+      );
+      addTearDown(profiles.dispose);
+      await profiles.setPhoto(image());
+      final sender = Sender();
+      var now = DateTime.utc(2026);
+      var people = {bobId};
+      ProfileDistribution restart() => ProfileDistribution(
+        profiles: profiles,
+        sender: sender,
+        audience: () async => people,
+        selfDevice: () => phoneId,
+        now: () => now,
+        verifiedDevices: (id) async => id == phoneId ? [phoneId, webId] : [id],
+        capableDevices: (ids) async => ids.toList(),
+      );
+      await restart().sync();
+      expect(sender.calls, hasLength(2));
+      await restart().sync();
+      expect(sender.calls, hasLength(2));
+      now = now.add(ProfileDistribution.receiptLifetime);
+      await restart().sync();
+      expect(
+        sender.calls,
+        hasLength(4),
+        reason: 'both peer and own relay receipts expire',
+      );
+      final marker = 'served:$phoneId:$bobId:$bobId:$phoneId';
+      final receipt = (await store.read(marker))!;
+      receipt.remove('sentAt');
+      await store.write(marker, receipt);
+      await restart().sync();
+      expect(
+        sender.calls,
+        hasLength(5),
+        reason: 'legacy receipts are not permanent',
+      );
+      people = {};
+      now = now.add(ProfileDistribution.receiptLifetime);
+      await restart().sync();
+      expect(
+        sender.calls.where((c) => c.device == bobId),
+        hasLength(3),
+        reason: 'expiry never bypasses the live audience',
+      );
+    },
+  );
+
+  test(
     'loss of effective audience rotates once, shared membership avoids rotation',
     () async {
       final db = AppDatabase.forTesting(NativeDatabase.memory());

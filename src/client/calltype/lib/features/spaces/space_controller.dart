@@ -894,7 +894,19 @@ class SpaceController extends ChangeNotifier {
   /// Builds the detail of [spaceId]. With [refresh] the server is asked
   /// first (flow 7); offline the cached rows are used ([SpaceDetail.fresh]
   /// false). Null when this device knows nothing about the space.
-  Future<SpaceDetail?> loadDetail(String spaceId, {bool refresh = true}) async {
+  Future<SpaceDetail?> loadDetail(String spaceId, {bool refresh = true}) =>
+      _loadDetail(spaceId, refresh: refresh);
+
+  /// Permission checks must distinguish a capacity failure from stale history.
+  /// Unlike display refreshes this path never hides a failed live request.
+  Future<SpaceDetail?> loadDetailForPermission(String spaceId) =>
+      _loadDetail(spaceId, refresh: true, requireFresh: true);
+
+  Future<SpaceDetail?> _loadDetail(
+    String spaceId, {
+    required bool refresh,
+    bool requireFresh = false,
+  }) async {
     final svc = service;
     if (svc == null) return null;
     var fresh = false;
@@ -908,6 +920,7 @@ class SpaceController extends ChangeNotifier {
           fresh = true;
         }
       } on Object {
+        if (requireFresh) rethrow;
         // Offline or refused: cached rows below.
       }
     } else {

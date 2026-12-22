@@ -35,8 +35,10 @@ class DataImages {
 
 // A single pass finds either a complete markdown image or a bare URL. No
 // HTTP URL is matched, and a malformed image is still hidden from text.
+// Markdown payloads may span lines: matching the entire wrapper first keeps a
+// decodable first line from becoming a truncated image and leaking the rest.
 final _images = RegExp(
-  r'!\[[^\]\r\n]*\]\(\s*<?data:image/[^\s)>]*>?\s*\)'
+  r'!\[[^\]\r\n]*\]\(\s*<?data:image/[^)>]*>?\s*\)'
   // Recognize a base64 boundary even when prose follows punctuation without
   // whitespace. The fallback still hides malformed/non-base64 image payloads.
   r'|data:image/[a-z0-9.+-]+;base64,[a-z0-9+/_=-]+'
@@ -85,10 +87,20 @@ DataImages extractDataImages(
       final available = maxTotalBytes - total;
       final cap = maxBytes < available ? maxBytes : available;
       final length = url.length - header.end;
-      // 4*ceil(n/3) bounds the encoded representation before decoding.
-      if (length > 0 && length <= 4 * ((cap + 2) ~/ 3)) {
+      // 4*ceil(n/3) bounds the encoded representation before decoding. Allow
+      // at most that much extra ASCII wrapping whitespace, but bound the raw
+      // length BEFORE normalization so whitespace cannot cause unbounded work.
+      final maxEncodedLength = 4 * ((cap + 2) ~/ 3);
+      if (length > 0 && length <= 2 * maxEncodedLength) {
+        final encoded = url
+            .substring(header.end)
+            .replaceAll(RegExp(r'[ \t\r\n]'), '');
+        if (encoded.isEmpty || encoded.length > maxEncodedLength) {
+          rejected++;
+          return '[image]';
+        }
         try {
-          final bytes = base64Decode(url.substring(header.end));
+          final bytes = base64Decode(encoded);
           if (bytes.isNotEmpty && bytes.length <= cap) {
             images.add(DataImage(mime: header[1]!.toLowerCase(), bytes: bytes));
             total += bytes.length;

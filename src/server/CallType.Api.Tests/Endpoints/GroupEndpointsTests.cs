@@ -23,6 +23,29 @@ public class GroupEndpointsTests : IntegrationTestBase
         return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid();
     }
 
+    [Fact]
+    public async Task List_groups_discovers_current_identity_memberships_without_history()
+    {
+        var phone = await RegisterAndAuthenticateAsync();
+        var web = await RegisterAndAuthenticateAsync();
+        var peer = await RegisterAndAuthenticateAsync();
+        var stranger = await RegisterAndAuthenticateAsync();
+        await LinkAsync(phone.DeviceId, web.DeviceId);
+        var created = await As(phone.Token).PostAsJsonAsync("/groups",
+            new { memberDeviceIds = new[] { peer.DeviceId } });
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("groupId").GetGuid();
+        (await As(phone.Token).GetFromJsonAsync<Guid[]>("/groups")).Should().Equal(id);
+        (await As(web.Token).GetFromJsonAsync<Guid[]>("/groups")).Should().Equal(id);
+        (await As(peer.Token).GetFromJsonAsync<Guid[]>("/groups")).Should().Equal(id);
+        (await As(stranger.Token).GetFromJsonAsync<Guid[]>("/groups")).Should().BeEmpty();
+        (await As(phone.Token).DeleteAsync($"/groups/{id}/members/{peer.DeviceId}"))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await As(peer.Token).GetFromJsonAsync<Guid[]>("/groups")).Should().BeEmpty();
+        using var anonymous = Factory.CreateClient();
+        (await anonymous.GetAsync("/groups")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+    }
+
     private HttpClient As(string token)
     {
         var client = Factory.CreateClient();

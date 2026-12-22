@@ -329,6 +329,9 @@ class ProfileService extends ChangeNotifier {
       if (owner == self() && record.ciphertext == null) {
         await store.accept(owner, downloaded);
       }
+      // Concurrent misses can finish for the same revision. Replacing an LRU
+      // entry must remove its old contribution before checking either budget.
+      _cachedBytes -= _cache.remove(name)?.length ?? 0;
       while (_cache.length >= maxCachedPhotos ||
           _cachedBytes + jpeg.length > maxCachedBytes) {
         _cachedBytes -= _cache.remove(_cache.keys.first)!.length;

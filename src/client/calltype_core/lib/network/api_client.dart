@@ -118,6 +118,12 @@ class ApiClient {
     return response.data!;
   }
 
+  /// Current standalone memberships for this identity, independent of history.
+  Future<List<String>> getGroupIds() async {
+    final response = await _dio.get<List<dynamic>>('/groups');
+    return response.data!.cast<String>().map((id) => id.toLowerCase()).toList();
+  }
+
   Future<List<String>> getGroupMembers(String groupId) async {
     final response = await _dio.get<List<dynamic>>('/groups/$groupId/members');
     return response.data!

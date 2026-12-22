@@ -16,6 +16,7 @@ public static class GroupEndpoints
 {
     public static WebApplication MapGroupEndpoints(this WebApplication app)
     {
+        app.MapGet("/groups", ListGroups).RequireAuthorization().RequireRateLimiting("api");
         app.MapPost("/groups", CreateGroup).RequireAuthorization().RequireRateLimiting("api");
         app.MapPost("/groups/business", CreateBusinessGroup).RequireAuthorization().RequireRateLimiting("api");
         app.MapGet("/groups/{groupId:guid}", GetGroup).RequireAuthorization().RequireRateLimiting("api");
@@ -257,8 +258,22 @@ public static class GroupEndpoints
         return role == null || (admin && role != "admin") ? Results.Forbid() : null;
     }
 
+    /// <summary>Discover current standalone memberships without chat history.</summary>
+    private static async Task<IResult> ListGroups(ClaimsPrincipal user, HttpContext http,
+        AppDbContext db, DeviceListService deviceLists, CancellationToken ct)
+    {
+        // Discovery cannot depend on local chat history or a delivered hub event.
+        // Return only our identity's standalone memberships, never other rosters.
+        var identity = await deviceLists.PrimaryOfAsync(Caller(user), ct);
+        var ids = await db.GroupMembers.AsNoTracking()
+            .Where(m => m.DeviceId == identity && m.Group.SpaceId == null)
+            .Select(m => m.GroupId).Distinct().OrderBy(id => id).ToListAsync(ct);
+        http.Response.Headers.CacheControl = "no-store";
+        return Results.Ok(ids);
+    }
+
     /// <summary>
-    /// GET /groups/{id} — business metadata for the KB1 banner. The client
+    /// GET /groups/{id}: business metadata for the KB1 banner. The client
     /// must show "archived by <organization>" and the auditor tile without a
     /// per-member round trip, so the organization name (which lives in the
     /// audit DB) is resolved here once. Anonymous groups return nulls.

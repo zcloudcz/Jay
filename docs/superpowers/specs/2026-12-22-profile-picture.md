@@ -114,6 +114,28 @@ body. A sync snapshot is accepted only from an authenticated own identity.
   Reset-for-linking and verified-revocation wipes clear all profile rows;
   account deletion quiesces runtime work before wiping and clearing keychain.
 
+## Review 3 recovery rules
+
+- GET /groups is an authenticated, api-rate-limited discovery endpoint returning
+  a JSON array of standalone group UUIDs for the caller's current identity.
+  Companions see their primary's memberships; strangers see only their own.
+  Space channels remain discoverable through GET /spaces. No names or other
+  members are returned; response Cache-Control is no-store. No schema change.
+- Profile audience passes query discovery before live membership rosters, so
+  cold starts, initial group creation and missed hub events do not require a
+  local conversation. GroupChanged.groupId is persisted as a discovery hint
+  before triggering distribution. Identity wipe drains queued hint writes and
+  removes profile-group: as well as profile: rows in one delete statement.
+- Successful relay receipts contain sentAt and suppress an unchanged grant for
+  seven days, not forever. The next eligible distribution pass retries expired,
+  legacy or future-dated receipts after refreshing the live audience and device
+  capabilities. This covers silently blocked/expired queued deliveries without
+  granting access to a departed peer. It is not a recipient acknowledgement or
+  an exact seven-day background-delivery guarantee; normal foreground/startup,
+  reconnect, roster and profile events drive passes.
+- Concurrent photo fetches replace an existing LRU entry's byte contribution
+  before accounting and eviction, keeping both entry and byte bounds exact.
+
 ## Required remaining acceptance
 
 The cloud archive adds optional ownIdentity provenance, resolved from local

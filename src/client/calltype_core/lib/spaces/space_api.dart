@@ -24,7 +24,15 @@ import '../network/api_client.dart';
 /// [code] is the server's `code` (`space_full`, `rekey_pending`, ...);
 /// `offline` when no answer arrived; `http_<status>` when the body had none.
 class SpaceApiException implements Exception {
-  const SpaceApiException(this.status, this.code, [this.body = const {}]);
+  const SpaceApiException(
+    this.status,
+    this.code, [
+    this.body = const {},
+    this.retryAfter,
+  ]);
+
+  /// Preserve the transport hint for foreground retries without exposing Dio.
+  final String? retryAfter;
 
   /// HTTP status, 0 when the request never got an answer.
   final int status;
@@ -761,6 +769,7 @@ class DioSpaceApi implements SpaceApi {
         response.statusCode ?? 0,
         code is String ? code : 'http_${response.statusCode}',
         Map<String, dynamic>.of(body),
+        response.headers.value('retry-after'),
       );
     }
   }

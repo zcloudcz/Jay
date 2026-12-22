@@ -74,6 +74,49 @@ object ShareStore {
     }
 
     @Suppress("DEPRECATION")
+    private fun sharedContent(intent: Intent): Pair<String, List<Uri>> {
+        val texts = linkedSetOf<String>()
+        val uris = linkedSetOf<Uri>()
+        val webLinks = linkedSetOf<String>()
+        fun addText(text: CharSequence?) {
+            text?.toString()?.takeIf { it.isNotBlank() }?.let { texts.add(it) }
+        }
+        fun addUri(uri: Uri?) {
+            if (uri == null) return
+            if (uri.scheme.equals("http", true) || uri.scheme.equals("https", true)) {
+                val link = uri.toString()
+                webLinks.add(link)
+                texts.add(link)
+            } else uris.add(uri)
+        }
+        addText(intent.getStringExtra(Intent.EXTRA_SUBJECT))
+        // SEND_MULTIPLE senders use lists or arrays; a scalar getter drops
+        // these values (including styled CharSequences) instead of reading them.
+        when (val extra = intent.extras?.get(Intent.EXTRA_TEXT)) {
+            is CharSequence -> addText(extra)
+            is Array<*> -> extra.filterIsInstance<CharSequence>().forEach { addText(it) }
+            is ArrayList<*> -> extra.filterIsInstance<CharSequence>().forEach { addText(it) }
+        }
+        if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.forEach { addUri(it) }
+        } else addUri(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+        intent.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                val item = clip.getItemAt(i)
+                // Read only supplied text, never coerce a URI by opening it.
+                addText(item.text)
+                addUri(item.uri)
+            }
+        }
+        // Keep source order, but omit a web URI already embedded in any caption,
+        // even one supplied later in ClipData. Deduplicate before the byte cap.
+        val embeddedLinks = texts.asSequence().filter { it !in webLinks }
+            .flatMap { it.split(Regex("\\s+")).asSequence() }.toSet()
+        val combined = texts.filter { it !in webLinks || it !in embeddedLinks }.joinToString("\n")
+        require(combined.toByteArray(Charsets.UTF_8).size <= 65536)
+        return combined to uris.toList()
+    }
+
     fun stage(context: Context, intent: Intent, done: () -> Unit) {
         worker.execute {
             val root = root(context)
@@ -85,27 +128,7 @@ object ShareStore {
             try {
                 require(intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE)
                 require((root.listFiles()?.size ?: 0) <= 20)
-                val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: ""
-                val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT) ?: ""
-                val texts = linkedSetOf(subject, text).filter { it.isNotBlank() }.toMutableList()
-                val uris = linkedSetOf<Uri>()
-                if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
-                    uris.addAll(intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) ?: emptyList())
-                } else intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.add(it) }
-                intent.clipData?.let { clip ->
-                    for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris.add(it) }
-                }
-                // Web URIs are text, not granted file streams. Deduplicate
-                // against EXTRA_TEXT (including a link embedded in a caption).
-                val files = uris.filter { uri ->
-                    if (uri.scheme.equals("http", true) || uri.scheme.equals("https", true)) {
-                        val link = uri.toString()
-                        if (texts.none { it.split(Regex("\\s+")).contains(link) }) texts.add(link)
-                        false
-                    } else true
-                }
-                val combined = texts.distinct().joinToString("\n")
-                require(combined.toByteArray(Charsets.UTF_8).size <= 65536)
+                val (combined, files) = sharedContent(intent)
                 json.put("text", combined)
                 require(files.size <= 20)
                 var total = used(root)

@@ -2,6 +2,7 @@ import 'package:calltype_core/devices/device_directory.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/network/user_safety_api.dart';
 import 'package:calltype_core/spaces/space_service.dart' show SpaceKeyState;
+import 'package:calltype_core/spaces/space_api.dart' show SpaceApiException;
 import 'package:calltype_core/storage/database.dart';
 import 'package:dio/dio.dart';
 
@@ -31,7 +32,7 @@ class ShareTargetPolicy {
     api: api,
     directory: directory,
     isBlocked: isBlocked,
-    loadSpace: (id) => spaces.loadDetail(id, refresh: true),
+    loadSpace: spaces.loadDetailForPermission,
   );
 
   final AppDatabase database;
@@ -56,8 +57,17 @@ class ShareTargetPolicy {
     return (id) => _allows(
       id,
       check,
-      () => blocks ??= api.getBlockedUsers(),
-      (space) => spaces.putIfAbsent(space, () => loadSpace(space)),
+      () => blocks ??= api.getBlockedUsers().catchError((Object error) {
+        blocks = null;
+        throw error;
+      }),
+      (space) => spaces.putIfAbsent(
+        space,
+        () => loadSpace(space).catchError((Object error) {
+          spaces.remove(space);
+          throw error;
+        }),
+      ),
     );
   }
 
@@ -127,6 +137,21 @@ class ShareTargetPolicy {
             writableChannel(detail, conversationId);
       }
       return current();
+    } on SpaceApiException catch (error) {
+      if (error.status != 429) return false;
+      final request = RequestOptions(path: '/spaces');
+      // Match the importer's existing transport retry, retaining Retry-After.
+      throw DioException(
+        requestOptions: request,
+        type: DioExceptionType.badResponse,
+        response: Response(
+          requestOptions: request,
+          statusCode: 429,
+          headers: Headers.fromMap({
+            if (error.retryAfter != null) 'retry-after': [error.retryAfter!],
+          }),
+        ),
+      );
     } on DioException catch (error) {
       // A retryable capacity response is not a permanent permission denial.
       // The durable share importer honors Retry-After before revalidating.

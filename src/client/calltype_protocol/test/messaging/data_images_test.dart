@@ -27,6 +27,68 @@ void main() {
     },
   );
 
+  test('wrapped markdown is extracted whole, including display ranges', () {
+    for (final separator in ['\n', '\r\n', ' \t\r\n']) {
+      for (final angle in [false, true]) {
+        final data = 'data:image/png;base64,AQID${separator}BAUG';
+        final markdown = '![plot](${angle ? '<$data>' : data})';
+        final text =
+            'Before $markdown after\n'
+            '![remote](https://example.test/chart.png)';
+        final result = extractDataImages(text, maxBytes: 6);
+        expect(result.images.single.bytes, [1, 2, 3, 4, 5, 6]);
+        expect(result.rejected, 0);
+        expect(
+          result.text,
+          'Before  after\n![remote](https://example.test/chart.png)',
+        );
+        expect(
+          collapseDataImages(text),
+          'Before [image] after\n![remote](https://example.test/chart.png)',
+        );
+        expect(dataImageRanges(text).single[0], markdown);
+      }
+    }
+  });
+
+  test('wrapped malformed and oversized payloads never decode a prefix', () {
+    for (final payload in [
+      'AQID\n%%%bad',
+      'AQID\nBAUGBwgJ',
+      'AQID${' ' * 100}BAUG',
+      'AQID\u00a0BAUG',
+    ]) {
+      final result = extractDataImages(
+        'Before ![plot](data:image/png;base64,$payload) after',
+        maxBytes: 6,
+      );
+      expect(result.images, isEmpty);
+      expect(result.rejected, 1);
+      expect(result.text, 'Before [image] after');
+    }
+  });
+
+  test('wrapped images retain order, count and aggregate byte limits', () {
+    const text =
+        '![a](data:image/png;base64,AQID\nBAUG) '
+        '![b](data:image/jpeg;base64,BwgJ\nCgsM)';
+    final all = extractDataImages(text);
+    expect(all.images.map((image) => image.bytes), [
+      [1, 2, 3, 4, 5, 6],
+      [7, 8, 9, 10, 11, 12],
+    ]);
+    expect(all.images.map((image) => image.extension), ['png', 'jpg']);
+    expect(all.text, '');
+    for (final limited in [
+      extractDataImages(text, maxImages: 1),
+      extractDataImages(text, maxTotalBytes: 11),
+    ]) {
+      expect(limited.images.single.bytes, [1, 2, 3, 4, 5, 6]);
+      expect(limited.rejected, 1);
+      expect(limited.text, '[image]');
+    }
+  });
+
   test('bare images preserve punctuation and sentence boundaries', () {
     for (final suffix in ['.', ',', ';', ':', '!', '?', '...', '?!', '}']) {
       final text = 'See ${url([1, 2, 3])}$suffix Next sentence.';

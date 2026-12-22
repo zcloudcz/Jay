@@ -14,6 +14,7 @@ class ProfileDistribution {
     required this.verifiedDevices,
     required this.capableDevices,
     required this.selfDevice,
+    this.now = DateTime.now,
   });
   final ProfileService profiles;
   final ProfileControlSender sender;
@@ -21,6 +22,10 @@ class ProfileDistribution {
   final Future<List<String>> Function(String identity) verifiedDevices;
   final Future<List<String>> Function(Iterable<String>) capableDevices;
   final String Function() selfDevice;
+  final DateTime Function() now;
+  // Relay acceptance is not a recipient acknowledgement (blocks and queue TTL).
+  // Re-serve unchanged grants on a later pass instead of suppressing forever.
+  static const receiptLifetime = Duration(days: 7);
   Future<void>? _running;
   bool needsOwnCapabilityRetry = false;
   bool needsAudienceRetry = false;
@@ -252,7 +257,15 @@ class ProfileDistribution {
         .convert(utf8.encode(record.grant.encode()))
         .toString();
     final marker = 'served:$owner:$identity:$device:$recordOwner';
-    if ((await profiles.store.read(marker))?['digest'] == digest) return;
+    final receipt = await profiles.store.read(marker);
+    final sentAt = receipt?['sentAt'];
+    final age = sentAt is int ? now().millisecondsSinceEpoch - sentAt : null;
+    if (receipt?['digest'] == digest &&
+        age != null &&
+        age >= 0 &&
+        age < receiptLifetime.inMilliseconds) {
+      return;
+    }
     final body = type == profileType
         ? record.grant.encode()
         : jsonEncode({
@@ -276,6 +289,9 @@ class ProfileDistribution {
       body: body,
     );
     if (profiles.self() != owner) throw StateError('Profile identity changed');
-    await profiles.store.write(marker, {'digest': digest});
+    await profiles.store.write(marker, {
+      'digest': digest,
+      'sentAt': now().millisecondsSinceEpoch,
+    });
   }
 }

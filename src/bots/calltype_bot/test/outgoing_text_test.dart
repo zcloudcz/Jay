@@ -14,6 +14,45 @@ void main() {
     expect(chunks.skip(1).every((s) => s.length <= 4000), isTrue);
     expect(chunks.skip(1).any((s) => s.contains('base64')), isFalse);
   });
+  test('wrapped markdown stays whole before bridge prose chunking', () {
+    final bytes = List.filled(6000, 1);
+    final encoded = base64Encode(bytes);
+    final wrapped = [
+      for (var start = 0; start < encoded.length; start += 64)
+        encoded.substring(
+          start,
+          start + 64 < encoded.length ? start + 64 : encoded.length,
+        ),
+    ].join('\r\n');
+    final markdown = '![plot](<data:image/png;base64,$wrapped>)';
+    final prose =
+        'Before  after ![remote](https://example.test/chart.png) '
+        '${'x' * 9000}';
+    final chunks = splitBotReply(
+      prose.replaceFirst('Before ', 'Before $markdown'),
+    );
+    final extracted = chunks.map(extractDataImages).toList();
+    expect(chunks.first, startsWith('$markdown\n'));
+    expect(extracted.first.images.single.bytes, bytes);
+    expect(extracted.first.rejected, 0);
+    expect(extracted.skip(1).every((part) => part.images.isEmpty), isTrue);
+    expect(extracted.map((part) => part.text), splitBotReply(prose));
+    expect(extracted.every((part) => part.text.length <= 4000), isTrue);
+    expect(extracted.any((part) => part.text.contains('base64')), isFalse);
+  });
+
+  test('wrapped invalid markdown is hidden whole after chunking', () {
+    const markdown = '![bad](data:image/png;base64,AQID\n%%%bad)';
+    final chunks = splitBotReply('Before $markdown after ${'x' * 9000}');
+    final extracted = chunks.map(extractDataImages).toList();
+    expect(chunks.first, startsWith('$markdown\n'));
+    expect(extracted.first.images, isEmpty);
+    expect(extracted.first.rejected, 1);
+    expect(extracted.first.text, startsWith('[image]\nBefore  after'));
+    expect(extracted.any((part) => part.text.contains('%%%bad')), isFalse);
+    expect(extracted.skip(1).every((part) => part.text.length <= 4000), isTrue);
+  });
+
   test(
     'per-answer image count cap survives chunking and remote links survive',
     () {

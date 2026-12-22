@@ -21,6 +21,72 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   test(
+    'cold discovery recovers a newly created or missed group without chat history',
+    () async {
+      final device = await TestDevice.create(selfId);
+      addTearDown(device.close);
+      var joined = true;
+      var rosterReads = 0;
+      final api = ApiClient(
+        baseUrl: 'http://unused',
+        dio: Dio(BaseOptions(baseUrl: 'http://unused'))
+          ..httpClientAdapter = Adapter((request, _) async {
+            final Object body;
+            switch (request.path) {
+              case '/groups':
+                body = joined ? ['new-group'] : [];
+              case '/groups/new-group/members':
+                rosterReads++;
+                body = [
+                  if (joined) {'deviceId': selfId},
+                  {'deviceId': groupPeer},
+                ];
+              case '/spaces':
+                body = [];
+              case '/blocks':
+                body = {'blocks': []};
+              default:
+                throw StateError('Unexpected endpoint: ${request.path}');
+            }
+            return ResponseBody.fromString(
+              jsonEncode(body),
+              200,
+              headers: {
+                Headers.contentTypeHeader: ['application/json'],
+              },
+            );
+          }),
+      );
+      final audience = CurrentProfileAudience(
+        device.db,
+        api,
+        () => device.directory,
+      );
+      expect(await audience.load(), {groupPeer});
+      expect(await device.db.select(device.db.conversations).get(), isEmpty);
+      expect(await device.db.select(device.db.messages).get(), isEmpty);
+      // Reconstruct the audience just like reconnect/startup, without hub events.
+      expect(
+        await CurrentProfileAudience(
+          device.db,
+          api,
+          () => device.directory,
+        ).load(),
+        {groupPeer},
+      );
+      joined = false;
+      expect(await audience.load(), isEmpty);
+      final before = rosterReads;
+      expect(await audience.load(), isEmpty);
+      expect(
+        rosterReads,
+        before,
+        reason: 'departed discovery hints are discarded',
+      );
+    },
+  );
+
+  test(
     'live HTTP rosters and blocks control the actual audience without consuming prekeys',
     () async {
       final device = await TestDevice.create(selfId);
@@ -63,7 +129,9 @@ void main() {
           lookups.add(path);
           Object body;
           var status = 200;
-          if (path == '/groups/group/members') {
+          if (path == '/groups') {
+            body = [];
+          } else if (path == '/groups/group/members') {
             if (fail) return ResponseBody.fromString('', 500);
             body = [
               if (selfInGroup) {'deviceId': selfId, 'isBot': false},
@@ -126,7 +194,7 @@ void main() {
       expect(await audience.load(), {contactId, groupPeer, spacePeer, ...many});
       expect(
         lookups,
-        hasLength(5),
+        hasLength(6),
         reason: 'One roster request, not 100 profiles',
       );
       expect(lookups.where((p) => p.startsWith('/devices/')), isEmpty);
