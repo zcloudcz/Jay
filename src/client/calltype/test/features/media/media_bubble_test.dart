@@ -11,24 +11,41 @@ import 'package:calltype/features/media/media_message.dart';
 import 'package:calltype/features/media/media_service.dart';
 import 'package:calltype/features/media/media_store_memory.dart';
 import 'package:calltype_core/storage/database.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
 import '../../helpers/localized_app.dart';
+import 'media_auto_policy_test.dart' show policyInfo;
 import 'media_fakes.dart';
 
 class _Chat extends ChangeNotifier implements ChatController {
   @override
   List<Message> messages = [];
-  void load(Message row) {
-    messages = [row];
+  @override
+  bool scopeLoaded = false;
+  void load(List<Message> rows) {
+    scopeLoaded = true;
+    messages = rows;
     notifyListeners();
   }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Runtime extends MediaAutoDownloadRuntime {
+  _Runtime({required super.db, required super.media, required super.settings})
+    : super(selfIdentity: () => 'me');
+
+  final scans = <List<String>>[];
+  @override
+  Future<void> scanMessages(Iterable<Message> messages) {
+    scans.add(messages.map((m) => m.id).toList());
+    return super.scanMessages(messages);
+  }
 }
 
 void main() {
@@ -91,83 +108,137 @@ void main() {
 
   final download = find.byKey(const ValueKey('media-download'));
 
-  testWidgets(
-    'a late chat snapshot populates the source and starts the foreground download',
-    (tester) async {
-      final (info, blob) = await encrypted(
-        tester,
-        100,
-        kind: MediaKind.image,
-        name: 'photo.jpg',
-        mime: 'image/jpeg',
-      );
-      remote.blobs[info.id] = blob;
-      final db = AppDatabase.forTesting(NativeDatabase.memory());
-      final chat = _Chat();
-      final settings = MediaAutoSettingsStore(db);
-      final media = MediaService(remote: remote, store: store);
-      final runtime = MediaAutoDownloadRuntime(
-        db: db,
-        media: media,
-        settings: settings,
-        selfIdentity: () => 'me',
-      )..start();
-      runtime.downloader.setForeground(true);
-      final row = Message(
-        id: 'late',
-        senderId: 'peer',
-        conversationId: 'chat',
-        type: 'media',
-        body: info.encode(),
-        status: 'read',
-        forwarded: false,
-        deleted: false,
-        createdAt: DateTime.now().toUtc(),
-      );
-      await tester.runAsync(() async {
-        await db
-            .into(db.conversations)
-            .insert(ConversationsCompanion.insert(id: 'chat', type: 'group'));
-        await db.into(db.messages).insert(row);
-      });
-      late MediaGallerySource source;
-      await tester.pumpWidget(
-        Provider.value(
-          value: runtime,
-          child: ChatMediaScope(
-            controller: chat,
-            child: Builder(
-              builder: (context) {
-                source = context.read<MediaGallerySource>();
-                return const SizedBox();
-              },
-            ),
+  for (final empty in [true, false]) {
+    testWidgets(
+      'mounted chat (initially empty: $empty) scans once, ignores restore and handles live media',
+      (tester) async {
+        final (info, blob) = await encrypted(
+          tester,
+          100,
+          kind: MediaKind.image,
+          name: 'photo.jpg',
+          mime: 'image/jpeg',
+        );
+        remote.blobs[info.id] = blob;
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        final chat = _Chat();
+        final settings = MediaAutoSettingsStore(db);
+        final media = MediaService(remote: remote, store: store);
+        final runtime = _Runtime(db: db, media: media, settings: settings)
+          ..start();
+        runtime.downloader.setForeground(true);
+        final row = Message(
+          id: 'late',
+          senderId: 'peer',
+          conversationId: 'chat',
+          type: 'media',
+          body: info.encode(),
+          status: 'read',
+          forwarded: false,
+          deleted: false,
+          createdAt: DateTime.now().toUtc(),
+        );
+        final (liveInfo, liveBlob) = (await tester.runAsync(
+          () => encryptForTest(
+            Uint8List(20),
+            id: '22222222-2222-4333-8444-555555555555',
+            kind: MediaKind.image,
+            mime: 'image/jpeg',
+            name: 'live.jpg',
           ),
-        ),
-      );
-      expect(source.items, isEmpty);
-      expect(remote.downloads, 0);
-      await tester.runAsync(() async {
-        final ready = Completer<void>();
-        media.addListener(() {
-          if (media.isLocal(info) == true && !ready.isCompleted) {
-            ready.complete();
-          }
+        ))!;
+        remote.blobs[liveInfo.id] = liveBlob;
+        final live = row.copyWith(id: 'live', body: Value(liveInfo.encode()));
+        final restored = row.copyWith(
+          id: 'restored',
+          body: Value(
+            policyInfo(id: '33333333-2222-4333-8444-555555555555').encode(),
+          ),
+        );
+        await tester.runAsync(() async {
+          await db
+              .into(db.conversations)
+              .insert(ConversationsCompanion.insert(id: 'chat', type: 'group'));
+          if (!empty) await db.into(db.messages).insert(row);
         });
-        chat.load(row);
-        await ready.future.timeout(const Duration(seconds: 5));
-      });
-      expect(source.items.single.messageId, row.id);
-      expect(remote.downloads, 1);
-      await tester.pumpWidget(const SizedBox());
-      await tester.runAsync(() async {
-        await runtime.dispose();
-        chat.dispose();
-        settings.dispose();
-        await db.close();
-      });
-    },
-  );
+        late MediaGallerySource source;
+        Widget scope(_Chat controller) =>
+            Provider<MediaAutoDownloadRuntime>.value(
+              value: runtime,
+              child: ChatMediaScope(
+                controller: controller,
+                child: Builder(
+                  builder: (context) {
+                    source = context.read<MediaGallerySource>();
+                    return const SizedBox();
+                  },
+                ),
+              ),
+            );
+        await tester.pumpWidget(scope(chat));
+        expect(runtime.scans, isEmpty);
+        expect(source.items, isEmpty);
+        expect(remote.downloads, 0);
+        Future<void> waitForDownload(
+          MediaInfo target,
+          VoidCallback trigger,
+        ) async {
+          final ready = Completer<void>();
+          void check() {
+            if (media.isLocal(target) == true && !ready.isCompleted) {
+              ready.complete();
+            }
+          }
+
+          media.addListener(check);
+          trigger();
+          await ready.future.timeout(const Duration(seconds: 5));
+          media.removeListener(check);
+        }
+
+        final initial = [if (!empty) row];
+        await tester.runAsync(() async {
+          if (empty) {
+            chat.load(initial);
+          } else {
+            await waitForDownload(info, () => chat.load(initial));
+          }
+          expect(runtime.scans, [
+            [if (!empty) 'late'],
+          ]);
+          await db.into(db.messages).insert(restored);
+          chat.load([restored, ...initial]);
+          expect(source.items.map((i) => i.messageId), contains('restored'));
+          expect(runtime.scans, hasLength(1));
+          expect(remote.downloads, empty ? 0 : 1);
+          await db.into(db.messages).insert(live);
+          chat.load([live, restored, ...initial]);
+          await waitForDownload(liveInfo, () => runtime.onMediaStored(live));
+        });
+        expect(runtime.scans, [
+          [if (!empty) 'late'],
+          ['live'],
+        ]);
+        expect(remote.downloads, empty ? 1 : 2);
+        final replacement = _Chat()..load([]);
+        await tester.pumpWidget(scope(replacement));
+        expect(runtime.scans, hasLength(3));
+        chat.load([row]);
+        expect(source.items, isEmpty);
+        replacement.load([restored]);
+        expect(source.items.single.messageId, 'restored');
+        expect(runtime.scans, hasLength(3));
+        await tester.pumpWidget(const SizedBox());
+        await tester.runAsync(() async {
+          await runtime.dispose();
+          replacement.dispose();
+          chat.dispose();
+          settings.dispose();
+          await db.close();
+        });
+      },
+    );
+  }
 
   for (final manual in [true, false]) {
     testWidgets('chat scan with Manual = $manual and automatic inbox hook', (

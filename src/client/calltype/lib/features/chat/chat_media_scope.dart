@@ -23,7 +23,8 @@ class ChatMediaScope extends StatefulWidget {
 }
 
 class _ChatMediaScopeState extends State<ChatMediaScope> {
-  final _source = MediaGallerySource();
+  var _source = MediaGallerySource();
+  bool _scanned = false;
   List<Message> _previous = const [];
   late final MediaAutoDownloadRuntime? _runtime;
   @override
@@ -34,14 +35,33 @@ class _ChatMediaScopeState extends State<ChatMediaScope> {
     _snapshot();
   }
 
+  @override
+  void didUpdateWidget(ChatMediaScope oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(oldWidget.controller, widget.controller)) return;
+    oldWidget.controller.removeListener(_snapshot);
+    _source.dispose();
+    _source = MediaGallerySource();
+    _previous = const [];
+    _scanned = false;
+    widget.controller.addListener(_snapshot);
+    _snapshot();
+  }
+
   void _snapshot() {
+    if (!widget.controller.scopeLoaded) return;
     final rows = widget.controller.messages
         .where((m) => m.type == 'file' || m.type == 'media')
         .toList();
+    // Later snapshots include history imports. Live media is scheduled by
+    // the committed inbox hook, independently of this gallery listener.
+    if (!_scanned) {
+      _scanned = true;
+      unawaited(_runtime?.scanMessages(rows).catchError((Object _) {}));
+    }
     if (listEquals(rows, _previous)) return;
     _previous = rows;
     _source.updateMessages(rows);
-    unawaited(_runtime?.scanMessages(rows).catchError((Object _) {}));
   }
 
   @override

@@ -103,6 +103,7 @@ class _CachedPage {
   _CachedPage(this.info);
   final MediaInfo? info;
   ResizeImage? image;
+  String? caption;
   bool failed = false;
 }
 
@@ -125,7 +126,8 @@ class _GalleryState extends State<MediaGalleryScreen> {
   bool _zoom = false;
   bool _swiping = false;
   bool _closing = false;
-  bool _dwelled = false;
+  bool _dwellElapsed = false;
+  bool _attempted = false;
   bool _autoplay = true;
 
   @override
@@ -159,7 +161,8 @@ class _GalleryState extends State<MediaGalleryScreen> {
     if (_selected != _session.current?.messageId) {
       _selected = _session.current?.messageId;
       _zoom = false;
-      _dwelled = false;
+      _dwellElapsed = false;
+      _attempted = false;
       _autoplay = false;
       _timer?.cancel();
       _timer = null;
@@ -223,21 +226,25 @@ class _GalleryState extends State<MediaGalleryScreen> {
       return;
     }
     if (_media.isLocal(info) == false) _autoplay = false;
-    if (!_dwelled && _timer == null && info.kind == MediaKind.image) {
-      _timer = Timer(const Duration(milliseconds: 300), () {
-        _dwelled = true;
-        if (_closing ||
-            !mounted ||
-            ModalRoute.of(context)?.isCurrent != true ||
-            _selected != current.messageId ||
-            !_allowed(info) ||
-            _media.isLocal(info) != false ||
-            _media.downloadOf(info.id) != null ||
-            !_media.canAutoDownload(info)) {
-          return;
-        }
-        unawaited(_media.download(info, automatic: true));
+    if (info.kind != MediaKind.image || _attempted) return;
+    if (!_dwellElapsed) {
+      _timer ??= Timer(const Duration(milliseconds: 300), () {
+        if (_closing || !mounted || _selected != current.messageId) return;
+        _dwellElapsed = true;
+        _sync();
       });
+      return;
+    }
+    // A slow existence lookup will notify us again. Consume the intent
+    // before download can synchronously publish progress or a cancellation.
+    if (_media.isLocal(info) != false) return;
+    _attempted = true;
+    if (!_closing &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        _allowed(info) &&
+        _media.downloadOf(info.id) == null &&
+        _media.canAutoDownload(info)) {
+      unawaited(_media.download(info, automatic: true));
     }
   }
 
@@ -252,9 +259,10 @@ class _GalleryState extends State<MediaGalleryScreen> {
       if (page.info != null && page.info!.size > 50 * 1024 * 1024) {
         throw StateError('size');
       }
-      final bytes = item is InlineImageItem
-          ? item.attachment.bytes
-          : widget.bytes ?? await _media.bytesOf(page.info!);
+      final inline = item is InlineImageItem ? item.attachment : null;
+      page.caption = inline?.caption;
+      final bytes =
+          inline?.bytes ?? widget.bytes ?? await _media.bytesOf(page.info!);
       if (!mounted || _cache[item.messageId] != page) return;
       final image = page.image = ResizeImage(
         MemoryImage(bytes!),
@@ -407,7 +415,7 @@ class _GalleryState extends State<MediaGalleryScreen> {
     final local =
         item is InlineImageItem || _local((item as RelayMediaItem).info);
     final caption = item is InlineImageItem
-        ? item.attachment.caption
+        ? _cache[item.messageId]?.caption
         : (item as RelayMediaItem).info.caption;
     final material = MaterialLocalizations.of(context);
     final sender = item.senderId.isEmpty

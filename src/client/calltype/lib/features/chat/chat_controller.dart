@@ -189,6 +189,7 @@ class ChatController extends ChangeNotifier {
             .watch()
             .listen((rows) {
               _messages = rows;
+              _scopeLoaded = true;
               _byId = {for (final m in rows) m.id: m};
               if (!_disposed) notifyListeners();
             });
@@ -699,6 +700,9 @@ class ChatController extends ChangeNotifier {
 
   late StreamSubscription<Message> _incoming;
   bool _disposed = false;
+  // The first drift snapshot can legitimately be empty.
+  bool _scopeLoaded = false;
+  bool get scopeLoaded => _scopeLoaded;
   List<Message> _messages = [];
   List<Message> get messages => List.unmodifiable(_messages);
   static const _uuid = Uuid();

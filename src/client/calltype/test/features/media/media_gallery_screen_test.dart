@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:calltype/features/chat/attachment.dart';
@@ -6,6 +7,7 @@ import 'package:calltype/features/chat/image_attachment.dart';
 import 'package:provider/provider.dart';
 import '../../helpers/fake_attachment_media.dart';
 import 'package:calltype/features/media/media_gallery.dart';
+import 'package:calltype/features/media/object_url_video_controller.dart';
 import 'package:calltype/features/media/media_gallery_screen.dart';
 import 'package:calltype/features/media/media_service.dart';
 import 'package:calltype/features/media/media_store_memory.dart';
@@ -15,7 +17,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:video_player/video_player.dart';
 
 import '../../helpers/localized_app.dart';
 import 'media_auto_policy_test.dart' show policyInfo;
@@ -55,7 +56,17 @@ class _Media extends MediaService {
   final pins = <String>{};
   bool budget = true;
   @override
-  bool isLocal(MediaInfo info) => local.contains(info.id);
+  bool? isLocal(MediaInfo info) =>
+      pending.contains(info.id) ? null : local.contains(info.id);
+  final pending = <String>{};
+  MediaProgress? progress;
+  @override
+  MediaProgress? downloadOf(String id) => progress;
+  void resolve(String id) {
+    pending.remove(id);
+    notifyListeners();
+  }
+
   @override
   Future<Uint8List?> bytesOf(MediaInfo info) async => _png;
   @override
@@ -72,13 +83,19 @@ class _Media extends MediaService {
   }
 }
 
-class _Player extends VideoPlayerController {
-  _Player(this.log, this.fail) : super.asset('test');
+class _Player extends ObjectUrlVideoController {
+  _Player(this.log, this.fail, this.wait, String url, List<String> revoked)
+    : super(url, revoked.add);
+  final Future<void>? wait;
   final List<String> log;
   final bool fail;
   @override
   Future<void> initialize() async {
     log.add('init');
+    if (wait != null) {
+      await wait;
+      return;
+    }
     if (fail) throw StateError('init');
     value = value.copyWith(
       isInitialized: true,
@@ -108,9 +125,12 @@ class _Player extends VideoPlayerController {
 void main() {
   late _Media media;
   late List<String> log;
+  late List<String> created, revoked;
   setUp(() {
     media = _Media();
     log = [];
+    created = [];
+    revoked = [];
   });
   Future<void> open(
     WidgetTester t,
@@ -118,6 +138,7 @@ void main() {
     int index = 0,
     bool rtl = false,
     bool fail = false,
+    Future<void>? wait,
     TargetPlatform? platform,
   }) async {
     debugDefaultTargetPlatformOverride = platform;
@@ -143,8 +164,11 @@ void main() {
                       (_) => 'Alex',
                       source: source,
                     ),
-                    videoFactory: ({path, bytes, required mime}) =>
-                        _Player(log, fail),
+                    videoFactory: ({path, bytes, required mime}) {
+                      final url = 'blob:video-${created.length}';
+                      created.add(url);
+                      return _Player(log, fail, wait, url, revoked);
+                    },
                   ),
                 ),
               ),
@@ -339,11 +363,15 @@ void main() {
         ]),
       );
       expect(log, ['init', 'play']);
+      expect(revoked, isEmpty);
       await key(t, LogicalKeyboardKey.arrowRight);
       expect(log, ['init', 'play', 'pause', 'dispose']);
+      expect(revoked, [created.single]);
       await key(t, LogicalKeyboardKey.space);
       expect(log.last, 'play');
       await key(t, LogicalKeyboardKey.escape);
+      expect(created, hasLength(2));
+      expect(revoked, created);
       expect(log, [
         'init',
         'play',
@@ -366,10 +394,70 @@ void main() {
         fail: true,
       );
       expect(log, ['init', 'pause', 'dispose']);
+      expect(revoked, [created.single]);
       expect(find.text(l10nEn.mediaPlaybackFailed), findsOneWidget);
       expect(find.text(l10nEn.mediaPlay), findsOneWidget);
     },
   );
+  testWidgets('superseded initialization releases the URL exactly once', (
+    t,
+  ) async {
+    final ready = Completer<void>();
+    media.local.add('1');
+    await open(
+      t,
+      MediaGallerySource.fromItems([_relay(1, video: true), _relay(2)]),
+      wait: ready.future,
+    );
+    expect(log, ['init']);
+    await key(t, LogicalKeyboardKey.end);
+    expect(revoked, [created.single]);
+    ready.complete();
+    await key(t, LogicalKeyboardKey.escape);
+    expect(log, ['init', 'pause', 'dispose']);
+    expect(revoked, [created.single]);
+  });
+
+  for (final outcome in [
+    'missing',
+    'local',
+    'expired',
+    'damaged',
+    'running',
+    'leave',
+    'pop',
+  ]) {
+    testWidgets('lookup resolves after image dwell: $outcome', (t) async {
+      media.pending.add('1');
+      await open(
+        t,
+        MediaGallerySource.fromItems([_relay(1), _relay(2, video: true)]),
+      );
+      await t.pump(const Duration(milliseconds: 450));
+      expect(media.calls, isEmpty);
+      switch (outcome) {
+        case 'local':
+          media.local.add('1');
+        case 'expired':
+          media.progress = const MediaProgress(MediaPhase.expired);
+        case 'damaged':
+          media.progress = const MediaProgress(MediaPhase.damaged);
+        case 'running':
+          media.progress = const MediaProgress(MediaPhase.downloading, 0);
+        case 'leave':
+          await key(t, LogicalKeyboardKey.end);
+        case 'pop':
+          await key(t, LogicalKeyboardKey.escape);
+      }
+      media.resolve('1');
+      await t.pump();
+      expect(media.calls, [if (outcome == 'missing') ('1', true)]);
+      media.progress = null;
+      media.resolve('1');
+      await t.pump(const Duration(seconds: 1));
+      expect(media.calls, [if (outcome == 'missing') ('1', true)]);
+    });
+  }
   testWidgets('closing the gallery cancels pending image intent', (t) async {
     await open(t, MediaGallerySource.fromItems([_relay(1)]));
     await key(t, LogicalKeyboardKey.escape);
