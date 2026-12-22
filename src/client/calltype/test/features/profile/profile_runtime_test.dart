@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 import 'package:calltype/features/profile/profile_api.dart';
 import 'package:calltype/features/profile/profile_image.dart';
 import 'package:calltype/features/profile/profile_service.dart';
@@ -9,6 +10,9 @@ import 'package:calltype_core/storage/secret_store.dart';
 import 'package:drift/native.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:dio/dio.dart';
+import 'package:crypto/crypto.dart';
+import 'package:uuid/uuid.dart';
 import 'package:image/image.dart' as img;
 
 const owner = 'a0000000-0000-4000-8000-000000000001';
@@ -37,8 +41,13 @@ class Api implements ProfileApi {
   bool loseReply = false;
   bool offline = false;
   bool conflict = false;
+  Future<void> Function()? beforeHead;
   @override
-  Future<ProfileHead> head() async => current;
+  Future<ProfileHead> head() async {
+    await beforeHead?.call();
+    return current;
+  }
+
   @override
   Future<void> put(ProfileRecord record) async {
     if (offline) throw StateError('offline');
@@ -91,6 +100,104 @@ void main() {
   tearDown(() async {
     service.dispose();
     await db.close();
+  });
+
+  test(
+    'wipe interrupts in-flight preparation without resurrecting profile rows',
+    () async {
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      api.beforeHead = () async {
+        entered.complete();
+        await release.future;
+      };
+      final operation = service.setPhoto(image());
+      final failed = expectLater(operation, throwsStateError);
+      await entered.future;
+      await store.wipe();
+      release.complete();
+      await failed;
+      expect(await store.record(owner), isNull);
+      expect(await service.hasPending(), isFalse);
+      expect(api.uploads, 0);
+    },
+  );
+
+  test(
+    'descriptor can be enriched with authenticated ciphertext at the same revision',
+    () async {
+      await service.setPhoto(image());
+      final full = (await service.own())!;
+      await store.wipe();
+      await store.accept(owner, ProfileRecord(full.grant));
+      expect((await store.record(owner))!.ciphertext, isNull);
+      expect(await store.accept(owner, full), isTrue);
+      expect(await service.photo(owner), isNotNull);
+      expect((await store.record(owner))!.ciphertext, full.ciphertext);
+    },
+  );
+
+  test(
+    'fully offline metadata still stages an exact durable publication',
+    () async {
+      api.beforeHead = () async => throw DioException(
+        requestOptions: RequestOptions(path: '/profile/avatar'),
+        type: DioExceptionType.connectionError,
+      );
+      await expectLater(
+        service.setPhoto(image()),
+        throwsA(isA<DioException>()),
+      );
+      expect(await service.hasPending(), isTrue);
+      final pending = await store.read('pending:$owner');
+      expect(pending?['ciphertext'], isNotNull);
+      api.beforeHead = null;
+      await service.retryPending();
+      expect((await service.own())!.toJson(), pending);
+    },
+  );
+
+  test('plaintext LRU stays bounded and evicts old peer photos', () async {
+    final jpeg = prepareProfileImageSync(image());
+    final key = await ProfileCipher.newKey();
+    final owners = <String>[];
+    for (var i = 0; i < 66; i++) {
+      final id = const Uuid().v4();
+      owners.add(id);
+      final avatar = const Uuid().v4();
+      final blob = await ProfileCipher.encrypt(
+        owner: id,
+        avatarId: avatar,
+        key: key,
+        jpeg: jpeg,
+      );
+      api.objects[avatar] = blob;
+      await service.receive(
+        id,
+        ProfileGrant(
+          version: 1,
+          key: key,
+          avatarId: avatar,
+          size: blob.length,
+          digest: Uint8List.fromList(sha256.convert(blob).bytes),
+        ).encode(),
+      );
+      expect(await service.photo(id), isNotNull);
+      expect(
+        service.cachedPhotoCount,
+        lessThanOrEqualTo(ProfileService.maxCachedPhotos),
+      );
+      expect(
+        service.cachedPhotoBytes,
+        lessThanOrEqualTo(ProfileService.maxCachedBytes),
+      );
+    }
+    expect(service.cachedPhotoCount, ProfileService.maxCachedPhotos);
+    final before = api.downloads;
+    expect(await service.photo(owners.first), isNotNull);
+    expect(api.downloads, before + 1);
+    service.clearCache();
+    expect(service.cachedPhotoBytes, 0);
   });
 
   test('square JPEG strips GPS and camera metadata and validates pixels', () {

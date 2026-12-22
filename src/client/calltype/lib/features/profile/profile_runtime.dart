@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:calltype_core/crypto/session_manager.dart';
+import 'package:calltype_core/devices/device_directory.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/network/signalr_client.dart';
 import 'package:calltype_core/spaces/capabilities.dart';
@@ -8,6 +9,7 @@ import 'package:calltype_core/storage/database.dart';
 import '../chat/message_inbox_service.dart';
 import '../devices/device_service.dart';
 import 'profile_api.dart';
+import 'profile_retry.dart';
 import 'profile_audience.dart';
 import 'profile_distribution.dart';
 import 'profile_sender.dart';
@@ -30,7 +32,7 @@ class ProfileRuntime {
       api: HttpProfileApi(api),
       self: () => devices.isOpen ? devices.directory.selfIdentityId : '',
     );
-    final caps = CapabilityDirectory(api: api.spaces);
+    final caps = capabilities = CapabilityDirectory(api: api.spaces);
     distribution = ProfileDistribution(
       profiles: profiles,
       sender: HubProfileControlSender(
@@ -46,6 +48,16 @@ class ProfileRuntime {
       capableDevices: (ids) => caps.withCapability(ids, capabilityProfile),
       selfDevice: () => devices.directory.selfDeviceId,
     );
+    retry = ProfileRetry(
+      active: () => !_paused && devices.isOpen && hub.connected,
+      attempt: () async {
+        // A newly linked companion can publish profile1 just after the first
+        // proactive pass. Re-query on retries instead of caching that absence.
+        capabilities.invalidate();
+        await distribution.sync();
+        return distribution.needsOwnCapabilityRetry;
+      },
+    );
   }
   final AppDatabase db;
   final ApiClient api;
@@ -54,10 +66,13 @@ class ProfileRuntime {
   final SignalRClient hub;
   late final ProfileService profiles;
   late final ProfileDistribution distribution;
+  late final CapabilityDirectory capabilities;
+  late final ProfileRetry retry;
+  DeviceDirectory? _boundDirectory;
+  StreamSubscription<DeviceListChange>? _directoryChanges;
   final _subscriptions = <StreamSubscription<dynamic>>[];
   bool _paused = false;
   bool _wasOpen = false;
-  Future<void>? _pending;
 
   Future<List<String>> _verifiedDevices(String identity) =>
       MessageProcessingQueue.forDatabase(db).run(() async {
@@ -81,7 +96,14 @@ class ProfileRuntime {
   void start() {
     _wasOpen = devices.isOpen;
     devices.addListener(_deviceOpened);
-    _subscriptions.add(devices.ownLinkEvents.listen((_) => trigger()));
+    _bindDirectory();
+    _subscriptions.add(
+      devices.ownLinkEvents.listen((_) {
+        capabilities.invalidate();
+        profiles.refreshLocal();
+        trigger();
+      }),
+    );
     _subscriptions.add(hub.onGroupChanged.listen((_) => trigger()));
     _subscriptions.add(hub.onSpaceChanged.listen((_) => trigger()));
     // Distinct content, not table invalidations: served markers also live in
@@ -128,9 +150,25 @@ class ProfileRuntime {
     );
   }
 
+  void _bindDirectory() {
+    if (!devices.isOpen || identical(_boundDirectory, devices.directory)) {
+      return;
+    }
+    unawaited(_directoryChanges?.cancel());
+    _boundDirectory = devices.directory;
+    _directoryChanges = _boundDirectory!.changes.listen((change) {
+      for (final id in [...change.added, ...change.removed]) {
+        capabilities.invalidate(id);
+      }
+      trigger();
+    });
+  }
+
   void _deviceOpened() {
+    _bindDirectory();
     if (devices.isOpen && !_wasOpen) {
       _paused = false;
+      retry.resume();
       profiles.refreshLocal();
       trigger();
     }
@@ -141,22 +179,23 @@ class ProfileRuntime {
   /// durable candidate and then serve missing grants. Errors stay retryable.
   void trigger() {
     if (_paused || !devices.isOpen || !hub.connected) return;
-    _pending = distribution.sync().catchError((Object _) {});
+    unawaited(retry.trigger());
   }
 
   Future<void> quiesceForWipe() async {
     _paused = true;
-    await _pending;
+    await retry.pause();
     await profiles.wipe();
   }
 
   Future<void> dispose() async {
     _paused = true;
     devices.removeListener(_deviceOpened);
+    await _directoryChanges?.cancel();
     for (final sub in _subscriptions) {
       await sub.cancel();
     }
-    await _pending;
+    await retry.pause();
     profiles.dispose();
   }
 }

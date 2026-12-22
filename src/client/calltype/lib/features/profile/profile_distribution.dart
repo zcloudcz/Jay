@@ -22,6 +22,7 @@ class ProfileDistribution {
   final Future<List<String>> Function(Iterable<String>) capableDevices;
   final String Function() selfDevice;
   Future<void>? _running;
+  bool needsOwnCapabilityRetry = false;
 
   bool _again = false;
   Future<void> sync() {
@@ -99,8 +100,15 @@ class ProfileDistribution {
     }
     // Push EVERY known peer descriptor as well as our own to late-linked
     // companions. No peer needs to be online and no key request is required.
-    final ownDevices = await capableDevices(await verifiedDevices(owner));
+    final ownTargets = await verifiedDevices(owner);
+    final ownDevices = await capableDevices(ownTargets);
     final section = await profiles.store.export();
+    final hasContent = (section['records'] as List).any(
+      (row) => (row as Map)['owner'] != owner || current,
+    );
+    needsOwnCapabilityRetry =
+        hasContent &&
+        ownTargets.any((id) => id != selfDevice() && !ownDevices.contains(id));
     for (final raw in section['records'] as List) {
       final row = raw as Map;
       final recordOwner = row['owner'] as String;

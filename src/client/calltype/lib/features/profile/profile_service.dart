@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
@@ -22,6 +23,8 @@ class ProfileService extends ChangeNotifier {
   int _cachedBytes = 0;
   static const maxCachedBytes = 4 * 1024 * 1024;
   static const maxCachedPhotos = 64;
+  int get cachedPhotoCount => _cache.length;
+  int get cachedPhotoBytes => _cachedBytes;
 
   Future<T> _run<T>(Future<T> Function() action) {
     final result = _tail.then((_) => action());
@@ -57,15 +60,14 @@ class ProfileService extends ChangeNotifier {
   Future<void> setPhoto(Uint8List input) async {
     final owner = _owner();
     final generation = store.generation;
-    final jpeg = await prepareProfileImage(input);
     await _run(() async {
+      _assertCurrent(owner, generation);
+      final jpeg = await prepareProfileImage(input);
       _assertCurrent(owner, generation);
       if (await store.read('pending:$owner') != null) {
         throw StateError('Retry or discard the pending profile first');
       }
-      final head = await api.head();
-      _assertCurrent(owner, generation);
-      final version = await _nextVersion(owner, head.version);
+      final version = await _candidateVersion(owner, generation);
       final id = const Uuid().v4();
       final key = await ProfileCipher.newKey();
       final bytes = await ProfileCipher.encrypt(
@@ -97,14 +99,29 @@ class ProfileService extends ChangeNotifier {
       if (await store.read('pending:$owner') != null) {
         throw StateError('Retry or discard the pending profile first');
       }
-      final head = await api.head();
-      _assertCurrent(owner, generation);
       final record = ProfileRecord(
-        ProfileGrant(version: await _nextVersion(owner, head.version)),
+        ProfileGrant(version: await _candidateVersion(owner, generation)),
       );
       await _persistPending(owner, generation, record);
       await _retry(owner);
     });
+  }
+
+  Future<int> _candidateVersion(String owner, int generation) async {
+    var serverVersion = 0;
+    try {
+      serverVersion = (await api.head()).version;
+    } on DioException catch (error) {
+      final status = error.response?.statusCode;
+      if (status != null && status < 500 && status != 408 && status != 429) {
+        rethrow;
+      }
+      // Offline metadata is not a reason to lose a selected photo. Stage from
+      // our last known revision; retry uses CAS and refuses a newer companion
+      // edit instead of silently rebasing the offline candidate over it.
+    }
+    _assertCurrent(owner, generation);
+    return _nextVersion(owner, serverVersion);
   }
 
   Future<int> _nextVersion(String owner, int serverVersion) async {
@@ -200,6 +217,16 @@ class ProfileService extends ChangeNotifier {
   /// Only the bounded in-memory cache contains decoded plaintext. A missing or
   /// corrupt remote image is a placeholder, never a failed message delivery.
   Future<Uint8List?> photo(String owner) async {
+    try {
+      return await _photo(owner);
+    } on Object {
+      // A locked keychain or a corrupt optional local record is a placeholder,
+      // not a broken chat/member list.
+      return null;
+    }
+  }
+
+  Future<Uint8List?> _photo(String owner) async {
     final record = await store.record(owner);
     if (record == null || record.grant.removed) return null;
     final name = '$owner:${record.grant.version}:${record.grant.avatarId}';

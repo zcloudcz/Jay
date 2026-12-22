@@ -76,18 +76,38 @@ class HttpProfileApi implements ProfileApi {
   @override
   Future<Uint8List> fetch(String id) async {
     if (!ProfileCipher.validId(id)) throw ArgumentError('Profile object id');
-    // Stream, do not buffer an unbounded response before checking its length.
-    final response = await _dio.get<ResponseBody>(
-      '/avatars/$id',
-      options: Options(responseType: ResponseType.stream),
-    );
-    final buffer = BytesBuilder(copy: false);
-    await for (final chunk in response.data!.stream) {
-      if (buffer.length + chunk.length > ProfileCipher.maxCipherBytes) {
-        throw const FormatException('Profile download size');
+    final cancel = CancelToken();
+    var oversized = false;
+    try {
+      // Dio eagerly subscribes to its source stream. Checking only our
+      // await-for would leave its internal sink buffering an oversized body.
+      // Cancel at ingress, before a slow caller can accumulate queued chunks.
+      final response = await _dio.get<ResponseBody>(
+        '/avatars/$id',
+        options: Options(responseType: ResponseType.stream),
+        cancelToken: cancel,
+        onReceiveProgress: (received, total) {
+          if (received > ProfileCipher.maxCipherBytes ||
+              total > ProfileCipher.maxCipherBytes) {
+            oversized = true;
+            cancel.cancel('profile_size');
+          }
+        },
+      );
+      final buffer = BytesBuilder(copy: false);
+      await for (final chunk in response.data!.stream) {
+        if (buffer.length + chunk.length > ProfileCipher.maxCipherBytes) {
+          oversized = true;
+          throw const FormatException('Profile download size');
+        }
+        buffer.add(chunk);
       }
-      buffer.add(chunk);
+      return buffer.takeBytes();
+    } on DioException {
+      if (oversized) throw const FormatException('Profile download size');
+      rethrow;
+    } finally {
+      if (!cancel.isCancelled) cancel.cancel('profile_download_finished');
     }
-    return buffer.takeBytes();
   }
 }

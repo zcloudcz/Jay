@@ -103,6 +103,9 @@ void main() {
       // X was created on the phone, THEN a new web linked. The phone pushes
       // snapshots without any request from the companion or peer being online.
       companions = [webId];
+      final beforeReady = create();
+      await beforeReady.sync();
+      expect(beforeReady.needsOwnCapabilityRetry, isTrue);
       caps = {bobId, webId};
       await create().sync();
       final own = sender.calls.where((c) => c.type == profileSyncType).toList();
@@ -162,6 +165,10 @@ void main() {
       await dist.sync();
       expect((await profiles.own())!.grant.version, 1);
       people = {bobId};
+      sender.fail = true;
+      await expectLater(dist.sync(), throwsStateError);
+      expect((await profiles.own())!.grant.version, 2);
+      sender.fail = false;
       await dist.sync();
       expect((await profiles.own())!.grant.version, 2);
       expect((await profiles.own())!.grant.key, isNot(orderedEquals(key!)));
