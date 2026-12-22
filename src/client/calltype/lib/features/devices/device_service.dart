@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import '../profile/profile_store.dart';
 
 import 'package:calltype_core/crypto/device_list.dart';
 import 'package:calltype_core/devices/device_directory.dart';
@@ -675,6 +676,7 @@ class DeviceService extends ChangeNotifier {
       await _db.delete(_db.conversations).go();
       await _db.delete(_db.contacts).go();
       await deleteSpaceRows(_db);
+      await ProfileStore.of(_db).wipe();
       await (_db.delete(_db.backupState)..where(
             (s) =>
                 s.key.like('outbox:%') |
@@ -754,6 +756,7 @@ class DeviceService extends ChangeNotifier {
         await _db.delete(_db.contacts).go();
         await _db.delete(_db.signalSessions).go();
         await deleteSpaceRows(_db);
+        await ProfileStore.of(_db).wipe();
         await (_db.delete(_db.backupState)..where(
               (s) =>
                   s.key.like('outbox:%') |

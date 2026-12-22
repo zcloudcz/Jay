@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../profile/profile_store.dart';
 import 'dart:ui' show Locale;
 
 import 'package:calltype_core/messaging/group_topic.dart' show groupTopicType;
@@ -473,6 +474,7 @@ Future<Map<String, Object?>> buildBackupData(
   ).pollFallbackUpdate;
   return {
     'version': 1,
+    profileBackupKey: await ProfileStore.of(db).export(),
     'createdAt': DateTime.now().toUtc().toIso8601String(),
     'contacts': contacts
         .map(

@@ -16,8 +16,8 @@ const profileBackupKey = 'profiles';
 class ProfileStore {
   ProfileStore(this.db, this.secrets);
   static final _stores = Expando<ProfileStore>();
-  static ProfileStore of(AppDatabase db) =>
-      _stores[db] ??= ProfileStore(db, SecureStorage());
+  static ProfileStore of(AppDatabase db, {SecretStore? secrets}) =>
+      _stores[db] ??= ProfileStore(db, secrets ?? SecureStorage());
 
   final AppDatabase db;
   final SecretStore secrets;

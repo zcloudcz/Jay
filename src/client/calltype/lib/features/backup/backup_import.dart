@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../profile/profile_store.dart';
 import 'package:calltype_core/messaging/agent_payload.dart';
 import 'package:drift/drift.dart';
 import 'package:calltype_core/messaging/contact_sync.dart';
@@ -334,6 +335,7 @@ Future<void> importBackup(
       batch.insertAll(db.messages, messages, mode: InsertMode.insertOrIgnore);
     });
     await spaceImport.write(db);
+    await ProfileStore.of(db).import(input[profileBackupKey]);
     await importBotDelegations(db, input[botDelegationsBackupKey]);
     await importThreadBackup(
       db,

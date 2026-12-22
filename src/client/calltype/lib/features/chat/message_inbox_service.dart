@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import '../profile/profile_inbox.dart';
+import '../profile/profile_types.dart';
 
 import 'package:calltype_core/messaging/data_images.dart';
 
@@ -459,6 +461,8 @@ class MessageInboxService {
             type != pinType &&
             type != pollVoteType &&
             type != groupTopicType &&
+            type != profileType &&
+            type != profileSyncType &&
             !spaceControlTypes.contains(type) &&
             !botDelegationControlTypes.contains(type) &&
             type != botRunStateType &&
@@ -528,6 +532,17 @@ class MessageInboxService {
           return;
         }
         final conversationId = route.conversationId;
+        if (type == profileType || type == profileSyncType) {
+          await applyProfileControl(
+            db: _db, type: type, body: body,
+            senderIdentity: route.senderIdentityId, own: route.own,
+            groupId: groupId,
+          );
+          await _db.into(_db.backupState).insert(
+            BackupStateCompanion.insert(key: 'control:$messageId', value: '1'),
+          );
+          return;
+        }
         // Spec 2026-11-08-contact-sync: only a device of OUR identity may
         // sync; anything else is acked and dropped. Never a row, never
         // unread, remembered by the same `control:` marker.
