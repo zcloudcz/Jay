@@ -1,5 +1,11 @@
 import 'package:calltype/features/sharing/foreground_shares.dart';
 import 'dart:async';
+import 'package:calltype/features/chat/attachment_media.dart';
+import 'package:calltype/features/sharing/binary_paste.dart';
+import 'package:calltype/features/sharing/share_intake.dart';
+import 'package:calltype/features/sharing/share_page.dart';
+import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/foundation.dart';
 
 import 'package:calltype/app/session_overlay.dart';
 import 'package:calltype/core/auth/app_lock.dart';
@@ -44,17 +50,63 @@ class _BioLock extends AppLock {
 /// Owner feedback (2026-11-09): with biometrics on, the lock screen should
 /// ask for the fingerprint / face by itself instead of waiting for a tap on
 /// "Use biometrics", like other apps.
-class _Lifecycle implements ShareLifecycle {
-  bool active = false;
+class _Lifecycle implements ShareLifecycle, ComposerShares {
+  @override
+  final ShareGate gate = ShareGate()..identity = 'me';
+  final pending = ValueNotifier<SharedPayload?>(null);
+  int attempts = 0;
+  Completer<void>? copying;
+  SharedPayload? staged;
+
+  @override
+  Future<void> stage(
+    List<PickedMedia> files,
+    String conversation,
+    ShareSession lease,
+  ) async {
+    attempts++;
+    expect(conversation, 'chat');
+    await copying?.future;
+    try {
+      lease.check();
+    } on StateError {
+      return;
+    }
+    staged = SharedPayload(
+      id: 'drop',
+      createdAt: DateTime.now(),
+      text: '',
+      items: [
+        SharedItem(
+          path: 'private',
+          name: files.single.name,
+          size: 3,
+          mime: 'application/octet-stream',
+        ),
+      ],
+    );
+    if (gate.canPresent) pending.value = staged;
+  }
+
+  @override
+  void failed() => fail('Unexpected drop failure');
+
+  @override
+  void loseDesktopFocus() => gate.loseDesktopFocus();
+  bool get active => gate.canPresent;
   int activations = 0;
   @override
   void activate() {
-    active = true;
+    gate
+      ..onboarded = true
+      ..resumed = true
+      ..unlocked = true;
+    pending.value = staged;
     activations++;
   }
 
   @override
-  void close({bool paused = false}) => active = false;
+  void close({bool paused = false}) => gate.close();
   @override
   void callChanged(bool value) {
     if (value) close();
@@ -68,7 +120,11 @@ void main() {
   late _Lifecycle shares;
   late WebRTCManager calls;
 
-  Future<void> pump(WidgetTester tester, _BioLock lock) async {
+  Future<void> pump(
+    WidgetTester tester,
+    _BioLock lock, {
+    FocusNode? focus,
+  }) async {
     shares = _Lifecycle();
     FlutterSecureStorage.setMockInitialValues({});
     calls = WebRTCManager(
@@ -87,7 +143,26 @@ void main() {
           home: SessionOverlay(
             shares: shares,
             openCall: (_) {},
-            child: const Text('app'),
+            child: focus == null
+                ? const Text('app')
+                : ValueListenableBuilder(
+                    valueListenable: shares.pending,
+                    builder: (_, payload, _) => payload == null
+                        ? BinaryPaste(
+                            focus: focus,
+                            conversation: 'chat',
+                            child: const SizedBox.expand(),
+                          )
+                        : SharePage(
+                            payload: payload,
+                            session: shares.gate.capture(),
+                            initialTarget: const ShareTarget('chat', 'Friend'),
+                            targets: () => const Stream.empty(),
+                            open: (_) => fail('unexpected preview'),
+                            send: (_) => fail('auto send'),
+                            cancel: () async {},
+                          ),
+                  ),
           ),
         ),
       ),
@@ -111,6 +186,96 @@ void main() {
     AppLifecycleState.inactive,
     AppLifecycleState.resumed,
   ];
+
+  Future<void> desktop(
+    WidgetTester tester,
+    _BioLock lock,
+    Future<void> Function(void Function()) run,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    try {
+      await pump(tester, lock, focus: focus);
+      final target = tester.widget<DropTarget>(find.byType(DropTarget));
+      await run(
+        () => target.onDragDone!(
+          DropDoneDetails(
+            files: [DropItemFile('/folder with spaces/file name.pdf')],
+            localPosition: Offset.zero,
+            globalPosition: Offset.zero,
+          ),
+        ),
+      );
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  }
+
+  testWidgets('inactive desktop stages a drop and reviews only on resume', (
+    tester,
+  ) async {
+    await desktop(tester, _BioLock()..enabled = false, (drop) async {
+      final oldSend = shares.gate.capture();
+      lifecycle(tester, [AppLifecycleState.inactive]);
+      expect(shares.gate.capture, throwsStateError);
+      drop();
+      await tester.pump();
+      expect(shares.staged, isNotNull);
+      expect(find.byType(SharePage), findsNothing);
+      lifecycle(tester, [AppLifecycleState.resumed]);
+      await tester.pumpAndSettle();
+      expect(oldSend.check, throwsStateError);
+      expect(find.byType(SharePage), findsOneWidget);
+      expect(find.textContaining('file name.pdf'), findsOneWidget);
+    });
+  });
+
+  testWidgets('a drop can finish streaming after focus returns', (
+    tester,
+  ) async {
+    await desktop(tester, _BioLock()..enabled = false, (drop) async {
+      shares.copying = Completer<void>();
+      lifecycle(tester, [AppLifecycleState.inactive]);
+      drop();
+      lifecycle(tester, [AppLifecycleState.resumed]);
+      await tester.pumpAndSettle();
+      expect(find.byType(SharePage), findsNothing);
+      shares.copying!.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(SharePage), findsOneWidget);
+      expect(shares.attempts, 1);
+    });
+  });
+
+  testWidgets(
+    'hidden and paused invalidate a copying drop, cancelled auth keeps drops closed',
+    (tester) async {
+      final lock = _BioLock()..answers.addAll([true, false, true]);
+      await desktop(tester, lock, (drop) async {
+        shares.copying = Completer<void>();
+        lifecycle(tester, [AppLifecycleState.inactive]);
+        drop();
+        lifecycle(tester, [AppLifecycleState.hidden]);
+        drop();
+        lifecycle(tester, [AppLifecycleState.paused]);
+        drop();
+        await tester.pump();
+        lifecycle(tester, toForeground);
+        await tester.pumpAndSettle();
+        expect(lock.prompts, 2);
+        drop();
+        expect(shares.attempts, 1);
+        expect(shares.gate.canStageDrop, isFalse);
+        await tester.tap(find.text(l10nEn.lockUseBiometrics));
+        await tester.pumpAndSettle();
+        expect(shares.gate.canPresent, isTrue);
+        shares.copying!.complete();
+        await tester.pumpAndSettle();
+        expect(shares.staged, isNull);
+      });
+    },
+  );
 
   testWidgets(
     'share activation requires unlock after cold start and each pause',

@@ -118,7 +118,20 @@ class ShareGate {
   bool callActive = false;
   String? identity;
   int _epoch = 0;
+  int _dropEpoch = 0;
+  bool _desktopInactive = false;
+
+  /// Only an already verified window may keep staging user drops. Revoke
+  /// review and send leases even if focus immediately returns.
+  void loseDesktopFocus() {
+    _desktopInactive = canStageDrop;
+    resumed = false;
+    _epoch++;
+  }
+
   void close() {
+    _desktopInactive = false;
+    _dropEpoch++;
     unlocked = false;
     _epoch++;
   }
@@ -130,20 +143,29 @@ class ShareGate {
     return ShareSession._(this, _epoch, identity!);
   }
 
-  bool get canPresent =>
-      resumed && onboarded && unlocked && !callActive && identity != null;
+  bool get _verified =>
+      onboarded && unlocked && !callActive && identity != null;
+  bool get canPresent => resumed && _verified;
+  bool get canStageDrop => (resumed || _desktopInactive) && _verified;
+
+  ShareSession captureDrop() {
+    if (!canStageDrop) throw StateError('Drop unavailable');
+    return ShareSession._(this, _dropEpoch, identity!, drop: true);
+  }
 }
 
 class ShareSession {
-  ShareSession._(this._gate, this._epoch, this.identity);
+  ShareSession._(this._gate, this._epoch, this.identity, {this.drop = false});
+  final bool drop;
   final ShareGate _gate;
   final int _epoch;
   final String identity;
 
   void check() {
-    if (!_gate.canPresent ||
-        _gate._epoch != _epoch ||
-        _gate.identity != identity) {
+    final valid = drop
+        ? _gate.canStageDrop && _gate._dropEpoch == _epoch
+        : _gate.canPresent && _gate._epoch == _epoch;
+    if (!valid || _gate.identity != identity) {
       throw StateError('Share session changed');
     }
   }

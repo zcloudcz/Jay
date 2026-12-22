@@ -8,6 +8,10 @@ import '../chat/attachment_media.dart';
 import 'share_intake.dart';
 import 'web_paste_stub.dart' if (dart.library.js_interop) 'web_paste.dart';
 
+export 'web_paste_stub.dart'
+    if (dart.library.js_interop) 'web_paste.dart'
+    show pickedFile;
+
 abstract interface class ComposerShares {
   ShareGate? get gate;
   Future<void> stage(
@@ -17,23 +21,6 @@ abstract interface class ComposerShares {
   );
   void failed();
 }
-
-PickedMedia pickedFile(XFile file) => PickedMedia(
-  name: file.name,
-  length: file.length,
-  read: file.readAsBytes,
-  mimeType: file.mimeType,
-  openRead: !kIsWeb
-      ? file.openRead
-      : () async* {
-          // XFile's web openRead without offsets materializes the entire blob.
-          final length = await file.length();
-          const chunk = 1024 * 1024;
-          for (var start = 0; start < length; start += chunk) {
-            yield* file.openRead(start, (start + chunk).clamp(0, length));
-          }
-        },
-);
 
 /// Override Flutter's paste action only for a focused desktop composer.
 /// Forward ordinary text to EditableText's own platform paste action.
@@ -63,10 +50,9 @@ class _BinaryPasteState extends State<BinaryPaste> {
     }
   }
 
-  bool get _active =>
-      mounted &&
-      ModalRoute.isCurrentOf(context) != false &&
-      _shares?.gate?.canPresent == true;
+  bool get _current => mounted && ModalRoute.isCurrentOf(context) != false;
+  bool get _active => _current && _shares?.gate?.canPresent == true;
+  bool get _canDrop => _current && _shares?.gate?.canStageDrop == true;
   @override
   void dispose() {
     _detach?.call();
@@ -80,9 +66,15 @@ class _BinaryPasteState extends State<BinaryPaste> {
   }
 
   Future<void> _drop(DropDoneDetails event) async {
-    if (!_active || event.files.isEmpty) return;
+    // The plugin broadcasts to mounted targets, including covered routes.
+    // Only the current composer owns the dropped object URLs.
+    if (!_current || event.files.isEmpty) return;
+    if (!_canDrop) {
+      releaseDropUrls(event.files);
+      return;
+    }
     final shares = _shares!;
-    final lease = shares.gate!.capture();
+    final lease = shares.gate!.captureDrop();
     final bookmarks = <Uint8List>[];
     try {
       if (event.files.length > maxShareItems ||
@@ -99,7 +91,7 @@ class _BinaryPasteState extends State<BinaryPaste> {
         }
         lease.check();
       }
-      if (_active) {
+      if (_canDrop) {
         await shares.stage(
           event.files.map(pickedFile).toList(),
           widget.conversation,
@@ -107,8 +99,9 @@ class _BinaryPasteState extends State<BinaryPaste> {
         );
       }
     } catch (_) {
-      if (_active) shares.failed();
+      if (_canDrop) shares.failed();
     } finally {
+      releaseDropUrls(event.files);
       for (final bookmark in bookmarks) {
         await DesktopDrop.instance.stopAccessingSecurityScopedResource(
           bookmark: bookmark,

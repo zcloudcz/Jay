@@ -90,8 +90,12 @@ remain. The send service rechecks policy after file import before commit.
 ## Foreground UI and desktop storage
 
 SessionOverlay opens the identity-bound runtime after unlock and onboarding.
-Losing foreground, locking, a call or a notification tap invalidates the lease
-and dismisses the review. The stored foreground owner protects native drafts
+Losing focus invalidates review and send leases and dismisses the review.
+An already unlocked desktop window may still stage a file dropped from another
+window while inactive. Only the current composer can accept the drop. Paste,
+target lookup and review wait for focus. Hidden, paused, locked, call,
+notification and identity transitions revoke staging leases too, even if the
+window immediately reopens. The stored foreground owner protects native drafts
 across interrupted identity switches. Explicit reset drains staged work before
 changing identity. A failed cleanup cannot prevent a verified device revocation.
 The previous owner remains recorded and the new session cannot present those
@@ -105,7 +109,9 @@ and regenerates the JPEG from the staged original on retry.
 
 On Windows, macOS and Linux the composer accepts desktop_drop files and
 pasteboard file paths or image bytes. On web the composer accepts dropped
-blobs and clipboard files via a user paste event. Plain text follows the
+blobs and clipboard files via a user paste event. A picked web file resolves
+its object URL once and streams 1 MiB slices from that Blob. The drop handler
+releases object URLs when staging finishes or fails. Plain text follows the
 normal editor path. Thread composers accept plain text paste and use their
 attachment picker for files. Binary paste and drop are disabled there because
 share review can only address the main conversation.

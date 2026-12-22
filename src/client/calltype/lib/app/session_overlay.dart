@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../core/auth/app_lock.dart';
@@ -87,7 +88,7 @@ class _SessionOverlayState extends State<SessionOverlay>
     if (_shares == null || _callBusy == _calling) return;
     _callBusy = _calling;
     _shares?.callChanged(_callBusy);
-    if (!_callBusy && _resumed && !_locked && !_checking) _checkLock();
+    if (!_callBusy && !_locked && !_checking) _checkLock();
   }
 
   final _pin = TextEditingController();
@@ -169,6 +170,21 @@ class _SessionOverlayState extends State<SessionOverlay>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final desktop = switch (defaultTargetPlatform) {
+      TargetPlatform.windows ||
+      TargetPlatform.macOS ||
+      TargetPlatform.linux => true,
+      _ => false,
+    };
+    if (desktop &&
+        state == AppLifecycleState.inactive &&
+        !_locked &&
+        !_checking &&
+        !_calling &&
+        !_authInProgress) {
+      _shares?.loseDesktopFocus();
+      return;
+    }
     if (state != AppLifecycleState.resumed) _shares?.close(paused: true);
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {

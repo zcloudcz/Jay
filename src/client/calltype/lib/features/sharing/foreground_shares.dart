@@ -21,6 +21,7 @@ import 'share_send_service.dart';
 import 'share_target_policy.dart';
 
 abstract interface class ShareLifecycle {
+  void loseDesktopFocus();
   void close({bool paused = false});
   void callChanged(bool active);
   void activate();
@@ -46,8 +47,13 @@ class ForegroundShares implements ShareLifecycle, ComposerShares {
   NavigatorState? get _navigator =>
       router.routerDelegate.navigatorKey.currentState;
 
+  bool _dropFailed = false;
   @override
   void failed() {
+    if (gate?.canPresent != true && gate?.canStageDrop == true) {
+      _dropFailed = true;
+      return;
+    }
     final ctx = _navigator?.context;
     if (ctx != null && ctx.mounted && !_disposed) {
       ScaffoldMessenger.of(
@@ -59,7 +65,19 @@ class ForegroundShares implements ShareLifecycle, ComposerShares {
   @override
   void close({bool paused = false}) {
     _epoch++;
+    _dropFailed = false;
     _runtime?.close(paused: paused);
+    _dismiss();
+  }
+
+  @override
+  void loseDesktopFocus() {
+    _epoch++;
+    gate?.loseDesktopFocus();
+    _dismiss();
+  }
+
+  void _dismiss() {
     final route = _route;
     _route = null;
     if (route != null && route.isActive) {
@@ -121,6 +139,10 @@ class ForegroundShares implements ShareLifecycle, ComposerShares {
       return;
     }
     _runtime!.activate(onboarded: true, callActive: false);
+    if (_dropFailed) {
+      _dropFailed = false;
+      failed();
+    }
   }
 
   ShareRuntime _create(String identity) {
@@ -306,7 +328,7 @@ class ForegroundShares implements ShareLifecycle, ComposerShares {
         await intake.stage(files, conversation, lease);
       }
     } catch (_) {
-      if (gate?.canPresent == true) failed();
+      if (gate?.canStageDrop == true) failed();
     }
   }
 

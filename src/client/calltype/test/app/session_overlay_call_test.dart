@@ -1,3 +1,4 @@
+import 'package:calltype/features/sharing/share_intake.dart';
 import 'package:calltype/features/sharing/foreground_shares.dart';
 import 'package:calltype/app/notification_routes.dart';
 import 'dart:async';
@@ -19,13 +20,21 @@ import '../helpers/fake_group_calls.dart';
 import '../helpers/localized_app.dart';
 
 class _Shares implements ShareLifecycle {
-  bool active = false;
+  final gate = ShareGate()..identity = 'me';
+  bool get active => gate.canPresent;
   @override
-  void activate() => active = true;
+  void loseDesktopFocus() => gate.loseDesktopFocus();
+  @override
+  void activate() {
+    gate
+      ..unlocked = true
+      ..resumed = true
+      ..onboarded = true;
+  }
   @override
   void callChanged(bool value) { if (value) close(); }
   @override
-  void close({bool paused = false}) => active = false;
+  void close({bool paused = false}) => gate.close();
   @override
   Future<void> dispose() async => close();
 }
@@ -84,15 +93,18 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(shares.active,isTrue);
+    final copying = shares.gate.captureDrop();
     signal.offer('00000000-0000-4000-8000-000000000001');
     await tester.pumpAndSettle();
     expect(opened, ['caller']);
     expect(shares.active,isFalse);
+    expect(shares.gate.canStageDrop, isFalse);
 
     signal.hangup('00000000-0000-4000-8000-000000000001');
     await tester.pumpAndSettle();
     expect(calls.state, CallState.ended);
     expect(shares.active,isTrue);
+    expect(copying.check, throwsStateError);
     pendingNotificationRoute.value='/chats/other';
     expect(shares.active,isFalse);
     pendingNotificationRoute.value=null;

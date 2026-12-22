@@ -86,6 +86,7 @@ class ComposerIntake implements ShareIntake {
       }
       session.check();
       await secrets.write(_key, jsonEncode(manifest));
+      session.check();
       target = conversation;
       _changes.add(null);
     } catch (_) {
