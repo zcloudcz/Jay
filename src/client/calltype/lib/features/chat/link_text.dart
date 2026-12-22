@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../l10n/l10n.dart';
+import 'data_images.dart';
 import 'links.dart';
 import 'mentions.dart';
 
@@ -360,8 +361,66 @@ class _LinkifiedTextState extends State<LinkifiedText> {
     }
   }
 
+  // Text split at inline data URL images (bot answers), null when none.
+  String? _partsFor;
+  List<DataTextPart>? _parts;
+
+  List<DataTextPart>? _imageParts() {
+    if (_partsFor != widget.text) {
+      _partsFor = widget.text;
+      _parts = splitDataImages(widget.text);
+    }
+    return _parts;
+  }
+
+  Widget _withImages(List<DataTextPart> parts) {
+    final children = <Widget>[];
+    for (final part in parts) {
+      if (part.isImage) {
+        children.add(DataImageView(part.image!, alt: part.alt));
+        continue;
+      }
+      final text = part.text.trim();
+      if (text.isEmpty) continue;
+      final lead = part.text.indexOf(text);
+      final from = part.offset + lead;
+      final to = from + text.length;
+      children.add(
+        LinkifiedText(
+          text,
+          mentions: [
+            for (final m in widget.mentions)
+              if (m.start >= from && m.end <= to)
+                MentionView(
+                  start: m.start - from,
+                  end: m.end - from,
+                  id: m.id,
+                  label: m.label,
+                  isSelf: m.isSelf,
+                  isBot: m.isBot,
+                ),
+          ],
+          onMention: widget.onMention,
+          style: widget.style,
+          linkColor: widget.linkColor,
+          onLongPressOutsideLink: widget.onLongPressOutsideLink,
+          launcher: widget.launcher,
+          selectable: widget.selectable,
+          mouseSelection: widget.mouseSelection,
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: children,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final parts = _imageParts();
+    if (parts != null) return _withImages(parts);
     if (widget.mouseSelection) {
       final area = SelectionArea(
         child: SelectionListener(
