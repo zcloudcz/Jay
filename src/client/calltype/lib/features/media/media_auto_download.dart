@@ -231,9 +231,13 @@ class MediaAutoDownloader extends ChangeNotifier {
   Future<void> _attempt(_QueuedMedia item) async {
     final id = item.info.id;
     var attempted = false;
+    var valid = true;
     final generation = _generation;
     try {
-      if (await item.validate?.call() == false) return;
+      if (await item.validate?.call() == false) {
+        valid = false;
+        return;
+      }
       if (generation != _generation ||
           !_foreground ||
           _disposed ||
@@ -250,7 +254,8 @@ class MediaAutoDownloader extends ChangeNotifier {
       // injected storage seam must still release the scheduler slot.
     } finally {
       _running.remove(id);
-      if (generation == _generation &&
+      if (valid &&
+          generation == _generation &&
           !_disposed &&
           !_cancelled.contains(id) &&
           item.allowed()) {

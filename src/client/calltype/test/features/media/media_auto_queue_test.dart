@@ -171,10 +171,18 @@ void main() {
       final queue = MediaAutoDownloader(media: media);
       var allowed = true;
       queue.enqueue(policyInfo(id: 'changed'), allowed: () => allowed);
+      media.phases['deleted'] = MediaPhase.failed;
       queue.enqueue(policyInfo(id: 'deleted'), validate: () async => false);
       allowed = false;
       queue.setForeground(true);
       clock.flushMicrotasks();
+      expect(media.calls, isEmpty);
+      expect(
+        queue.queuedCount,
+        0,
+        reason: 'deleted failed row must not reschedule retries',
+      );
+      clock.elapse(const Duration(minutes: 20));
       expect(media.calls, isEmpty);
       queue.dispose();
     });

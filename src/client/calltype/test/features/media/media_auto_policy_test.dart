@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -126,6 +127,34 @@ void main() {
       expect(decide(policyInfo(mime: mime)), MediaAutoDecision.auto);
     }
   });
+
+  test(
+    'settings watcher adopts direct import writes without a restart',
+    () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      final store = MediaAutoSettingsStore(db);
+      addTearDown(db.close);
+      addTearDown(store.dispose);
+      final changed = Completer<void>();
+      store.addListener(() {
+        if (store.overrideFor('peer') == MediaAutoOverride.manual &&
+            !changed.isCompleted) {
+          changed.complete();
+        }
+      });
+      store.start();
+      await db
+          .into(db.backupState)
+          .insertOnConflictUpdate(
+            BackupStateCompanion.insert(
+              key: '${mediaAutoConversationPrefix}peer',
+              value: 'manual',
+            ),
+          );
+      await changed.future.timeout(const Duration(seconds: 5));
+      expect(store.overrideFor('peer'), MediaAutoOverride.manual);
+    },
+  );
 
   test(
     'settings backup_state round trip, invalid fallback, additive archive restore',
