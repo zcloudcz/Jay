@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:calltype/features/chat/attachment.dart';
 import 'package:calltype/features/media/media_gallery.dart';
 import 'package:calltype_core/media/media_info.dart';
@@ -110,6 +112,58 @@ void main() {
       expect(session.current!.messageId, first.id);
       session.dispose();
       single.dispose();
+    },
+  );
+
+  test(
+    'inline descriptors decode only on access and do not retain bytes',
+    () async {
+      final inline = Attachment(
+        name: 'photo.png',
+        bytes: Uint8List(Attachment.maxBytes),
+        caption: 'A caption',
+      );
+      final rows = [
+        for (var i = 0; i < 24; i++)
+          await row('inline-$i', type: 'file', body: inline.encode()),
+      ];
+      final source = MediaGallerySource(rows);
+      addTearDown(source.dispose);
+      final item = source.items.first as InlineImageItem;
+      expect(item.name, inline.name);
+      final loaded = item.attachment;
+      expect(loaded.bytes, inline.bytes);
+      expect(loaded.caption, inline.caption);
+      loaded.bytes[0] = 7;
+      expect(
+        item.attachment.bytes[0],
+        0,
+        reason: 'source does not own or cache the page byte buffer',
+      );
+      source.updateMessages(rows);
+      expect((source.items.first as InlineImageItem).attachment.bytes[0], 0);
+    },
+  );
+
+  test(
+    'lazy inline validation still excludes malformed and oversized data',
+    () async {
+      final rows = [
+        for (final (id, body) in [
+          ('bad-base64', '{"name":"photo.png","data":"!invalid!"}'),
+          ('bad-name', '{"name":"../photo.png","data":"AA=="}'),
+          ('bad-type', '{"name":"photo.png","data":123}'),
+          (
+            'too-big',
+            jsonEncode({
+              'name': 'photo.png',
+              'data': base64Encode(Uint8List(Attachment.maxBytes + 1)),
+            }),
+          ),
+        ])
+          await row(id, type: 'file', body: body),
+      ];
+      expect(buildGalleryItems(rows), isEmpty);
     },
   );
 

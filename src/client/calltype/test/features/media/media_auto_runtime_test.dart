@@ -8,6 +8,7 @@ import 'package:calltype/features/media/media_auto_download.dart';
 import 'package:calltype/features/media/media_auto_runtime.dart';
 import 'package:calltype/features/media/media_service.dart';
 import 'package:calltype/features/media/media_store_memory.dart';
+import 'package:calltype/features/settings/account_deletion.dart';
 import 'package:calltype_core/media/media_info.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:drift/drift.dart';
@@ -20,8 +21,8 @@ import 'media_auto_policy_test.dart' show policyInfo;
 import 'media_fakes.dart';
 
 class RecordingAutoMedia extends MediaService {
-  RecordingAutoMedia()
-    : super(remote: FakeMediaRemote(), store: MemoryMediaStore());
+  RecordingAutoMedia({MemoryMediaStore? store})
+    : super(remote: FakeMediaRemote(), store: store ?? MemoryMediaStore());
   final calls = <String>[];
   final local = <String>{};
   final called = Completer<void>();
@@ -222,6 +223,142 @@ void main() {
       expect(media.calls.length, 1);
     },
   );
+
+  for (final state in [AppLifecycleState.resumed, AppLifecycleState.paused]) {
+    test(
+      'delete then onboard in-process restores $state without lifecycle trip',
+      () async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        final settings = MediaAutoSettingsStore(db);
+        final media = RecordingAutoMedia();
+        final identity = ValueNotifier<String?>('old');
+        final runtime = MediaAutoDownloadRuntime(
+          db: db,
+          media: media,
+          settings: settings,
+          selfIdentity: () => identity.value,
+          identityChanges: identity,
+        )..start();
+        addTearDown(() async {
+          await runtime.dispose();
+          identity.dispose();
+          settings.dispose();
+          await db.close();
+        });
+        runtime.onLifecycle(AppLifecycleState.resumed);
+        await runtime.scanRecent();
+        await runtime.quiesceForWipe();
+        await wipeDatabase(db);
+        await media.deleteAllLocal();
+        identity.value =
+            null; // DeviceService.close after deleting the account.
+        runtime.onLifecycle(state);
+        runtime.onConnected();
+        await runtime.scanRecent();
+        expect(
+          runtime.downloader.foreground,
+          isFalse,
+          reason: 'lifecycle/connect events cannot undo an identity wipe',
+        );
+        await db
+            .into(db.conversations)
+            .insert(
+              ConversationsCompanion.insert(id: 'new-group', type: 'group'),
+            );
+        await db
+            .into(db.messages)
+            .insert(
+              MessagesCompanion.insert(
+                id: 'new-message',
+                conversationId: 'new-group',
+                senderId: 'peer',
+                createdAt: DateTime.now(),
+                type: const Value('media'),
+                body: Value(policyInfo().encode()),
+              ),
+            );
+        identity.value =
+            'new'; // Onboarding opens the new DeviceService directory.
+        expect(
+          runtime.downloader.foreground,
+          state == AppLifecycleState.resumed,
+        );
+        await runtime.scanRecent();
+        if (state == AppLifecycleState.paused) {
+          expect(media.calls, isEmpty);
+          runtime.onLifecycle(AppLifecycleState.resumed);
+        }
+        await media.requested(policyInfo().id);
+        expect(media.calls, [policyInfo().id]);
+        final row = await db.select(db.messages).getSingle();
+        runtime.onMediaStored(row);
+        await runtime.scanMessages([row]);
+        expect(media.calls, [
+          policyInfo().id,
+        ], reason: 'inbox still deduplicates');
+      },
+    );
+  }
+
+  test('reconnect and chat scans skip session-evicted media', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    final settings = MediaAutoSettingsStore(db);
+    final store = MemoryMediaStore(autoBudgetBytes: 5);
+    final media = RecordingAutoMedia(store: store);
+    final a = policyInfo(size: 4);
+    final b = policyInfo(id: '22222222-2222-4333-8444-555555555555', size: 4);
+    expect(store.reserveAuto(a.id, a.size), isTrue);
+    store.put(a.id, a.name, Uint8List(4));
+    store.finishAuto(a.id, success: true);
+    expect(store.reserveAuto(b.id, b.size), isTrue);
+    store.put(b.id, b.name, Uint8List(4));
+    store.finishAuto(b.id, success: true);
+    media.local.add(b.id);
+    final runtime = MediaAutoDownloadRuntime(
+      db: db,
+      media: media,
+      settings: settings,
+      selfIdentity: () => 'self',
+    )..start();
+    addTearDown(() async {
+      await runtime.dispose();
+      settings.dispose();
+      await db.close();
+    });
+    await db
+        .into(db.conversations)
+        .insert(ConversationsCompanion.insert(id: 'group', type: 'group'));
+    for (final info in [a, b]) {
+      await db
+          .into(db.messages)
+          .insert(
+            MessagesCompanion.insert(
+              id: info.id,
+              conversationId: 'group',
+              senderId: 'peer',
+              createdAt: DateTime.now(),
+              type: const Value('media'),
+              body: Value(info.encode()),
+            ),
+          );
+    }
+    runtime.onLifecycle(AppLifecycleState.resumed);
+    for (var i = 0; i < 3; i++) {
+      await runtime.scanRecent();
+      await runtime.scanMessages(await db.select(db.messages).get());
+      runtime.onLifecycle(AppLifecycleState.paused);
+      runtime.onLifecycle(AppLifecycleState.resumed);
+    }
+    await runtime.scanRecent();
+    expect(media.calls, isEmpty);
+    final row = (await db.select(db.messages).get()).firstWhere(
+      (m) => m.id == a.id,
+    );
+    expect(
+      runtime.decisionFor(row, a, MediaConversationKind.group),
+      MediaAutoDecision.manual,
+    );
+  });
 
   test(
     'manual unknown DM is excluded while own-device copy and space channel qualify',

@@ -192,6 +192,11 @@ class MediaAutoDownloader extends ChangeNotifier {
     _pump();
   }
 
+  bool _terminal(String id) {
+    final phase = media.downloadOf(id)?.phase;
+    return phase == MediaPhase.damaged || phase == MediaPhase.expired;
+  }
+
   void _pump() {
     _timer?.cancel();
     if (_disposed) return;
@@ -200,6 +205,7 @@ class MediaAutoDownloader extends ChangeNotifier {
           !e.allowed() ||
           e.info.isExpired(_now()) ||
           _cancelled.contains(e.info.id) ||
+          _terminal(e.info.id) ||
           media.isLocal(e.info) == true,
     );
     if (_foreground) {
@@ -246,7 +252,9 @@ class MediaAutoDownloader extends ChangeNotifier {
         item.interrupted = !_foreground;
         return;
       }
-      if (!media.canAutoDownload(item.info)) return;
+      // A manual retry can finish while asynchronous preflight is running.
+      // Its terminal result must win over the older scheduled retry.
+      if (_terminal(id) || !media.canScheduleAutoDownload(item.info)) return;
       attempted = true;
       await media.download(item.info, automatic: true);
     } catch (_) {
@@ -260,7 +268,9 @@ class MediaAutoDownloader extends ChangeNotifier {
           !_cancelled.contains(id) &&
           item.allowed()) {
         final phase = media.downloadOf(id)?.phase;
-        if (item.interrupted) {
+        if (_terminal(id)) {
+          _stopped.add(id);
+        } else if (item.interrupted) {
           item.interrupted = false;
           _pending[id] = item;
         } else if (phase == MediaPhase.failed &&

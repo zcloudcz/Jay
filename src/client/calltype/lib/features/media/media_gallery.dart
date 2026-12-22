@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:calltype_core/media/media_info.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:flutter/foundation.dart';
@@ -25,11 +27,58 @@ class InlineImageItem extends MediaGalleryItem {
     required super.messageId,
     required super.senderId,
     required super.createdAt,
-    required this.attachment,
-  });
-  final Attachment attachment;
+    required Attachment attachment,
+  }) : _attachment = attachment,
+       _body = null,
+       _name = null;
+
+  const InlineImageItem._encoded({
+    required super.messageId,
+    required super.senderId,
+    required super.createdAt,
+    required String body,
+    required String name,
+  }) : _body = body,
+       _name = name,
+       _attachment = null;
+
+  factory InlineImageItem.fromEncoded({
+    required String messageId,
+    required String senderId,
+    required DateTime createdAt,
+    required String body,
+  }) {
+    if (body.length > Attachment.maxBytes * 2) {
+      throw ArgumentError('Attachment is too large');
+    }
+    final json = jsonDecode(body) as Map<String, dynamic>;
+    final name = json['name'] as String;
+    // Validate metadata and base64 syntax/size without allocating decoded
+    // bytes for the entire timeline. Keep only the original message body.
+    Attachment(name: name, bytes: Uint8List(0));
+    final data = base64.normalize(json['data'] as String);
+    final padding = data.endsWith('==') ? 2 : (data.endsWith('=') ? 1 : 0);
+    if (data.length ~/ 4 * 3 - padding > Attachment.maxBytes) {
+      throw ArgumentError('Attachment is too large');
+    }
+    return InlineImageItem._encoded(
+      messageId: messageId,
+      senderId: senderId,
+      createdAt: createdAt,
+      body: body,
+      name: name,
+    );
+  }
+
+  final Attachment? _attachment;
+  final String? _body;
+  final String? _name;
+
+  /// Decode on demand, without retaining bytes in the conversation source.
+  /// The gallery's three-page cache owns the decoded data, not this descriptor.
+  Attachment get attachment => _attachment ?? Attachment.decode(_body!);
   @override
-  String get name => attachment.name;
+  String get name => _name ?? _attachment!.name;
 }
 
 class RelayMediaItem extends MediaGalleryItem {
@@ -76,17 +125,13 @@ List<MediaGalleryItem> buildGalleryItems(Iterable<Message> messages) {
       );
     } else if (m.type == 'file' && m.body != null) {
       try {
-        final attachment = Attachment.decode(m.body!);
-        if (isImageAttachmentName(attachment.name)) {
-          items.add(
-            InlineImageItem(
-              messageId: m.id,
-              senderId: m.senderId,
-              createdAt: m.createdAt,
-              attachment: attachment,
-            ),
-          );
-        }
+        final item = InlineImageItem.fromEncoded(
+          messageId: m.id,
+          senderId: m.senderId,
+          createdAt: m.createdAt,
+          body: m.body!,
+        );
+        if (isImageAttachmentName(item.name)) items.add(item);
       } catch (_) {
         // A corrupt restored file is not a gallery page; the chat's fallback
         // remains responsible for rendering it without crashing the timeline.

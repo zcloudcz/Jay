@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:calltype_core/media/media_info.dart';
 import 'package:calltype_core/storage/database.dart';
 import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart' show Listenable;
 import 'package:flutter/widgets.dart' show AppLifecycleState;
 
 import 'media_auto_download.dart';
@@ -17,6 +18,7 @@ class MediaAutoDownloadRuntime {
     required this.media,
     required this.settings,
     required this.selfIdentity,
+    this.identityChanges,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now {
     downloader = MediaAutoDownloader(media: media, now: this.now);
@@ -26,15 +28,37 @@ class MediaAutoDownloadRuntime {
   final MediaService media;
   final MediaAutoSettingsStore settings;
   final String? Function() selfIdentity;
+  final Listenable? identityChanges;
   final DateTime Function() now;
   late final MediaAutoDownloader downloader;
   static const policy = MediaAutoDownloadPolicy();
   bool _disposed = false;
   Future<void>? _scan;
 
-  void start() => settings.addListener(downloader.recheck);
+  AppLifecycleState _lifecycle = AppLifecycleState.detached;
+  bool _wiping = false;
+  String? _identity;
+
+  void start() {
+    _identity = selfIdentity();
+    settings.addListener(downloader.recheck);
+    identityChanges?.addListener(_onIdentityChanged);
+  }
+
+  void _onIdentityChanged() {
+    final identity = selfIdentity();
+    final opened = identity != null && identity != _identity;
+    _identity = identity;
+    if (!opened || _disposed) return;
+    // Account deletion reuses this runtime. Opening the replacement identity
+    // must restore the real lifecycle without waiting for a background trip.
+    _wiping = false;
+    onLifecycle(_lifecycle);
+  }
 
   void onLifecycle(AppLifecycleState state) {
+    _lifecycle = state;
+    if (_wiping || _disposed) return;
     downloader.setForeground(state == AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) onConnected();
   }
@@ -95,7 +119,7 @@ class MediaAutoDownloadRuntime {
     ownMessage: row.senderId == selfIdentity(),
     deleted: row.deleted,
     web: media.isWeb,
-    budgetAvailable: media.canAutoDownload(info),
+    budgetAvailable: media.canScheduleAutoDownload(info),
   );
 
   /// For a bubble's waiting/manual label without starting a request. Supply
@@ -159,6 +183,7 @@ class MediaAutoDownloadRuntime {
   }
 
   Future<void> quiesceForWipe() async {
+    _wiping = true;
     await downloader.clear();
     await _scan;
   }
@@ -166,6 +191,7 @@ class MediaAutoDownloadRuntime {
   Future<void> dispose() async {
     _disposed = true;
     settings.removeListener(downloader.recheck);
+    identityChanges?.removeListener(_onIdentityChanged);
     await downloader.clear();
     await _scan;
     downloader.dispose();

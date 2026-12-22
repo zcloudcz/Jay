@@ -125,6 +125,63 @@ void main() {
   );
 
   for (final phase in [MediaPhase.damaged, MediaPhase.expired]) {
+    test('pending failed retry is dropped after manual $phase', () {
+      fakeAsync((clock) {
+        final media = QueueMedia()..result = MediaPhase.failed;
+        final queue = MediaAutoDownloader(
+          media: media,
+          foreground: true,
+          now: () => DateTime.utc(2026).add(clock.elapsed),
+        );
+        final info = policyInfo();
+        queue.enqueue(info);
+        clock.flushMicrotasks();
+        media.finish(info.id);
+        clock.flushMicrotasks();
+        expect(queue.queuedCount, 1);
+        media.phases[info.id] = phase; // Explicit Retry finished meanwhile.
+        queue.recheck();
+        expect(queue.queuedCount, 0);
+        clock.elapse(const Duration(hours: 1));
+        expect(media.calls, [info.id]);
+        queue.dispose();
+      });
+    });
+
+    test('manual $phase during retry preflight wins over scheduled work', () {
+      fakeAsync((clock) {
+        final media = QueueMedia()..result = MediaPhase.failed;
+        final preflight = Completer<bool>();
+        var validations = 0;
+        final queue = MediaAutoDownloader(
+          media: media,
+          foreground: true,
+          now: () => DateTime.utc(2026).add(clock.elapsed),
+        );
+        final info = policyInfo();
+        queue.enqueue(
+          info,
+          validate: () {
+            return ++validations == 1 ? Future.value(true) : preflight.future;
+          },
+        );
+        clock.flushMicrotasks();
+        media.finish(info.id);
+        clock.flushMicrotasks();
+        clock.elapse(MediaAutoDownloader.retryDelays.first);
+        clock.flushMicrotasks();
+        expect(validations, 2);
+        media.phases[info.id] = phase;
+        preflight.complete(true);
+        clock.flushMicrotasks();
+        clock.elapse(const Duration(hours: 1));
+        expect(media.calls, [info.id]);
+        expect(queue.queuedCount, 0);
+        expect(queue.stoppedForSession(info.id), isTrue);
+        queue.dispose();
+      });
+    });
+
     test('$phase never retries', () {
       fakeAsync((clock) {
         final media = QueueMedia()..result = phase;
@@ -276,8 +333,45 @@ void main() {
       await media.download(b, automatic: true);
       expect(media.isLocal(a), isFalse);
       expect(media.isLocal(b), isTrue);
+      expect(media.canScheduleAutoDownload(a), isFalse);
+      expect(
+        media.canAutoDownload(a),
+        isTrue,
+        reason: 'gallery intent may reserve evicted media again',
+      );
+      final queue = MediaAutoDownloader(media: media, foreground: true);
+      for (var i = 0; i < 3; i++) {
+        final drained = Completer<void>();
+        void onIdle() {
+          if (queue.activeCount == 0 &&
+              queue.queuedCount == 0 &&
+              !drained.isCompleted) {
+            drained.complete();
+          }
+        }
+
+        queue.addListener(onIdle);
+        queue.enqueue(a);
+        await drained.future.timeout(const Duration(seconds: 5));
+        queue.removeListener(onIdle);
+      }
+      await queue.clear();
+      queue.dispose();
+      expect(remote.downloads, 2, reason: 'scans must not cycle evicted files');
+      await media.download(a, automatic: true); // Explicit gallery intent.
+      expect(media.isLocal(a), isTrue);
+      expect(remote.downloads, 3);
+      await media.download(b); // Explicit Download also remains available.
+      expect(media.isLocal(b), isTrue);
+      expect(remote.downloads, 4);
+      await store.deleteAll();
+      expect(
+        media.canScheduleAutoDownload(a),
+        isTrue,
+        reason: 'identity wipe clears session eviction history',
+      );
       await media.download(policyInfo(expiresAt: DateTime.utc(2000)));
-      expect(remote.downloads, 2);
+      expect(remote.downloads, 4);
       expect(media.downloadOf(a.id)?.phase, MediaPhase.expired);
     },
   );

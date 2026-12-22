@@ -14,6 +14,10 @@ class MemoryMediaStore implements MediaStore {
   // downloads so concurrent workers cannot each spend the same free bytes.
   final _automatic = <String, int>{};
   final _reserved = <String>{};
+  // Reconnects and chat-open scans must not cycle an evicted working set.
+  // Explicit taps/gallery intent still use the ordinary budget admission.
+  final _autoEvicted = <String>{};
+  bool wasAutoEvicted(String folder) => _autoEvicted.contains(folder);
   final _displayed = <String, int>{};
   void Function(String folder)? onAutoEvicted;
 
@@ -38,6 +42,7 @@ class MemoryMediaStore implements MediaStore {
       if (automaticBytes + size <= autoBudgetBytes) break;
       if (_reserved.contains(id) || _displayed.containsKey(id)) continue;
       _automatic.remove(id);
+      _autoEvicted.add(id);
       _files.removeWhere((key, _) => key.startsWith('$id/'));
       _parts.removeWhere((key, _) => key.startsWith('$id/'));
       onAutoEvicted?.call(id);
@@ -160,6 +165,7 @@ class MemoryMediaStore implements MediaStore {
     _files.clear();
     _parts.clear();
     _automatic.clear();
+    _autoEvicted.clear();
     _reserved.clear();
     _displayed.clear();
   }

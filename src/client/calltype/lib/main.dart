@@ -251,6 +251,7 @@ Future<void> _start() async {
     media: MediaService.instance,
     settings: mediaAutoSettings,
     selfIdentity: () => devices.isOpen ? devices.directory.selfIdentityId : null,
+    identityChanges: devices,
   )..start();
   mediaAuto.onLifecycle(WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.detached);
   final profileRuntime = ProfileRuntime(

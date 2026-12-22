@@ -419,6 +419,13 @@ class MediaService extends ChangeNotifier {
   bool canAutoDownload(MediaInfo info) => store is! MemoryMediaStore ||
       (store as MemoryMediaStore).canAutoDownload(info.id, info.size);
 
+  /// Background policy scans cannot redownload session-evicted files. Gallery
+  /// dwell is explicit intent and deliberately uses canAutoDownload instead.
+  bool canScheduleAutoDownload(MediaInfo info) =>
+      canAutoDownload(info) &&
+      (store is! MemoryMediaStore ||
+          !(store as MemoryMediaStore).wasAutoEvicted(info.id));
+
   /// Protect a currently rendered file from web LRU eviction. Balanced calls
   /// are required from the bubble/gallery lifecycle, not from build().
   void setDisplayed(MediaInfo info, bool displayed) {
