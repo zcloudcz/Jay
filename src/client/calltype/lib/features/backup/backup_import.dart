@@ -1,6 +1,7 @@
 import 'dart:convert';
 import '../profile/profile_store.dart';
 import '../profile/profile_archive.dart';
+import '../media/media_auto_settings.dart';
 import 'package:calltype_core/messaging/agent_payload.dart';
 import 'package:drift/drift.dart';
 import 'package:calltype_core/messaging/contact_sync.dart';
@@ -319,6 +320,11 @@ Future<void> importBackup(
     await db.batch((batch) {
       // insertOrIgnore like every other row: a choice made on this device
       // already is newer than the archive's.
+      batch.insertAll(
+        db.backupState,
+        parseMediaAutoBackup(input[mediaAutoBackupKey]),
+        mode: InsertMode.insertOrIgnore,
+      );
       batch.insertAll(db.backupState, colors, mode: InsertMode.insertOrIgnore);
       batch.insertAll(db.messagePins, pins, mode: InsertMode.insertOrIgnore);
       batch.insertAll(db.pollVotes, votes, mode: InsertMode.insertOrIgnore);

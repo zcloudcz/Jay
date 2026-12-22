@@ -1,6 +1,7 @@
 import 'dart:convert';
 import '../profile/profile_store.dart';
 import '../profile/profile_archive.dart';
+import '../media/media_auto_settings.dart';
 import 'dart:ui' show Locale;
 
 import 'package:calltype_core/messaging/group_topic.dart' show groupTopicType;
@@ -558,6 +559,9 @@ Future<Map<String, Object?>> buildBackupData(
     ],
     // Additive (spec 2026-11-09-participant-colors D10): the colors picked
     // for group members, by person key; older backups have no such key.
+    // Additive and device-local, including history transfers. No message
+    // watcher is attached, so restoring these choices cannot start a scan.
+    mediaAutoBackupKey: await mediaAutoBackupSection(db),
     'participantColors': [
       for (final row in snapshot.$7)
         if (int.tryParse(row.value) case final color?)
