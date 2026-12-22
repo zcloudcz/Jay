@@ -86,7 +86,7 @@ class DataImageView extends StatelessWidget {
       fit: BoxFit.contain,
       gaplessPlayback: true,
       semanticLabel: alt.isEmpty ? null : alt,
-      errorBuilder: (_, _, _) => const Text('[image]'),
+      errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined),
     );
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
