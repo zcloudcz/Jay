@@ -12,7 +12,5 @@
 <dict>
 	<key>aps-environment</key>
 	<string>development</string>
-	<key>com.apple.security.application-groups</key>
-	<array><string>group.cz.zcloud.jay</string></array>
 </dict>
 </plist>

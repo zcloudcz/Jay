@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/storage/database.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../app/router.dart';
@@ -175,7 +176,11 @@ class ForegroundShares implements ShareLifecycle, ComposerShares {
       spaces: spaces,
     );
     final gate = ShareGate()..identity = identity;
-    final ShareIntake intake = AttachmentMedia.isMobile
+    // iOS share extension is deferred to 1.10.1 (needs its own signing
+    // profile and app group); until then only Android has a native intake.
+    final ShareIntake intake =
+        AttachmentMedia.isMobile &&
+            defaultTargetPlatform == TargetPlatform.android
         ? NativeShareIntake()
         : ComposerIntake(media.store, storage, identity);
     final open = intake is ComposerIntake

@@ -34,7 +34,6 @@ import flutter_callkit_incoming
   PKPushRegistryDelegate, CallkitIncomingAppDelegate
 {
   private var apnsChannel: FlutterMethodChannel?
-  private var shareChannel: FlutterMethodChannel?
   /// Dart calls waiting for `didRegisterForRemoteNotifications...`.
   private var pendingRegistrations: [FlutterResult] = []
   /// A server-push tap Dart has not received yet (cold start: the tap can
@@ -92,12 +91,6 @@ import flutter_callkit_incoming
       if let registrar = registry.registrar(forPlugin: AppDelegate.appChannelKey) {
         setUpAppChannel(registrar.messenger())
       }
-    }
-    // A share is consumed only by the scene-created foreground engine,
-    // never by the headless call engine that also registers app channels.
-    if !registry.hasPlugin("JayShareChannel"),
-       let registrar = registry.registrar(forPlugin: "JayShareChannel") {
-      shareChannel = JayShareChannel.install(registrar.messenger())
     }
     // The app is open now: the "tap to open" call notice has done its job.
     UNUserNotificationCenter.current().removeDeliveredNotifications(
