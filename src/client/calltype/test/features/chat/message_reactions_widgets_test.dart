@@ -103,7 +103,7 @@ void main() {
     expect(picked, isEmpty);
   });
 
-  testWidgets('no onReact: no quick bar (and no sheet without actions)', (
+  testWidgets('no onReact: no quick bar (only Select text without actions)', (
     tester,
   ) async {
     await tester.pumpWidget(bubble(actions: [reply]));
@@ -114,10 +114,13 @@ void main() {
     await tester.tapAt(const Offset(5, 5));
     await tester.pumpAndSettle();
 
+    // Since 1.9.0 a text message always offers "Select text" on touch, so
+    // the sheet opens even without other actions, but still has no quick bar.
     await tester.pumpWidget(bubble());
     await tester.longPress(find.text('hello'));
     await tester.pumpAndSettle();
-    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.byIcon(Icons.text_fields), findsOneWidget);
+    expect(find.byKey(const ValueKey('quick-reaction:👍')), findsNothing);
   });
 
   testWidgets('desktop: the quick bar heads the three-dots menu', (

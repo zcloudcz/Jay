@@ -275,6 +275,9 @@ void main() {
     // The quote in Carol's bubble repeats the text: the last match is Bob's.
     await tester.longPress(find.text('hello from bob').last);
     await tester.pumpAndSettle();
+    // The sheet gained "Select text" (1.9.0): scroll the action into view.
+    await tester.ensureVisible(find.text(l10nEn.participantColorAction));
+    await tester.pumpAndSettle();
     await tester.tap(find.text(l10nEn.participantColorAction));
     await tester.pumpAndSettle();
     // The current choice is marked as selected for screen readers.
