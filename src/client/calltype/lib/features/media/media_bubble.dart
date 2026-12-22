@@ -66,9 +66,9 @@ MediaBubbleState mediaBubbleState(
   return MediaBubbleState.notDownloaded;
 }
 
-/// The content of a media message bubble. Downloads ONLY on a tap of the
-/// Download button (M8); before that it shows what the message itself
-/// carries: kind, name, size, thumbnail, duration, waveform, expiry.
+/// The content of a media message bubble. Manual downloads use the button;
+/// the foreground policy may also download (2026-12-22 supersedes M8).
+/// Before download it shows only metadata carried by the message.
 class MediaMessageContent extends StatelessWidget {
   const MediaMessageContent({
     super.key,

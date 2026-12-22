@@ -55,6 +55,8 @@ import 'features/devices/own_device_sender.dart';
 import 'features/groups/group_conversation.dart';
 import 'features/groups/group_topic_service.dart';
 import 'features/media/media_service.dart';
+import 'features/media/media_auto_download.dart';
+import 'features/media/media_auto_runtime.dart';
 import 'features/media/media_store.dart';
 import 'features/mute/mute_controller.dart';
 import 'features/privacy/block_controller.dart';
@@ -241,6 +243,16 @@ Future<void> _start() async {
     signalRClient: signalRClient,
   );
   if (deviceId.isNotEmpty) await devices.open(deviceId);
+  final mediaAutoSettings = MediaAutoSettingsStore(db);
+  await mediaAutoSettings.load();
+  mediaAutoSettings.start();
+  final mediaAuto = MediaAutoDownloadRuntime(
+    db: db,
+    media: MediaService.instance,
+    settings: mediaAutoSettings,
+    selfIdentity: () => devices.isOpen ? devices.directory.selfIdentityId : null,
+  )..start();
+  mediaAuto.onLifecycle(WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.detached);
   final profileRuntime = ProfileRuntime(
     db: db, api: apiClient, devices: devices,
     sessions: sessionManager, hub: signalRClient,
@@ -323,6 +335,7 @@ Future<void> _start() async {
     spaceControls: spaceControls,
     threadRoster: threadRoster,
     botDelegations: botDelegationStates,
+    onMediaStored: mediaAuto.onMediaStored,
   );
   inbox.start();
   // Spaces (package S09): app-wide like the inbox, so `SpaceChanged` and
@@ -842,6 +855,7 @@ Future<void> _start() async {
   AppLifecycleListener(
     onStateChange: (state) {
       Diag.log('app', 'lifecycle', {'state': state});
+      mediaAuto.onLifecycle(state);
       // The process may be frozen right after: write what is buffered.
       if (state != AppLifecycleState.resumed) unawaited(Diag.flush());
     },
@@ -895,6 +909,7 @@ Future<void> _start() async {
       // messages. A hub event missed while offline is caught up here.
       unawaited(spaces.sync().catchError((Object _) {}));
       profileRuntime.trigger();
+      mediaAuto.onConnected();
       // Banners of running group calls, and a rejoin when this device was
       // in one while the connection was down (group calls G11/G12).
       unawaited(groupCalls.onConnected());
@@ -922,6 +937,7 @@ Future<void> _start() async {
       await devices.beforeIdentityChange?.call();
       await signalRClient.disconnect();
       await profileRuntime.quiesceForWipe();
+      await mediaAuto.quiesceForWipe();
       authService.clearToken();
       await wipeDatabase(db);
       await devices.close();
@@ -956,6 +972,9 @@ Future<void> _start() async {
         Provider.value(value: botRunQueries),
         Provider.value(value: sessionManager),
         Provider.value(value: inbox),
+        Provider.value(value: mediaAuto),
+        ChangeNotifierProvider.value(value: mediaAutoSettings),
+        ChangeNotifierProvider.value(value: mediaAuto.downloader),
         Provider.value(value: contactSync),
         Provider.value(value: resend),
         Provider<GroupTopicService?>.value(value: groupTopics),

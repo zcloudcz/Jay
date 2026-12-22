@@ -7,6 +7,73 @@ import 'media_store.dart';
 
 /// Session-only downloads on web and an in-memory test double. The web cap (512 MiB) bounds what one file can cost.
 class MemoryMediaStore implements MediaStore {
+  MemoryMediaStore({this.autoBudgetBytes = 200 * 1024 * 1024});
+
+  final int autoBudgetBytes;
+  // Insertion order is LRU order; reservations include partial/in-flight
+  // downloads so concurrent workers cannot each spend the same free bytes.
+  final _automatic = <String, int>{};
+  final _reserved = <String>{};
+  final _displayed = <String, int>{};
+  void Function(String folder)? onAutoEvicted;
+
+  int get automaticBytes => _automatic.values.fold(0, (a, b) => a + b);
+
+  bool canAutoDownload(String folder, int size) {
+    if (_automatic.containsKey(folder)) return true;
+    final reclaimable = _automatic.entries.where((e) =>
+      !_reserved.contains(e.key) && !_displayed.containsKey(e.key))
+      .fold<int>(0, (sum, e) => sum + e.value);
+    return size >= 0 && size <= autoBudgetBytes &&
+        automaticBytes - reclaimable + size <= autoBudgetBytes;
+  }
+
+  bool reserveAuto(String folder, int size) {
+    if (_automatic.containsKey(folder)) {
+      _reserved.add(folder);
+      return true;
+    }
+    if (!canAutoDownload(folder, size)) return false;
+    for (final id in _automatic.keys.toList()) {
+      if (automaticBytes + size <= autoBudgetBytes) break;
+      if (_reserved.contains(id) || _displayed.containsKey(id)) continue;
+      _automatic.remove(id);
+      _files.removeWhere((key, _) => key.startsWith('$id/'));
+      _parts.removeWhere((key, _) => key.startsWith('$id/'));
+      onAutoEvicted?.call(id);
+    }
+    _automatic[folder] = size;
+    _reserved.add(folder);
+    return true;
+  }
+
+  void finishAuto(String folder, {required bool success}) {
+    _reserved.remove(folder);
+    if (!success && !_parts.keys.any((key) => key.startsWith('$folder/'))) {
+      _automatic.remove(folder);
+    }
+    // Failed/cancelled partial files keep their conservative reservation
+    // until resumed or evicted, so .part never escapes the memory budget.
+  }
+
+  /// Reference counted because a bubble and the gallery can display the same
+  /// file. Call with false on disposal and when a page leaves the 3-page LRU.
+  void setDisplayed(String folder, bool displayed) {
+    if (displayed) {
+      _displayed[folder] = (_displayed[folder] ?? 0) + 1;
+      _touch(folder);
+    } else {
+      final count = _displayed[folder] ?? 0;
+      if (count <= 1) { _displayed.remove(folder); }
+      else { _displayed[folder] = count - 1; }
+    }
+  }
+
+  void _touch(String folder) {
+    final bytes = _automatic.remove(folder);
+    if (bytes != null) _automatic[folder] = bytes;
+  }
+
   final _files = <String, Uint8List>{};
   final _parts = <String, BytesBuilder>{};
 
@@ -23,7 +90,10 @@ class MemoryMediaStore implements MediaStore {
       _files.containsKey(_key(folder, name));
 
   /// Direct access for web playback and tests.
-  Uint8List? bytesOf(String folder, String name) => _files[_key(folder, name)];
+  Uint8List? bytesOf(String folder, String name) {
+    _touch(folder);
+    return _files[_key(folder, name)];
+  }
 
   void put(String folder, String name, Uint8List bytes) =>
       _files[_key(folder, name)] = bytes;
@@ -70,7 +140,7 @@ class MemoryMediaStore implements MediaStore {
 
   @override
   Future<Uint8List?> readBytes(String folder, String name) async =>
-      _files[_key(folder, name)];
+      bytesOf(folder, name);
 
   @override
   Future<MediaPartWriter> openPart(String folder, String name) async =>
@@ -89,10 +159,16 @@ class MemoryMediaStore implements MediaStore {
   Future<void> deleteAll() async {
     _files.clear();
     _parts.clear();
+    _automatic.clear();
+    _reserved.clear();
+    _displayed.clear();
   }
 
   @override
   Future<void> deleteFolder(String folder) async {
+    _automatic.remove(folder);
+    _reserved.remove(folder);
+    _displayed.remove(folder);
     _files.removeWhere((key, _) => key.startsWith('$folder/'));
     _parts.removeWhere((key, _) => key.startsWith('$folder/'));
   }

@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'media_crypto.dart';
 import 'media_message.dart';
 import 'media_store.dart';
+import 'media_store_memory.dart';
 
 /// The server no longer has the media (404 / 410, contract 2.6): expired,
 /// deleted, or the upload window passed.
@@ -152,7 +153,8 @@ class MediaProgress {
 /// survives leaving the chat screen; its progress is a [ChangeNotifier]
 /// the bubbles listen to.
 ///
-/// Never downloads on its own (M8): [download] runs only from a tap.
+/// Downloads are requested by an explicit tap or the foreground policy
+/// scheduler (2026-12-22 supersedes M8). No background auto downloads.
 class MediaService extends ChangeNotifier {
   MediaService({
     required MediaRemote remote,
@@ -161,7 +163,15 @@ class MediaService extends ChangeNotifier {
     this.uploadConcurrency = 2,
   }) : _remote = remote,
        maxBytes = web ? mediaMaxBytesWeb : mediaMaxBytes,
-       _web = web;
+       _web = web {
+    if (store case final MemoryMediaStore memory) {
+      memory.onAutoEvicted = (id) {
+        _local[id] = false;
+        _downloads.remove(id);
+        notifyListeners();
+      };
+    }
+  }
 
   /// Replaced in main() (real API) and in tests (fakes).
   static MediaService instance = MediaService(
@@ -181,6 +191,7 @@ class MediaService extends ChangeNotifier {
 
   final _uploads = <String, MediaProgress>{};
   final _downloads = <String, MediaProgress>{};
+  final _downloadFutures = <String, Future<void>>{};
   final _uploadTokens = <String, CancelToken>{};
   final _downloadTokens = <String, CancelToken>{};
   final _local = <String, bool>{};
@@ -404,14 +415,65 @@ class MediaService extends ChangeNotifier {
 
   void cancelUpload(String messageId) => _uploadTokens[messageId]?.cancel();
 
-  /// Downloads, verifies and stores [info] (a user tap, never automatic).
+  /// Whether a foreground auto request can reserve the web memory budget.
+  bool canAutoDownload(MediaInfo info) => store is! MemoryMediaStore ||
+      (store as MemoryMediaStore).canAutoDownload(info.id, info.size);
+
+  /// Protect a currently rendered file from web LRU eviction. Balanced calls
+  /// are required from the bubble/gallery lifecycle, not from build().
+  void setDisplayed(MediaInfo info, bool displayed) {
+    if (store case final MemoryMediaStore memory) {
+      memory.setDisplayed(info.id, displayed);
+    }
+  }
+
+  Future<void> waitForDownload(String id) =>
+      _downloadFutures[id] ?? Future<void>.value();
+
+  /// Downloads, verifies and stores [info] for a tap or foreground policy.
   /// Resumes after the chunks a previous attempt already decrypted to the
   /// `.part` file. Errors end up in [downloadOf]; nothing is thrown.
-  Future<void> download(MediaInfo info) async {
-    if (info.isDraft || _downloadTokens.containsKey(info.id)) return;
-    if (info.size > maxBytes) return;
+  Future<void> download(MediaInfo info, {bool automatic = false}) {
+    final running = _downloadFutures[info.id];
+    if (running != null) return running;
+    if (info.isDraft || info.size > maxBytes) return Future<void>.value();
+    // Register the shared Future BEFORE any await (including exists). Manual
+    // taps while queued/running must not schedule a second relay request.
+    final done = Completer<void>();
+    _downloadFutures[info.id] = done.future;
     final token = CancelToken();
     _downloadTokens[info.id] = token;
+    unawaited(() async {
+      try {
+        if (await store.exists(info.id, info.name)) {
+          _local[info.id] = true;
+          notifyListeners();
+          return;
+        }
+        if (token.isCancelled) return;
+        if (info.isExpired(DateTime.now())) {
+          _set(_downloads, info.id, const MediaProgress(MediaPhase.expired));
+          return;
+        }
+        final memory = store is MemoryMediaStore ? store as MemoryMediaStore : null;
+        if (automatic && memory != null && !memory.reserveAuto(info.id, info.size)) return;
+        try {
+          await _download(info, token);
+        } finally {
+          if (automatic) memory?.finishAuto(info.id, success: _local[info.id] == true);
+        }
+      } catch (_) {
+        _set(_downloads, info.id, const MediaProgress(MediaPhase.failed));
+      } finally {
+        _downloadTokens.remove(info.id);
+        _downloadFutures.remove(info.id);
+        done.complete();
+      }
+    }());
+    return done.future;
+  }
+
+  Future<void> _download(MediaInfo info, CancelToken token) async {
     _set(_downloads, info.id, const MediaProgress(MediaPhase.downloading, 0));
     MediaPartWriter? part;
     try {

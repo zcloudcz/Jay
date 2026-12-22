@@ -10,7 +10,7 @@ typedef MediaThumbnail = ({Uint8List? thumbnail, int? width, int? height});
 
 /// A JPEG of at most 320 px / 24 KiB from an image (or a video frame), plus
 /// the source dimensions. It travels inside the encrypted message so the
-/// receiver sees a preview BEFORE choosing to download (M8). Re-encoding
+/// receiver sees a preview before a manual or policy download. Re-encoding
 /// also drops EXIF, like the inline photo path.
 MediaThumbnail makeMediaThumbnail(Uint8List input) {
   img.Image? decoded;

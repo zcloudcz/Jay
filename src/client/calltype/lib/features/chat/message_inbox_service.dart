@@ -168,6 +168,7 @@ class MessageInboxService {
     ApiClient? apiClient,
     Future<void> Function(String senderId, String messageId)? acknowledge,
     MediaService? media,
+    this.onMediaStored,
     SpaceControlQueue? spaceControls,
     ThreadRoster? threadRoster,
     BotDelegationStateQueue? botDelegations,
@@ -183,6 +184,10 @@ class MessageInboxService {
        _directory = directory,
        _api = apiClient,
        _acknowledge = acknowledge;
+
+  /// Optional foreground-only hook. Absent in background sync instances;
+  /// called after commit, never for backup/history imports or duplicates.
+  final void Function(Message message)? onMediaStored;
 
   final AppDatabase _db;
   final SessionManager _sessionManager;
@@ -946,6 +951,11 @@ class MessageInboxService {
       });
       await _sessionManager.finalizePreKeyCleanup();
       if (inserted != null) _persisted.add(inserted!);
+      if (inserted?.type == 'media') {
+        // Auto downloads are best effort and must never suppress the ack of
+        // this committed row, even if a consumer's callback throws.
+        try { onMediaStored?.call(inserted!); } catch (_) {}
+      }
       if (reacted != null) _reactions.add(reacted!);
       if (contactsChanged) _contactsChanged.add(null);
       if (ownControl != null && _ownControls.hasListener) {
