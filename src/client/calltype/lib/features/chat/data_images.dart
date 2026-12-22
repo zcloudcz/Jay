@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../media/media_image_cache.dart';
+
 // ---------------------------------------------------------------------------
 // data_images.dart - inline data: URL images in message text
 // ---------------------------------------------------------------------------
@@ -107,12 +109,14 @@ class DataImageView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final image = Image.memory(
-      bytes,
-      fit: BoxFit.contain,
-      gaplessPlayback: true,
-      semanticLabel: alt.isEmpty ? null : alt,
-      errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined),
+    final image = ScopedMediaImage(
+      Image.memory(
+        bytes,
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        semanticLabel: alt.isEmpty ? null : alt,
+        errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined),
+      ),
     );
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
@@ -124,7 +128,9 @@ class DataImageView extends StatelessWidget {
             child: InteractiveViewer(
               child: GestureDetector(
                 onTap: () => Navigator.of(dialog).pop(),
-                child: Image.memory(bytes, fit: BoxFit.contain),
+                child: ScopedMediaImage(
+                  Image.memory(bytes, fit: BoxFit.contain),
+                ),
               ),
             ),
           ),

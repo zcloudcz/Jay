@@ -7,6 +7,7 @@ import 'package:calltype/features/chat/image_attachment.dart';
 import 'package:provider/provider.dart';
 import '../../helpers/fake_attachment_media.dart';
 import 'package:calltype/features/media/media_gallery.dart';
+import 'package:calltype/features/media/media_auto_download.dart';
 import 'package:calltype/features/media/object_url_video_controller.dart';
 import 'package:calltype/features/media/media_gallery_screen.dart';
 import 'package:calltype/features/media/media_service.dart';
@@ -124,6 +125,7 @@ class _Player extends ObjectUrlVideoController {
 
 void main() {
   late _Media media;
+  late MediaAutoDownloader queue;
   late List<String> log;
   late List<String> created, revoked;
   setUp(() {
@@ -140,7 +142,10 @@ void main() {
     bool fail = false,
     Future<void>? wait,
     TargetPlatform? platform,
+    MediaService? service,
   }) async {
+    queue = MediaAutoDownloader(media: service ?? media, foreground: true);
+    addTearDown(queue.dispose);
     debugDefaultTargetPlatformOverride = platform;
     addTearDown(() {
       debugDefaultTargetPlatformOverride = null;
@@ -157,18 +162,21 @@ void main() {
                 reverseTransitionDuration: Duration.zero,
                 pageBuilder: (_, _, _) => Directionality(
                   textDirection: rtl ? TextDirection.rtl : TextDirection.ltr,
-                  child: MediaGalleryScreen(
-                    initial: source.items[index],
-                    gallery: GalleryContext(
-                      media,
-                      (_) => 'Alex',
-                      source: source,
+                  child: ChangeNotifierProvider.value(
+                    value: queue,
+                    child: MediaGalleryScreen(
+                      initial: source.items[index],
+                      gallery: GalleryContext(
+                        service ?? media,
+                        (_) => 'Alex',
+                        source: source,
+                      ),
+                      videoFactory: ({path, bytes, required mime}) {
+                        final url = 'blob:video-${created.length}';
+                        created.add(url);
+                        return _Player(log, fail, wait, url, revoked);
+                      },
                     ),
-                    videoFactory: ({path, bytes, required mime}) {
-                      final url = 'blob:video-${created.length}';
-                      created.add(url);
-                      return _Player(log, fail, wait, url, revoked);
-                    },
                   ),
                 ),
               ),
@@ -336,6 +344,89 @@ void main() {
       expect(media.calls.last, ('4', false));
     },
   );
+  testWidgets(
+    'dwells share two slots, withdraw stale pages and preserve manual promotion',
+    (t) async {
+      final remote = FakeMediaRemote()..downloadGate = Completer<void>();
+      final store = MemoryMediaStore();
+      final service = MediaService(remote: remote, store: store, web: true);
+      final items = <RelayMediaItem>[];
+      for (var i = 1; i <= 5; i++) {
+        final (info, blob) = (await t.runAsync(
+          () => encryptForTest(
+            Uint8List(100000),
+            id: '11111111-2222-4333-8444-55555555555$i',
+            kind: MediaKind.image,
+            name: 'photo.png',
+            mime: 'image/png',
+          ),
+        ))!;
+        remote.blobs[info.id] = blob;
+        items.add(
+          RelayMediaItem(
+            messageId: '$i',
+            senderId: 'peer',
+            createdAt: DateTime.utc(2026),
+            info: info,
+          ),
+        );
+      }
+      await open(t, MediaGallerySource.fromItems(items), service: service);
+      const dwell = Duration(milliseconds: 300);
+      await t.pump(dwell);
+      for (var i = 2; i <= 4; i++) {
+        await key(t, LogicalKeyboardKey.arrowRight);
+        await t.pump(dwell);
+      }
+      expect(remote.downloads, 2);
+      expect(queue.activeCount, 2);
+      expect(queue.queuedCount, 1);
+      expect(queue.isWaiting(items[3].info.id), isTrue);
+      final promoted = service.download(items.first.info);
+      queue.setForeground(false);
+      remote.downloadGate!.complete();
+      await t.pump();
+      await promoted;
+      expect(service.isLocal(items.first.info), isTrue);
+      expect(service.isLocal(items[1].info), isFalse);
+      await key(t, LogicalKeyboardKey.end);
+      await t.pump(dwell);
+      expect(remote.downloads, 2);
+      expect(queue.queuedCount, 1);
+      queue.setForeground(true);
+      await t.pump();
+      expect(remote.downloads, 3);
+      expect(service.isLocal(items.last.info), isTrue);
+      queue.setForeground(false);
+      await key(t, LogicalKeyboardKey.arrowLeft);
+      await t.pump(dwell);
+      expect(queue.queuedCount, 1);
+      await key(t, LogicalKeyboardKey.escape);
+      expect(queue.queuedCount, 0);
+      queue.setForeground(true);
+      await t.pump();
+      expect(remote.downloads, 3);
+    },
+  );
+
+  testWidgets(
+    'dwell can revisit an evicted image while policy remains suppressed',
+    (t) async {
+      final remote = FakeMediaRemote();
+      final store = MemoryMediaStore(autoBudgetBytes: 1024);
+      final item = _relay(1);
+      store.reserveAuto(item.info.id, 1024);
+      store.finishAuto(item.info.id, success: true);
+      store.reserveAuto('other', 1024);
+      store.finishAuto('other', success: true);
+      final service = MediaService(remote: remote, store: store, web: true);
+      expect(service.canScheduleAutoDownload(item.info), isFalse);
+      await open(t, MediaGallerySource.fromItems([item]), service: service);
+      await t.pump(const Duration(milliseconds: 300));
+      expect(remote.downloads, 1);
+    },
+  );
+
   testWidgets('local image window holds three pins and releases on pop', (
     t,
   ) async {

@@ -13,6 +13,7 @@ import 'media_gallery_screen.dart';
 import '../../l10n/l10n.dart';
 import '../chat/attachment_media.dart';
 import 'media_device.dart';
+import 'media_image_cache.dart';
 import 'media_message.dart';
 import 'media_service.dart';
 
@@ -277,13 +278,15 @@ class _Placeholder extends StatelessWidget {
                 child: Stack(
                   alignment: Alignment.center,
                   children: [
-                    Image.memory(
-                      thumbnail,
-                      width: 240,
-                      fit: BoxFit.cover,
-                      gaplessPlayback: true,
-                      excludeFromSemantics: true,
-                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    ScopedMediaImage(
+                      Image.memory(
+                        thumbnail,
+                        width: 240,
+                        fit: BoxFit.cover,
+                        gaplessPlayback: true,
+                        excludeFromSemantics: true,
+                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                      ),
                     ),
                     if (info.kind == MediaKind.video)
                       const Icon(
@@ -491,15 +494,17 @@ class _LocalImageState extends State<_LocalImage> {
               constraints: const BoxConstraints(maxWidth: 240, maxHeight: 320),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(12),
-                child: Image.memory(
-                  bytes,
-                  key: const ValueKey('media-image'),
-                  fit: BoxFit.contain,
-                  cacheWidth: (240 * pixelRatio).round(),
-                  gaplessPlayback: true,
-                  excludeFromSemantics: true,
-                  errorBuilder: (_, _, _) =>
-                      _FileTile(info: widget.info, media: widget.media),
+                child: ScopedMediaImage(
+                  Image.memory(
+                    bytes,
+                    key: const ValueKey('media-image'),
+                    fit: BoxFit.contain,
+                    cacheWidth: (240 * pixelRatio).round(),
+                    gaplessPlayback: true,
+                    excludeFromSemantics: true,
+                    errorBuilder: (_, _, _) =>
+                        _FileTile(info: widget.info, media: widget.media),
+                  ),
                 ),
               ),
             ),
@@ -557,12 +562,14 @@ class _VideoTile extends StatelessWidget {
               alignment: Alignment.center,
               children: [
                 if (thumbnail != null)
-                  Image.memory(
-                    thumbnail,
-                    width: 240,
-                    fit: BoxFit.cover,
-                    excludeFromSemantics: true,
-                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                  ScopedMediaImage(
+                    Image.memory(
+                      thumbnail,
+                      width: 240,
+                      fit: BoxFit.cover,
+                      excludeFromSemantics: true,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    ),
                   ),
                 const Icon(
                   Icons.play_circle_fill_rounded,

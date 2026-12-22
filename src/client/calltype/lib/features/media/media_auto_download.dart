@@ -69,13 +69,16 @@ class _QueuedMedia {
     this.priority,
     this.allowed,
     this.sequence,
-    this.validate,
-  );
+    this.validate, {
+    this.gallery = false,
+  });
   final MediaInfo info;
   final DateTime priority;
   final bool Function() allowed;
   final int sequence;
   final Future<bool> Function()? validate;
+  final bool gallery;
+  bool withdrawn = false;
   int failures = 0;
   DateTime? due;
   bool interrupted = false;
@@ -148,6 +151,47 @@ class MediaAutoDownloader extends ChangeNotifier {
     );
     _trim();
     _pump();
+  }
+
+  /// An image dwell is explicit browsing intent, even for a Manual chat or
+  /// previously evicted file. Leaving withdraws pending work and retries, but
+  /// a transfer already started may finish under the normal foreground limit.
+  VoidCallback? enqueueGallery(MediaInfo info) {
+    final id = info.id;
+    if (_disposed ||
+        info.kind != MediaKind.image ||
+        info.isDraft ||
+        info.size < 0 ||
+        info.size > media.maxBytes ||
+        info.isExpired(_now()) ||
+        _cancelled.contains(id) ||
+        _stopped.contains(id) ||
+        _pending.containsKey(id) ||
+        _running.containsKey(id) ||
+        media.downloadOf(id) != null ||
+        media.isLocal(info) != false ||
+        !media.canAutoDownload(info)) {
+      return null;
+    }
+    final item = _QueuedMedia(
+      info,
+      _now(),
+      () => true,
+      _sequence++,
+      null,
+      gallery: true,
+    );
+    _pending[id] = item;
+    _trim();
+    _pump();
+    return () {
+      item.withdrawn = true;
+      if (identical(_pending[id], item)) {
+        _pending.remove(id);
+        // Route disposal may happen during a widget tree update.
+        scheduleMicrotask(_pump);
+      }
+    };
   }
 
   int _newestFirst(_QueuedMedia a, _QueuedMedia b) {
@@ -259,7 +303,14 @@ class MediaAutoDownloader extends ChangeNotifier {
       }
       // A manual retry can finish while asynchronous preflight is running.
       // Its terminal result must win over the older scheduled retry.
-      if (_terminal(id) || !media.canScheduleAutoDownload(item.info)) return;
+      if (item.withdrawn || item.info.isExpired(_now()) || _terminal(id)) {
+        return;
+      }
+      if (item.gallery
+          ? !media.canAutoDownload(item.info)
+          : !media.canScheduleAutoDownload(item.info)) {
+        return;
+      }
       attempted = true;
       owned = await media.downloadAutomatically(item.info, owner: this);
     } catch (_) {
@@ -268,6 +319,7 @@ class MediaAutoDownloader extends ChangeNotifier {
     } finally {
       _running.remove(id);
       if (valid &&
+          !item.withdrawn &&
           owned &&
           generation == _generation &&
           !_disposed &&

@@ -94,6 +94,43 @@ class RelayMediaItem extends MediaGalleryItem {
 }
 
 List<MediaGalleryItem> buildGalleryItems(Iterable<Message> messages) {
+  return _buildItems(messages, _describe);
+}
+
+MediaGalleryItem? _describe(Message m) {
+  if (m.type == 'media') {
+    final info = MediaInfo.tryDecode(m.body);
+    if (info == null ||
+        (info.kind != MediaKind.image && info.kind != MediaKind.video)) {
+      return null;
+    }
+    return RelayMediaItem(
+      messageId: m.id,
+      senderId: m.senderId,
+      createdAt: m.createdAt,
+      info: info,
+    );
+  } else if (m.type == 'file' && m.body != null) {
+    try {
+      final item = InlineImageItem.fromEncoded(
+        messageId: m.id,
+        senderId: m.senderId,
+        createdAt: m.createdAt,
+        body: m.body!,
+      );
+      if (isImageAttachmentName(item.name)) return item;
+    } catch (_) {
+      // A corrupt restored file is not a gallery page; the chat's fallback
+      // remains responsible for rendering it without crashing the timeline.
+    }
+  }
+  return null;
+}
+
+List<MediaGalleryItem> _buildItems(
+  Iterable<Message> messages,
+  MediaGalleryItem? Function(Message) describe,
+) {
   final input = messages.toList();
   final positions = {for (var i = 0; i < input.length; i++) input[i].id: i};
   final rows = input.where((m) => !m.deleted).toList()
@@ -109,34 +146,8 @@ List<MediaGalleryItem> buildGalleryItems(Iterable<Message> messages) {
   final seen = <String>{};
   for (final m in rows) {
     if (!seen.add(m.id)) continue;
-    if (m.type == 'media') {
-      final info = MediaInfo.tryDecode(m.body);
-      if (info == null ||
-          (info.kind != MediaKind.image && info.kind != MediaKind.video)) {
-        continue;
-      }
-      items.add(
-        RelayMediaItem(
-          messageId: m.id,
-          senderId: m.senderId,
-          createdAt: m.createdAt,
-          info: info,
-        ),
-      );
-    } else if (m.type == 'file' && m.body != null) {
-      try {
-        final item = InlineImageItem.fromEncoded(
-          messageId: m.id,
-          senderId: m.senderId,
-          createdAt: m.createdAt,
-          body: m.body!,
-        );
-        if (isImageAttachmentName(item.name)) items.add(item);
-      } catch (_) {
-        // A corrupt restored file is not a gallery page; the chat's fallback
-        // remains responsible for rendering it without crashing the timeline.
-      }
-    }
+    final item = describe(m);
+    if (item != null) items.add(item);
   }
   return List.unmodifiable(items);
 }
@@ -145,16 +156,44 @@ List<MediaGalleryItem> buildGalleryItems(Iterable<Message> messages) {
 /// calls updateMessages(controller.messages). Expose through Provider.value;
 /// do not query the entire conversation again (that would mix thread scopes).
 class MediaGallerySource extends ChangeNotifier {
-  MediaGallerySource([Iterable<Message> messages = const []])
-    : _items = buildGalleryItems(messages);
+  MediaGallerySource([Iterable<Message> messages = const []]) {
+    _items = _snapshot(messages);
+  }
   MediaGallerySource.fromItems(Iterable<MediaGalleryItem> items)
     : _items = List.unmodifiable(items);
 
-  List<MediaGalleryItem> _items;
+  // Cache negative results too, including corrupt files and non-image data.
+  final _descriptors = <String, (Message, MediaGalleryItem?)>{};
+  List<MediaGalleryItem> _snapshot(Iterable<Message> messages) {
+    final retained = <String>{};
+    final result = _buildItems(messages, (row) {
+      if (row.type != 'file' && row.type != 'media') return null;
+      retained.add(row.id);
+      final cached = _descriptors[row.id];
+      if (cached != null) {
+        final old = cached.$1;
+        if (old.type == row.type &&
+            old.senderId == row.senderId &&
+            old.createdAt == row.createdAt &&
+            old.body == row.body) {
+          return cached.$2;
+        }
+      }
+      final item = _describe(row);
+      _descriptors[row.id] = (row, item);
+      return item;
+    });
+    _descriptors.removeWhere((id, _) => !retained.contains(id));
+    return result;
+  }
+
+  late List<MediaGalleryItem> _items;
   List<MediaGalleryItem> get items => _items;
 
   void updateMessages(Iterable<Message> messages) {
-    _items = buildGalleryItems(messages);
+    final next = _snapshot(messages);
+    if (listEquals(next, _items)) return;
+    _items = next;
     notifyListeners();
   }
 }

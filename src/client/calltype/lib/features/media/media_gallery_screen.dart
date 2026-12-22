@@ -10,12 +10,14 @@ import 'package:video_player/video_player.dart';
 
 import '../../l10n/l10n.dart';
 import '../chat/image_attachment.dart';
+import 'media_auto_download.dart';
 import 'media_bubble.dart';
 import 'media_device.dart';
 import 'media_device_io.dart'
     if (dart.library.js_interop) 'media_device_web.dart'
     as platform;
 import 'media_gallery.dart';
+import 'media_image_cache.dart';
 import 'media_message.dart';
 import 'media_service.dart';
 
@@ -100,7 +102,8 @@ class MediaGalleryScreen extends StatefulWidget {
 }
 
 class _CachedPage {
-  _CachedPage(this.info);
+  _CachedPage(this.item, this.info);
+  final MediaGalleryItem item;
   final MediaInfo? info;
   ResizeImage? image;
   String? caption;
@@ -123,6 +126,8 @@ class _GalleryState extends State<MediaGalleryScreen> {
   int _width = 0;
   final _cache = <String, _CachedPage>{};
   Timer? _timer;
+  VoidCallback? _withdraw;
+  late final MediaAutoDownloader? _queue;
   bool _zoom = false;
   bool _swiping = false;
   bool _closing = false;
@@ -133,6 +138,7 @@ class _GalleryState extends State<MediaGalleryScreen> {
   @override
   void initState() {
     super.initState();
+    _queue = context.read<MediaAutoDownloader?>();
     _items = _session.items;
     _selected = _session.current?.messageId;
     _index = _session.index;
@@ -156,9 +162,12 @@ class _GalleryState extends State<MediaGalleryScreen> {
 
   void _changed() {
     final oldIndex = _index;
+    final previous = _items.isEmpty ? null : _items[_index];
     _items = _session.items;
     _index = _session.index;
-    if (_selected != _session.current?.messageId) {
+    if (previous != _session.current) {
+      _withdraw?.call();
+      _withdraw = null;
       _selected = _session.current?.messageId;
       _zoom = false;
       _dwellElapsed = false;
@@ -190,7 +199,9 @@ class _GalleryState extends State<MediaGalleryScreen> {
     for (final id in _cache.keys.where((id) => !keep.contains(id)).toList()) {
       final page = _cache.remove(id)!;
       if (page.info case final info?) _media.setDisplayed(info, false);
-      unawaited(page.image?.evict());
+      if (page.image case final image?) {
+        unawaited(MediaImageCache.release(image));
+      }
     }
   }
 
@@ -205,11 +216,14 @@ class _GalleryState extends State<MediaGalleryScreen> {
               item is InlineImageItem || _local((item as RelayMediaItem).info),
         )
         .toList();
-    _trim(window.map((i) => i.messageId).toSet());
+    _trim({
+      for (final item in window)
+        if (_cache[item.messageId]?.item == item) item.messageId,
+    });
     for (final item in window) {
       if (_cache.containsKey(item.messageId)) continue;
       final info = item is RelayMediaItem ? item.info : null;
-      final page = _cache[item.messageId] = _CachedPage(info);
+      final page = _cache[item.messageId] = _CachedPage(item, info);
       if (info != null) _media.setDisplayed(info, true);
       if (info?.kind != MediaKind.video) unawaited(_load(item, page));
     }
@@ -244,7 +258,7 @@ class _GalleryState extends State<MediaGalleryScreen> {
         _allowed(info) &&
         _media.downloadOf(info.id) == null &&
         _media.canAutoDownload(info)) {
-      unawaited(_media.download(info, automatic: true));
+      _withdraw = _queue?.enqueueGallery(info);
     }
   }
 
@@ -269,6 +283,7 @@ class _GalleryState extends State<MediaGalleryScreen> {
         width: _width,
         allowUpscaling: false,
       );
+      MediaImageCache.retain(image);
       if (item.messageId != _selected) {
         unawaited(precacheImage(image, context, onError: (_, _) {}));
       }
@@ -348,6 +363,8 @@ class _GalleryState extends State<MediaGalleryScreen> {
 
   void _close() {
     _closing = true;
+    _withdraw?.call();
+    _withdraw = null;
     _timer?.cancel();
     _releasePlayer();
   }
@@ -604,10 +621,12 @@ class _GalleryState extends State<MediaGalleryScreen> {
   Widget _preview(MediaInfo info, {bool blur = false}) {
     final bytes = info.thumbnail;
     if (bytes == null) return const SizedBox.shrink();
-    final image = Image.memory(
-      bytes,
-      fit: BoxFit.contain,
-      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+    final image = ScopedMediaImage(
+      Image.memory(
+        bytes,
+        fit: BoxFit.contain,
+        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+      ),
     );
     return blur
         ? ImageFiltered(
@@ -654,7 +673,11 @@ class _GalleryState extends State<MediaGalleryScreen> {
               icon: const Icon(Icons.download),
               label: Text(phase == null ? l.mediaDownload : l.mediaRetry),
               onPressed: () {
-                if (_allowed(info)) unawaited(_media.download(info));
+                if (!_allowed(info)) return;
+                _withdraw?.call();
+                _withdraw = null;
+                _attempted = true;
+                unawaited(_media.download(info));
               },
             ),
           ],

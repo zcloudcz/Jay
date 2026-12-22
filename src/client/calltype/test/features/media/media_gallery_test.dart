@@ -46,6 +46,53 @@ void main() {
   }
 
   test(
+    'long history reuses encoded descriptors and invalidates edits and deletions',
+    () async {
+      final original = await row(
+        'seed',
+        type: 'file',
+        body: Attachment(name: 'original.png', bytes: Uint8List(4096)).encode(),
+      );
+      final rows = List.generate(
+        500,
+        (i) => original.copyWith(
+          id: '$i',
+          createdAt: original.createdAt.add(Duration(seconds: i)),
+        ),
+      );
+      final source = MediaGallerySource(rows);
+      addTearDown(source.dispose);
+      final before = source.items;
+      final added = original.copyWith(
+        id: 'extra',
+        createdAt: original.createdAt.add(const Duration(days: 1)),
+      );
+      source.updateMessages([
+        added,
+        ...rows.map((r) => r.copyWith(status: 'read')),
+      ]);
+      expect(source.items, [...before, isA<InlineImageItem>()]);
+      final edited = original.copyWith(
+        id: '0',
+        body: Value(
+          Attachment(name: 'edited.png', bytes: Uint8List(1)).encode(),
+        ),
+      );
+      source.updateMessages([
+        edited,
+        rows[1].copyWith(deleted: true),
+        ...rows.skip(2),
+      ]);
+      expect(source.items.first.name, 'edited.png');
+      expect(source.items[1], same(before[2]));
+      expect(source.items.length, 499);
+      source.updateMessages(rows);
+      expect(source.items[1], isNot(same(before[1])));
+      expect(source.items[2], same(before[2]));
+    },
+  );
+
+  test(
     'builder chronological mixed items, no deleted/voice/audio/file/corrupt items',
     () async {
       final inline = Attachment(

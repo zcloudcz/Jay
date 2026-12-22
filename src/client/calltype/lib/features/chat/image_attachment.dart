@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../l10n/l10n.dart';
 import '../media/media_gallery_screen.dart';
 import '../media/media_gallery.dart';
+import '../media/media_image_cache.dart';
 import 'attachment.dart';
 import 'attachment_media.dart';
 import 'image_compression.dart';
@@ -87,16 +88,18 @@ class ImageAttachmentThumbnail extends StatelessWidget {
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(12),
-            child: Image.memory(
-              attachment.bytes,
-              key: const ValueKey('image-attachment-thumbnail'),
-              fit: BoxFit.contain,
-              // Decode at bubble size, not at 2048 px: a long chat of photos
-              // would otherwise keep full-size bitmaps in the image cache.
-              cacheWidth: (maxWidth * pixelRatio).round(),
-              gaplessPlayback: true,
-              excludeFromSemantics: true,
-              errorBuilder: (context, error, stackTrace) => fallback,
+            child: ScopedMediaImage(
+              Image.memory(
+                attachment.bytes,
+                key: const ValueKey('image-attachment-thumbnail'),
+                fit: BoxFit.contain,
+                // Decode at bubble size, not at 2048 px: a long chat of photos
+                // would otherwise keep full-size bitmaps in the image cache.
+                cacheWidth: (maxWidth * pixelRatio).round(),
+                gaplessPlayback: true,
+                excludeFromSemantics: true,
+                errorBuilder: (context, error, stackTrace) => fallback,
+              ),
             ),
           ),
         ),

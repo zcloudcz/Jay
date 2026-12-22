@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:calltype/features/chat/chat_controller.dart';
@@ -107,6 +108,79 @@ void main() {
   ))!;
 
   final download = find.byKey(const ValueKey('media-download'));
+
+  testWidgets(
+    'real image cache releases recycled photos and DPR keys after the last viewer',
+    (t) async {
+      final png = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      );
+      store = MemoryMediaStore(autoBudgetBytes: 2 * png.length);
+      final media = MediaService(remote: remote, store: store, web: true);
+      final a = policyInfo(id: 'a', size: png.length);
+      final b = policyInfo(id: 'b', size: png.length);
+      for (final info in [a, b]) {
+        expect(store.reserveAuto(info.id, png.length), isTrue);
+        store.put(info.id, info.name, Uint8List.fromList(png));
+        store.finishAuto(info.id, success: true);
+      }
+      Future<void> show(List<MediaInfo> photos, double dpr) async {
+        await t.pumpWidget(
+          localizedApp(
+            home: MediaQuery(
+              data: MediaQueryData(devicePixelRatio: dpr),
+              child: Scaffold(
+                body: Row(
+                  children: [
+                    for (final info in photos)
+                      MediaMessageContent(
+                        messageId: info.id,
+                        info: info,
+                        media: media,
+                        sending: false,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await t.pump();
+        await t.pump();
+        await t.pump();
+      }
+
+      Future<Object> currentKey() async {
+        final image = t.widget<Image>(
+          find.byKey(const ValueKey('media-image')).first,
+        );
+        final key = await image.image.obtainKey(ImageConfiguration.empty);
+        expect(imageCache.containsKey(key), isTrue);
+        return key;
+      }
+
+      await show([a, a], 1);
+      final first = await currentKey();
+      await show([a], 1);
+      expect(imageCache.containsKey(first), isTrue);
+      await show([a], 2);
+      final resized = await currentKey();
+      expect(resized, isNot(first));
+      expect(imageCache.statusForKey(first).untracked, isTrue);
+      await show([b], 2);
+      final second = await currentKey();
+      expect(imageCache.statusForKey(resized).untracked, isTrue);
+      expect(store.reserveAuto('c', png.length), isTrue);
+      expect(store.bytesOf(a.id, a.name), isNull);
+      expect(imageCache.containsKey(second), isTrue);
+      await show([], 2);
+      expect(imageCache.statusForKey(second).untracked, isTrue);
+      expect(store.reserveAuto('d', png.length), isTrue);
+      expect(store.bytesOf(b.id, b.name), isNull);
+      await show([a, b], 2);
+      expect(download, findsNWidgets(2));
+    },
+  );
 
   for (final empty in [true, false]) {
     testWidgets(
