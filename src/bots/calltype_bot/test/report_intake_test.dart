@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:calltype_bot/calltype_bot.dart';
-import 'package:calltype_core/media/media_info.dart';
 import 'package:test/test.dart';
 
 import 'helpers.dart';

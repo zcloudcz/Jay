@@ -205,6 +205,11 @@ void main() {
         visibility: 'private',
         memberIds: [owner.id],
       );
+      // The creator holds the channel key as soon as the create returns;
+      // the picked members' copies go out behind it (one-request create,
+      // 1.9.0), so the test waits for that tail before the member reads.
+      expect(await bob.svc.keys.current(groupId), isNotNull);
+      await bob.svc.settled();
       await owner.deliver();
       await publish(
         owner,

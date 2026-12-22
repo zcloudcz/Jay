@@ -25,6 +25,17 @@ Future<void> _waitFor(WidgetTester tester, Finder finder) async {
   }
 }
 
+/// Same for a callback result that has no widget to find (a hit opened
+/// after a real database lookup).
+Future<void> _waitUntil(WidgetTester tester, bool Function() done) async {
+  for (var i = 0; i < 250 && !done(); i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump();
+  }
+}
+
 void main() {
   late AppDatabase db;
   var order = 0;
@@ -229,6 +240,7 @@ void main() {
 
       await tester.tap(find.byKey(const ValueKey('search-hit:m1')));
       await tester.pumpAndSettle();
+      await _waitUntil(tester, () => opened.isNotEmpty);
       expect(opened.single.messageId, 'm1');
     });
 
@@ -264,21 +276,32 @@ void main() {
       (tester) async {
         final opened = <local.SearchHit>[];
         final containers = <local.SearchHit>[];
-        await add('deleted', 'Release on Friday', conversationId: 'g');
+        // Real database work runs outside the fake clock (runAsync), and
+        // every result of a real query is polled for: a single
+        // pumpAndSettle returned too early in the loaded full run.
+        await tester.runAsync(
+          () => add('deleted', 'Release on Friday', conversationId: 'g'),
+        );
         await tester.pumpWidget(screen(opened: opened, containers: containers));
         await tester.enterText(
           find.byKey(const ValueKey('search-field')),
           'Release',
         );
         await tester.pumpAndSettle();
-        await (db.delete(
-          db.messages,
-        )..where((m) => m.id.equals('deleted'))).go();
-        await tester.tap(find.byKey(const ValueKey('search-hit:deleted')));
+        final hit = find.byKey(const ValueKey('search-hit:deleted'));
+        await _waitFor(tester, hit);
+        await tester.runAsync(
+          () => (db.delete(
+            db.messages,
+          )..where((m) => m.id.equals('deleted'))).go(),
+        );
+        await tester.tap(hit);
         await tester.pumpAndSettle();
+        await _waitFor(tester, find.text(l10nEn.threadRootUnavailable));
         expect(find.text(l10nEn.threadRootUnavailable), findsOneWidget);
         await tester.tap(find.text(l10nEn.commonOpen));
         await tester.pumpAndSettle();
+        await _waitUntil(tester, () => containers.isNotEmpty);
         expect(opened, isEmpty);
         expect(containers.single.conversationId, 'g');
       },
@@ -286,36 +309,43 @@ void main() {
 
     testWidgets('exact thread scope and a filter suggestion', (tester) async {
       final opened = <local.SearchHit>[];
-      await add(
-        'thread-one',
-        'Release on Friday',
-        conversationId: 'g',
-        threadRootId: 'r1',
-      );
-      await add(
-        'thread-two',
-        'Release on Saturday',
-        conversationId: 'g',
-        threadRootId: 'r2',
-      );
+      await tester.runAsync(() async {
+        await add(
+          'thread-one',
+          'Release on Friday',
+          conversationId: 'g',
+          threadRootId: 'r1',
+        );
+        await add(
+          'thread-two',
+          'Release on Saturday',
+          conversationId: 'g',
+          threadRootId: 'r2',
+        );
+      });
       await tester.pumpWidget(
         screen(conversationId: 'g', threadRootId: 'r1', opened: opened),
       );
       final field = find.byKey(const ValueKey('search-field'));
       await tester.enterText(field, 'Release has:nope');
       await tester.pumpAndSettle();
+      await _waitFor(tester, find.textContaining(l10nEn.searchBadHas));
       expect(find.textContaining(l10nEn.searchBadHas), findsOneWidget);
       await tester.enterText(field, 'Release before:');
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(ActionChip, 'today'), findsOneWidget);
-      await tester.tap(find.widgetWithText(ActionChip, 'today'));
+      final today = find.widgetWithText(ActionChip, 'today');
+      await _waitFor(tester, today);
+      expect(today, findsOneWidget);
+      await tester.tap(today);
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('search-hit:thread-two')), findsNothing);
       final match = find.byKey(const ValueKey('search-hit:thread-one'));
+      await _waitFor(tester, match);
       expect(match, findsOneWidget);
+      expect(find.byKey(const ValueKey('search-hit:thread-two')), findsNothing);
       await tester.ensureVisible(match);
       await tester.tap(match);
       await tester.pumpAndSettle();
+      await _waitUntil(tester, () => opened.isNotEmpty);
       expect(opened.single.threadRootId, 'r1');
     });
   });
