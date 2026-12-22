@@ -397,7 +397,7 @@ class _SharePageState extends State<SharePage> {
         children: [
           ListTile(
             title: Text(item.name),
-            subtitle: Text('${item.size} B'),
+            subtitle: Text(context.l10n.sizeBytes(item.size)),
             leading: image
                 ? _Thumbnail(
                     key: ValueKey(_resized.contains(i)),

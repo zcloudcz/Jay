@@ -18,8 +18,12 @@ Future<String?> _localIdentity(ProfileStore store) async {
 
 Future<Map<String, Object?>> buildProfileArchive(AppDatabase db) async {
   final store = ProfileStore.of(db);
+  final section = await store.export();
+  // An installation without profiles has no ownership to archive. Do not
+  // require a platform keychain just to back up ordinary chat history.
+  if ((section['records'] as List).isEmpty) return section;
   final identity = await _localIdentity(store);
-  return {...await store.export(), 'ownIdentity': ?identity};
+  return {...section, 'ownIdentity': ?identity};
 }
 
 /// Only an explicit cloud restore may schedule adoption onto a fresh identity.
@@ -34,8 +38,6 @@ Future<void> importProfileArchive(
   if (!adoptOwn || section is! Map || section['v'] != 1) return;
   final source = section['ownIdentity'];
   if (source is! String || !ProfileCipher.validId(source)) return;
-  final target = await _localIdentity(store);
-  if (target == null || source == target) return;
   // Never infer ownership from a peer record, list order or a display name.
   // Require the self record in THIS archive, including authenticated bytes.
   final rows = section['records'];
@@ -51,6 +53,9 @@ Future<void> importProfileArchive(
     } on Object {
       return;
     }
+    // Empty or unusable optional sections must not require keychain access.
+    final target = await _localIdentity(store);
+    if (target == null || source == target) return;
     if (await store.record(target) != null ||
         await store.read('pending:$target') != null ||
         await store.read('adopt:$target') != null) {

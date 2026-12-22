@@ -55,11 +55,27 @@ void main() {
     expect(find.text('/call/peer'), findsNothing);
   });
 
+  testWidgets(
+    'a cancelled notification query cannot strand database teardown',
+    (tester) async {
+      await tester.pumpWidget(const SizedBox());
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      await tester.runAsync(() => db.select(db.conversations).get());
+      final subscription = db.select(db.conversations).watch().listen((_) {});
+      await tester.pump();
+      // Deliberately cancel after the last pump: this leaves Drift's cache
+      // eviction timer in FakeAsync, as a timed-out notification watch can do.
+      unawaited(subscription.cancel());
+      await _closeDatabase(tester, db);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('opened pushes and local taps resolve through the router', (
     tester,
   ) async {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
-    addTearDown(db.close);
+    addTearDown(() => _closeDatabase(tester, db));
     await db
         .into(db.conversations)
         .insert(ConversationsCompanion.insert(id: 'peer', type: 'direct'));
@@ -198,6 +214,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('/chats?notificationUnavailable=1'), findsOneWidget);
   });
+}
+
+// Drift waits for cache-eviction Timer.run callbacks during close. A query
+// cancelled in the last fake frame can leave one pending forever: real-time
+// teardown cannot advance FakeAsync. Unmount and drain it BEFORE starting close.
+Future<void> _closeDatabase(WidgetTester tester, AppDatabase db) async {
+  await tester.pumpWidget(const SizedBox());
+  await tester.pump(const Duration(seconds: 1));
+  await tester.runAsync(() => db.close().timeout(const Duration(seconds: 10)));
 }
 
 /// A space controller that knows one space with one channel, without a

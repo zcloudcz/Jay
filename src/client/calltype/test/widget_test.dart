@@ -9,6 +9,12 @@ import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype/core/network/signalr_client.dart';
 import 'package:calltype/core/network/webrtc_manager.dart';
 import 'package:calltype/core/storage/secure_storage.dart';
+import 'package:calltype/features/devices/device_service.dart';
+import 'package:calltype_core/crypto/key_manager.dart';
+import 'package:calltype_core/crypto/session_manager.dart';
+import 'package:calltype_core/storage/database.dart';
+import 'package:calltype_core/storage/drift_protocol_store.dart';
+import 'package:drift/native.dart';
 
 void main() {
   testWidgets(
@@ -23,6 +29,21 @@ void main() {
         apiClient: api,
         myDeviceId: '',
       );
+      // Sharing now observes device lifecycle even before onboarding. Supply
+      // the same unopened service as main, without fabricating an identity.
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      final keys = KeyManager(secureStorage: storage);
+      final devices = DeviceService(
+        database: db,
+        apiClient: api,
+        keyManager: keys,
+        sessionManager: SessionManager(
+          store: DriftProtocolStore(db),
+          keyManager: keys,
+        ),
+        signalRClient: signal,
+      );
+      addTearDown(() => tester.runAsync(db.close));
       router.go('/chats');
       await tester.pumpWidget(
         MultiProvider(
@@ -31,6 +52,7 @@ void main() {
             Provider.value(value: api),
             Provider.value(value: AppLock(secureStorage: storage)),
             ChangeNotifierProvider.value(value: signal),
+            ChangeNotifierProvider.value(value: devices),
             ChangeNotifierProvider.value(value: calls),
           ],
           child: const CallTypeApp(),
@@ -41,6 +63,7 @@ void main() {
       expect(find.text('Alice'), findsNothing);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
+      devices.dispose();
       calls.dispose();
       signal.dispose();
     },

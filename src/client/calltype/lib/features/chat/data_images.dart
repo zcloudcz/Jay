@@ -17,6 +17,15 @@ import 'package:flutter/material.dart';
 /// Largest base64 payload decoded (about 15 MB of image data).
 const maxDataImageBase64 = 20 * 1024 * 1024;
 
+// Extraction of NEW bot replies preserves punctuation after a valid prefix.
+// Legacy display is deliberately conservative for malformed tokens: hiding
+// only their valid prefix would leave a large invalid payload in the bubble.
+final _legacyDataImage = RegExp(
+  r'!\[[^\]\r\n]*\]\(\s*<?data:image/[^)>]*>?\s*\)'
+  r'|data:image/[^\s<>\)\]"\x27`]*',
+  caseSensitive: false,
+);
+
 final _dataImage = RegExp(
   r'!\[([^\]\n]*)\]\(\s*data:image/(?:png|jpe?g|gif|webp|bmp);base64,([A-Za-z0-9+/=\s]+?)\s*\)'
   r'|data:image/(?:png|jpe?g|gif|webp|bmp);base64,([A-Za-z0-9+/=]{64,})(?=$|[\s<>\)\]"\x27`])',
@@ -45,11 +54,11 @@ List<DataTextPart>? splitDataImages(String text) {
 
   final parts = <DataTextPart>[];
   var pos = 0;
-  // Reuse the protocol recognizer for malformed and unsupported formats in
-  // gaps between inline images. Each surviving span keeps its original offset.
+  // Hide entire malformed/unsupported legacy tokens, not only a decodable
+  // prefix. Each surviving span keeps its original offset for mentions.
   void gap(int end) {
     final start = pos;
-    for (final m in dataImageRanges(text.substring(start, end))) {
+    for (final m in _legacyDataImage.allMatches(text.substring(start, end))) {
       if (pos < start + m.start) {
         parts.add(DataTextPart.text(text.substring(pos, start + m.start), pos));
       }
