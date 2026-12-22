@@ -12,7 +12,13 @@ import 'package:calltype/features/chat_list/chat_list_controller.dart';
 import 'package:calltype/features/contacts/contacts_controller.dart';
 import 'package:calltype/features/notifications/notification_content.dart';
 import 'package:calltype/features/threads/thread_chat_host.dart';
+import 'package:calltype/features/chat/attachment_media.dart';
+import 'package:calltype/features/sharing/binary_paste.dart';
+import 'package:calltype/features/sharing/share_intake.dart';
+import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import 'package:calltype/features/chat/chat_controller.dart';
@@ -42,6 +48,94 @@ const carolId = 'c0000000-0000-4000-8000-000000000001';
 const daveId = 'd0000000-0000-4000-8000-000000000001';
 const eveId = 'e0000000-0000-4000-8000-000000000001';
 const groupId = '91aa0000-0000-4000-8000-000000000001';
+
+class _ComposerShares implements ComposerShares {
+  @override
+  final gate = ShareGate()
+    ..identity = daveId
+    ..unlocked = true
+    ..onboarded = true
+    ..resumed = true;
+  final staged = <String>[];
+
+  @override
+  Future<void> stage(
+    List<PickedMedia> files,
+    String conversation,
+    ShareSession lease,
+  ) async {
+    lease.check();
+    staged.add(conversation);
+  }
+
+  @override
+  void failed() => fail('Unexpected staging failure');
+}
+
+Future<void> _checkThreadIntake(
+  WidgetTester tester,
+  String root,
+  _ComposerShares shares,
+) async {
+  final thread = find.byKey(ValueKey('composer:$groupId:$root'));
+  final field = find.descendant(of: thread, matching: find.byType(TextField));
+  final messenger = tester.binding.defaultBinaryMessenger;
+  const pasteboard = MethodChannel('pasteboard');
+  var binary = true;
+  messenger.setMockMethodCallHandler(
+    pasteboard,
+    (call) async => call.method == 'files' ? ['/tmp/report.pdf'] : null,
+  );
+  messenger.setMockMethodCallHandler(
+    SystemChannels.platform,
+    (call) async => call.method == 'Clipboard.getData' && !binary
+        ? {'text': 'thread text'}
+        : null,
+  );
+  Future<void> paste() async {
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+  }
+
+  Future<void> drop(Finder target) async {
+    final point = tester.getCenter(target);
+    for (final call in [
+      MethodCall('entered', [point.dx, point.dy]),
+      const MethodCall('performOperation', ['/tmp/report.pdf']),
+    ]) {
+      await messenger.handlePlatformMessage(
+        'desktop_drop',
+        const StandardMethodCodec().encodeMethodCall(call),
+        null,
+      );
+    }
+    await tester.pump();
+  }
+
+  try {
+    await tester.tap(field);
+    await tester.pump();
+    await paste();
+    await drop(field);
+    expect(shares.staged, isEmpty);
+    expect(
+      find.descendant(of: thread, matching: find.byType(BinaryPaste)),
+      findsNothing,
+    );
+    binary = false;
+    await paste();
+    expect(find.text('thread text'), findsOneWidget);
+
+    // Exercise the same plugin event in the adjacent channel as a control.
+    await drop(find.byType(DropTarget));
+    expect(shares.staged, [groupId]);
+  } finally {
+    messenger.setMockMethodCallHandler(pasteboard, null);
+    messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+  }
+}
 
 class _Node {
   _Node(this.device, this.server, this.roles)
@@ -693,10 +787,12 @@ void main() {
         ),
       ],
     );
+    final shares = _ComposerShares();
     await tester.pumpWidget(
       MultiProvider(
         providers: [
           Provider.value(value: dave.db),
+          Provider<ComposerShares>.value(value: shares),
           Provider<ThreadService?>.value(value: dave.threads),
           ChangeNotifierProvider<SignalRClient>.value(value: dave.hub),
           ChangeNotifierProvider.value(value: contacts),
@@ -755,13 +851,16 @@ void main() {
       expect(find.text(l10nEn.threadReplyReopens), findsNothing);
       expect(find.text(l10nEn.threadReopenedLine), findsOneWidget);
 
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
       tester.view.physicalSize = const Size(1440, 900);
       await update();
       expect(find.byType(MessageInput), findsNWidgets(2));
       expect(replyBubble, findsOneWidget);
       expect(rootSummary, findsOneWidget);
       expect(find.text(l10nEn.threadReplyCount(2)), findsOneWidget);
+      await _checkThreadIntake(tester, root, shares);
     } finally {
+      debugDefaultTargetPlatformOverride = null;
       await tester.pumpWidget(const SizedBox());
       router.dispose();
       mainChat.dispose();

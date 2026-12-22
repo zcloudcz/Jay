@@ -2098,7 +2098,13 @@ class ChatScreen extends StatelessWidget {
               // A new conversation is a new composer with its own draft.
               key: ValueKey('composer:$contactId:${currentThread?.rootId}'),
               autofocus: focusComposer,
-              shareConversation: conversation?.organizationId == null ? contactId : null,
+              // Share review targets only a conversation. A thread attachment
+              // must go through the thread controller's attachment picker.
+              shareConversation: currentThread == null &&
+                      controller.threadRootId == null &&
+                      conversation?.organizationId == null
+                  ? contactId
+                  : null,
               loadDraft: controller.loadDraft,
               saveDraft: controller.saveDraft,
               loadDraftMentions: controller.loadDraftMentions,
