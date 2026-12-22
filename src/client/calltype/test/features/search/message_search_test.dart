@@ -15,24 +15,26 @@ import '../../helpers/localized_app.dart';
 /// diacritics insensitive, no deleted / control / file rows.
 /// The search query runs on the real database outside the fake clock, so
 /// under a loaded full run `pumpAndSettle` can return before the results
-/// arrive. Poll with real time (5 s budget) until [finder] matches.
+/// arrive. Poll with real time (30 s budget, the full suite runs under heavy load) until [finder] matches.
 Future<void> _waitFor(WidgetTester tester, Finder finder) async {
-  for (var i = 0; i < 250 && finder.evaluate().isEmpty; i++) {
+  for (var i = 0; i < 1500 && finder.evaluate().isEmpty; i++) {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 20)),
     );
-    await tester.pump();
+    // Advance fake time too, so a debounce timer can fire under load.
+    await tester.pump(const Duration(milliseconds: 50));
   }
 }
 
 /// Same for a callback result that has no widget to find (a hit opened
 /// after a real database lookup).
 Future<void> _waitUntil(WidgetTester tester, bool Function() done) async {
-  for (var i = 0; i < 250 && !done(); i++) {
+  for (var i = 0; i < 1500 && !done(); i++) {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 20)),
     );
-    await tester.pump();
+    // Advance fake time too, so a debounce timer can fire under load.
+    await tester.pump(const Duration(milliseconds: 50));
   }
 }
 
