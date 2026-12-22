@@ -1393,5 +1393,17 @@
   "shareSearch": "Rechercher des discussions",
   "shareFailed": "Partage impossible. Vérifiez les fichiers et la connexion.",
   "shareRemaining": "Réessayer le reste",
-  "shareResize": "Réduire la photo"
+  "shareResize": "Réduire la photo",
+  "settingsMedia": "Téléchargement des médias",
+  "mediaAutoImages": "Télécharger automatiquement les images",
+  "mediaAutoVoice": "Télécharger automatiquement les messages vocaux",
+  "mediaStrangers": "Même pour les personnes hors contacts",
+  "mediaUseDefault": "Utiliser le réglage par défaut",
+  "mediaAutomatic": "Automatique",
+  "mediaManual": "Manuel",
+  "mediaWaiting": "En attente de téléchargement",
+  "mediaSystemPlayer": "Ouvrir dans le lecteur système",
+  "mediaSettingsFailed": "Impossible d’enregistrer les paramètres de téléchargement.",
+  "mediaGalleryEmpty": "Aucune photo ni vidéo",
+  "mediaLimit": "{count} Mo"
 }

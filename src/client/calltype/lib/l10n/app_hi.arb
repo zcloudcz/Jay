@@ -1393,5 +1393,17 @@
   "shareSearch": "चैट खोजें",
   "shareFailed": "शेयर नहीं कर सके। फ़ाइलें और कनेक्शन जाँचें।",
   "shareRemaining": "बाकी के लिए फिर कोशिश करें",
-  "shareResize": "फ़ोटो छोटी करें"
+  "shareResize": "फ़ोटो छोटी करें",
+  "settingsMedia": "मीडिया डाउनलोड",
+  "mediaAutoImages": "तस्वीरें अपने आप डाउनलोड करें",
+  "mediaAutoVoice": "वॉइस मैसेज अपने आप डाउनलोड करें",
+  "mediaStrangers": "संपर्कों से बाहर के लोगों से भी",
+  "mediaUseDefault": "डिफ़ॉल्ट का उपयोग करें",
+  "mediaAutomatic": "अपने आप",
+  "mediaManual": "मैन्युअल",
+  "mediaWaiting": "डाउनलोड का इंतज़ार है",
+  "mediaSystemPlayer": "सिस्टम प्लेयर में खोलें",
+  "mediaSettingsFailed": "डाउनलोड सेटिंग सेव नहीं हो सकीं।",
+  "mediaGalleryEmpty": "कोई फ़ोटो या वीडियो नहीं",
+  "mediaLimit": "{count} MB"
 }

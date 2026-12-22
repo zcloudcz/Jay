@@ -72,6 +72,7 @@ import '../features/threads/thread_chat_host.dart';
 import '../features/onboarding/onboarding_controller.dart';
 import '../features/onboarding/onboarding_screen.dart';
 import '../features/notifications/notifications_screen.dart';
+import '../features/settings/media_download_settings_screen.dart';
 import '../features/settings/account_deletion.dart';
 import '../features/settings/account_screen.dart';
 import '../features/privacy/privacy_screen.dart';
@@ -532,6 +533,10 @@ GoRouter createAppRouter({
         GoRoute(
           path: 'report-bug',
           builder: (context, state) => const BugReportScreen(),
+        ),
+        GoRoute(
+          path: 'media',
+          builder: (context, state) => const MediaDownloadSettingsScreen(),
         ),
         GoRoute(
           path: 'notifications',

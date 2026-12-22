@@ -1393,5 +1393,17 @@
   "shareSearch": "Chats suchen",
   "shareFailed": "Teilen fehlgeschlagen. Prüfe Dateien und Verbindung.",
   "shareRemaining": "Rest erneut versuchen",
-  "shareResize": "Foto verkleinern"
+  "shareResize": "Foto verkleinern",
+  "settingsMedia": "Mediendownload",
+  "mediaAutoImages": "Bilder automatisch herunterladen",
+  "mediaAutoVoice": "Sprachnachrichten automatisch herunterladen",
+  "mediaStrangers": "Auch von Personen außerhalb der Kontakte",
+  "mediaUseDefault": "Standard verwenden",
+  "mediaAutomatic": "Automatisch",
+  "mediaManual": "Manuell",
+  "mediaWaiting": "Warten auf Download",
+  "mediaSystemPlayer": "Im Systemplayer öffnen",
+  "mediaSettingsFailed": "Downloadeinstellungen konnten nicht gespeichert werden.",
+  "mediaGalleryEmpty": "Keine Fotos oder Videos",
+  "mediaLimit": "{count} MB"
 }

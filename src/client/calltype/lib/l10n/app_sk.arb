@@ -1393,5 +1393,17 @@
   "shareSearch": "Hľadať v četoch",
   "shareFailed": "Zdieľanie zlyhalo. Skontrolujte súbory a pripojenie.",
   "shareRemaining": "Zopakovať zostávajúce",
-  "shareResize": "Zmenšiť fotku"
+  "shareResize": "Zmenšiť fotku",
+  "settingsMedia": "Sťahovanie médií",
+  "mediaAutoImages": "Obrázky automaticky",
+  "mediaAutoVoice": "Hlasové správy automaticky",
+  "mediaStrangers": "Aj od ľudí mimo kontaktov",
+  "mediaUseDefault": "Podľa nastavení",
+  "mediaAutomatic": "Automaticky",
+  "mediaManual": "Ručne",
+  "mediaWaiting": "Čaká na stiahnutie",
+  "mediaSystemPlayer": "Otvoriť v systémovom prehrávači",
+  "mediaSettingsFailed": "Nastavenia sťahovania sa nepodarilo uložiť.",
+  "mediaGalleryEmpty": "Žiadne fotky ani videá",
+  "mediaLimit": "{count} MB"
 }

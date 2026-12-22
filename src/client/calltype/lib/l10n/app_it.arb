@@ -1393,5 +1393,17 @@
   "shareSearch": "Cerca chat",
   "shareFailed": "Condivisione non riuscita. Controlla i file e la connessione.",
   "shareRemaining": "Riprova i rimanenti",
-  "shareResize": "Riduci foto"
+  "shareResize": "Riduci foto",
+  "settingsMedia": "Download dei contenuti multimediali",
+  "mediaAutoImages": "Scarica automaticamente le immagini",
+  "mediaAutoVoice": "Scarica automaticamente i messaggi vocali",
+  "mediaStrangers": "Anche da persone fuori dai contatti",
+  "mediaUseDefault": "Usa impostazione predefinita",
+  "mediaAutomatic": "Automatico",
+  "mediaManual": "Manuale",
+  "mediaWaiting": "In attesa del download",
+  "mediaSystemPlayer": "Apri nel lettore di sistema",
+  "mediaSettingsFailed": "Impossibile salvare le impostazioni di download.",
+  "mediaGalleryEmpty": "Nessuna foto o video",
+  "mediaLimit": "{count} MB"
 }

@@ -1393,5 +1393,17 @@
   "shareSearch": "Пошук чатів",
   "shareFailed": "Не вдалося поділитися. Перевірте файли й з’єднання.",
   "shareRemaining": "Повторити для решти",
-  "shareResize": "Зменшити фото"
+  "shareResize": "Зменшити фото",
+  "settingsMedia": "Завантаження медіа",
+  "mediaAutoImages": "Автоматично завантажувати зображення",
+  "mediaAutoVoice": "Автоматично завантажувати голосові повідомлення",
+  "mediaStrangers": "Також від людей поза списком контактів",
+  "mediaUseDefault": "За замовчуванням",
+  "mediaAutomatic": "Автоматично",
+  "mediaManual": "Вручну",
+  "mediaWaiting": "Очікування завантаження",
+  "mediaSystemPlayer": "Відкрити в системному програвачі",
+  "mediaSettingsFailed": "Не вдалося зберегти налаштування завантаження.",
+  "mediaGalleryEmpty": "Немає фото й відео",
+  "mediaLimit": "{count} МБ"
 }

@@ -1393,5 +1393,17 @@
   "shareSearch": "Szukaj czatów",
   "shareFailed": "Nie udało się udostępnić. Sprawdź pliki i połączenie.",
   "shareRemaining": "Ponów pozostałe",
-  "shareResize": "Zmniejsz zdjęcie"
+  "shareResize": "Zmniejsz zdjęcie",
+  "settingsMedia": "Pobieranie multimediów",
+  "mediaAutoImages": "Pobieraj obrazy automatycznie",
+  "mediaAutoVoice": "Pobieraj wiadomości głosowe automatycznie",
+  "mediaStrangers": "Także od osób spoza kontaktów",
+  "mediaUseDefault": "Użyj ustawień domyślnych",
+  "mediaAutomatic": "Automatycznie",
+  "mediaManual": "Ręcznie",
+  "mediaWaiting": "Oczekiwanie na pobranie",
+  "mediaSystemPlayer": "Otwórz w odtwarzaczu systemowym",
+  "mediaSettingsFailed": "Nie udało się zapisać ustawień pobierania.",
+  "mediaGalleryEmpty": "Brak zdjęć i filmów",
+  "mediaLimit": "{count} MB"
 }

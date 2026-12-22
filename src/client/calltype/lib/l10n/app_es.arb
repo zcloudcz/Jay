@@ -1393,5 +1393,17 @@
   "shareSearch": "Buscar chats",
   "shareFailed": "No se pudo compartir. Comprueba los archivos y la conexión.",
   "shareRemaining": "Reintentar restantes",
-  "shareResize": "Reducir foto"
+  "shareResize": "Reducir foto",
+  "settingsMedia": "Descarga de archivos multimedia",
+  "mediaAutoImages": "Descargar imágenes automáticamente",
+  "mediaAutoVoice": "Descargar mensajes de voz automáticamente",
+  "mediaStrangers": "También de personas fuera de tus contactos",
+  "mediaUseDefault": "Usar valor predeterminado",
+  "mediaAutomatic": "Automática",
+  "mediaManual": "Manual",
+  "mediaWaiting": "Esperando la descarga",
+  "mediaSystemPlayer": "Abrir en el reproductor del sistema",
+  "mediaSettingsFailed": "No se pudieron guardar los ajustes de descarga.",
+  "mediaGalleryEmpty": "No hay fotos ni vídeos",
+  "mediaLimit": "{count} MB"
 }

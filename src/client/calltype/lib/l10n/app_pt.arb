@@ -1393,5 +1393,17 @@
   "shareSearch": "Pesquisar conversas",
   "shareFailed": "Falha ao compartilhar. Verifique os arquivos e a conexão.",
   "shareRemaining": "Tentar restantes",
-  "shareResize": "Reduzir foto"
+  "shareResize": "Reduzir foto",
+  "settingsMedia": "Download de mídia",
+  "mediaAutoImages": "Baixar imagens automaticamente",
+  "mediaAutoVoice": "Baixar mensagens de voz automaticamente",
+  "mediaStrangers": "Também de pessoas fora dos contatos",
+  "mediaUseDefault": "Usar padrão",
+  "mediaAutomatic": "Automático",
+  "mediaManual": "Manual",
+  "mediaWaiting": "Aguardando download",
+  "mediaSystemPlayer": "Abrir no reprodutor do sistema",
+  "mediaSettingsFailed": "Não foi possível salvar as configurações de download.",
+  "mediaGalleryEmpty": "Nenhuma foto ou vídeo",
+  "mediaLimit": "{count} MB"
 }

@@ -19,6 +19,10 @@ import '../calls/group_call_screen.dart' show groupCallErrorText;
 import '../contacts/contacts_controller.dart';
 import '../chat_list/chat_list_controller.dart';
 import 'chat_controller.dart';
+import 'chat_media_scope.dart';
+import '../media/media_auto_download.dart';
+import '../media/media_gallery_screen.dart';
+import '../settings/media_download_settings_screen.dart';
 import 'chat_delete_dialogs.dart';
 import 'chat_deletion.dart';
 import 'chat_message_list.dart';
@@ -1390,6 +1394,14 @@ class ChatScreen extends StatelessWidget {
               ? MediaMessageContent(
                   messageId: message.id,
                   info: mediaInfo,
+                  row: message,
+                  conversation: spaceChannelTitle != null
+                      ? MediaConversationKind.spaceChannel
+                      : group
+                      ? MediaConversationKind.group
+                      : allContacts.any((c) => c.deviceId == controller.conversationId)
+                      ? MediaConversationKind.directContact
+                      : MediaConversationKind.directStranger,
                   media: controller.media,
                   sending: mine && message.status == 'sending',
                   onCancelUpload: () =>
@@ -1397,7 +1409,7 @@ class ChatScreen extends StatelessWidget {
                 )
               : file == null
               ? null
-              : _attachmentContent(context, file)),
+              : _attachmentContent(context, file, message.id)),
           caption: file?.caption,
           reactions: controller.reactionsOf(message.id),
           myReaction: controller.myReactionOf(message.id),
@@ -1596,7 +1608,7 @@ class ChatScreen extends StatelessWidget {
     );
   }
 
-  Widget _attachmentContent(BuildContext context, Attachment file) {
+  Widget _attachmentContent(BuildContext context, Attachment file, String id) {
     final download = OutlinedButton.icon(
       onPressed: () => saveAttachment(context, file),
       icon: const Icon(Icons.download),
@@ -1610,13 +1622,26 @@ class ChatScreen extends StatelessWidget {
     // Only names that claim to be an image are tried; the thumbnail itself
     // falls back to the download button when the bytes do not decode.
     return isImageAttachmentName(file.name)
-        ? ImageAttachmentThumbnail(attachment: file, fallback: download)
+        ? ImageAttachmentThumbnail(attachment: file, fallback: download, messageId: id)
         : download;
   }
 
   @override
   Widget build(BuildContext context) {
     final controller = context.watch<ChatController>();
+    return ChatMediaScope(
+      key: ObjectKey(controller),
+      controller: controller,
+      child: Provider<GalleryContext>.value(
+        value: GalleryContext(controller.media, (id) => context.mounted
+            ? _authorLabel(context, controller, id, context.read<ContactsController>().contacts)
+            : id),
+        child: Builder(builder: (context) => _buildChat(context, controller)),
+      ),
+    );
+  }
+
+  Widget _buildChat(BuildContext context, ChatController controller) {
     final contactsController = context.watch<ContactsController>();
     final live = context.watch<LiveMemberNames?>();
     final allContacts = contactsController.contacts;
@@ -1666,6 +1691,15 @@ class ChatScreen extends StatelessWidget {
     final organizationName = conversation?.organizationName;
     final canDelete = context.watch<ChatDeletionService?>() != null;
     final l10n = context.l10n;
+    PopupMenuItem<void> mediaMenu() => PopupMenuItem(
+      key: const ValueKey('chat-media-download'),
+      onTap: () => showMediaDownloadDialog(
+        context,
+        controller.conversationId,
+        stranger: !group && contact == null,
+      ),
+      child: Text(l10n.settingsMedia),
+    );
     final groupCalls = context.watch<GroupCallManager?>();
     final groupCallsHere =
         groupCalls != null &&
@@ -1890,11 +1924,11 @@ class ChatScreen extends StatelessWidget {
           // Group ids and 1:1 ids (the peer's identity) are both the
           // conversation id, so one button serves both kinds of chat.
           MuteButton(conversationId: contactId, group: group),
-          if (spaceChannelTitle != null &&
-              (spaceDetailsRoute != null || spaceBotTalkRoute != null))
+          if (spaceChannelTitle != null)
             PopupMenuButton<void>(
               key: const ValueKey('chat-channel-menu'),
               itemBuilder: (_) => [
+                mediaMenu(),
                 if (spaceDetailsRoute case final details?)
                   PopupMenuItem(
                     onTap: () => context.push(details),
@@ -1912,6 +1946,7 @@ class ChatScreen extends StatelessWidget {
             PopupMenuButton<void>(
               key: const ValueKey('chat-group-menu'),
               itemBuilder: (_) => [
+                mediaMenu(),
                 PopupMenuItem(
                   key: const ValueKey('chat-group-info'),
                   onTap: () => context.push('/chats/$contactId/info'),
@@ -1953,6 +1988,7 @@ class ChatScreen extends StatelessWidget {
             PopupMenuButton<void>(
               key: const ValueKey('chat-direct-menu'),
               itemBuilder: (_) => [
+                mediaMenu(),
                 PopupMenuItem(
                   key: const ValueKey('chat-rename'),
                   onTap: () => contact != null

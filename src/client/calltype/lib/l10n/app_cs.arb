@@ -1393,5 +1393,17 @@
   "shareSearch": "Hledat v chatech",
   "shareFailed": "Sdílení se nezdařilo. Zkontrolujte soubory a připojení.",
   "shareRemaining": "Zkusit zbývající znovu",
-  "shareResize": "Zmenšit fotku"
+  "shareResize": "Zmenšit fotku",
+  "settingsMedia": "Stahování médií",
+  "mediaAutoImages": "Obrázky automaticky",
+  "mediaAutoVoice": "Hlasové zprávy automaticky",
+  "mediaStrangers": "I od lidí mimo kontakty",
+  "mediaUseDefault": "Podle nastavení",
+  "mediaAutomatic": "Automaticky",
+  "mediaManual": "Ručně",
+  "mediaWaiting": "Čeká na stažení",
+  "mediaSystemPlayer": "Otevřít v systémovém přehrávači",
+  "mediaSettingsFailed": "Nastavení stahování se nepodařilo uložit.",
+  "mediaGalleryEmpty": "Žádné fotky ani videa",
+  "mediaLimit": "{count} MB"
 }

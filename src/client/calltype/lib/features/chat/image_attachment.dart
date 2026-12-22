@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
+import '../media/media_gallery_screen.dart';
+import '../media/media_gallery.dart';
 import 'attachment.dart';
 import 'attachment_media.dart';
 import 'image_compression.dart';
@@ -29,7 +31,10 @@ Future<void> saveAttachment(BuildContext context, Attachment attachment) async {
   }
 }
 
-Future<void> _share(BuildContext context, Attachment attachment) async {
+Future<void> shareAttachment(
+  BuildContext context,
+  Attachment attachment,
+) async {
   final l10n = context.l10n;
   final messenger = ScaffoldMessenger.of(context);
   final box = context.findRenderObject() as RenderBox?;
@@ -55,10 +60,12 @@ class ImageAttachmentThumbnail extends StatelessWidget {
     super.key,
     required this.attachment,
     required this.fallback,
+    this.messageId,
   });
 
   final Attachment attachment;
   final Widget fallback;
+  final String? messageId;
 
   /// WhatsApp-like bubble width; the height follows the aspect ratio but is
   /// capped so a tall screenshot does not fill the whole chat.
@@ -72,7 +79,7 @@ class ImageAttachmentThumbnail extends StatelessWidget {
       button: true,
       label: context.l10n.chatImageSemantics(attachment.name),
       child: GestureDetector(
-        onTap: () => openImageViewer(context, attachment),
+        onTap: () => openImageViewer(context, attachment, messageId: messageId),
         child: ConstrainedBox(
           constraints: const BoxConstraints(
             maxWidth: maxWidth,
@@ -99,68 +106,42 @@ class ImageAttachmentThumbnail extends StatelessWidget {
 }
 
 /// Opens [attachment] full screen.
-Future<void> openImageViewer(BuildContext context, Attachment attachment) =>
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        fullscreenDialog: true,
-        builder: (_) => ImageAttachmentViewer(attachment: attachment),
+Future<void> openImageViewer(
+  BuildContext context,
+  Attachment attachment, {
+  String? messageId,
+}) {
+  final gallery = GalleryContext.lookup(context, messageId);
+  return Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      fullscreenDialog: true,
+      builder: (_) => ImageAttachmentViewer(
+        attachment: attachment,
+        messageId: messageId,
+        gallery: gallery,
       ),
-    );
+    ),
+  );
+}
 
-/// Full-screen photo with pinch zoom, Save and Share.
 class ImageAttachmentViewer extends StatelessWidget {
-  const ImageAttachmentViewer({super.key, required this.attachment});
+  const ImageAttachmentViewer({
+    super.key,
+    required this.attachment,
+    this.gallery,
+    this.messageId,
+  });
   final Attachment attachment;
-
+  final GalleryContext? gallery;
+  final String? messageId;
   @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-        title: Text(
-          attachment.name,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.download_rounded),
-            tooltip: l10n.commonSave,
-            onPressed: () => saveAttachment(context, attachment),
-          ),
-          Builder(
-            // Its own context so the iPad share popover anchors at the button.
-            builder: (buttonContext) => IconButton(
-              icon: const Icon(Icons.ios_share_rounded),
-              tooltip: l10n.commonShare,
-              onPressed: () => _share(buttonContext, attachment),
-            ),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: InteractiveViewer(
-          minScale: 1,
-          maxScale: 6,
-          child: Center(
-            child: Image.memory(
-              attachment.bytes,
-              key: const ValueKey('image-attachment-full'),
-              fit: BoxFit.contain,
-              gaplessPlayback: true,
-              semanticLabel: l10n.chatImageSemantics(attachment.name),
-              errorBuilder: (context, error, stackTrace) => const Icon(
-                Icons.broken_image_outlined,
-                color: Colors.white54,
-                size: 64,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => MediaGalleryScreen(
+    gallery: gallery,
+    initial: InlineImageItem(
+      messageId: messageId ?? '',
+      senderId: '',
+      createdAt: DateTime.now(),
+      attachment: attachment,
+    ),
+  );
 }

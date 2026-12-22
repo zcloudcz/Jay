@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:calltype/features/media/media_auto_settings.dart';
 import 'package:calltype/core/network/signalr_client.dart';
 import 'package:calltype/features/channels/channels_controller.dart';
 import 'package:calltype/features/chat/chat_controller.dart';
@@ -409,7 +410,12 @@ void main() {
   });
 
   /// The chat screen on a router, so a deletion can leave it.
-  Future<ChatController> pumpChat(WidgetTester tester, String id) async {
+  Future<ChatController> pumpChat(
+    WidgetTester tester,
+    String id, {
+    bool channel = false,
+    MediaAutoSettingsStore? settings,
+  }) async {
     final keys = KeyManager(secureStorage: InMemorySecureStorage());
     final sessions = SessionManager(
       store: DriftProtocolStore(db),
@@ -423,23 +429,22 @@ void main() {
           (await keys.getSignedIdentityBundle())['signingKey']!,
       selfIdentityKey: keys.getPublicIdentityKey,
     );
-    late ChatController chat;
-    await tester.runAsync(() async {
-      chat = ChatController(
+    await tester.runAsync(() => db.select(db.conversations).get());
+    final chat = ChatController(
+      database: db,
+      signalRClient: signal,
+      sessionManager: sessions,
+      inbox: MessageInboxService(
         database: db,
-        signalRClient: signal,
         sessionManager: sessions,
-        inbox: MessageInboxService(
-          database: db,
-          sessionManager: sessions,
-          directory: () => directory,
-          incomingMessages: const Stream.empty(),
-        ),
-        apiClient: ApiClient(baseUrl: 'http://unused'),
-        conversationId: id,
-        directory: directory,
-      );
-    });
+        directory: () => directory,
+        incomingMessages: const Stream.empty(),
+      ),
+      apiClient: ApiClient(baseUrl: 'http://unused'),
+      conversationId: id,
+      threadRootId: channel ? 'thread-root' : null,
+      directory: directory,
+    );
     final router = GoRouter(
       initialLocation: '/chats/$id',
       routes: [
@@ -449,8 +454,10 @@ void main() {
           routes: [
             GoRoute(
               path: ':id',
-              builder: (_, state) =>
-                  ChatScreen(contactId: state.pathParameters['id']!),
+              builder: (_, state) => ChatScreen(
+                contactId: state.pathParameters['id']!,
+                spaceChannelTitle: channel ? 'Test channel' : null,
+              ),
             ),
           ],
         ),
@@ -465,13 +472,12 @@ void main() {
           ChangeNotifierProvider<ChatListController>.value(value: chats),
           ChangeNotifierProvider<ContactsController>.value(value: contacts),
           ChangeNotifierProvider<ChatController>.value(value: chat),
+          if (settings != null) ChangeNotifierProvider.value(value: settings),
         ],
         child: localizedApp(router: router),
       ),
     );
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 50)),
-    );
+
     await tester.pump();
     return chat;
   }
@@ -481,6 +487,44 @@ void main() {
     chat.dispose();
     await tester.pump(const Duration(seconds: 1));
     await cleanUp(tester);
+  }
+
+  for (final kind in ['direct', 'group', 'channel']) {
+    testWidgets('$kind media menu writes the parent conversation preference', (
+      tester,
+    ) async {
+      final settings = MediaAutoSettingsStore(db);
+      final id = kind == 'direct' ? _bob : _group;
+      final chat = await pumpChat(
+        tester,
+        id,
+        settings: settings,
+        channel: kind == 'channel',
+      );
+      for (final choice in [
+        MediaAutoOverride.manual,
+        MediaAutoOverride.auto,
+        null,
+      ]) {
+        await tester.tap(find.byKey(ValueKey('chat-$kind-menu')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(l10nEn.settingsMedia));
+        await tester.pumpAndSettle();
+        expect(find.textContaining(l10nEn.mediaLimit(10)), findsOneWidget);
+        await tester.tap(
+          find.text(switch (choice) {
+            MediaAutoOverride.manual => l10nEn.mediaManual,
+            MediaAutoOverride.auto => l10nEn.mediaAutomatic,
+            null => l10nEn.mediaUseDefault,
+          }),
+        );
+        await tester.pumpAndSettle();
+        expect(settings.overrideFor(id), choice);
+        expect(settings.overrideFor('thread-root'), isNull);
+      }
+      await closeChat(tester, chat);
+      settings.dispose();
+    });
   }
 
   testWidgets('1:1 chat menu: delete chat goes back to the list; delete '

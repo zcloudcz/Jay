@@ -1393,5 +1393,17 @@
   "shareSearch": "Caută conversații",
   "shareFailed": "Partajarea a eșuat. Verifică fișierele și conexiunea.",
   "shareRemaining": "Reîncearcă restul",
-  "shareResize": "Micșorează fotografia"
+  "shareResize": "Micșorează fotografia",
+  "settingsMedia": "Descărcare media",
+  "mediaAutoImages": "Descarcă automat imaginile",
+  "mediaAutoVoice": "Descarcă automat mesajele vocale",
+  "mediaStrangers": "Și de la persoane din afara contactelor",
+  "mediaUseDefault": "Folosește setarea implicită",
+  "mediaAutomatic": "Automat",
+  "mediaManual": "Manual",
+  "mediaWaiting": "Se așteaptă descărcarea",
+  "mediaSystemPlayer": "Deschide în playerul sistemului",
+  "mediaSettingsFailed": "Setările de descărcare nu au putut fi salvate.",
+  "mediaGalleryEmpty": "Nicio fotografie sau înregistrare video",
+  "mediaLimit": "{count} MB"
 }

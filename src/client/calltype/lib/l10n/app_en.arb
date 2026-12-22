@@ -4194,5 +4194,58 @@
   "shareResize": "Reduce photo size",
   "@shareResize": {
     "description": "Option to prepare a smaller JPEG before import"
+  },
+  "settingsMedia": "Media download",
+  "@settingsMedia": {
+    "description": "Settings tile and conversation dialog title"
+  },
+  "mediaAutoImages": "Download images automatically",
+  "@mediaAutoImages": {
+    "description": "Automatic image download switch"
+  },
+  "mediaAutoVoice": "Download voice messages automatically",
+  "@mediaAutoVoice": {
+    "description": "Automatic voice message download switch"
+  },
+  "mediaStrangers": "Also from people outside contacts",
+  "@mediaStrangers": {
+    "description": "Allow automatic downloads in direct chats outside contacts"
+  },
+  "mediaUseDefault": "Use default",
+  "@mediaUseDefault": {
+    "description": "Inherit global download policy"
+  },
+  "mediaAutomatic": "Automatic",
+  "@mediaAutomatic": {
+    "description": "Apply global size limits even for strangers"
+  },
+  "mediaManual": "Manual",
+  "@mediaManual": {
+    "description": "Only download on request"
+  },
+  "mediaWaiting": "Waiting to download",
+  "@mediaWaiting": {
+    "description": "Queued transfer status"
+  },
+  "mediaSystemPlayer": "Open in system player",
+  "@mediaSystemPlayer": {
+    "description": "Desktop video action"
+  },
+  "mediaSettingsFailed": "Could not save download settings.",
+  "@mediaSettingsFailed": {
+    "description": "Preference write error"
+  },
+  "mediaGalleryEmpty": "No photos or videos",
+  "@mediaGalleryEmpty": {
+    "description": "Last gallery item was removed"
+  },
+  "mediaLimit": "{count} MB",
+  "@mediaLimit": {
+    "description": "Automatic download size limit in megabytes",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   }
 }

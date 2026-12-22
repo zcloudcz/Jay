@@ -1393,5 +1393,17 @@
   "shareSearch": "Chats zoeken",
   "shareFailed": "Delen mislukt. Controleer de bestanden en verbinding.",
   "shareRemaining": "Rest opnieuw proberen",
-  "shareResize": "Foto verkleinen"
+  "shareResize": "Foto verkleinen",
+  "settingsMedia": "Media downloaden",
+  "mediaAutoImages": "Afbeeldingen automatisch downloaden",
+  "mediaAutoVoice": "Spraakberichten automatisch downloaden",
+  "mediaStrangers": "Ook van mensen buiten je contacten",
+  "mediaUseDefault": "Standaard gebruiken",
+  "mediaAutomatic": "Automatisch",
+  "mediaManual": "Handmatig",
+  "mediaWaiting": "Wachten op download",
+  "mediaSystemPlayer": "Openen in systeemspeler",
+  "mediaSettingsFailed": "Downloadinstellingen opslaan mislukt.",
+  "mediaGalleryEmpty": "Geen foto's of video's",
+  "mediaLimit": "{count} MB"
 }

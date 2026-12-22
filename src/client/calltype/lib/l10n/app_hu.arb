@@ -1393,5 +1393,17 @@
   "shareSearch": "Csevegések keresése",
   "shareFailed": "Sikertelen megosztás. Ellenőrizd a fájlokat és a kapcsolatot.",
   "shareRemaining": "Maradék újrapróbálása",
-  "shareResize": "Kép kicsinyítése"
+  "shareResize": "Kép kicsinyítése",
+  "settingsMedia": "Média letöltése",
+  "mediaAutoImages": "Képek automatikus letöltése",
+  "mediaAutoVoice": "Hangüzenetek automatikus letöltése",
+  "mediaStrangers": "A névjegyek között nem szereplőktől is",
+  "mediaUseDefault": "Alapértelmezés használata",
+  "mediaAutomatic": "Automatikus",
+  "mediaManual": "Kézi",
+  "mediaWaiting": "Letöltésre vár",
+  "mediaSystemPlayer": "Megnyitás a rendszer lejátszójában",
+  "mediaSettingsFailed": "Nem sikerült menteni a letöltési beállításokat.",
+  "mediaGalleryEmpty": "Nincsenek fotók vagy videók",
+  "mediaLimit": "{count} MB"
 }

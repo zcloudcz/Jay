@@ -1393,5 +1393,17 @@
   "shareSearch": "البحث في المحادثات",
   "shareFailed": "تعذّرت المشاركة. تحقق من الملفات والاتصال.",
   "shareRemaining": "إعادة محاولة الباقي",
-  "shareResize": "تصغير الصورة"
+  "shareResize": "تصغير الصورة",
+  "settingsMedia": "تنزيل الوسائط",
+  "mediaAutoImages": "تنزيل الصور تلقائيًا",
+  "mediaAutoVoice": "تنزيل الرسائل الصوتية تلقائيًا",
+  "mediaStrangers": "أيضًا من أشخاص خارج جهات الاتصال",
+  "mediaUseDefault": "استخدام الإعداد الافتراضي",
+  "mediaAutomatic": "تلقائي",
+  "mediaManual": "يدوي",
+  "mediaWaiting": "بانتظار التنزيل",
+  "mediaSystemPlayer": "فتح في مشغل النظام",
+  "mediaSettingsFailed": "تعذر حفظ إعدادات التنزيل.",
+  "mediaGalleryEmpty": "لا توجد صور أو مقاطع فيديو",
+  "mediaLimit": "{count} م.ب"
 }

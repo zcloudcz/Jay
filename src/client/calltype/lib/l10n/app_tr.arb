@@ -1393,5 +1393,17 @@
   "shareSearch": "Sohbet ara",
   "shareFailed": "Paylaşılamadı. Dosyaları ve bağlantınızı kontrol edin.",
   "shareRemaining": "Kalanları yeniden dene",
-  "shareResize": "Fotoğrafı küçült"
+  "shareResize": "Fotoğrafı küçült",
+  "settingsMedia": "Medya indirme",
+  "mediaAutoImages": "Görselleri otomatik indir",
+  "mediaAutoVoice": "Sesli mesajları otomatik indir",
+  "mediaStrangers": "Kişilerimde olmayanlardan da indir",
+  "mediaUseDefault": "Varsayılanı kullan",
+  "mediaAutomatic": "Otomatik",
+  "mediaManual": "Elle",
+  "mediaWaiting": "İndirme bekleniyor",
+  "mediaSystemPlayer": "Sistem oynatıcısında aç",
+  "mediaSettingsFailed": "İndirme ayarları kaydedilemedi.",
+  "mediaGalleryEmpty": "Fotoğraf veya video yok",
+  "mediaLimit": "{count} MB"
 }

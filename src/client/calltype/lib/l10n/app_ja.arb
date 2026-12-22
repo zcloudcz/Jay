@@ -1393,5 +1393,17 @@
   "shareSearch": "チャットを検索",
   "shareFailed": "共有できません。ファイルと接続を確認してください。",
   "shareRemaining": "残りを再試行",
-  "shareResize": "写真を縮小"
+  "shareResize": "写真を縮小",
+  "settingsMedia": "メディアのダウンロード",
+  "mediaAutoImages": "画像を自動ダウンロード",
+  "mediaAutoVoice": "音声メッセージを自動ダウンロード",
+  "mediaStrangers": "連絡先にない人からも受け取る",
+  "mediaUseDefault": "デフォルトを使用",
+  "mediaAutomatic": "自動",
+  "mediaManual": "手動",
+  "mediaWaiting": "ダウンロード待ち",
+  "mediaSystemPlayer": "システムプレーヤーで開く",
+  "mediaSettingsFailed": "ダウンロード設定を保存できませんでした。",
+  "mediaGalleryEmpty": "写真や動画はありません",
+  "mediaLimit": "{count} MB"
 }

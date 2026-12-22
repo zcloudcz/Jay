@@ -1393,5 +1393,17 @@
   "shareSearch": "Поиск чатов",
   "shareFailed": "Не удалось поделиться. Проверьте файлы и подключение.",
   "shareRemaining": "Повторить для оставшихся",
-  "shareResize": "Уменьшить фото"
+  "shareResize": "Уменьшить фото",
+  "settingsMedia": "Загрузка медиа",
+  "mediaAutoImages": "Автоматически загружать изображения",
+  "mediaAutoVoice": "Автоматически загружать голосовые сообщения",
+  "mediaStrangers": "Также от людей вне списка контактов",
+  "mediaUseDefault": "По умолчанию",
+  "mediaAutomatic": "Автоматически",
+  "mediaManual": "Вручную",
+  "mediaWaiting": "Ожидание загрузки",
+  "mediaSystemPlayer": "Открыть в системном плеере",
+  "mediaSettingsFailed": "Не удалось сохранить настройки загрузки.",
+  "mediaGalleryEmpty": "Нет фото и видео",
+  "mediaLimit": "{count} МБ"
 }

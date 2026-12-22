@@ -1,18 +1,36 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:calltype/features/chat/chat_controller.dart';
+import 'package:calltype/features/chat/chat_media_scope.dart';
+import 'package:calltype/features/media/media_gallery.dart';
+import 'package:calltype/features/media/media_auto_download.dart';
+import 'package:calltype/features/media/media_auto_runtime.dart';
 import 'package:calltype/features/media/media_bubble.dart';
 import 'package:calltype/features/media/media_message.dart';
 import 'package:calltype/features/media/media_service.dart';
 import 'package:calltype/features/media/media_store_memory.dart';
+import 'package:calltype_core/storage/database.dart';
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
 
 import '../../helpers/localized_app.dart';
 import 'media_fakes.dart';
 
-/// Contract 4.3 / M8: the bubble of a received media message. Nothing is
-/// downloaded without a tap on Download; every state shows what it should.
+class _Chat extends ChangeNotifier implements ChatController {
+  @override
+  List<Message> messages = [];
+  void load(Message row) {
+    messages = [row];
+    notifyListeners();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   late FakeMediaRemote remote;
   late MemoryMediaStore store;
@@ -73,18 +91,206 @@ void main() {
 
   final download = find.byKey(const ValueKey('media-download'));
 
-  testWidgets('not downloaded: name, size, expiry and a Download button; '
-      'no request without a tap', (tester) async {
-    final (info, blob) = await encrypted(tester, 2000);
-    remote.blobs[info.id] = blob;
+  testWidgets(
+    'a late chat snapshot populates the source and starts the foreground download',
+    (tester) async {
+      final (info, blob) = await encrypted(
+        tester,
+        100,
+        kind: MediaKind.image,
+        name: 'photo.jpg',
+        mime: 'image/jpeg',
+      );
+      remote.blobs[info.id] = blob;
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      final chat = _Chat();
+      final settings = MediaAutoSettingsStore(db);
+      final media = MediaService(remote: remote, store: store);
+      final runtime = MediaAutoDownloadRuntime(
+        db: db,
+        media: media,
+        settings: settings,
+        selfIdentity: () => 'me',
+      )..start();
+      runtime.downloader.setForeground(true);
+      final row = Message(
+        id: 'late',
+        senderId: 'peer',
+        conversationId: 'chat',
+        type: 'media',
+        body: info.encode(),
+        status: 'read',
+        forwarded: false,
+        deleted: false,
+        createdAt: DateTime.now().toUtc(),
+      );
+      await tester.runAsync(() async {
+        await db
+            .into(db.conversations)
+            .insert(ConversationsCompanion.insert(id: 'chat', type: 'group'));
+        await db.into(db.messages).insert(row);
+      });
+      late MediaGallerySource source;
+      await tester.pumpWidget(
+        Provider.value(
+          value: runtime,
+          child: ChatMediaScope(
+            controller: chat,
+            child: Builder(
+              builder: (context) {
+                source = context.read<MediaGallerySource>();
+                return const SizedBox();
+              },
+            ),
+          ),
+        ),
+      );
+      expect(source.items, isEmpty);
+      expect(remote.downloads, 0);
+      await tester.runAsync(() async {
+        final ready = Completer<void>();
+        media.addListener(() {
+          if (media.isLocal(info) == true && !ready.isCompleted) {
+            ready.complete();
+          }
+        });
+        chat.load(row);
+        await ready.future.timeout(const Duration(seconds: 5));
+      });
+      expect(source.items.single.messageId, row.id);
+      expect(remote.downloads, 1);
+      await tester.pumpWidget(const SizedBox());
+      await tester.runAsync(() async {
+        await runtime.dispose();
+        chat.dispose();
+        settings.dispose();
+        await db.close();
+      });
+    },
+  );
+
+  for (final manual in [true, false]) {
+    testWidgets('chat scan with Manual = $manual and automatic inbox hook', (
+      tester,
+    ) async {
+      final (info, blob) = await encrypted(
+        tester,
+        2000,
+        kind: MediaKind.image,
+        mime: 'image/jpeg',
+        name: 'photo.jpg',
+      );
+      remote.blobs[info.id] = blob;
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      final settings = MediaAutoSettingsStore(db);
+      final media = MediaService(remote: remote, store: store, web: true);
+      final runtime = MediaAutoDownloadRuntime(
+        db: db,
+        media: media,
+        settings: settings,
+        selfIdentity: () => 'me',
+      )..start();
+      final queue = runtime.downloader;
+      final row = Message(
+        id: 'm1',
+        senderId: 'peer',
+        conversationId: 'chat',
+        type: 'media',
+        body: info.encode(),
+        status: 'read',
+        forwarded: false,
+        deleted: false,
+        createdAt: DateTime.now().toUtc(),
+      );
+      await tester.runAsync(() async {
+        await db
+            .into(db.conversations)
+            .insert(ConversationsCompanion.insert(id: 'chat', type: 'group'));
+        await db.into(db.messages).insert(row);
+        if (manual) {
+          await settings.setOverride('chat', MediaAutoOverride.manual);
+        }
+      });
+      Widget bubble() => MultiProvider(
+        providers: [
+          Provider.value(value: runtime),
+          ChangeNotifierProvider.value(value: settings),
+          ChangeNotifierProvider.value(value: queue),
+        ],
+        child: localizedApp(
+          home: Scaffold(
+            body: MediaMessageContent(
+              messageId: 'm1',
+              info: info,
+              media: media,
+              sending: false,
+              row: row,
+              conversation: MediaConversationKind.group,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpWidget(bubble());
+      await tester.pump();
+      expect(find.text('photo.jpg'), findsOneWidget);
+      expect(find.text('2.0 KB'), findsOneWidget);
+      expect(find.textContaining('Available until'), findsOneWidget);
+      if (manual) {
+        queue.setForeground(true);
+        await tester.runAsync(() => runtime.scanMessages([row]));
+        expect(remote.downloads, 0);
+        expect(download, findsOneWidget);
+      } else {
+        queue.enqueue(info);
+        await tester.pump();
+        expect(find.text(l10nEn.mediaWaiting), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('media-cancel')));
+        await tester.pump();
+        expect(queue.cancelledForSession(info.id), isTrue);
+        expect(download, findsOneWidget);
+        await tester.runAsync(() async {
+          await queue.clear();
+          queue.setForeground(true);
+          final ready = Completer<void>();
+          media.addListener(() {
+            if (media.isLocal(info) == true && !ready.isCompleted) {
+              ready.complete();
+            }
+          });
+          runtime.onMediaStored(row);
+          await ready.future.timeout(const Duration(seconds: 5));
+        });
+        await tester.pump();
+        await tester.pump();
+        expect(remote.downloads, 1);
+        expect(find.byKey(const ValueKey('media-downloaded')), findsOneWidget);
+        expect(store.canAutoDownload('next', store.autoBudgetBytes), isFalse);
+        await tester.pumpWidget(const SizedBox());
+        expect(store.reserveAuto('next', store.autoBudgetBytes), isTrue);
+        await tester.pumpWidget(bubble());
+        await tester.pump();
+        expect(download, findsOneWidget);
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.runAsync(() async {
+        await runtime.dispose();
+        settings.dispose();
+        await db.close();
+      });
+    });
+  }
+
+  testWidgets('failed request offers Retry', (tester) async {
+    final (info, blob) = await encrypted(tester, 100);
+    remote
+      ..blobs[info.id] = blob
+      ..failAfterBytes = 0;
     await pump(tester, info);
-    expect(find.byKey(const ValueKey('media-notDownloaded')), findsOneWidget);
-    expect(find.text('notes.pdf'), findsOneWidget);
-    expect(find.text('2.0 KB'), findsOneWidget);
-    expect(find.textContaining('Available until'), findsOneWidget);
-    expect(download, findsOneWidget);
-    await tester.pump(const Duration(seconds: 5));
-    expect(remote.downloads, 0, reason: 'never automatic (M8)');
+    await tester.tap(download);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text(l10nEn.mediaDownloadFailed), findsOneWidget);
+    expect(find.byKey(const ValueKey('media-retry')), findsOneWidget);
   });
 
   testWidgets('tap: downloading with progress and Cancel, then downloaded '
@@ -102,9 +308,7 @@ void main() {
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
     expect(find.byKey(const ValueKey('media-cancel')), findsOneWidget);
     remote.downloadGate!.complete();
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 300)),
-    );
+    await tester.pump();
     await tester.pump();
     await tester.pump();
     expect(find.byKey(const ValueKey('media-downloaded')), findsOneWidget);
@@ -127,10 +331,13 @@ void main() {
 
   testWidgets('the server copy is gone (404) -> expired', (tester) async {
     final (info, _) = await encrypted(tester, 10);
-    await pump(tester, info);
+    final media = await pump(tester, info);
     await tester.tap(download);
     await tester.pump();
     await tester.pump();
+    final queue = MediaAutoDownloader(media: media)..enqueue(info);
+    expect(queue.queuedCount, 0);
+    queue.dispose();
     expect(find.text(l10nEn.mediaExpired), findsOneWidget);
   });
 
@@ -140,12 +347,13 @@ void main() {
     final (info, blob) = await encrypted(tester, 100);
     blob[5] ^= 1;
     remote.blobs[info.id] = blob;
-    await pump(tester, info);
+    final media = await pump(tester, info);
     await tester.tap(download);
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 100)),
-    );
     await tester.pump();
+    await tester.pump();
+    final queue = MediaAutoDownloader(media: media)..enqueue(info);
+    expect(queue.queuedCount, 0);
+    queue.dispose();
     expect(find.text(l10nEn.mediaDamaged), findsOneWidget);
     expect(find.byKey(const ValueKey('media-retry')), findsOneWidget);
     expect(await store.exists(info.id, info.name), isFalse);
@@ -168,9 +376,7 @@ void main() {
     expect(find.text('500 B · 0:12'), findsOneWidget);
     expect(find.byType(AudioMessagePlayer), findsNothing);
     await tester.tap(download);
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 100)),
-    );
+    await tester.pump();
     await tester.pump();
     expect(find.byType(AudioMessagePlayer), findsOneWidget);
     expect(find.byKey(const ValueKey('media-audio-speed')), findsOneWidget);

@@ -1393,5 +1393,17 @@
   "shareSearch": "搜索聊天",
   "shareFailed": "无法分享。请检查文件和网络连接。",
   "shareRemaining": "重试剩余项目",
-  "shareResize": "缩小照片"
+  "shareResize": "缩小照片",
+  "settingsMedia": "媒体下载",
+  "mediaAutoImages": "自动下载图片",
+  "mediaAutoVoice": "自动下载语音消息",
+  "mediaStrangers": "也包括非联系人的消息",
+  "mediaUseDefault": "使用默认设置",
+  "mediaAutomatic": "自动",
+  "mediaManual": "手动",
+  "mediaWaiting": "等待下载",
+  "mediaSystemPlayer": "在系统播放器中打开",
+  "mediaSettingsFailed": "无法保存下载设置。",
+  "mediaGalleryEmpty": "暂无照片或视频",
+  "mediaLimit": "{count} MB"
 }

@@ -53,6 +53,14 @@ class SettingsScreen extends StatelessWidget {
             onTap: () => context.push('/settings/notifications'),
           ),
 
+          _SettingsTile(
+            icon: Icons.download_rounded,
+            iconColor: colorScheme.primary,
+            title: l10n.settingsMedia,
+            subtitle: '${l10n.mediaKindImage} · ${l10n.mediaKindVoice}',
+            onTap: () => context.push('/settings/media'),
+          ),
+
           // -- Account section ------------------------------------------------
           _SettingsTile(
             icon: Icons.person_rounded,

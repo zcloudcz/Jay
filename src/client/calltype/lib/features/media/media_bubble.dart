@@ -4,14 +4,15 @@ import 'dart:typed_data';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
-import 'package:video_player/video_player.dart';
+import 'package:provider/provider.dart';
+import 'package:calltype_core/storage/database.dart' show Message;
+import 'media_auto_download.dart';
+import 'media_auto_runtime.dart';
+import 'media_gallery_screen.dart';
 
 import '../../l10n/l10n.dart';
 import '../chat/attachment_media.dart';
 import 'media_device.dart';
-import 'media_device_io.dart'
-    if (dart.library.js_interop) 'media_device_web.dart'
-    as platform;
 import 'media_message.dart';
 import 'media_service.dart';
 
@@ -76,10 +77,14 @@ class MediaMessageContent extends StatelessWidget {
     required this.info,
     required this.media,
     required this.sending,
+    this.row,
+    this.conversation,
     this.onCancelUpload,
     this.now = DateTime.now,
   });
 
+  final Message? row;
+  final MediaConversationKind? conversation;
   final String messageId;
   final MediaInfo info;
   final MediaService media;
@@ -99,6 +104,16 @@ class MediaMessageContent extends StatelessWidget {
         messageId: messageId,
         now: now(),
       );
+      final queue = context.watch<MediaAutoDownloader?>();
+      context.watch<MediaAutoSettingsStore?>();
+      final runtime = context.read<MediaAutoDownloadRuntime?>();
+      final waiting =
+          state == MediaBubbleState.notDownloaded &&
+          queue?.isWaiting(info.id) == true &&
+          row != null &&
+          conversation != null &&
+          runtime?.decisionFor(row!, info, conversation!) ==
+              MediaAutoDecision.auto;
       final caption = info.caption;
       return ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 280),
@@ -108,9 +123,15 @@ class MediaMessageContent extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (state == MediaBubbleState.downloaded)
-              _Downloaded(info: info, media: media)
+              _Downloaded(
+                key: ValueKey((media, info.id)),
+                info: info,
+                media: media,
+                messageId: messageId,
+              )
             else
               _Placeholder(
+                waiting: waiting,
                 info: info,
                 state: state,
                 media: media,
@@ -140,7 +161,9 @@ IconData _kindIcon(MediaKind kind) => switch (kind) {
 };
 
 class _Placeholder extends StatelessWidget {
+  final bool waiting;
   const _Placeholder({
+    required this.waiting,
     required this.info,
     required this.state,
     required this.media,
@@ -188,16 +211,27 @@ class _Placeholder extends StatelessWidget {
         status = _ProgressRow(
           label: l10n.mediaDownloading(((fraction ?? 0) * 100).round()),
           fraction: fraction,
-          onCancel: () => media.cancelDownload(info.id),
+          onCancel: () {
+            context.read<MediaAutoDownloader?>()?.cancel(info.id);
+            media.cancelDownload(info.id);
+          },
           showBar: true,
         );
       case MediaBubbleState.notDownloaded:
-        status = FilledButton.tonalIcon(
-          key: const ValueKey('media-download'),
-          onPressed: () => unawaited(media.download(info)),
-          icon: const Icon(Icons.download_rounded),
-          label: Text(l10n.mediaDownload),
-        );
+        status = waiting
+            ? _ProgressRow(
+                label: l10n.mediaWaiting,
+                fraction: null,
+                onCancel: () =>
+                    context.read<MediaAutoDownloader>().cancel(info.id),
+                showBar: false,
+              )
+            : FilledButton.tonalIcon(
+                key: const ValueKey('media-download'),
+                onPressed: () => unawaited(media.download(info)),
+                icon: const Icon(Icons.download_rounded),
+                label: Text(l10n.mediaDownload),
+              );
       case MediaBubbleState.failed || MediaBubbleState.damaged:
         status = Row(
           mainAxisSize: MainAxisSize.min,
@@ -227,41 +261,52 @@ class _Placeholder extends StatelessWidget {
       case MediaBubbleState.checking || MediaBubbleState.downloaded:
         status = null;
     }
+    final visual = info.kind == MediaKind.image || info.kind == MediaKind.video;
+    void openGallery() => openRelayGallery(context, messageId, info, media);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (thumbnail != null &&
-            (info.kind == MediaKind.image || info.kind == MediaKind.video))
+        if (thumbnail != null && visual)
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  Image.memory(
-                    thumbnail,
-                    width: 240,
-                    fit: BoxFit.cover,
-                    gaplessPlayback: true,
-                    excludeFromSemantics: true,
-                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                  ),
-                  if (info.kind == MediaKind.video)
-                    const Icon(
-                      Icons.play_circle_outline_rounded,
-                      size: 48,
-                      color: Colors.white70,
+            child: GestureDetector(
+              onTap: info.isDraft ? null : openGallery,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Image.memory(
+                      thumbnail,
+                      width: 240,
+                      fit: BoxFit.cover,
+                      gaplessPlayback: true,
+                      excludeFromSemantics: true,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
                     ),
-                ],
+                    if (info.kind == MediaKind.video)
+                      const Icon(
+                        Icons.play_circle_outline_rounded,
+                        size: 48,
+                        color: Colors.white70,
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(_kindIcon(info.kind), size: 28),
+            if (visual && thumbnail == null && !info.isDraft)
+              IconButton(
+                tooltip: l10n.mediaOpen,
+                onPressed: openGallery,
+                icon: Icon(_kindIcon(info.kind), size: 28),
+              )
+            else
+              Icon(_kindIcon(info.kind), size: 28),
             const SizedBox(width: 8),
             Flexible(
               child: Column(
@@ -334,7 +379,9 @@ class _ProgressRow extends StatelessWidget {
       Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(label, style: Theme.of(context).textTheme.labelSmall),
+          Flexible(
+            child: Text(label, style: Theme.of(context).textTheme.labelSmall),
+          ),
           if (onCancel != null)
             TextButton(
               key: const ValueKey('media-cancel'),
@@ -348,15 +395,48 @@ class _ProgressRow extends StatelessWidget {
 }
 
 /// The viewer / player of a downloaded media message.
-class _Downloaded extends StatelessWidget {
-  const _Downloaded({required this.info, required this.media});
+class _Downloaded extends StatefulWidget {
+  const _Downloaded({
+    super.key,
+    required this.messageId,
+    required this.info,
+    required this.media,
+  });
+  final String messageId;
   final MediaInfo info;
   final MediaService media;
 
   @override
+  State<_Downloaded> createState() => _DownloadedState();
+}
+
+class _DownloadedState extends State<_Downloaded> {
+  MediaService get media => widget.media;
+  MediaInfo get info => widget.info;
+  @override
+  void initState() {
+    super.initState();
+    media.setDisplayed(info, true);
+  }
+
+  @override
+  void dispose() {
+    media.setDisplayed(info, false);
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) => switch (info.kind) {
-    MediaKind.image => _LocalImage(info: info, media: media),
-    MediaKind.video => _VideoTile(info: info, media: media),
+    MediaKind.image => _LocalImage(
+      info: info,
+      media: media,
+      messageId: widget.messageId,
+    ),
+    MediaKind.video => _VideoTile(
+      info: info,
+      media: media,
+      messageId: widget.messageId,
+    ),
     MediaKind.audio ||
     MediaKind.voice => AudioMessagePlayer(info: info, media: media),
     MediaKind.file => _FileTile(info: info, media: media),
@@ -364,7 +444,12 @@ class _Downloaded extends StatelessWidget {
 }
 
 class _LocalImage extends StatefulWidget {
-  const _LocalImage({required this.info, required this.media});
+  final String messageId;
+  const _LocalImage({
+    required this.messageId,
+    required this.info,
+    required this.media,
+  });
   final MediaInfo info;
   final MediaService media;
 
@@ -396,15 +481,11 @@ class _LocalImageState extends State<_LocalImage> {
           button: true,
           label: context.l10n.chatImageSemantics(widget.info.name),
           child: GestureDetector(
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                fullscreenDialog: true,
-                builder: (_) => MediaImageViewer(
-                  info: widget.info,
-                  bytes: bytes,
-                  media: widget.media,
-                ),
-              ),
+            onTap: () => openRelayGallery(
+              context,
+              widget.messageId,
+              widget.info,
+              widget.media,
             ),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 240, maxHeight: 320),
@@ -442,58 +523,19 @@ class MediaImageViewer extends StatelessWidget {
   final MediaService media;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: Colors.black,
-    appBar: AppBar(
-      backgroundColor: Colors.black,
-      foregroundColor: Colors.white,
-      title: Text(info.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-      actions: [
-        IconButton(
-          icon: const Icon(Icons.download_rounded),
-          tooltip: context.l10n.mediaSaveToDevice,
-          onPressed: () => saveMediaToDevice(context, info, media),
-        ),
-      ],
-    ),
-    body: SafeArea(
-      child: InteractiveViewer(
-        minScale: 1,
-        maxScale: 6,
-        child: Center(
-          child: Image.memory(
-            bytes,
-            fit: BoxFit.contain,
-            semanticLabel: context.l10n.chatImageSemantics(info.name),
-            errorBuilder: (_, _, _) => const Icon(
-              Icons.broken_image_outlined,
-              color: Colors.white54,
-              size: 64,
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
+  Widget build(BuildContext context) =>
+      singleRelayGallery(info, media, bytes: bytes);
 }
 
 class _VideoTile extends StatelessWidget {
-  const _VideoTile({required this.info, required this.media});
+  final String messageId;
+  const _VideoTile({
+    required this.messageId,
+    required this.info,
+    required this.media,
+  });
   final MediaInfo info;
   final MediaService media;
-
-  Future<void> _play(BuildContext context) async {
-    if (!MediaDevice.instance.inAppVideo) {
-      await openMediaWithSystem(context, info, media);
-      return;
-    }
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        fullscreenDialog: true,
-        builder: (_) => VideoPlayerScreen(info: info, media: media),
-      ),
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -504,7 +546,7 @@ class _VideoTile extends StatelessWidget {
       label: context.l10n.mediaPlay,
       child: GestureDetector(
         key: const ValueKey('media-video-play'),
-        onTap: () => _play(context),
+        onTap: () => openRelayGallery(context, messageId, info, media),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(12),
           child: Container(
@@ -546,117 +588,12 @@ class _VideoTile extends StatelessWidget {
 }
 
 /// In-app video playback (video_player; Android, iOS, macOS and web).
-class VideoPlayerScreen extends StatefulWidget {
+class VideoPlayerScreen extends StatelessWidget {
   const VideoPlayerScreen({super.key, required this.info, required this.media});
   final MediaInfo info;
   final MediaService media;
-
   @override
-  State<VideoPlayerScreen> createState() => _VideoPlayerScreenState();
-}
-
-class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
-  VideoPlayerController? _controller;
-  bool _failed = false;
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_init());
-  }
-
-  Future<void> _init() async {
-    try {
-      final path = await widget.media.pathOf(widget.info);
-      final bytes = path == null
-          ? await widget.media.bytesOf(widget.info)
-          : null;
-      final controller = platform.videoControllerFor(
-        path: path,
-        bytes: bytes,
-        mime: widget.info.mime,
-      );
-      await controller.initialize();
-      if (!mounted) {
-        await controller.dispose();
-        return;
-      }
-      setState(() => _controller = controller);
-      await controller.play();
-    } catch (_) {
-      if (mounted) setState(() => _failed = true);
-    }
-  }
-
-  @override
-  void dispose() {
-    unawaited(_controller?.dispose());
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final controller = _controller;
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-        title: Text(
-          widget.info.name,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.download_rounded),
-            tooltip: context.l10n.mediaSaveToDevice,
-            onPressed: () =>
-                saveMediaToDevice(context, widget.info, widget.media),
-          ),
-        ],
-      ),
-      body: Center(
-        child: _failed
-            ? Text(
-                context.l10n.mediaPlaybackFailed,
-                style: const TextStyle(color: Colors.white),
-              )
-            : controller == null
-            ? const CircularProgressIndicator()
-            : Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Flexible(
-                    child: AspectRatio(
-                      aspectRatio: controller.value.aspectRatio,
-                      child: VideoPlayer(controller),
-                    ),
-                  ),
-                  VideoProgressIndicator(controller, allowScrubbing: true),
-                  ValueListenableBuilder<VideoPlayerValue>(
-                    valueListenable: controller,
-                    builder: (context, value, _) => IconButton(
-                      color: Colors.white,
-                      iconSize: 40,
-                      tooltip: value.isPlaying
-                          ? context.l10n.mediaPause
-                          : context.l10n.mediaPlay,
-                      icon: Icon(
-                        value.isPlaying
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                      ),
-                      onPressed: () => value.isPlaying
-                          ? controller.pause()
-                          : controller.play(),
-                    ),
-                  ),
-                ],
-              ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => singleRelayGallery(info, media);
 }
 
 class _FileTile extends StatelessWidget {
