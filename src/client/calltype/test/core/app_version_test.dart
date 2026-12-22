@@ -10,5 +10,6 @@ void main() {
       multiLine: true,
     ).firstMatch(File('pubspec.yaml').readAsStringSync())!.group(1);
     expect(appVersion, version);
+    expect(appVersion, matches(RegExp(r'^\d+\.\d+\.\d+$')));
   });
 }

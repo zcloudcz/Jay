@@ -1,9 +1,10 @@
 import 'package:calltype_core/messaging/mentions.dart';
 import 'package:calltype_core/network/api_client.dart';
 import 'package:calltype_core/storage/database.dart';
+import '../../shared/models/member_names.dart';
 
-/// Pure logic for @mention suggestions in group chats (no Flutter imports so
-/// it is trivially unit-testable).
+/// Logic for @mention suggestions in groups and space channels. No widgets;
+/// the shared MemberNames precedence is directly unit-testable.
 
 /// One row in the suggestion list.
 class MentionCandidate {
@@ -196,6 +197,7 @@ List<String> composerMentionIds(
   String text, {
   required Iterable<PickedMention> picked,
   Iterable<({String id, String? name, String? handle})> bots = const [],
+  Iterable<MentionCandidate> members = const [],
 }) {
   final picks = picked.toList();
   final ids = mentionedIds(text, picks);
@@ -219,15 +221,26 @@ List<String> composerMentionIds(
       byToken.putIfAbsent(name.toLowerCase(), () => []).add(bot.id);
     }
   }
+  // Human members and bots use the same local nickname/profile/handle
+  // resolver in both standalone groups and space channels. Picked spans
+  // above still win when two members share a visible name.
+  for (final member in members) {
+    if (member.id == null) continue;
+    for (final name in [
+      member.label,
+      member.token,
+      member.profileName,
+      member.detail,
+    ]) {
+      if (name == null || name.trim().isEmpty) continue;
+      byToken.putIfAbsent(name.toLowerCase(), () => []).add(member.id!);
+    }
+  }
   final typed = <String>[
     for (final s in _tokenSpans(rest.toString().toLowerCase(), byToken.keys))
       ...byToken[s.token]!,
   ];
-  return [
-    ...ids,
-    for (final id in typed)
-      if (!ids.contains(id)) id,
-  ];
+  return {...ids, ...typed}.toList();
 }
 
 /// Case-insensitive "contains" on label (the user's own name for the
@@ -251,7 +264,7 @@ List<MentionCandidate> filterMentions(
 
 Contact? _contactFor(List<Contact> contacts, String deviceId) {
   for (final c in contacts) {
-    if (c.deviceId == deviceId) return c;
+    if (c.deviceId.toLowerCase() == deviceId.toLowerCase()) return c;
   }
   return null;
 }
@@ -262,16 +275,22 @@ List<MentionCandidate> buildMentionCandidates({
   required List<GroupMemberInfo> members,
   required List<Contact> contacts,
   required String myIdentityId,
+  MemberNames? names,
 }) {
+  final resolver = names ?? MemberNames.fromContacts(contacts);
   final result = <MentionCandidate>[];
   for (final member in members) {
-    if (member.deviceId == myIdentityId) continue;
+    if (member.deviceId.toLowerCase() == myIdentityId.toLowerCase()) continue;
     final contact = _contactFor(contacts, member.deviceId);
     final handle = member.userHandle ?? contact?.userHandle;
     // Old server and not a contact: nothing a bot (or a person) could match.
     if (handle == null) continue;
     final serverName = _nonEmpty(member.displayName);
-    final label = _nonEmpty(contact?.displayName) ?? serverName ?? handle;
+    final label = resolver.title(
+      identityId: member.deviceId,
+      profileName: serverName,
+      handle: handle,
+    );
     result.add(
       MentionCandidate(
         // The token is what the user calls the member (mentions spec
@@ -286,7 +305,7 @@ List<MentionCandidate> buildMentionCandidates({
             ? serverName
             : null,
         isBot: member.isBot || (contact?.isBot ?? false),
-        id: member.deviceId,
+        id: member.deviceId.toLowerCase(),
       ),
     );
   }

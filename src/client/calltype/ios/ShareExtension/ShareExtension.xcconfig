@@ -1,0 +1,3 @@
+// Version settings only. Runner's xcconfigs also pull in Pods linker flags,
+// which must not leak into this Foundation/UIKit-only extension.
+#include "../Flutter/Generated.xcconfig"

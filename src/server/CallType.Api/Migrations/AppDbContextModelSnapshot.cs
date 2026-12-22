@@ -23,6 +23,22 @@ namespace CallType.Api.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("CallType.Api.Models.ProfileAvatar", b =>
+                {
+                    b.Property<Guid>("IdentityId").HasColumnType("uuid");
+                    b.Property<Guid?>("AvatarId").HasColumnType("uuid");
+                    b.Property<long>("Version").HasColumnType("bigint");
+                    b.Property<byte[]>("Ciphertext").HasColumnType("bytea");
+                    b.Property<DateTimeOffset>("UpdatedAt").HasColumnType("timestamp with time zone");
+                    b.Property<DateTimeOffset>("ChangeWindowStart").HasColumnType("timestamp with time zone");
+                    b.Property<int>("ChangeCount").HasColumnType("integer");
+                    b.HasKey("IdentityId");
+                    b.HasIndex("AvatarId").IsUnique();
+                    b.ToTable("ProfileAvatars");
+                    b.HasOne("CallType.Api.Models.Device", null).WithMany()
+                        .HasForeignKey("IdentityId").OnDelete(DeleteBehavior.Cascade).IsRequired();
+                });
+
             modelBuilder.Entity("CallType.Api.Models.Account", b =>
                 {
                     b.Property<Guid>("AccountId")

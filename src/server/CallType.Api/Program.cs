@@ -192,6 +192,7 @@ builder.Services.AddOptions<MediaOptions>()
     .Configure<IConfiguration>((options, config) =>
         config.GetSection(MediaOptions.SectionName).Bind(options));
 builder.Services.AddHostedService<MediaCleanupService>();
+builder.Services.Configure<ProfileOptions>(builder.Configuration.GetSection("Profile"));
 
 // BlobServiceClient for Azure Blob Storage — used by backup endpoints to upload
 // and download encrypted backup files. Registered as singleton because the client
@@ -493,6 +494,7 @@ app.MapMessageEndpoints();
 app.MapCallEndpoints();
 app.MapBackupEndpoints();
 app.MapMediaEndpoints(); // encrypted media: /media/*
+app.MapProfileAvatarEndpoints();
 app.MapChannelEndpoints();
 app.MapModerationEndpoints(); // operator web: /admin/* (channel moderation)
 app.MapTurnCredentialEndpoints();

@@ -19,6 +19,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterFragmentActivity() {
     // The answer to the one Bluetooth permission prompt that may be open.
     private var bluetoothResult: MethodChannel.Result? = null
+    private var shareChannel: MethodChannel? = null
 
     // Asked at most once per app start: a "no" must not come back as a
     // dialog before every call. Android itself stops showing the dialog
@@ -27,6 +28,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        shareChannel = ShareStore.register(this, flutterEngine.dartExecutor.binaryMessenger)
         // Spec 2026-12-08-bot-forms section 4: while a form that asks for a
         // secret is open, the window is excluded from screenshots, screen
         // recording and the recent-apps thumbnail (FLAG_SECURE). The Dart
@@ -77,6 +79,12 @@ class MainActivity : FlutterFragmentActivity() {
                     result.notImplemented()
                 }
             }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        shareChannel?.invokeMethod("changed", null)
     }
 
     // Answers "granted", "not_needed" (no headset connected, nothing was

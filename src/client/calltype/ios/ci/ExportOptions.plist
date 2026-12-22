@@ -21,6 +21,8 @@
 	<dict>
 		<key>cz.zcloud.jay</key>
 		<string>__PROFILE_UUID__</string>
+		<key>cz.zcloud.jay.ShareExtension</key>
+		<string>__SHARE_PROFILE_UUID__</string>
 	</dict>
 	<key>uploadSymbols</key>
 	<true/>

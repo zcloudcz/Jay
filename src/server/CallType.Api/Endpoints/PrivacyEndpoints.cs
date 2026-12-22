@@ -664,6 +664,11 @@ public static class PrivacyEndpoints
                 keysSigned = spaceKeysSigned, invitesCreated = spaceInvitesCreated,
                 rekeysStarted = spaceRekeysStarted
             },
+            ["profileAvatars"] = await db.ProfileAvatars.AsNoTracking()
+                .Where(p => primaries.Contains(p.IdentityId))
+                .Select(p => new { identityId = p.IdentityId, id = p.AvatarId, version = p.Version,
+                    size = p.Ciphertext == null ? 0 : p.Ciphertext.Length, updatedAt = p.UpdatedAt })
+                .ToListAsync(ct),
             ["capabilities"] = capabilities
         };
     }

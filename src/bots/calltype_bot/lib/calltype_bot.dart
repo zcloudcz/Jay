@@ -38,6 +38,7 @@ import 'package:calltype_core/spaces/capabilities.dart'
 import 'package:calltype_core/spaces/space_control_sender.dart'
     show newSpaceUuid;
 import 'package:calltype_core/storage/database.dart';
+import 'package:calltype_core/messaging/data_images.dart';
 import 'package:calltype_core/storage/drift_protocol_store.dart';
 import 'package:calltype_core/crypto/bot_delegation.dart' show BotScope;
 import 'package:crypto/crypto.dart' show Hmac, sha256;
@@ -4961,6 +4962,25 @@ class CallTypeBot {
     _checkActions(actions);
     if (groupId != null) text = await _plainMentions(groupId, text);
     messageId ??= _uuidV4();
+    final extracted = interim
+        ? const DataImages('', [], 0)
+        : extractDataImages(text);
+    // Streaming previews must not publish the same image on every edit.
+    text = interim ? collapseDataImages(text) : extracted.text;
+    if (!interim && extracted.images.isNotEmpty) {
+      final image = await _sendDataImages(
+        conversationId,
+        extracted.images,
+        anchor: answerOf ?? messageId,
+        firstId: text.isEmpty && actions.isEmpty ? messageId : null,
+        groupId: groupId,
+        groupName: groupName,
+        replyTo: replyTo,
+        threadRoot: threadRoot,
+      );
+      if (text.isEmpty && actions.isEmpty) return image!;
+    }
+    if (text.isEmpty) text = '[image]';
     if (actions.isNotEmpty) {
       // Recorded BEFORE sending: a fast press could otherwise arrive before
       // the id is known and land in the (possibly blocked) conversation queue.
@@ -5010,6 +5030,67 @@ class CallTypeBot {
       threadRoot: groupId == null ? null : threadRoot,
       replyTo: replyTo,
     );
+  }
+
+  /// One attachment path for direct replies, groups, threads and final edits.
+  /// Stable ids and durable receipts prevent streaming/retry duplicates.
+  Future<BotSentMessage?> _sendDataImages(
+    String conversationId,
+    List<DataImage> images, {
+    required String anchor,
+    String? firstId,
+    String? groupId,
+    String? groupName,
+    BotReplyRef? replyTo,
+    String? threadRoot,
+  }) async {
+    BotSentMessage? first;
+    for (var i = 0; i < images.length; i++) {
+      final image = images[i];
+      final digest = sha256.convert(image.bytes).toString();
+      final marker = 'data-image:$anchor:$i:$digest';
+      final served = await _store.read(marker);
+      final id =
+          served ??
+          (i == 0 && firstId != null
+              ? firstId
+              : _replyMessageId(anchor, 'image:$i:$digest', 0));
+      if (served == null) {
+        final dir = await _store.directory.createTemp('.data-image-');
+        try {
+          await restrictMode(dir.path, mode: '700');
+          final file = File('${dir.path}/image.${image.extension}');
+          await file.create();
+          await restrictMode(file.path);
+          await file.writeAsBytes(image.bytes, flush: true);
+          await _sendFile(
+            conversationId,
+            file.path,
+            kind: MediaKind.image,
+            name: 'image.${image.extension}',
+            mime: image.mime,
+            groupId: groupId,
+            groupName: groupName,
+            replyTo: replyTo,
+            threadRoot: threadRoot,
+            messageId: id,
+          );
+          await _store.write(marker, id);
+        } finally {
+          await dir.delete(recursive: true);
+        }
+      }
+      first ??= BotSentMessage._(
+        this,
+        id: id,
+        conversationId: conversationId,
+        groupId: groupId,
+        groupName: groupName,
+        threadRoot: threadRoot,
+        replyTo: replyTo,
+      );
+    }
+    return first;
   }
 
   static const _inlineImageMimes = {
@@ -5209,6 +5290,22 @@ class CallTypeBot {
     bool interim = false,
   }) async {
     if (actions != null) _checkActions(actions);
+    final extracted = interim
+        ? const DataImages('', [], 0)
+        : extractDataImages(text);
+    if (!interim && extracted.images.isNotEmpty) {
+      await _sendDataImages(
+        target.conversationId,
+        extracted.images,
+        anchor: target.id,
+        groupId: target.groupId,
+        groupName: target._groupName,
+        replyTo: target._replyTo,
+        threadRoot: target._threadRoot,
+      );
+    }
+    text = interim ? collapseDataImages(text) : extracted.text;
+    if (text.isEmpty) text = '[image]';
     if (target.groupId case final groupId?) {
       text = await _plainMentions(groupId, text);
     }

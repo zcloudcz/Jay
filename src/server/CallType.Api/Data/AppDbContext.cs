@@ -35,6 +35,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<ConversationMute> ConversationMutes => Set<ConversationMute>();
     public DbSet<Backup> Backups => Set<Backup>();
     public DbSet<MediaUpload> MediaUploads => Set<MediaUpload>();
+    public DbSet<ProfileAvatar> ProfileAvatars => Set<ProfileAvatar>();
     public DbSet<Channel> Channels => Set<Channel>();
     public DbSet<ChannelAdmin> ChannelAdmins => Set<ChannelAdmin>();
     public DbSet<ChannelPost> ChannelPosts => Set<ChannelPost>();
@@ -58,6 +59,14 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+        modelBuilder.Entity<ProfileAvatar>(entity =>
+        {
+            entity.HasKey(p => p.IdentityId);
+            entity.Property(p => p.IdentityId).ValueGeneratedNever();
+            entity.HasIndex(p => p.AvatarId).IsUnique();
+            entity.HasOne<Device>().WithMany().HasForeignKey(p => p.IdentityId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
 
         // -----------------------------------------------------------------
         // Device

@@ -81,6 +81,22 @@
                 <data android:scheme="calltype" android:host="space"/>
             </intent-filter>
         </activity>
+        <!-- A trampoline consumes temporary URI grants without creating a
+             second Flutter engine inside the source application's task. -->
+        <activity android:name=".ShareActivity" android:exported="true"
+            android:noHistory="true" android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
         <!-- Server pushes (FCM "notification" messages) shown by the system
              while the app is in the background use this icon and land in the
              "messages" channel unless the push names another one (contract

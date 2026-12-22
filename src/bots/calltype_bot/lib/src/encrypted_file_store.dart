@@ -20,6 +20,9 @@ class EncryptedFileStore extends SecretStore {
   EncryptedFileStore._(this._file, this._key, this._values);
 
   final File _file;
+
+  /// Private staging stays next to the bot store, inside its sandbox.
+  Directory get directory => _file.parent;
   final Uint8List _key;
   final Map<String, String> _values;
 
