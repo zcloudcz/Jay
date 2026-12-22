@@ -4,9 +4,10 @@ Status: server relay, protocol primitives and non-widget client runtime are
 implemented. The common foreground/headless inbox now handles profile controls,
 and the app advertises profile1. Targeted client tests pass, including real
 pairwise-session late-companion delivery. PARTIAL / BLOCKED for release: Codex
-avatar/editor UI and cloud-restore adoption into a different primary identity
-remain. Same-identity backup/history import is implemented; cross-identity
-publication must not be inferred from that acceptance.
+avatar/editor UI and full device/transport acceptance remain. Same-identity
+backup/history and provenance-based adoption onto a fresh primary identity are
+implemented and targeted-tested. Adoption never replaces an existing server
+photo or removal tombstone.
 
 ## Decisions and exact implemented contract
 
@@ -115,16 +116,22 @@ body. A sync snapshot is accepted only from an authenticated own identity.
 
 ## Required remaining acceptance
 
-Cross-identity cloud restore needs explicit own-record provenance and adoption:
-records currently retain their original owner UUID, while the current own() API
-reads the current primary identity. Do not copy an old owner's ciphertext into
-another identity's record or silently resurrect a server tombstone. This flow
-is not implemented or claimed complete. Codex UI, full app composition/device
-acceptance, and real backup-account/history-transfer transport acceptance also
-remain. System ringing/push remains generic.
+The cloud archive adds optional ownIdentity provenance, resolved from local
+credentials and the companion marker, not inferred from record order. Only an
+explicit cloud restore can stage adoption of that archive's authenticated own
+ciphertext onto a different, unused identity. Original ciphertext stays wrapped
+while offline. Retry first checks metadata: any existing server revision (photo
+or removal), local own state or explicit pending edit wins. Otherwise publication
+uses a fresh key, random object id and new identity binding. A peer/own snapshot
+or history import cannot schedule adoption. Archives without provenance remain
+readable but do not guess an own record. Pending adoption is never exported.
+
+Codex UI, full app composition/device acceptance, and real backup-account/history-
+transfer transport acceptance remain. System ringing/push remains generic.
 
 Implemented tests: ProfileAvatarTests (real PostgreSQL), protocol
-profile_test.dart, and the seven added app profile_*_test.dart files. The app
+profile_test.dart, and the added app profile_*_test.dart files, including
+profile_restore_test.dart for cross-identity provenance/adoption. The app
 checks cover publication/offline/restart/CAS, wrapped storage, bounded input and
 cache, streamed HTTP cancellation, actual E2E inbox/relay handling, live audience
 HTTP rosters, proactive late-companion ciphertext/peer descriptors, additive

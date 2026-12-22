@@ -117,6 +117,7 @@ class ProfileRuntime {
                 .where(
                   (r) =>
                       r.key.startsWith('${profileStorePrefix}record:') ||
+                      r.key.startsWith('${profileStorePrefix}adopt:') ||
                       r.key.startsWith('block:'),
                 )
                 .map((r) => '${r.key}=${r.value}')

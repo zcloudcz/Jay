@@ -39,8 +39,70 @@ class ProfileService extends ChangeNotifier {
   }
 
   Future<ProfileRecord?> own() => store.record(_owner());
-  Future<bool> hasPending() async =>
-      await store.read('pending:${_owner()}') != null;
+  Future<bool> hasPending() => _hasPending(_owner());
+
+  Future<bool> _hasPending(String owner) async =>
+      await store.read('pending:$owner') != null ||
+      await store.read('adopt:$owner') != null;
+
+  /// A cloud archive can belong to a prior primary identity. Adoption is only
+  /// allowed onto an unused identity; a server photo OR removal always wins.
+  /// Original bytes stay wrapped until online reconciliation can finish.
+  Future<void> _adopt(String owner, int generation) async {
+    final raw = await store.read('adopt:$owner');
+    if (raw == null) return;
+    final source = raw['owner'];
+    final record = ProfileRecord.parse(raw);
+    Uint8List? jpeg;
+    try {
+      if (source is String && ProfileCipher.validId(source) && record != null) {
+        jpeg = await record.decrypt(source);
+      }
+    } on Object {
+      // A damaged optional own-profile record must not stall normal sync.
+    }
+    _assertCurrent(owner, generation);
+    if (jpeg == null || !validProfileJpeg(jpeg)) {
+      await store.delete('adopt:$owner');
+      return;
+    }
+    final head = await api.head();
+    _assertCurrent(owner, generation);
+    if (head.version != 0 ||
+        head.id != null ||
+        await store.record(owner) != null ||
+        await store.read('pending:$owner') != null) {
+      await store.delete('adopt:$owner');
+      return;
+    }
+    // Never reuse the previous identity's key/object binding or revision.
+    final id = const Uuid().v4();
+    final key = await ProfileCipher.newKey();
+    final bytes = await ProfileCipher.encrypt(
+      owner: owner,
+      avatarId: id,
+      key: key,
+      jpeg: jpeg,
+    );
+    final candidate = ProfileRecord(
+      ProfileGrant(
+        version: 1,
+        key: key,
+        avatarId: id,
+        size: bytes.length,
+        digest: Uint8List.fromList(sha256.convert(bytes).bytes),
+      ),
+      ciphertext: bytes,
+    );
+    await store.db.transaction(() async {
+      _assertCurrent(owner, generation);
+      if (await store.record(owner) == null &&
+          await store.read('pending:$owner') == null) {
+        await store.write('pending:$owner', candidate.toJson());
+      }
+      await store.delete('adopt:$owner');
+    });
+  }
 
   void _assertCurrent(String owner, int generation) {
     if (self() != owner || store.generation != generation) {
@@ -64,7 +126,7 @@ class ProfileService extends ChangeNotifier {
       _assertCurrent(owner, generation);
       final jpeg = await prepareProfileImage(input);
       _assertCurrent(owner, generation);
-      if (await store.read('pending:$owner') != null) {
+      if (await _hasPending(owner)) {
         throw StateError('Retry or discard the pending profile first');
       }
       final version = await _candidateVersion(owner, generation);
@@ -96,7 +158,7 @@ class ProfileService extends ChangeNotifier {
     final generation = store.generation;
     return _run(() async {
       _assertCurrent(owner, generation);
-      if (await store.read('pending:$owner') != null) {
+      if (await _hasPending(owner)) {
         throw StateError('Retry or discard the pending profile first');
       }
       final record = ProfileRecord(
@@ -136,18 +198,22 @@ class ProfileService extends ChangeNotifier {
   Future<void> retryPending() {
     final owner = _owner();
     final generation = store.generation;
-    return _run(() {
+    return _run(() async {
       _assertCurrent(owner, generation);
-      return _retry(owner);
+      await _adopt(owner, generation);
+      await _retry(owner);
     });
   }
 
   Future<void> discardPending() {
     final owner = _owner();
     final generation = store.generation;
-    return _run(() {
+    return _run(() async {
       _assertCurrent(owner, generation);
-      return store.delete('pending:$owner');
+      await store.db.transaction(() async {
+        await store.delete('pending:$owner');
+        await store.delete('adopt:$owner');
+      });
     });
   }
 
