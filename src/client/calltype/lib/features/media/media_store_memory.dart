@@ -52,6 +52,13 @@ class MemoryMediaStore implements MediaStore {
     return true;
   }
 
+  /// Explicit intent owns both partial and completed bytes outside auto LRU.
+  void promoteToManual(String folder) {
+    _automatic.remove(folder);
+    _reserved.remove(folder);
+    _autoEvicted.remove(folder);
+  }
+
   void finishAuto(String folder, {required bool success}) {
     _reserved.remove(folder);
     if (!success && !_parts.keys.any((key) => key.startsWith('$folder/'))) {

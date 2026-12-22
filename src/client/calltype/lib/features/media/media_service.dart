@@ -192,6 +192,8 @@ class MediaService extends ChangeNotifier {
   final _uploads = <String, MediaProgress>{};
   final _downloads = <String, MediaProgress>{};
   final _downloadFutures = <String, Future<void>>{};
+  final _automaticDownloads = <String>{};
+  final _automaticOwners = <String, Object>{};
   final _uploadTokens = <String, CancelToken>{};
   final _downloadTokens = <String, CancelToken>{};
   final _local = <String, bool>{};
@@ -437,10 +439,41 @@ class MediaService extends ChangeNotifier {
   Future<void> waitForDownload(String id) =>
       _downloadFutures[id] ?? Future<void>.value();
 
+  /// Scheduler ownership is separate from sharing a transfer Future. A queue
+  /// must not acquire an existing manual transfer, nor cancel a promoted one.
+  Future<bool> downloadAutomatically(
+    MediaInfo info, {
+    required Object owner,
+  }) async {
+    if (_downloadFutures.containsKey(info.id)) return false;
+    _automaticOwners[info.id] = owner;
+    try {
+      await download(info, automatic: true);
+      return identical(_automaticOwners[info.id], owner);
+    } finally {
+      if (identical(_automaticOwners[info.id], owner)) {
+        _automaticOwners.remove(info.id);
+      }
+    }
+  }
+
+  void cancelAutomaticDownload(String id, {required Object owner}) {
+    if (identical(_automaticOwners[id], owner)) cancelDownload(id);
+  }
+
   /// Downloads, verifies and stores [info] for a tap or foreground policy.
   /// Resumes after the chunks a previous attempt already decrypted to the
   /// `.part` file. Errors end up in [downloadOf]; nothing is thrown.
   Future<void> download(MediaInfo info, {bool automatic = false}) {
+    if (!automatic) {
+      // Promotion must precede deduplication and asynchronous exists checks:
+      // an explicit retry owns its partial bytes as well as the final file.
+      _automaticDownloads.remove(info.id);
+      _automaticOwners.remove(info.id);
+      if (store case final MemoryMediaStore memory) {
+        memory.promoteToManual(info.id);
+      }
+    }
     final running = _downloadFutures[info.id];
     if (running != null) return running;
     if (info.isDraft || info.size > maxBytes) return Future<void>.value();
@@ -448,6 +481,7 @@ class MediaService extends ChangeNotifier {
     // taps while queued/running must not schedule a second relay request.
     final done = Completer<void>();
     _downloadFutures[info.id] = done.future;
+    if (automatic) _automaticDownloads.add(info.id);
     final token = CancelToken();
     _downloadTokens[info.id] = token;
     unawaited(() async {
@@ -463,17 +497,24 @@ class MediaService extends ChangeNotifier {
           return;
         }
         final memory = store is MemoryMediaStore ? store as MemoryMediaStore : null;
-        if (automatic && memory != null && !memory.reserveAuto(info.id, info.size)) return;
+        if (_automaticDownloads.contains(info.id) &&
+            memory != null &&
+            !memory.reserveAuto(info.id, info.size)) {
+          return;
+        }
         try {
           await _download(info, token);
         } finally {
-          if (automatic) memory?.finishAuto(info.id, success: _local[info.id] == true);
+          if (_automaticDownloads.contains(info.id)) {
+            memory?.finishAuto(info.id, success: _local[info.id] == true);
+          }
         }
       } catch (_) {
         _set(_downloads, info.id, const MediaProgress(MediaPhase.failed));
       } finally {
         _downloadTokens.remove(info.id);
         _downloadFutures.remove(info.id);
+        _automaticDownloads.remove(info.id);
         done.complete();
       }
     }());

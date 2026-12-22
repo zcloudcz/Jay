@@ -5,6 +5,8 @@ import 'package:calltype/features/media/media_auto_download.dart';
 import 'package:calltype/features/media/media_service.dart';
 import 'package:calltype/features/media/media_store_memory.dart';
 import 'package:calltype_core/media/media_info.dart';
+import 'package:calltype_core/network/media_api.dart';
+import 'package:dio/dio.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -58,7 +60,103 @@ class QueueMedia extends MediaService {
   void finish(String id) => gates[id]!.complete();
 }
 
+/// A gate at relay entry makes ownership assertions independent of wall time.
+class OwnershipRemote extends FakeMediaRemote {
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  CancelToken? token;
+
+  @override
+  Future<MediaDownload> download(
+    String id, {
+    int from = 0,
+    CancelToken? cancel,
+  }) async {
+    token = cancel;
+    entered.complete();
+    await release.future;
+    return super.download(id, from: from, cancel: cancel);
+  }
+}
+
 void main() {
+  for (final manualFirst in [true, false]) {
+    for (final action in ['pause', 'preference', 'cancel', 'dispose']) {
+      test('manual first=$manualFirst survives scheduler $action', () async {
+        final remote = OwnershipRemote();
+        final store = MemoryMediaStore(autoBudgetBytes: 8);
+        final media = MediaService(remote: remote, store: store);
+        final (info, blob) = await encryptForTest(Uint8List(4));
+        remote.blobs[info.id] = blob;
+        final queue = MediaAutoDownloader(media: media, foreground: true);
+        var allowed = true;
+        late Future<void> manual;
+        if (manualFirst) {
+          manual = media.download(info);
+          await remote.entered.future.timeout(const Duration(seconds: 5));
+          queue.enqueue(info, allowed: () => allowed);
+        } else {
+          queue.enqueue(info, allowed: () => allowed);
+          await remote.entered.future.timeout(const Duration(seconds: 5));
+          manual = media.download(info); // Promote the existing automatic job.
+        }
+        switch (action) {
+          case 'pause':
+            queue.setForeground(false);
+          case 'preference':
+            allowed = false;
+            queue.recheck();
+          case 'cancel':
+            queue.cancel(info.id);
+          case 'dispose':
+            queue.dispose();
+        }
+        expect(remote.token!.isCancelled, isFalse);
+        expect(store.automaticBytes, 0);
+        remote.release.complete();
+        await manual.timeout(const Duration(seconds: 5));
+        expect(remote.downloads, 1);
+        expect(media.isLocal(info), isTrue);
+        expect(store.reserveAuto('pressure', 8), isTrue);
+        expect(await store.exists(info.id, info.name), isTrue);
+        if (action != 'dispose') {
+          await queue.clear();
+          queue.dispose();
+        }
+        media.dispose();
+      });
+    }
+  }
+
+  test(
+    'manual retry promotes failed automatic partial before relay resumes',
+    () async {
+      final remote = FakeMediaRemote();
+      final store = MemoryMediaStore(autoBudgetBytes: 2 * mediaMinChunkSize);
+      final media = MediaService(remote: remote, store: store);
+      final (info, blob) = await encryptForTest(
+        Uint8List(mediaMinChunkSize + 123),
+      );
+      remote.blobs[info.id] = blob;
+      remote.failAfterBytes = mediaMinChunkSize + 16;
+      await media.download(info, automatic: true);
+      expect(media.downloadOf(info.id)?.phase, MediaPhase.failed);
+      expect(store.automaticBytes, info.size);
+      remote.failAfterBytes = null;
+      final retry = media.download(info);
+      expect(store.automaticBytes, 0, reason: 'promotion is synchronous');
+      expect(store.reserveAuto('pressure', 2 * mediaMinChunkSize), isTrue);
+      expect(
+        (await store.openPart(info.id, info.name)).existingLength,
+        mediaMinChunkSize,
+      );
+      await retry;
+      expect(remote.downloadFrom, [0, mediaMinChunkSize + 16]);
+      expect(await store.exists(info.id, info.name), isTrue);
+      media.dispose();
+    },
+  );
+
   test(
     'two concurrent, id dedupe, newest-first bounded queue and session cancel',
     () {
@@ -278,6 +376,11 @@ void main() {
       final manual = media.download(info);
       expect(identical(automatic, manual), isTrue);
       await Future.wait([automatic, manual]);
+      expect(
+        store.automaticBytes,
+        0,
+        reason: 'manual promotion during exists must prevent auto reservation',
+      );
       expect(remote.downloads, 1);
       await media.download(info);
       expect(

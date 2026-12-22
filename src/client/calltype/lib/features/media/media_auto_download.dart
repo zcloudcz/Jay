@@ -166,7 +166,9 @@ class MediaAutoDownloader extends ChangeNotifier {
   void cancel(String id) {
     _cancelled.add(id);
     _pending.remove(id);
-    if (_running.containsKey(id)) media.cancelDownload(id);
+    if (_running.containsKey(id)) {
+      media.cancelAutomaticDownload(id, owner: this);
+    }
     _pump();
   }
 
@@ -177,7 +179,7 @@ class MediaAutoDownloader extends ChangeNotifier {
       _timer?.cancel();
       for (final item in _running.values) {
         item.interrupted = true;
-        media.cancelDownload(item.info.id);
+        media.cancelAutomaticDownload(item.info.id, owner: this);
       }
     }
     _pump();
@@ -187,7 +189,9 @@ class MediaAutoDownloader extends ChangeNotifier {
   /// switched to Manual while another transfer was using a slot.
   void recheck() {
     for (final item in _running.values.toList()) {
-      if (!item.allowed()) media.cancelDownload(item.info.id);
+      if (!item.allowed()) {
+        media.cancelAutomaticDownload(item.info.id, owner: this);
+      }
     }
     _pump();
   }
@@ -237,6 +241,7 @@ class MediaAutoDownloader extends ChangeNotifier {
   Future<void> _attempt(_QueuedMedia item) async {
     final id = item.info.id;
     var attempted = false;
+    var owned = true;
     var valid = true;
     final generation = _generation;
     try {
@@ -256,13 +261,14 @@ class MediaAutoDownloader extends ChangeNotifier {
       // Its terminal result must win over the older scheduled retry.
       if (_terminal(id) || !media.canScheduleAutoDownload(item.info)) return;
       attempted = true;
-      await media.download(item.info, automatic: true);
+      owned = await media.downloadAutomatically(item.info, owner: this);
     } catch (_) {
       // MediaService reports transfer failures through downloadOf. A failing
       // injected storage seam must still release the scheduler slot.
     } finally {
       _running.remove(id);
       if (valid &&
+          owned &&
           generation == _generation &&
           !_disposed &&
           !_cancelled.contains(id) &&
@@ -308,7 +314,7 @@ class MediaAutoDownloader extends ChangeNotifier {
     _disposed = true;
     _timer?.cancel();
     for (final id in _running.keys) {
-      media.cancelDownload(id);
+      media.cancelAutomaticDownload(id, owner: this);
     }
     _pending.clear();
     super.dispose();
