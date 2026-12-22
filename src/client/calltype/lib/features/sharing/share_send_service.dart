@@ -13,6 +13,7 @@ import '../chat/chat_controller.dart';
 import '../chat/image_compression.dart';
 import '../media/media_service.dart';
 import 'share_intake.dart';
+import 'share_draft.dart';
 
 /// The explicit review snapshot. Original item indexes preserve removals/order.
 /// Text is a separate message; caption belongs to the first retained file only.
@@ -64,6 +65,7 @@ class ShareSendService {
   }) : _openFile = openFile ?? openNativeFile,
        _waitForRateLimit = waitForRateLimit ?? Future<void>.delayed;
 
+  late final draft = ShareDraft(secrets, identity);
   final AppDatabase database;
   final SecretStore secrets;
   final ShareIntake intake;
@@ -77,32 +79,10 @@ class ShareSendService {
   final Future<PickedMedia> Function(SharedItem) _openFile;
   final Future<void> Function(Duration) _waitForRateLimit;
 
-  /// Only local import and read-only permission checks are replayed here, never
-  /// a delivery. Receipts stay durable; network delivery belongs to the outbox.
   Future<T> _rateLimited<T>(
     Future<T> Function() action,
     void Function() check,
-  ) async {
-    for (var attempt = 0; ; attempt++) {
-      check();
-      try {
-        return await action();
-      } on DioException catch (error) {
-        if (error.response?.statusCode != 429 || attempt >= 3) rethrow;
-        final seconds = int.tryParse(
-          error.response?.headers.value('retry-after') ?? '',
-        );
-        // Production supplies delta-seconds. Missing/invalid headers wait a
-        // whole API window instead of hammering the same exhausted limiter.
-        final delay = Duration(
-          seconds: seconds == null || seconds < 1 ? 60 : seconds,
-        );
-        if (delay > const Duration(minutes: 5)) rethrow;
-        await _waitForRateLimit(delay);
-        check();
-      }
-    }
-  }
+  ) => withShareRateLimit(action, check, wait: _waitForRateLimit);
 
   static final _busy = Expando<bool>();
   Completer<void>? _importing;
@@ -303,6 +283,7 @@ class ShareSendService {
     if (_busy[database] == true) {
       throw StateError('Another share importer active');
     }
+    await draft.clear();
     final pending = await intake.pending();
     final prefix = 'share:receipt:$identity:';
     final receipts = await (database.select(
@@ -329,6 +310,7 @@ class ShareSendService {
   Future<void> _cleanup(String id) async {
     // Native clear can fail. Keep the durable completed receipt so a new
     // process retries cleanup, not sending. Delete private review only last.
+    await draft.clear(id);
     await intake.clear(id);
     final receipt = await _receipt(id);
     for (final messageId
@@ -384,12 +366,15 @@ class ShareSendService {
     if (_busy[database] == true) return;
     _busy[database] = true;
     try {
+      now ??= DateTime.now();
+      await draft.prune(session, now);
+      session.check();
       final prefix = 'share:receipt:$identity:';
       final rows = await (database.select(
         database.backupState,
       )..where((s) => s.key.like('$prefix%'))).get();
       session.check();
-      final cutoff = (now ?? DateTime.now())
+      final cutoff = now
           .subtract(const Duration(hours: 24))
           .millisecondsSinceEpoch;
       for (final row in rows) {
@@ -467,4 +452,33 @@ Future<PickedMedia> resizedPhoto(PickedMedia source) async {
     fit.bytes!,
     mimeType: 'image/jpeg',
   );
+}
+
+/// Only local import and read-only permission checks are replayed here, never
+/// a delivery. Receipts stay durable; network delivery belongs to the outbox.
+Future<T> withShareRateLimit<T>(
+  Future<T> Function() action,
+  void Function() check, {
+  Future<void> Function(Duration) wait = Future<void>.delayed,
+}) async {
+  for (var attempt = 0; ; attempt++) {
+    check();
+    try {
+      return await action();
+    } on DioException catch (error) {
+      if (error.response?.statusCode != 429 || attempt >= 3) rethrow;
+      final seconds = int.tryParse(
+        error.response?.headers.value('retry-after') ?? '',
+      );
+      // Production supplies delta-seconds. Missing/invalid headers wait a
+      // whole API window instead of hammering the same exhausted limiter.
+      final delay = Duration(
+        seconds: seconds == null || seconds < 1 ? 60 : seconds,
+      );
+      if (delay > const Duration(minutes: 5)) rethrow;
+      check();
+      await wait(delay);
+      check();
+    }
+  }
 }

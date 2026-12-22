@@ -1,3 +1,6 @@
+import 'package:calltype/features/sharing/share_target_scan.dart';
+import 'package:calltype/features/sharing/share_page.dart';
+import 'package:calltype/features/sharing/share_intake.dart';
 import 'dart:convert';
 import 'package:calltype/features/sharing/share_target_policy.dart';
 import 'package:calltype_core/network/api_client.dart';
@@ -120,6 +123,34 @@ void main() {
           isTrue,
           reason: 'failed cached Future must not poison the rest of the scan',
         );
+        final gate = ShareGate()
+          ..identity = owner
+          ..onboarded = true
+          ..unlocked = true
+          ..resumed = true;
+        final lease = gate.capture();
+        final check = policy.chooserCheck(lease.check);
+        final attempts = <String>[];
+        api.limited = true;
+        final chooser = ShareTargetScan<String>(
+          lease,
+          () async => ['first', group, 'last'],
+          (id) async {
+            attempts.add(id);
+            if (id == group && !await check(id)) return null;
+            return ShareTarget(id, id);
+          },
+          wait: (delay) async {
+            expect(delay, const Duration(seconds: 7));
+            api.limited = false;
+          },
+        );
+        expect((await chooser.resume().toList()).map((t) => t.id), [
+          'first',
+          group,
+          'last',
+        ]);
+        expect(attempts, ['first', group, group, 'last']);
       } finally {
         await node.close();
         await server.close();

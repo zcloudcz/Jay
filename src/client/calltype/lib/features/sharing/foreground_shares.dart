@@ -15,6 +15,7 @@ import 'binary_paste.dart';
 import 'composer_intake.dart';
 import 'native_share_intake.dart';
 import 'share_intake.dart';
+import 'share_target_scan.dart';
 import 'share_page.dart';
 import 'share_runtime.dart';
 import 'share_send_service.dart';
@@ -77,7 +78,23 @@ class ForegroundShares implements ShareLifecycle, ComposerShares {
     _dismiss();
   }
 
+  // A preferred target is checked before a route exists. Wake that wait on
+  // dismissal so a reset or fast unlock need not wait for the API window.
+  Completer<void>? _preferredWait;
+  Future<void> _waitForPreferred(Duration delay) async {
+    final wake = _preferredWait = Completer<void>();
+    final timer = Timer(delay, wake.complete);
+    try {
+      await wake.future;
+    } finally {
+      timer.cancel();
+      _preferredWait = null;
+    }
+  }
+
   void _dismiss() {
+    final wake = _preferredWait;
+    if (wake != null && !wake.isCompleted) wake.complete();
     final route = _route;
     _route = null;
     if (route != null && route.isActive) {
@@ -186,11 +203,17 @@ class ForegroundShares implements ShareLifecycle, ComposerShares {
         final saved = await sender.loadReview(payload.id);
         lease.check();
         if (!context.mounted) return false;
+        final draft = saved == null
+            ? await sender.draft.load(lease, payload.id)
+            : null;
+        lease.check();
+        if (!context.mounted) return false;
         final preferred =
             saved?.conversationId ??
+            draft?.conversationId ??
             (intake is ComposerIntake ? intake.target : null);
         ShareTarget? initial;
-        if (preferred != null) {
+        if (preferred != null && preferred.isNotEmpty) {
           final row = await (db.select(
             db.conversations,
           )..where((t) => t.id.equals(preferred))).getSingleOrNull();
@@ -198,7 +221,11 @@ class ForegroundShares implements ShareLifecycle, ComposerShares {
           if (!context.mounted) return false;
           if (row != null &&
               (saved != null ||
-                  await policy.chooserCheck(lease.check)(preferred))) {
+                  await withShareRateLimit(
+                    () => policy.chooserCheck(lease.check)(preferred),
+                    lease.check,
+                    wait: _waitForPreferred,
+                  ))) {
             lease.check();
             if (!context.mounted) return false;
             initial = await _target(db, row, spaces, lease);
@@ -209,6 +236,13 @@ class ForegroundShares implements ShareLifecycle, ComposerShares {
         if (!context.mounted || nav == null || !nav.mounted || _route != null) {
           return false;
         }
+        final scan = _targets(
+          db,
+          policy,
+          spaces,
+          lease,
+          payload.items.isNotEmpty,
+        );
         final route = MaterialPageRoute<bool>(
           fullscreenDialog: true,
           builder: (_) => Navigator(
@@ -219,13 +253,10 @@ class ForegroundShares implements ShareLifecycle, ComposerShares {
                 restored: saved,
                 initialTarget: initial,
                 open: open,
-                targets: () => _targets(
-                  db,
-                  policy,
-                  spaces,
-                  lease,
-                  payload.items.isNotEmpty,
-                ),
+                draft: draft,
+                saveDraft: (review) =>
+                    sender.draft.save(lease, payload, review),
+                targets: scan.resume,
                 cancel: () => sender.cancel(payload.id),
                 retry: () {
                   if (gate.canPresent) _runtime?.refresh();
@@ -289,30 +320,34 @@ class ForegroundShares implements ShareLifecycle, ComposerShares {
     );
   }
 
-  Stream<ShareTarget> _targets(
+  ShareTargetScan<Conversation> _targets(
     AppDatabase db,
     ShareTargetPolicy policy,
     SpaceController spaces,
     ShareSession lease,
     bool attachments,
-  ) async* {
-    lease.check();
-    final rows = await db.select(db.conversations).get();
-    lease.check();
-    rows.sort(
-      (a, b) => (b.lastMessageAt?.millisecondsSinceEpoch ?? 0).compareTo(
-        a.lastMessageAt?.millisecondsSinceEpoch ?? 0,
-      ),
-    );
+  ) {
     final allowed = policy.chooserCheck(lease.check);
-    for (final row in rows) {
-      lease.check();
-      if (attachments && row.organizationId != null) continue;
-      if (!await allowed(row.id)) continue;
-      lease.check();
-      if (!context.mounted) return;
-      yield await _target(db, row, spaces, lease);
-    }
+    return ShareTargetScan(
+      lease,
+      () async {
+        final rows = await db.select(db.conversations).get();
+        lease.check();
+        rows.sort(
+          (a, b) => (b.lastMessageAt?.millisecondsSinceEpoch ?? 0).compareTo(
+            a.lastMessageAt?.millisecondsSinceEpoch ?? 0,
+          ),
+        );
+        return rows;
+      },
+      (row) async {
+        if (attachments && row.organizationId != null) return null;
+        if (!await allowed(row.id)) return null;
+        lease.check();
+        if (!context.mounted) throw StateError('Session ended');
+        return _target(db, row, spaces, lease);
+      },
+    );
   }
 
   @override
@@ -365,6 +400,7 @@ class ForegroundShares implements ShareLifecycle, ComposerShares {
     close();
     final runtime = _runtime;
     if (runtime != null) {
+      await runtime.sender.draft.idle;
       await runtime.dispose();
       await _disposeIntake(runtime.intake);
     }

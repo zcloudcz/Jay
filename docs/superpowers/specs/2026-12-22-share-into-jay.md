@@ -102,7 +102,10 @@ The previous owner remains recorded and the new session cannot present those
 drafts until cleanup succeeds.
 
 The chooser uses the current target policy, with block and space evidence
-shared within one scan only. Each explicit send still revalidates permissions.
+shared within one scan only. A 429 pauses the scan at the same row for
+Retry-After (60 seconds by default, at most three waits of up to five minutes
+each). Earlier results remain searchable. Manual Retry continues at that row
+after exhaustion. Each explicit send still revalidates permissions.
 Short text accompanying files starts as a caption. Longer text starts as a
 separate message. Resizing stores original item indexes in the secure review
 and regenerates the JPEG from the staged original on retry.
@@ -126,9 +129,13 @@ Web staged files and outgoing media persist in origin-local IndexedDB
 site data and private browsing. Local plaintext has the browser origin's
 protection. Received downloads remain in memory. An incomplete staging journal
 is cleaned on the next scan. Cancel, expiry and reset clean uncommitted copies.
-Account deletion clears the media database. An unsubmitted review reopens from
-the original staged payload. After Send the secure review and per-item receipts
-govern retry. Browser reload recovery needs testing in real browsers.
+Account deletion clears the media database. The current FIFO batch has one editable
+snapshot per identity in SecureStorage (`ct_share_edit:<identity>`). Each edit
+queues a serialized save of target, text, caption, ordered original indexes
+and resize choices. Reopening waits for pending writes and requires a fresh
+unlocked lease and matching batch. Cancel, completion, expiry and identity
+reset clear the snapshot. Autosave creates no send receipt. After Send the secure
+review and per-item receipts govern retry. Browser reload recovery needs testing in real browsers.
 
 Tests: share_intake_test.dart, share_send_service_test.dart and
 share_target_policy_test.dart cover manifest/gate/native channel, actual E2E

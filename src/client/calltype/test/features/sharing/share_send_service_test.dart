@@ -212,6 +212,49 @@ void main() {
           )
           as Map<String, dynamic>;
 
+  test(
+    'autosave never commits a review or receipt and clears on expiry, cancel and send',
+    () async {
+      final service = sender();
+      final p = payload();
+      intake.rows = [p];
+      final edit = review(text: 'edited');
+      final lease = gate.capture();
+      await service.draft.save(lease, p, edit);
+      expect(await service.loadReview(batchId), isNull);
+      expect(
+        await (alice.db.select(
+          alice.db.backupState,
+        )..where((t) => t.key.like('share:receipt:%'))).get(),
+        isEmpty,
+      );
+      expect(hub.sent, isEmpty);
+      await service.pruneExpired(
+        now: p.createdAt.add(const Duration(hours: 25)),
+      );
+      expect(await service.draft.load(lease, batchId), isNull);
+      await service.draft.save(lease, p, edit);
+      await service.send(
+        payload: p,
+        review: review(text: 'final'),
+        chat: chat,
+      );
+      expect((await decrypt(hub.sent.single.$2))['body'], 'final');
+      expect(await service.draft.load(lease, batchId), isNull);
+      final next = SharedPayload(
+        id: 'second',
+        createdAt: DateTime.now(),
+        text: 'cancel',
+        items: const [],
+      );
+      intake.rows = [next];
+      await service.draft.save(lease, next, edit);
+      await service.cancel(next.id);
+      expect(await service.draft.load(lease, next.id), isNull);
+      expect(hub.sent, hasLength(1));
+    },
+  );
+
   testWidgets(
     'review explicitly imports text and media, and Cancel clears a second batch',
     (tester) async {

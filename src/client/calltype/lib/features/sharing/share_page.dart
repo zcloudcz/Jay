@@ -32,6 +32,8 @@ class SharePage extends StatefulWidget {
     required this.send,
     required this.cancel,
     this.restored,
+    this.draft,
+    this.saveDraft,
     this.initialTarget,
     this.retry,
   });
@@ -43,6 +45,8 @@ class SharePage extends StatefulWidget {
   final Future<void> Function(ShareReview) send;
   final Future<void> Function() cancel;
   final ShareReview? restored;
+  final ShareReview? draft;
+  final Future<void> Function(ShareReview)? saveDraft;
   final ShareTarget? initialTarget;
   @override
   State<SharePage> createState() => _SharePageState();
@@ -50,14 +54,16 @@ class SharePage extends StatefulWidget {
 
 class _SharePageState extends State<SharePage> {
   late ShareTarget? _target = widget.initialTarget;
-  late final _items = [...?widget.restored?.items];
-  late final _resized = {...?widget.restored?.resized};
+  late final _items = [...?_snapshot?.items];
+  late final _resized = {...?_snapshot?.resized};
   final _targets = <ShareTarget>[];
   final _text = TextEditingController();
   final _caption = TextEditingController();
   StreamSubscription<ShareTarget>? _subscription;
   bool _busy = false, _loading = false, _failed = false;
+  bool _scanFailed = false;
   String _query = '';
+  ShareReview? get _snapshot => widget.restored ?? widget.draft;
   bool get _fixed => widget.restored != null;
   bool get _current {
     if (!mounted) return false;
@@ -73,14 +79,14 @@ class _SharePageState extends State<SharePage> {
   void initState() {
     super.initState();
     final payload = widget.payload;
-    final saved = widget.restored;
+    final saved = _snapshot;
     if (saved == null) {
       _items.addAll(List.generate(payload.items.length, (i) => i));
     }
     final asCaption = _items.isNotEmpty && payload.text.length <= 4096;
     _text.text = saved?.text ?? (asCaption ? '' : payload.text);
     _caption.text = saved?.caption ?? (asCaption ? payload.text : '');
-    if (saved != null) {
+    if (_fixed && saved != null) {
       _target ??= ShareTarget(saved.conversationId, saved.conversationId);
     }
     if (_target == null && payload.error == null) _load();
@@ -89,13 +95,14 @@ class _SharePageState extends State<SharePage> {
   void _load() {
     if (!mounted || !_current) return;
     _loading = true;
-    _targets.clear();
+    if (!_scanFailed) _targets.clear();
+    _scanFailed = false;
     _subscription = widget.targets().listen(
       (target) {
         if (_current) setState(() => _targets.add(target));
       },
       onError: (Object _) {
-        if (_current) setState(() => _failed = true);
+        if (_current) setState(() => _scanFailed = true);
       },
       onDone: () {
         if (_current) setState(() => _loading = false);
@@ -111,6 +118,28 @@ class _SharePageState extends State<SharePage> {
     super.dispose();
   }
 
+  ShareReview _review() => ShareReview(
+    conversationId: _target?.id ?? '',
+    text: _text.text,
+    caption: _caption.text,
+    items: _items,
+    resized: _resized.toList(),
+  );
+
+  void _edit(VoidCallback change) {
+    if (!_current || _fixed || _busy) return;
+    setState(change);
+    unawaited(_save());
+  }
+
+  Future<void> _save() async {
+    try {
+      await widget.saveDraft?.call(_review());
+    } catch (_) {
+      if (_current) setState(() => _failed = true);
+    }
+  }
+
   Future<void> _finish({bool cancel = false}) async {
     if (!_current || _busy) return;
     final navigator = Navigator.of(context, rootNavigator: true);
@@ -119,16 +148,7 @@ class _SharePageState extends State<SharePage> {
       if (cancel) {
         await widget.cancel();
       } else {
-        await widget.send(
-          widget.restored ??
-              ShareReview(
-                conversationId: _target!.id,
-                text: _text.text,
-                caption: _caption.text,
-                items: _items,
-                resized: _resized.toList(),
-              ),
-        );
+        await widget.send(widget.restored ?? _review());
       }
       if (_current) navigator.pop(true);
     } catch (_) {
@@ -152,7 +172,7 @@ class _SharePageState extends State<SharePage> {
   Future<void> _resize(int i) async {
     if (!_current || _busy || _fixed) return;
     if (_resized.contains(i)) {
-      setState(() => _resized.remove(i));
+      _edit(() => _resized.remove(i));
       return;
     }
     setState(() => _busy = true);
@@ -173,7 +193,10 @@ class _SharePageState extends State<SharePage> {
           ),
         ),
       );
-      if (_current && result != null) _resized.add(i);
+      if (_current && result != null) {
+        _resized.add(i);
+        unawaited(_save());
+      }
     } catch (_) {
       if (_current) setState(() => _failed = true);
     } finally {
@@ -195,15 +218,22 @@ class _SharePageState extends State<SharePage> {
       child: Scaffold(
         appBar: AppBar(
           automaticallyImplyLeading: false,
-          leading: target == null || _fixed || widget.initialTarget != null
+          leading:
+              target == null ||
+                  _fixed ||
+                  (widget.initialTarget != null && widget.draft == null)
               ? null
               : BackButton(
                   onPressed: () {
                     if (_busy || !_current) return;
-                    setState(() {
+                    _edit(() {
                       _target = null;
                       _query = '';
-                      _load();
+                      if (_subscription == null) {
+                        _load();
+                      } else {
+                        _subscription!.resume();
+                      }
                     });
                   },
                 ),
@@ -220,7 +250,9 @@ class _SharePageState extends State<SharePage> {
             children: [
               if (_busy || (_loading && target == null))
                 const LinearProgressIndicator(),
-              if (_failed || widget.payload.error != null)
+              if (_failed ||
+                  (target == null && _scanFailed) ||
+                  widget.payload.error != null)
                 Text(
                   l.shareFailed,
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
@@ -246,7 +278,7 @@ class _SharePageState extends State<SharePage> {
                                     labelText: l.chatPhotoCaptionHint,
                                     counterText: '${_caption.text.length}/4096',
                                   ),
-                                  onChanged: (_) => setState(() {}),
+                                  onChanged: (_) => _edit(() {}),
                                 ),
                               TextField(
                                 controller: _text,
@@ -258,7 +290,7 @@ class _SharePageState extends State<SharePage> {
                                   counterText:
                                       '${utf8.encode(_text.text).length}/65536 B',
                                 ),
-                                onChanged: (_) => setState(() {}),
+                                onChanged: (_) => _edit(() {}),
                               ),
                               FilledButton.icon(
                                 icon: const Icon(Icons.send_rounded),
@@ -312,8 +344,8 @@ class _SharePageState extends State<SharePage> {
           subtitle: handle == null || handle == title ? null : Text(handle),
           onTap: () {
             if (!mounted || !_current) return;
-            _subscription?.cancel();
-            setState(
+            _subscription?.pause();
+            _edit(
               () => _target = ShareTarget(
                 target.id,
                 title,
@@ -337,8 +369,8 @@ class _SharePageState extends State<SharePage> {
             onChanged: (s) => setState(() => _query = s.trim().toLowerCase()),
           ),
         ),
-        if (!_loading && rows.isEmpty) ...[
-          Text(l.chatListEmpty),
+        if (!_loading && (rows.isEmpty || _scanFailed)) ...[
+          if (rows.isEmpty) Text(l.chatListEmpty),
           TextButton(
             onPressed: () => setState(_load),
             child: Text(l.commonRetry),
@@ -355,7 +387,7 @@ class _SharePageState extends State<SharePage> {
     final image =
         item.size <= 16 * 1024 * 1024 &&
         (item.mime.startsWith('image/') || isImageAttachmentName(item.name));
-    void move(int delta) => setState(() {
+    void move(int delta) => _edit(() {
       _items.removeAt(position);
       _items.insert(position + delta, i);
     });
@@ -400,7 +432,7 @@ class _SharePageState extends State<SharePage> {
                 IconButton(
                   tooltip: l.devicesRemove,
                   icon: const Icon(Icons.close),
-                  onPressed: () => setState(() {
+                  onPressed: () => _edit(() {
                     _items.remove(i);
                     _resized.remove(i);
                     if (_items.isEmpty && _caption.text.isNotEmpty) {
