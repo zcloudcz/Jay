@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:calltype/features/profile/profile_audience.dart';
+import 'package:calltype/features/profile/profile_api.dart';
 import 'package:calltype/features/profile/profile_distribution.dart';
 import 'package:calltype/features/profile/profile_sender.dart';
 import 'package:calltype/features/profile/profile_service.dart';
@@ -206,6 +207,129 @@ void main() {
       expect(ProfileGrant.decode(sender.calls.single.body)!.version, 5);
     },
   );
+
+  test(
+    '100 peers batch capabilities and resume after rate limiting and restart',
+    () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final api = Api();
+      final profiles = ProfileService(
+        store: ProfileStore(db, Secrets()),
+        api: api,
+        self: () => phoneId,
+      );
+      addTearDown(profiles.dispose);
+      await profiles.setPhoto(image());
+      final people = {
+        for (var i = 1; i <= 100; i++)
+          'b0000000-0000-4000-8000-${i.toString().padLeft(12, '0')}',
+      };
+      final sender = Sender();
+      final resolved = <String>[];
+      final batches = <List<String>>[];
+      var limited = false;
+      ProfileDistribution create() => ProfileDistribution(
+        profiles: profiles,
+        sender: sender,
+        audience: () async => people,
+        selfDevice: () => phoneId,
+        verifiedDevices: (id) async {
+          if (id == phoneId) return [phoneId, webId];
+          if (limited) throw StateError('429');
+          resolved.add(id);
+          return [id];
+        },
+        capableDevices: (ids) async {
+          batches.add(ids.toList());
+          return ids.toList();
+        },
+      );
+      await create().sync();
+      expect(sender.calls.where((c) => c.type == profileType), hasLength(8));
+      expect(batches.last, hasLength(8));
+      limited = true;
+      await profiles.receive(botId, const ProfileGrant(version: 2).encode());
+      await expectLater(create().sync(), throwsStateError);
+      // Peer API failure cannot stop a late own descriptor sync.
+      expect(
+        sender.calls.any(
+          (c) => c.type == profileSyncType && c.body.contains(botId),
+        ),
+        isTrue,
+      );
+      limited = false;
+      for (var pass = 0; pass < 12; pass++) {
+        final dist = create();
+        await dist.sync();
+        expect(dist.needsAudienceRetry, pass != 11);
+      }
+      expect(resolved.length, 100);
+      expect(resolved.toSet().length, 100, reason: 'No scan restart after 429');
+      expect(sender.calls.where((c) => c.type == profileType), hasLength(100));
+    },
+  );
+
+  test('own companions sync even when live audience loading fails', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final profiles = ProfileService(
+      store: ProfileStore(db, Secrets()),
+      api: Api(),
+      self: () => phoneId,
+    );
+    addTearDown(profiles.dispose);
+    await profiles.setPhoto(image());
+    final sender = Sender();
+    final dist = ProfileDistribution(
+      profiles: profiles,
+      sender: sender,
+      audience: () async => throw StateError('roster 429'),
+      verifiedDevices: (id) async => [phoneId, webId],
+      capableDevices: (ids) async => ids.toList(),
+      selfDevice: () => phoneId,
+    );
+    await expectLater(dist.sync(), throwsStateError);
+    expect(sender.calls.single.type, profileSyncType);
+    expect(sender.calls.single.device, webId);
+  });
+
+  for (final replacement in [null, bobId]) {
+    test(
+      'automatic rotation never overwrites companion update $replacement',
+      () async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final api = Api();
+        final profiles = ProfileService(
+          store: ProfileStore(db, Secrets()),
+          api: api,
+          self: () => phoneId,
+        );
+        addTearDown(profiles.dispose);
+        await profiles.setPhoto(image());
+        var change = false;
+        final dist = ProfileDistribution(
+          profiles: profiles,
+          sender: Sender(),
+          audience: () async {
+            if (change) api.current = ProfileHead(2, replacement);
+            return change ? {bobId} : {bobId, webId};
+          },
+          verifiedDevices: (id) async => [id],
+          capableDevices: (ids) async => ids.toList(),
+          selfDevice: () => phoneId,
+        );
+        await dist.sync();
+        change = true;
+        await expectLater(dist.sync(), throwsA(isA<ProfileConflict>()));
+        expect(api.current.version, 2);
+        expect(api.current.id, replacement);
+        expect(api.uploads, 1);
+        expect(await profiles.hasPending(), isFalse);
+      },
+    );
+  }
 
   test(
     'real checked E2E sender gates capability and never uses a fallback relay',

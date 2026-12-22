@@ -55,7 +55,8 @@ class ProfileRuntime {
         // proactive pass. Re-query on retries instead of caching that absence.
         capabilities.invalidate();
         await distribution.sync();
-        return distribution.needsOwnCapabilityRetry;
+        return distribution.needsOwnCapabilityRetry ||
+            distribution.needsAudienceRetry;
       },
     );
   }

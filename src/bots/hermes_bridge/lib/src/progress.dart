@@ -145,11 +145,19 @@ class ProgressReporter {
     await _ops;
     final message = _message;
     if (message == null) return false;
-    await message.edit(
-      text,
-      actions: clearActionsOnFinish ? const [] : null,
-      interim: !answer,
-    );
+    try {
+      await message.edit(
+        text,
+        actions: clearActionsOnFinish ? const [] : null,
+        interim: !answer,
+      );
+    } catch (_) {
+      if (!answer) rethrow;
+      // A failed final edit must not lose the answer (or split image data).
+      // sendInstead shares the attachment receipts and marks the stand-in so
+      // another bot does not act twice if the edit arrived after all.
+      await message.sendInstead(text);
+    }
     return true;
   }
 

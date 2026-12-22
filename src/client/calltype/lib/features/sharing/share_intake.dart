@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:calltype_core/media/media_info.dart';
 
 /// The native adapters stage files; they never know contacts or send them.
 /// Flutter consumes this draft only after the foreground unlock gate opens.
@@ -41,7 +42,12 @@ class SharedItem {
         !RegExp(r'^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+$').hasMatch(mime)) {
       throw const FormatException('Invalid shared item');
     }
-    return SharedItem(path: path, name: name, size: size, mime: mime);
+    return SharedItem(
+      path: path,
+      name: normalizeMediaName(name),
+      size: size,
+      mime: mime,
+    );
   }
 }
 

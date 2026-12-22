@@ -85,17 +85,8 @@ class CurrentProfileAudience {
       bots: bots,
       self: dir.selfIdentityId,
     );
-    // Profile metadata lookups do not consume one-time pre-keys. Fail closed
-    // when an old server cannot say whether a recipient is a bot.
-    final humans = <String>{};
-    for (final id in candidates) {
-      try {
-        final profile = await api.getDeviceProfile(id);
-        if (profile['isBot'] == false) humans.add(id);
-      } on DioException catch (e) {
-        if (e.response?.statusCode != 404) rethrow;
-      }
-    }
-    return humans;
+    // Contacts and live membership responses already include the immutable
+    // bot flag. Do not repeat a metadata request for every group member.
+    return candidates;
   }
 }

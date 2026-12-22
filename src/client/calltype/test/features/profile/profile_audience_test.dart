@@ -45,6 +45,7 @@ void main() {
             ConversationsCompanion.insert(id: 'left-group', type: 'group'),
           );
       var selfInGroup = true;
+      var many = <String>[];
       var fail = false;
       final lookups = <String>[];
       final summary = {
@@ -65,6 +66,7 @@ void main() {
             body = [
               if (selfInGroup) {'deviceId': selfId, 'isBot': false},
               {'deviceId': groupPeer, 'isBot': false},
+              for (final id in many) {'deviceId': id, 'isBot': false},
               {'deviceId': botId, 'isBot': true},
               {'deviceId': blockedId, 'isBot': false},
             ];
@@ -108,6 +110,19 @@ void main() {
       );
       expect(await audience.load(), {contactId, groupPeer, spacePeer});
       expect(lookups.where((p) => p.contains('key-bundle')), isEmpty);
+      many = [
+        for (var i = 1; i <= 100; i++)
+          'c0000000-0000-4000-8000-${i.toString().padLeft(12, '0')}',
+      ];
+      lookups.clear();
+      expect(await audience.load(), {contactId, groupPeer, spacePeer, ...many});
+      expect(
+        lookups,
+        hasLength(5),
+        reason: 'One roster request, not 100 profiles',
+      );
+      expect(lookups.where((p) => p.startsWith('/devices/')), isEmpty);
+      many = [];
       selfInGroup = false;
       expect(await audience.load(), {contactId, spacePeer});
       fail = true;

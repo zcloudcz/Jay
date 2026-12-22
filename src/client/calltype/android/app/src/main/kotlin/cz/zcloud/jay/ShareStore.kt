@@ -87,9 +87,7 @@ object ShareStore {
                 require((root.listFiles()?.size ?: 0) <= 20)
                 val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: ""
                 val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT) ?: ""
-                val combined = listOf(subject, text).filter { it.isNotBlank() }.distinct().joinToString("\n")
-                require(combined.toByteArray(Charsets.UTF_8).size <= 65536)
-                json.put("text", combined)
+                val texts = linkedSetOf(subject, text).filter { it.isNotBlank() }.toMutableList()
                 val uris = linkedSetOf<Uri>()
                 if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
                     uris.addAll(intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) ?: emptyList())
@@ -97,10 +95,22 @@ object ShareStore {
                 intent.clipData?.let { clip ->
                     for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris.add(it) }
                 }
-                require(uris.size <= 20)
+                // Web URIs are text, not granted file streams. Deduplicate
+                // against EXTRA_TEXT (including a link embedded in a caption).
+                val files = uris.filter { uri ->
+                    if (uri.scheme.equals("http", true) || uri.scheme.equals("https", true)) {
+                        val link = uri.toString()
+                        if (texts.none { it.split(Regex("\\s+")).contains(link) }) texts.add(link)
+                        false
+                    } else true
+                }
+                val combined = texts.distinct().joinToString("\n")
+                require(combined.toByteArray(Charsets.UTF_8).size <= 65536)
+                json.put("text", combined)
+                require(files.size <= 20)
                 var total = used(root)
                 val items = JSONArray()
-                for ((index, uri) in uris.withIndex()) {
+                for ((index, uri) in files.withIndex()) {
                     require(uri.scheme == "content" && !uri.authority.orEmpty().startsWith(context.packageName))
                     var display: String? = null
                     context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {

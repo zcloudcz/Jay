@@ -115,6 +115,7 @@ export 'package:calltype_core/messaging/form.dart'
         maxFormLifetime,
         validateFormAnswers;
 export 'src/ack_reactions.dart';
+export 'src/outgoing_text.dart';
 export 'src/bot_context.dart';
 export 'src/bot_spaces.dart'
     show botRuntimeCapabilities, EncryptedCanvasCache, EncryptedSpaceKeyStore;

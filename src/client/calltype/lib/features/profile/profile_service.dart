@@ -119,7 +119,7 @@ class ProfileService extends ChangeNotifier {
     await store.write('pending:$owner', record.toJson());
   });
 
-  Future<void> setPhoto(Uint8List input) async {
+  Future<void> setPhoto(Uint8List input, {ProfileGrant? expected}) async {
     final owner = _owner();
     final generation = store.generation;
     await _run(() async {
@@ -129,7 +129,24 @@ class ProfileService extends ChangeNotifier {
       if (await _hasPending(owner)) {
         throw StateError('Retry or discard the pending profile first');
       }
-      final version = await _candidateVersion(owner, generation);
+      final int version;
+      if (expected == null) {
+        version = await _candidateVersion(owner, generation);
+      } else {
+        final head = await api.head();
+        final local = await store.record(owner);
+        _assertCurrent(owner, generation);
+        if (head.version != expected.version ||
+            head.id != expected.avatarId ||
+            local?.grant.encode() != expected.encode()) {
+          throw ProfileConflict();
+        }
+        // CAS in _retry also covers a companion edit after this check.
+        version = expected.version + 1;
+        if (version > 9007199254740991) {
+          throw StateError('Profile revision exhausted');
+        }
+      }
       final id = const Uuid().v4();
       final key = await ProfileCipher.newKey();
       final bytes = await ProfileCipher.encrypt(

@@ -23,6 +23,8 @@ class ProfileDistribution {
   final String Function() selfDevice;
   Future<void>? _running;
   bool needsOwnCapabilityRetry = false;
+  bool needsAudienceRetry = false;
+  static const identitiesPerPass = 8;
 
   bool _again = false;
   Future<void> sync() {
@@ -38,6 +40,7 @@ class ProfileDistribution {
   }
 
   Future<void> _sync() async {
+    needsAudienceRetry = false;
     final owner = profiles.self();
     if (!ProfileCipher.validId(owner)) return;
     await profiles.retryPending();
@@ -52,6 +55,13 @@ class ProfileDistribution {
       );
       record = await profiles.own();
     }
+    // A large or unavailable peer audience must never starve own companions.
+    await _syncOwn(
+      owner,
+      record,
+      head.version == record?.grant.version &&
+          head.id == record?.grant.avatarId,
+    );
     final eligible = await audience();
     if (profiles.self() != owner) throw StateError('Profile identity changed');
     final previous = await profiles.store.read('audience:$owner');
@@ -69,7 +79,7 @@ class ProfileDistribution {
       // server object, and the fresh key only goes to the remaining audience.
       final jpeg = await profiles.photo(owner);
       if (jpeg == null) throw StateError('Profile rotation source unavailable');
-      await profiles.setPhoto(jpeg);
+      await profiles.setPhoto(jpeg, expected: record.grant);
       record = await profiles.own();
     }
     final currentHead = await profiles.api.head();
@@ -84,20 +94,58 @@ class ProfileDistribution {
         'ids': eligible.toList()..sort(),
         'version': record.grant.version,
       });
-      for (final identity in eligible) {
-        final devices = await capableDevices(await verifiedDevices(identity));
-        for (final device in devices) {
+      final ids = eligible.toList()..sort();
+      final signature = '${record.grant.encode()}:${ids.join(',')}';
+      final workKey = 'distribution:$owner';
+      final saved = await profiles.store.read(workKey);
+      final remaining =
+          saved?['signature'] == signature && saved?['remaining'] is List
+          ? (saved!['remaining'] as List).cast<String>().toList()
+          : ids.toList();
+      needsAudienceRetry = remaining.isNotEmpty;
+      Future<void> checkpoint() => profiles.store.write(workKey, {
+        'signature': signature,
+        'remaining': remaining,
+      });
+      await checkpoint();
+      // Bound API use per retry and query capabilities for the entire batch.
+      // Retain the cursor across rate limits and process restarts, while still
+      // loading the live audience before every send (never resume stale access).
+      final batch = <String, List<String>>{};
+      for (final identity in remaining.take(identitiesPerPass)) {
+        batch[identity] = await verifiedDevices(identity);
+      }
+      final capable = (await capableDevices(
+        batch.values.expand((ids) => ids),
+      )).toSet();
+      for (final entry in batch.entries) {
+        for (final device in entry.value.where(capable.contains)) {
           await _send(
             owner: owner,
-            identity: identity,
+            identity: entry.key,
             device: device,
             type: profileType,
             recordOwner: owner,
             record: record,
           );
         }
+        remaining.remove(entry.key);
+        await checkpoint();
       }
+      needsAudienceRetry = remaining.isNotEmpty;
+      if (!needsAudienceRetry) await profiles.store.delete(workKey);
     }
+    // Rotation may have published a replacement after the early own sync.
+    if (record?.grant.version != head.version) {
+      await _syncOwn(owner, record, current);
+    }
+  }
+
+  Future<void> _syncOwn(
+    String owner,
+    ProfileRecord? record,
+    bool current,
+  ) async {
     // Push EVERY known peer descriptor as well as our own to late-linked
     // companions. No peer needs to be online and no key request is required.
     final ownTargets = await verifiedDevices(owner);

@@ -474,21 +474,10 @@ Set<String> parseAllowedHandles(String? raw) => {
     if (handle.trim().isNotEmpty) handle.trim().toUpperCase(),
 };
 
-/// Splits a long reply into chunks of at most [limit] characters, preferring
-/// to cut at a line break, then at a space, so words stay whole.
-List<String> splitMessage(String text, {int limit = maxReplyChars}) {
-  final chunks = <String>[];
-  var rest = text.trim();
-  while (rest.length > limit) {
-    var cut = rest.lastIndexOf('\n', limit);
-    if (cut < limit ~/ 2) cut = rest.lastIndexOf(' ', limit);
-    if (cut < limit ~/ 2) cut = limit;
-    chunks.add(rest.substring(0, cut).trimRight());
-    rest = rest.substring(cut).trimLeft();
-  }
-  if (rest.isNotEmpty) chunks.add(rest);
-  return chunks;
-}
+/// Splits prose at word boundaries, with complete data images carried in the
+/// first chunk for runtime extraction into attachments before transport.
+List<String> splitMessage(String text, {int limit = maxReplyChars}) =>
+    splitBotReply(text, limit: limit);
 
 /// `BOT_COMMANDS` (`cmd:description;cmd2:description`) -> commands for
 /// [CallTypeBot.setCommands]. A leading `/` is tolerated. Throws
@@ -1370,11 +1359,14 @@ class HermesBridge {
       }
       // Voice only (VOICE_REPLY_WITH_TEXT=false) still posts the text when
       // the TTS fails, below.
-      final postText = hasText && !(speak && !outgoing!.voiceWithText);
+      final postText =
+          hasText &&
+          (!(speak && !outgoing!.voiceWithText) || hasBotDataImages(body));
       String? caption;
       var textSent = false;
       if (postText) {
         if (files.length == 1 &&
+            !hasBotDataImages(body) &&
             !speak &&
             body.trim().length <= outgoing!.captionMaxChars) {
           // One file and a short text: the text is the file's caption,

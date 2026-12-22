@@ -10,7 +10,8 @@ import 'package:calltype_bot/calltype_bot.dart'
         ContextTrust,
         MutationFlight,
         RunNotCancelable,
-        RunTexts;
+        RunTexts,
+        splitBotReply;
 
 import 'a2a_client.dart';
 import 'a2a_protocol.dart';
@@ -120,25 +121,13 @@ const sendMutation = 'the message to the agent';
 /// bridge): readability, and far below the hub's envelope limit.
 const maxReplyChars = 4000;
 
-/// Splits a long reply into chunks of at most [limit] characters, preferring
-/// a line break, then a space, so words stay whole.
+/// Splits prose into chunks of at most [limit] characters, preferring word
+/// boundaries. Complete data images travel separately inside the first chunk
+/// until the runtime converts them to attachments, before transport.
 ///
-/// WHY a copy of the Hermes bridge's function instead of a dependency on
-/// that package: `hermes_bridge` drags in its own bot policy and endpoint
-/// code; twenty lines are cheaper than that coupling.
-List<String> splitMessage(String text, {int limit = maxReplyChars}) {
-  final chunks = <String>[];
-  var rest = text.trim();
-  while (rest.length > limit) {
-    var cut = rest.lastIndexOf('\n', limit);
-    if (cut < limit ~/ 2) cut = rest.lastIndexOf(' ', limit);
-    if (cut < limit ~/ 2) cut = limit;
-    chunks.add(rest.substring(0, cut).trimRight());
-    rest = rest.substring(cut).trimLeft();
-  }
-  if (rest.isNotEmpty) chunks.add(rest);
-  return chunks;
-}
+/// Use the shared preprocessing so data images reach the runtime intact.
+List<String> splitMessage(String text, {int limit = maxReplyChars}) =>
+    splitBotReply(text, limit: limit);
 
 /// Put in front of an `ask:` turn (arch-canvas-search-ask.md 3.3). A2A has
 /// no per-message switch that turns an agent's tools off, so this line is

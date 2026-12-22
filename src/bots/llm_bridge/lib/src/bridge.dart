@@ -19,7 +19,8 @@ import 'package:calltype_bot/calltype_bot.dart'
         extractFormDirectives,
         groupMentionHint,
         hideReplyDirective,
-        parseReplyDirective;
+        parseReplyDirective,
+        splitBotReply;
 
 import 'actions.dart';
 import 'history_store.dart';
@@ -73,25 +74,14 @@ abstract class ClosableProgress implements ProgressHandle {
 /// and A2A bridges): readability, and far below the hub's envelope limit.
 const maxReplyChars = 4000;
 
-/// Splits a long reply into chunks of at most [limit] characters, preferring
-/// a line break, then a space, so words stay whole.
+/// Splits prose into chunks of at most [limit] characters, preferring word
+/// boundaries. Complete data images travel separately inside the first chunk
+/// until the runtime converts them to attachments, before transport.
 ///
-/// WHY a copy of a2a_bridge's function instead of a dependency on that
-/// package: twenty lines are cheaper than coupling two bridges (the spec's
-/// B2 rule: extract into calltype_bot only what is small and safe).
-List<String> splitMessage(String text, {int limit = maxReplyChars}) {
-  final chunks = <String>[];
-  var rest = text.trim();
-  while (rest.length > limit) {
-    var cut = rest.lastIndexOf('\n', limit);
-    if (cut < limit ~/ 2) cut = rest.lastIndexOf(' ', limit);
-    if (cut < limit ~/ 2) cut = limit;
-    chunks.add(rest.substring(0, cut).trimRight());
-    rest = rest.substring(cut).trimLeft();
-  }
-  if (rest.isNotEmpty) chunks.add(rest);
-  return chunks;
-}
+/// Shared preprocessing keeps data images out of the prose chunker; the
+/// runtime converts them to attachments before any transport size limit.
+List<String> splitMessage(String text, {int limit = maxReplyChars}) =>
+    splitBotReply(text, limit: limit);
 
 /// `/cmd args`, `/cmd@CT-ABCD-EFGH args` -> (cmd, args). Null for normal
 /// text. The `@handle` suffix is what the app inserts in groups.

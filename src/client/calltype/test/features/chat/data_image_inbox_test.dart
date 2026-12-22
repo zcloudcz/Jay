@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:calltype/features/chat/message_inbox_service.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:calltype/features/chat/data_images.dart';
+import 'package:image/image.dart' as img;
 
 import '../../helpers/test_device.dart';
 
@@ -69,25 +71,26 @@ void main() {
   }
 
   test(
-    'old-bot text and edits collapse data images before local persistence',
+    'old-bot text and edits preserve inline images for the bounded renderer',
     () async {
-      await deliver(
-        'original',
-        'hi ![plot](data:image/png;base64,${'A' * 8192})',
-      );
+      final png = img.encodePng(img.Image(width: 20, height: 20));
+      final original = 'hi ![plot](data:image/png;base64,${base64Encode(png)})';
+      await deliver('original', original);
       expect(
         (await bob.db.select(bob.db.messages).get()).single.body,
-        'hi [image]',
+        original,
       );
+      final saved = (await bob.db.select(bob.db.messages).get()).single.body!;
+      expect(splitDataImages(saved)!.singleWhere((p) => p.isImage).image, png);
       await deliver(
         'edited',
-        'new data:image/png;base64,%%%',
+        'new $original',
         type: 'edit',
         editOf: 'original',
       );
       expect(
         (await bob.db.select(bob.db.messages).get()).single.body,
-        'new [image]',
+        'new $original',
       );
       expect(acks, ['original', 'edited']);
       expect(errors, isEmpty);

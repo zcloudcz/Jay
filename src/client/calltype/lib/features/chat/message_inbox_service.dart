@@ -3,7 +3,6 @@ import 'dart:convert';
 import '../profile/profile_inbox.dart';
 import '../profile/profile_types.dart';
 
-import 'package:calltype_core/messaging/data_images.dart';
 
 import 'package:calltype_core/crypto/device_list.dart' show DeviceListException;
 import 'package:calltype_core/devices/device_directory.dart';
@@ -471,11 +470,7 @@ class MessageInboxService {
           throw const FormatException('Unsupported message type');
         }
         var body = payload['body'] as String;
-        // Old bots may still send data URLs. Do not persist a base64 wall
-        // as ordinary text (attachments keep their own bounded decoder).
-        if (type == 'text' || type == 'edit') {
-          body = collapseDataImages(body);
-        }
+        // Preserve inline images for the bounded renderer, including edits.
         // Contract M7: media arrives as `text` + fallback body + `media`. A
         // valid object becomes a local `media` row (canonical JSON body); an
         // invalid one or a newer version keeps the fallback text, so the
@@ -1275,7 +1270,7 @@ class MessageInboxService {
     if (previous != null && seconds.isBefore(previous)) return;
     await (_db.update(_db.messages)..where((m) => m.id.equals(targetId))).write(
       MessagesCompanion(
-        body: Value(collapseDataImages(payload['body'] as String)),
+        body: Value(payload['body'] as String),
         editedAt: Value(editedAt),
         // Key present = replace the buttons (an empty list removes them,
         // e.g. after an approval was answered); key absent = keep them.

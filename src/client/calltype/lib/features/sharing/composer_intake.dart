@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:calltype_core/media/media_info.dart';
 import 'package:calltype_core/storage/secret_store.dart';
 import 'package:uuid/uuid.dart';
 import '../chat/attachment_media.dart';
@@ -51,7 +52,7 @@ class ComposerIntake implements ShareIntake {
         }
         items.add({
           'path': 'share-$id-$i',
-          'name': file.name,
+          'name': normalizeMediaName(file.name),
           'size': size,
           'mime': file.mimeType?.isNotEmpty == true
               ? file.mimeType!
