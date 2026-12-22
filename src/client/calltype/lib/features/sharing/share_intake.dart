@@ -117,8 +117,30 @@ class ShareGate {
     _epoch++;
   }
 
+  /// A lease also detects lock then unlock during an awaited file import.
+  /// Merely checking canPresent afterwards would accept that stale action.
+  ShareSession capture() {
+    if (!canPresent) throw StateError('Share session unavailable');
+    return ShareSession._(this, _epoch, identity!);
+  }
+
   bool get canPresent =>
       resumed && onboarded && unlocked && !callActive && identity != null;
+}
+
+class ShareSession {
+  ShareSession._(this._gate, this._epoch, this.identity);
+  final ShareGate _gate;
+  final int _epoch;
+  final String identity;
+
+  void check() {
+    if (!_gate.canPresent ||
+        _gate._epoch != _epoch ||
+        _gate.identity != identity) {
+      throw StateError('Share session changed');
+    }
+  }
 }
 
 /// Serializes chooser presentations and rechecks the session after every await.

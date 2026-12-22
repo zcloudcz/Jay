@@ -85,6 +85,23 @@ class ComposerDraft {
   final String text;
 }
 
+/// Non-widget ingress hook. Receipt and message must commit in the SAME database
+/// transaction, before the ordinary outbox is allowed to deliver the message.
+class ChatLocalHandoff {
+  const ChatLocalHandoff({
+    required this.database,
+    required this.messageId,
+    required this.checkSession,
+    required this.commitReceipt,
+    this.beforeCommit,
+  });
+  final AppDatabase database;
+  final String messageId;
+  final void Function() checkSession;
+  final Future<void> Function() commitReceipt;
+  final Future<void> Function()? beforeCommit;
+}
+
 class ChatController extends ChangeNotifier {
   ChatController({
     required AppDatabase database,
@@ -1191,6 +1208,52 @@ class ChatController extends ChangeNotifier {
     'file',
   );
 
+  /// Explicitly reviewed system-share input, independent of the composer's
+  /// draft/reply. Only queues locally; the caller invokes retryMessage after
+  /// the receipt is durable and the foreground session is checked again.
+  Future<void> importSharedMessage({
+    required ChatLocalHandoff handoff,
+    String? text,
+    PickedMedia? file,
+    String? caption,
+  }) async {
+    final identity = myIdentityId;
+    void check() {
+      handoff.checkSession();
+      if (_disposed ||
+          myIdentityId != identity ||
+          threadRootId != null ||
+          !identical(handoff.database, _db)) {
+        throw StateError('Share chat session changed');
+      }
+    }
+    final guarded = ChatLocalHandoff(
+      database: _db,
+      messageId: handoff.messageId,
+      checkSession: check,
+      commitReceipt: handoff.commitReceipt,
+      beforeCommit: handoff.beforeCommit,
+    );
+    check();
+    if (file != null) {
+      try {
+        await sendMedia(file, caption: caption, localHandoff: guarded);
+      } catch (_) {
+        // A lock or failed receipt commit rolls back the row. Its imported
+        // private copy must not linger, and a retry reuses this reserved id.
+        if (await findMessage(handoff.messageId) == null) {
+          await media.deleteLocal(MediaService.uploadFolder(handoff.messageId));
+        }
+        rethrow;
+      }
+    } else {
+      if (text == null || text.trim().isEmpty) {
+        throw ArgumentError('Empty shared text');
+      }
+      await _send(text, 'text', localHandoff: guarded);
+    }
+  }
+
   /// Encrypted media transfers (uploads, downloads, local copies); shared
   /// app-wide so a transfer outlives this chat screen.
   final MediaService media;
@@ -1221,6 +1284,7 @@ class ChatController extends ChangeNotifier {
     int? height,
     Uint8List? thumbnail,
     String? mime,
+    ChatLocalHandoff? localHandoff,
   }) async {
     if (!isValidMediaName(source.name)) {
       throw ArgumentError('Invalid media name');
@@ -1229,7 +1293,8 @@ class ChatController extends ChangeNotifier {
     // (K01) would record only the fallback text of a media message, and
     // the file itself is gone from the server after the retention.
     if (!await _outsideBusiness()) throw const MediaNotAllowed();
-    final id = _uuid.v4();
+    localHandoff?.checkSession();
+    final id = localHandoff?.messageId ?? _uuid.v4();
     final folder = MediaService.uploadFolder(id);
     final stored = await media.importForUpload(
       id,
@@ -1269,9 +1334,11 @@ class ChatController extends ChangeNotifier {
       throw ArgumentError('Invalid media');
     }
     final now = DateTime.now();
-    final reply = _replyingTo;
+    final reply = localHandoff == null ? _replyingTo : null;
     if (reply != null) cancelReply();
+    await localHandoff?.beforeCommit?.call();
     await _db.transaction(() async {
+      localHandoff?.checkSession();
       await _db
           .into(_db.messages)
           .insert(
@@ -1295,7 +1362,12 @@ class ChatController extends ChangeNotifier {
       await (_db.update(_db.conversations)
             ..where((c) => c.id.equals(conversationId)))
           .write(ConversationsCompanion(lastMessageAt: Value(now)));
+      if (localHandoff != null) {
+        await localHandoff.commitReceipt();
+        localHandoff.checkSession();
+      }
     });
+    if (localHandoff != null) return null;
     return retryMessage(id);
   }
 
@@ -1720,13 +1792,18 @@ class ChatController extends ChangeNotifier {
     Map<String, Object?> extra = const {},
     List<AskItem>? askSources,
     MessageMentions? mentions,
+    ChatLocalHandoff? localHandoff,
   }) async {
     if (text.trim().isEmpty) return;
-    final id = _uuid.v4();
+    final id = localHandoff?.messageId ?? _uuid.v4();
     final now = DateTime.now();
-    final draftReply = reply == null && !forwarded ? _replyingTo : null;
+    final draftReply = reply == null && !forwarded && localHandoff == null
+        ? _replyingTo
+        : null;
     reply ??= draftReply;
+    await localHandoff?.beforeCommit?.call();
     await _db.transaction(() async {
+      localHandoff?.checkSession();
       await _storeExtra(id, extra);
       // Kept for the bubble: the outbox payload is gone once delivered.
       if (mentions != null) {
@@ -1770,7 +1847,12 @@ class ChatController extends ChangeNotifier {
       await (_db.update(_db.conversations)
             ..where((c) => c.id.equals(conversationId)))
           .write(ConversationsCompanion(lastMessageAt: Value(now)));
+      if (localHandoff != null) {
+        await localHandoff.commitReceipt();
+        localHandoff.checkSession();
+      }
     });
+    if (localHandoff != null) return;
     if (draftReply != null && identical(draftReply, _replyingTo)) {
       cancelReply();
     }

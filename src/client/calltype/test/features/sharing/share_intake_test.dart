@@ -46,6 +46,17 @@ void main() {
     ..onboarded = true
     ..unlocked = true;
 
+  test('a lock and immediate unlock invalidate a captured send lease', () {
+    final gate = openGate();
+    final session = gate.capture();
+    session.check();
+    gate.close();
+    gate.unlocked = true;
+    expect(gate.canPresent, isTrue);
+    expect(session.check, throwsStateError);
+    gate.capture().check();
+  });
+
   test(
     'valid manifests retain measured files and reject malformed/oversize input',
     () {
