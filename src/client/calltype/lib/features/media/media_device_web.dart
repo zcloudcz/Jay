@@ -33,5 +33,5 @@ VideoPlayerController videoControllerFor({
   required String mime,
 }) => ObjectUrlVideoController(
   objectUrlFor(bytes!, mime)!,
-  web.URL.revokeObjectURL,
+  (url) => web.URL.revokeObjectURL(url),
 );
